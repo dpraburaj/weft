@@ -476,6 +476,16 @@ mod TestProductionHardening {
                                     assertTrue(Weft.RateLimitDecision.isAllowed(d1));
                                     assertTrue(Weft.RateLimitDecision.isBlocked(d2));
                                     RateLimiter.reset("pg-rl-key")
+                                });
+                                JobStore.runWithPostgresDb(() -> {
+                                    let j = JobStore.insertJob(
+                                        JobSpec.make("pg.skip.locked", Json.obj(("ok", Json.bool(true)) :: Nil))
+                                            |> JobSpec.withQueue("pg-ci"),
+                                        1000i64
+                                    );
+                                    let claimed = JobStore.claimNext("pg-ci", 2000i64);
+                                    assertEq(expected = Some(Job.id(j)), Option.map(Job.id, claimed));
+                                    JobStore.markCompleted(Job.id(j), 2500i64)
                                 })
                             }));
                             Postgres.close(pg);

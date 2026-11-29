@@ -111,6 +111,33 @@ pub mod Weft.Crypto {
                 }
         }
 
+    ///
+    /// Verifies a signed string against `primarySecret` first, falling back to `previousSecrets`
+    /// in order for zero-downtime secret rotation.
+    ///
+    /// Returns `Some((value, needsResign))` where `needsResign` is `false` if verified by
+    /// `primarySecret` and `true` if verified by one of `previousSecrets` (signaling the
+    /// caller to re-issue the token signed with `primarySecret`).
+    ///
+    pub def verifySignedValueRotating(
+        primarySecret: String,
+        previousSecrets: List[String],
+        signed: String
+    ): Option[(String, Bool)] =
+        match verifySignedValue(primarySecret, signed) {
+            case Some(v) => Some((v, false))
+            case None =>
+                def tryPrev(xs: List[String]): Option[(String, Bool)] = match xs {
+                    case Nil => None
+                    case sec :: rest =>
+                        match verifySignedValue(sec, signed) {
+                            case Some(v) => Some((v, true))
+                            case None    => tryPrev(rest)
+                        }
+                };
+                tryPrev(previousSecrets)
+        }
+
     // --- Password Hashing (PBKDF2-HMAC-SHA256) ---
 
     ///

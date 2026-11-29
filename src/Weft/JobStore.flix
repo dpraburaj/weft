@@ -190,8 +190,11 @@ pub mod Weft.JobStore {
 
     // --- 3. Driver-Agnostic SQL Backend (Works with SQLite & Future DBs!) ---
 
+    def jobColumns(): String =
+        "id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, created_at_ms, updated_at_ms"
+
     def selectCols(): String =
-        "SELECT id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, created_at_ms, updated_at_ms FROM _weft_jobs"
+        "SELECT ${jobColumns()} FROM _weft_jobs"
 
     ///
     /// Schema migrations creating the `_weft_jobs` table, due-job index, and `unique_key` index.
@@ -279,11 +282,22 @@ pub mod Weft.JobStore {
     }
 
     ///
-    /// Handles `JobStore` using the driver-agnostic `Db` effect (e.g. `Sqlite.runWith(db)`).
+    /// Handles `JobStore` using the driver-agnostic `Db` effect (SQLite & generic SQL).
     /// `claimNext` and `reclaimStale` execute atomically inside `Db.transaction` (using
     /// savepoints when nested inside an outer transaction).
     ///
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} =
+        runWithDbClaiming(false, f)
+
+    ///
+    /// Handles `JobStore` against PostgreSQL using single-statement atomic
+    /// `UPDATE ... WHERE id = (SELECT id ... FOR UPDATE SKIP LOCKED) RETURNING *`
+    /// claiming for lock-free horizontal concurrency across multiple worker nodes.
+    ///
+    pub def runWithPostgresDb(f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} =
+        runWithDbClaiming(true, f)
+
+    def runWithDbClaiming(useSkipLocked: Bool, f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} =
         run {
             f()
         } with handler JobStore {
@@ -334,40 +348,53 @@ pub mod Weft.JobStore {
                 k(inserted)
             }
 
-            def claimNext(queue, nowMs, k) = {
-                // Atomic compare-and-swap claim loop safe across both SQLite and concurrent PostgreSQL workers:
-                // under PostgreSQL READ COMMITTED, `WHERE id = ? AND status = 'pending'` is re-evaluated
-                // after row-locking, guaranteeing at most one worker observes `affected == 1`.
-                def tryClaim(attemptsLeft: Int32): Option[Job] \ {Db, DbError} =
-                    if (attemptsLeft <= 0)
-                        None
-                    else {
-                        let stepRes = Db.transaction(() ->
-                            match Db.queryOneMap(
-                                "${selectCols()} WHERE queue = ? AND status = 'pending' AND run_at_ms <= ? " +
-                                "ORDER BY run_at_ms ASC, id ASC LIMIT 1",
-                                SqlValue.text(queue) :: SqlValue.int64(nowMs) :: Nil,
-                                decodeJobRow
-                            ) {
-                                case None => None
-                                case Some(j) =>
-                                    let nextJob = transitionRunning(j, nowMs);
-                                    let affected = Db.execute(
-                                        "UPDATE _weft_jobs SET status = 'running', attempts = attempts + 1, updated_at_ms = ? " +
-                                        "WHERE id = ? AND status = 'pending'",
-                                        SqlValue.int64(nowMs) :: SqlValue.int64(Job.id(nextJob)) :: Nil
-                                    );
-                                    if (affected == 1) Some(Ok(nextJob)) else Some(Err(()))
+            def claimNext(queue, nowMs, k) =
+                if (useSkipLocked) {
+                    // Single-roundtrip contention-free PostgreSQL claim using FOR UPDATE SKIP LOCKED
+                    let claimedOpt = Db.queryOneMap(
+                        "UPDATE _weft_jobs " +
+                        "SET status = 'running', attempts = attempts + 1, updated_at_ms = ? " +
+                        "WHERE id = (" +
+                        "SELECT id FROM _weft_jobs " +
+                        "WHERE queue = ? AND status = 'pending' AND run_at_ms <= ? " +
+                        "ORDER BY run_at_ms ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED" +
+                        ") RETURNING ${jobColumns()}",
+                        SqlValue.int64(nowMs) :: SqlValue.text(queue) :: SqlValue.int64(nowMs) :: Nil,
+                        decodeJobRow
+                    );
+                    k(claimedOpt)
+                } else {
+                    // Driver-agnostic atomic compare-and-swap claim loop (SQLite & generic SQL)
+                    def tryClaim(attemptsLeft: Int32): Option[Job] \ {Db, DbError} =
+                        if (attemptsLeft <= 0)
+                            None
+                        else {
+                            let stepRes = Db.transaction(() ->
+                                match Db.queryOneMap(
+                                    "${selectCols()} WHERE queue = ? AND status = 'pending' AND run_at_ms <= ? " +
+                                    "ORDER BY run_at_ms ASC, id ASC LIMIT 1",
+                                    SqlValue.text(queue) :: SqlValue.int64(nowMs) :: Nil,
+                                    decodeJobRow
+                                ) {
+                                    case None => None
+                                    case Some(j) =>
+                                        let nextJob = transitionRunning(j, nowMs);
+                                        let affected = Db.execute(
+                                            "UPDATE _weft_jobs SET status = 'running', attempts = attempts + 1, updated_at_ms = ? " +
+                                            "WHERE id = ? AND status = 'pending'",
+                                            SqlValue.int64(nowMs) :: SqlValue.int64(Job.id(nextJob)) :: Nil
+                                        );
+                                        if (affected == 1) Some(Ok(nextJob)) else Some(Err(()))
+                                }
+                            );
+                            match stepRes {
+                                case None          => None
+                                case Some(Ok(job)) => Some(job)
+                                case Some(Err(())) => tryClaim(attemptsLeft - 1)
                             }
-                        );
-                        match stepRes {
-                            case None          => None
-                            case Some(Ok(job)) => Some(job)
-                            case Some(Err(())) => tryClaim(attemptsLeft - 1)
-                        }
-                    };
-                k(tryClaim(16))
-            }
+                        };
+                    k(tryClaim(16))
+                }
 
             def markCompleted(id, nowMs, k) = {
                 let _ = Db.execute(

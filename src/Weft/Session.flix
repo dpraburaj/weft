@@ -66,11 +66,14 @@ pub mod Weft.Session {
         f: Unit -> Response \ ef
     ): Response \ (ef - Session) + {SessionStore, Random, Clock} = {
         let nowMs = Clock.now();
-        let incomingSid = Request.cookie(SessionConfig.cookieName(cfg), req)
-            |> Option.flatMap(Cookie.verifySigned(SessionConfig.secret(cfg)));
-        let loadedOpt = match incomingSid {
-            case Some(sid) => SessionStore.loadSession(sid, nowMs)
-            case None      => None
+        let incomingCookieOpt = Request.cookie(SessionConfig.cookieName(cfg), req)
+            |> Option.flatMap(Cookie.verifySignedRotating(
+                SessionConfig.secret(cfg),
+                SessionConfig.previousSecrets(cfg)
+            ));
+        let (loadedOpt, rotatedFromOldKey) = match incomingCookieOpt {
+            case Some((sid, needsResign)) => (SessionStore.loadSession(sid, nowMs), needsResign)
+            case None                     => (None, false)
         };
 
         region rc {
@@ -181,26 +184,49 @@ pub mod Weft.Session {
             if (Ref.get(destroyedRef)) {
                 let expired = buildExpiredCookie(cfg);
                 Response.withCookie(expired, res)
-            } else if (Ref.get(dirtyRef)) {
-                let finalId = match Ref.get(idRef) {
-                    case Some(sid) => sid
-                    case None      => Random.tokenBase64Url(32)
-                };
-                let saveNow = Clock.now();
-                let ttlMs = Int32.toInt64(SessionConfig.ttlSeconds(cfg)) * 1000i64;
-                let data = SessionData.make(
-                    finalId,
-                    Ref.get(valuesRef),
-                    Ref.get(flashesRef),
-                    saveNow + ttlMs,
-                    Ref.get(createdAtRef),
-                    saveNow
-                );
-                SessionStore.saveSession(data);
-                let cookie = buildSessionCookie(cfg, finalId);
-                Response.withCookie(cookie, res)
             } else {
-                res
+                let isDirty = Ref.get(dirtyRef);
+                let slidingDue = if (SessionConfig.slidingExpiration(cfg)) {
+                    match loadedOpt {
+                        case Some(existing) =>
+                            let refreshIntervalMs = Int32.toInt64(SessionConfig.slidingRefreshSeconds(cfg)) * 1000i64;
+                            (Clock.now() - SessionData.updatedAtMs(existing)) >= refreshIntervalMs
+                        case None =>
+                            false
+                    }
+                } else {
+                    false
+                };
+                if (isDirty or slidingDue) {
+                    let finalId = match Ref.get(idRef) {
+                        case Some(sid) => sid
+                        case None      => Random.tokenBase64Url(32)
+                    };
+                    let saveNow = Clock.now();
+                    let ttlMs = Int32.toInt64(SessionConfig.ttlSeconds(cfg)) * 1000i64;
+                    let data = SessionData.make(
+                        finalId,
+                        Ref.get(valuesRef),
+                        Ref.get(flashesRef),
+                        saveNow + ttlMs,
+                        Ref.get(createdAtRef),
+                        saveNow
+                    );
+                    SessionStore.saveSession(data);
+                    let cookie = buildSessionCookie(cfg, finalId);
+                    Response.withCookie(cookie, res)
+                } else if (rotatedFromOldKey) {
+                    // Transparently re-sign cookie with primary secret without rewriting the store
+                    match Ref.get(idRef) {
+                        case Some(sid) =>
+                            let cookie = buildSessionCookie(cfg, sid);
+                            Response.withCookie(cookie, res)
+                        case None =>
+                            res
+                    }
+                } else {
+                    res
+                }
             }
         }
     }

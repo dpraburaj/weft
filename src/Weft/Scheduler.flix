@@ -13,6 +13,8 @@ pub mod Weft.Scheduler {
     import java.lang.InterruptedException
     import java.lang.Runnable
     import java.lang.Thread
+    import java.util.concurrent.CountDownLatch
+    import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
 
     ///
@@ -144,20 +146,21 @@ pub mod Weft.Scheduler {
 
     ///
     /// Starts a single Java 21 virtual thread (`weft-scheduler`) that invokes `runTick()`
-    /// every `pollIntervalMs` milliseconds until `WorkerHandle.stop` is called.
+    /// every `pollIntervalMs` milliseconds until `WorkerHandle.stop` / `stopGracefully` is called.
     ///
     pub def startBackground(pollIntervalMs: Int64, runTick: Unit -> List[String] \ IO): WorkerHandle \ IO = {
         let running = new AtomicBoolean(true);
+        let stopSignal = new CountDownLatch(1);
         let safePoll = Int64.max(10i64, pollIntervalMs);
         let taskRunnable = new Runnable {
             def $run(_this: Runnable): Unit \ IO =
-                schedulerLoop(running, safePoll, runTick)
+                schedulerLoop(running, stopSignal, safePoll, runTick)
         };
         let thread = Thread.ofVirtual().name("weft-scheduler").start(taskRunnable);
-        WorkerHandle.WorkerHandle(running, thread :: Nil)
+        WorkerHandle.WorkerHandle(running, stopSignal, thread :: Nil)
     }
 
-    def schedulerLoop(running: AtomicBoolean, pollMs: Int64, runTick: Unit -> List[String] \ IO): Unit \ IO = {
+    def schedulerLoop(running: AtomicBoolean, stopSignal: CountDownLatch, pollMs: Int64, runTick: Unit -> List[String] \ IO): Unit \ IO = {
         if (running.get()) {
             let _ = try {
                 runTick()
@@ -166,12 +169,13 @@ pub mod Weft.Scheduler {
             };
             if (running.get()) {
                 try {
-                    Thread.sleep(pollMs)
+                    let _ = stopSignal.await(pollMs, TimeUnit.MILLISECONDS);
+                    ()
                 } catch {
                     case _: InterruptedException => ()
                 }
             } else ();
-            schedulerLoop(running, pollMs, runTick)
+            schedulerLoop(running, stopSignal, pollMs, runTick)
         } else {
             ()
         }

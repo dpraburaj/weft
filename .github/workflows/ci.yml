@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLIX_VERSION: "0.80.0"
+
+jobs:
+  test:
+    name: Flix Check, Test (SQLite + Postgres) & Package
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: weft
+          POSTGRES_PASSWORD: weft
+          POSTGRES_DB: weft_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Flix compiler & Maven dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/flix-ci
+            lib
+          key: flix-${{ env.FLIX_VERSION }}-mvn-${{ hashFiles('flix.toml') }}
+          restore-keys: |
+            flix-${{ env.FLIX_VERSION }}-
+
+      - name: Install Flix CLI (${{ env.FLIX_VERSION }})
+        run: |
+          mkdir -p ~/.cache/flix-ci
+          JAR="$HOME/.cache/flix-ci/flix-${FLIX_VERSION}.jar"
+          if [ ! -f "$JAR" ]; then
+            curl -fSL "https://github.com/flix/flix/releases/download/v${FLIX_VERSION}/flix.jar" -o "$JAR"
+          fi
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/flix" <<'EOF'
+          #!/usr/bin/env bash
+          exec java -Xmx2g -jar "$HOME/.cache/flix-ci/flix-${FLIX_VERSION}.jar" "$@"
+          EOF
+          chmod +x "$HOME/.local/bin/flix"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Flix toolchain
+        run: flix --version
+
+      - name: Typecheck (flix check)
+        run: flix check
+
+      - name: Run full test suite (Pure + SQLite + Live HTTP/TLS + Live Postgres)
+        env:
+          WEFT_TEST_POSTGRES_URL: postgres://weft:weft@127.0.0.1:5432/weft_test
+        run: flix test
+
+      - name: Build distributable package (flix build-pkg)
+        run: flix build-pkg

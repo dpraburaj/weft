@@ -382,12 +382,15 @@ pub mod Weft.Middleware {
     }
 
     ///
-    /// Handles CORS preflight `OPTIONS` requests and attaches RFC-compliant CORS response headers.
+    /// Handles CORS preflight `OPTIONS` requests and attaches RFC/Fetch-compliant CORS response headers.
     ///
     /// - Wildcard (`"*"`) emits `Access-Control-Allow-Origin: *` and never combines `*` with
     ///   `Access-Control-Allow-Credentials: true` (per Fetch specification).
     /// - Explicit origin allowlists (`CorsConfig.origins(...)` / `withOrigin`) reflect only
     ///   matching `Origin` headers and emit `Vary: Origin` to prevent cache poisoning.
+    /// - Preflight `OPTIONS` requests validate `Access-Control-Request-Method` and
+    ///   `Access-Control-Request-Headers` against `allowMethods` and `allowHeaders`, returning
+    ///   `403 Forbidden` (without `Access-Control-Allow-*` headers) when disallowed.
     ///
     pub def cors(cfg: CorsConfig, app: App[ef]): App[ef] = req -> {
         let CorsConfig.CorsConfig(c) = cfg;
@@ -429,10 +432,43 @@ pub mod Weft.Middleware {
         };
 
         let isCorsPreflight = Request.method(req) == Method.Options and (isWildcard or Option.nonEmpty(reqOriginOpt));
-        if (isCorsPreflight)
-            applyCors(Response.noContent())
-        else
+        if (isCorsPreflight) {
+            let allowAllMethods = List.exists(m -> String.trim(m) == "*", c#allowMethods);
+            let methodAllowed = match Request.header("Access-Control-Request-Method", req) {
+                case None => true
+                case Some(reqMeth) =>
+                    let upperReq = String.toUpperCase(String.trim(reqMeth));
+                    allowAllMethods or List.exists(m -> String.toUpperCase(String.trim(m)) == upperReq, c#allowMethods)
+            };
+            let allowAllHeaders = List.exists(h -> String.trim(h) == "*", c#allowHeaders);
+            let headersAllowed = match Request.header("Access-Control-Request-Headers", req) {
+                case None => true
+                case Some(rawHdrs) =>
+                    if (allowAllHeaders)
+                        true
+                    else {
+                        let reqHdrs = String.splitOn({substr = ","}, rawHdrs)
+                            |> List.map(h -> String.toLowerCase(String.trim(h)))
+                            |> List.filter(h -> not String.isEmpty(h));
+                        List.forAll(rh ->
+                            List.exists(ah -> String.toLowerCase(String.trim(ah)) == rh, c#allowHeaders),
+                            reqHdrs
+                        )
+                    }
+            };
+            let withPreflightVary = r -> {
+                let r1 = if (not isWildcard) appendVary("Origin", r) else r;
+                r1
+                    |> appendVary("Access-Control-Request-Method")
+                    |> appendVary("Access-Control-Request-Headers")
+            };
+            if (Option.isEmpty(matchedOriginOpt) or not methodAllowed or not headersAllowed)
+                Response.makeBody(Status.forbidden(), Weft.Headers.empty(), Body.empty()) |> withPreflightVary
+            else
+                applyCors(Response.noContent()) |> withPreflightVary
+        } else {
             applyCors(app(req))
+        }
     }
 
     ///

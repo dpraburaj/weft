@@ -63,6 +63,17 @@ pub mod Weft.Cookie {
         Crypto.verifySignedValue(secret, rawValue)
 
     ///
+    /// Verifies a signed cookie value against `primarySecret` and `previousSecrets` for
+    /// zero-downtime key rotation, returning `Some((value, needsResign))`.
+    ///
+    pub def verifySignedRotating(
+        primarySecret: String,
+        previousSecrets: List[String],
+        rawValue: String
+    ): Option[(String, Bool)] =
+        Crypto.verifySignedValueRotating(primarySecret, previousSecrets, rawValue)
+
+    ///
     /// Creates an expired cookie to instruct the client to delete it.
     ///
     pub def expired(name: String): Cookie =

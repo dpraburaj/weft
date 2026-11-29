@@ -11,6 +11,8 @@ pub mod Weft.JobWorker {
     import java.lang.InterruptedException
     import java.lang.Runnable
     import java.lang.Thread
+    import java.util.concurrent.CountDownLatch
+    import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
 
     ///
@@ -97,23 +99,26 @@ pub mod Weft.JobWorker {
     /// Starts `cfg#concurrency` background Java 21 virtual threads that continuously
     /// invoke `runOnce()` (typically `() -> run { JobWorker.runNext(cfg, reg) } with ...`).
     ///
-    /// Sleeps for `cfg#pollIntervalMs` when idle and stops promptly on `WorkerHandle.stop`.
+    /// Waits on an interrupt-free stop latch for `cfg#pollIntervalMs` when idle so
+    /// `WorkerHandle.stop` / `WorkerHandle.stopGracefully` wakes idle workers immediately
+    /// while allowing in-flight jobs to finish cleanly before shutting down.
     ///
     pub def startBackground(cfg: WorkerConfig, runOnce: Unit -> Bool \ IO): WorkerHandle \ IO = {
         let running = new AtomicBoolean(true);
+        let stopSignal = new CountDownLatch(1);
         let count = WorkerConfig.concurrency(cfg);
         let pollMs = WorkerConfig.pollIntervalMs(cfg);
         let threads = List.range(0, count) |> List.map(idx -> {
             let task = new Runnable {
                 def $run(_this: Runnable): Unit \ IO =
-                    workerLoop(running, pollMs, runOnce)
+                    workerLoop(running, stopSignal, pollMs, runOnce)
             };
             Thread.ofVirtual().name("weft-worker-${WorkerConfig.queue(cfg)}-${idx}").start(task)
         });
-        WorkerHandle.WorkerHandle(running, threads)
+        WorkerHandle.WorkerHandle(running, stopSignal, threads)
     }
 
-    def workerLoop(running: AtomicBoolean, pollMs: Int64, runOnce: Unit -> Bool \ IO): Unit \ IO = {
+    def workerLoop(running: AtomicBoolean, stopSignal: CountDownLatch, pollMs: Int64, runOnce: Unit -> Bool \ IO): Unit \ IO = {
         if (running.get()) {
             let didWork = try {
                 runOnce()
@@ -122,12 +127,13 @@ pub mod Weft.JobWorker {
             };
             if (not didWork and running.get()) {
                 try {
-                    Thread.sleep(pollMs)
+                    let _ = stopSignal.await(pollMs, TimeUnit.MILLISECONDS);
+                    ()
                 } catch {
                     case _: InterruptedException => ()
                 }
             } else ();
-            workerLoop(running, pollMs, runOnce)
+            workerLoop(running, stopSignal, pollMs, runOnce)
         } else {
             ()
         }

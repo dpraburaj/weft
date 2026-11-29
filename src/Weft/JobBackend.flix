@@ -67,7 +67,7 @@ pub mod Weft.JobBackend {
             case JobBackend.Postgres(db) =>
                 run {
                     f()
-                } with JobStore.runWithDb
+                } with JobStore.runWithPostgresDb
                   with Postgres.runWith(db)
         }
 
