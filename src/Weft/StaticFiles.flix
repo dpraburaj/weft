@@ -2,6 +2,7 @@ pub mod Weft.StaticFiles {
     use Weft.ByteRange
     use Weft.Handler
     use Weft.HttpError
+    use Weft.Mime
     use Weft.Req
     use Weft.Response
     use Weft.Router
@@ -9,11 +10,199 @@ pub mod Weft.StaticFiles {
     use Weft.StaticFile
     use Weft.StaticStore
     use Weft.Status
+    use Weft.StreamWriter
     use Weft.Url
 
+    import java.lang.Exception
+    import java.nio.ByteBuffer
+    import java.nio.channels.FileChannel
+    import java.nio.file.Files
+    import java.nio.file.LinkOption
+    import java.nio.file.OpenOption
+    import java.nio.file.Path
+    import java.nio.file.Paths
+    import java.nio.file.StandardOpenOption
     import java.time.Instant
     import java.time.ZoneOffset
     import java.time.format.DateTimeFormatter
+
+    ///
+    /// Mounts streaming filesystem static asset serving under `urlPrefix` backed by `rootDir`.
+    ///
+    /// Unlike `StaticFiles.routes` (which materializes `StaticFile` bytes via `StaticStore`),
+    /// `routesFromDir` uses `FileChannel` to stream files and HTTP `Range` byte slices directly
+    /// to the socket in 16 KiB chunks with O(1) heap usage—safe for large media/downloads.
+    ///
+    pub def routesFromDir(urlPrefix: String, rootDir: String, cfg: StaticConfig): Router[{Req, HttpError, IO}] = {
+        let base = Url.normalizePath(urlPrefix);
+        let wild = Url.joinPaths(base, "*path");
+        Router.empty()
+            |> Router.get(base, () -> serveFileStream(cfg, rootDir, ""))
+            |> Router.get(wild, serveFromDir(rootDir, cfg))
+    }
+
+    ///
+    /// Route handler streaming the matched `*path` wildcard file directly from `rootDir`.
+    ///
+    pub def serveFromDir(rootDir: String, cfg: StaticConfig): Handler[{Req, HttpError, IO}] = () -> {
+        let rawRel = Option.getWithDefault("", Req.param("path"));
+        serveFileStream(cfg, rootDir, rawRel)
+    }
+
+    ///
+    /// Streams a file from `rootDir` at `rawRelPath` with traversal/symlink/dotfile protection,
+    /// metadata-only weak `ETag` (`304 Not Modified` reads 0 bytes), `Last-Modified`,
+    /// `Cache-Control`, and true seek-based `FileChannel` `Range` (`206` / `416`) streaming.
+    ///
+    pub def serveFileStream(cfg: StaticConfig, rootDir: String, rawRelPath: String): Response \ {Req, HttpError, IO} = {
+        let cleanRel = sanitizePath(StaticConfig.enableDotfiles(cfg), rawRelPath)
+            |> HttpError.orNotFound("Static file not found");
+        let (realPath, matchedRel) = resolveSafeDiskFile(rootDir, cfg, cleanRel)
+            |> HttpError.orNotFound("Static file not found");
+        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
+        let (fileSize, mtimeMs) = try {
+            (Files.size(realPath), Files.getLastModifiedTime(realPath, linkOpts).toMillis())
+        } catch {
+            case _: Exception => HttpError.notFound("Static file not found")
+        };
+
+        let etagEnabled = StaticConfig.enableEtag(cfg);
+        let etagVal = "W/\"${fileSize}-${mtimeMs}\"";
+        let isNotModified = if (etagEnabled) {
+            match Req.header("If-None-Match") {
+                case Some(inm) => etagMatches(inm, etagVal)
+                case None      => false
+            }
+        } else {
+            false
+        };
+
+        let baseRes = if (isNotModified) {
+            Response.notModified()
+        } else {
+            let ct = Mime.fromPath(matchedRel);
+            let totalLenInt = if (fileSize > Int32.toInt64(2147483647)) 2147483647 else Int64.clampToInt32(min = 0, max = 2147483647, fileSize);
+            let r0 = match Req.header("Range") {
+                case Some(rangeHdr) =>
+                    match ByteRange.parse(rangeHdr, totalLenInt) {
+                        case ByteRange.Satisfiable(startIdx, endIdx) =>
+                            let startPos = Int32.toInt64(startIdx);
+                            let sliceLen = Int32.toInt64(endIdx - startIdx + 1);
+                            Response.stream(ct, w -> streamFileSlice(realPath, startPos, sliceLen, w))
+                                |> Response.withStatus(Status.partialContent())
+                                |> Response.withHeader("Content-Length", "${sliceLen}")
+                                |> Response.withHeader("Content-Range", "bytes ${startPos}-${Int32.toInt64(endIdx)}/${fileSize}")
+                                |> Response.withHeader("Accept-Ranges", "bytes")
+                        case ByteRange.Unsatisfiable =>
+                            Response.makeBody(Status.rangeNotSatisfiable(), Weft.Headers.empty(), Weft.Body.empty())
+                                |> Response.withHeader("Content-Range", "bytes */${fileSize}")
+                                |> Response.withHeader("Accept-Ranges", "bytes")
+                        case ByteRange.Ignored =>
+                            Response.stream(ct, w -> streamFileSlice(realPath, 0i64, fileSize, w))
+                                |> Response.withHeader("Content-Length", "${fileSize}")
+                                |> Response.withHeader("Accept-Ranges", "bytes")
+                    }
+                case None =>
+                    Response.stream(ct, w -> streamFileSlice(realPath, 0i64, fileSize, w))
+                        |> Response.withHeader("Content-Length", "${fileSize}")
+                        |> Response.withHeader("Accept-Ranges", "bytes")
+            };
+            if (mtimeMs > 0i64 and Response.status(r0) != Status.rangeNotSatisfiable())
+                Response.withHeader("Last-Modified", formatHttpDate(mtimeMs), r0)
+            else
+                r0
+        };
+
+        let r1 = if (etagEnabled) Response.withHeader("ETag", etagVal, baseRes) else baseRes;
+        match StaticConfig.cacheControl(cfg) {
+            case Some(cc) => Response.withHeader("Cache-Control", cc, r1)
+            case None     => r1
+        }
+    }
+
+    def resolveSafeDiskFile(rootDir: String, cfg: StaticConfig, cleanRel: String): Option[(Path, String)] \ IO = {
+        let emptyParts: Array[String, IO] = Array#{} @ Static;
+        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
+        let rootOpt = try {
+            let p = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
+            if (Files.isDirectory(p, linkOpts)) Some(p.toRealPath(linkOpts)) else None
+        } catch {
+            case _: Exception => None
+        };
+        def tryRel(root: Path, rel: String): Option[(Path, String)] \ IO =
+            if (String.isEmpty(rel))
+                None
+            else
+                try {
+                    let cand = root.resolve(rel).normalize();
+                    if (not cand.startsWith(root) or not Files.isRegularFile(cand, linkOpts))
+                        None
+                    else {
+                        let real = cand.toRealPath(linkOpts);
+                        if (real.startsWith(root) and Files.isReadable(real))
+                            Some((real, rel))
+                        else
+                            None
+                    }
+                } catch {
+                    case _: Exception => None
+                };
+        match rootOpt {
+            case None => None
+            case Some(root) =>
+                if (String.isEmpty(cleanRel)) {
+                    match StaticConfig.indexFile(cfg) {
+                        case Some(idx) => tryRel(root, idx)
+                        case None      => None
+                    }
+                } else {
+                    match tryRel(root, cleanRel) {
+                        case Some(hit) => Some(hit)
+                        case None =>
+                            match StaticConfig.indexFile(cfg) {
+                                case Some(idx) => tryRel(root, "${cleanRel}/${idx}")
+                                case None      => None
+                            }
+                    }
+                }
+        }
+    }
+
+    def streamFileSlice(filePath: Path, startOffset: Int64, length: Int64, writer: StreamWriter): Unit \ IO = {
+        if (length <= 0i64)
+            ()
+        else {
+            let opts: Array[OpenOption, IO] = Array#{checked_cast(StandardOpenOption.READ)} @ Static;
+            let ch = FileChannel.open(filePath, opts);
+            try {
+                let _ = ch.position(startOffset);
+                let chunkBuf: Array[Int8, IO] = Array.repeat(Static, 16384, 0i8);
+                let bb = ByteBuffer.wrap(chunkBuf);
+                def loop(remaining: Int64): Unit \ IO =
+                    if (remaining <= 0i64)
+                        ()
+                    else {
+                        let toRead = if (remaining > 16384i64) 16384 else Int64.clampToInt32(min = 1, max = 16384, remaining);
+                        let _ = bb.clear();
+                        let _ = bb.limit(toRead);
+                        let n = ch.read(bb);
+                        if (n <= 0)
+                            ()
+                        else {
+                            let slice = Vector.slice({start = 0}, {end = n}, Array.toVector(chunkBuf));
+                            StreamWriter.writeBytes(slice, writer);
+                            loop(remaining - Int32.toInt64(n))
+                        }
+                    };
+                loop(length);
+                ch.close()
+            } catch {
+                case ex: Exception =>
+                    try { ch.close() } catch { case _: Exception => () };
+                    throw ex
+            }
+        }
+    }
 
     ///
     /// Mounts static asset serving under `urlPrefix` (e.g. `"/static"` or `"/"`).

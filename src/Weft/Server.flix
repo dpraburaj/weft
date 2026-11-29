@@ -2,8 +2,10 @@ pub mod Weft.Server {
     use Weft.App
     use Weft.Body
     use Weft.Headers
+    use Weft.HttpError
     use Weft.Method
     use Weft.Request
+    use Weft.RequestStream
     use Weft.Response
     use Weft.ServerConfig
     use Weft.ServerHandle
@@ -80,7 +82,74 @@ pub mod Weft.Server {
     /// compiler statically guarantees that EVERY custom algebraic effect (`Req`, `Res`,
     /// `HttpError`, `Auth`, `Logger`, `Clock`, domain stores, etc.) has been handled!
     ///
-    pub def start(cfg: ServerConfig, app: App[IO]): Result[String, ServerHandle] \ IO = {
+    pub def start(cfg: ServerConfig, app: App[IO]): Result[String, ServerHandle] \ IO =
+        startInternal(cfg, Nil, (req, _streamOpt) -> app(req))
+
+    ///
+    /// Starts the embedded Undertow server with streaming incoming request body support
+    /// (`Weft.RequestStream`) for any path matching `streamPrefixes` (e.g. `"/uploads"` or `"*"`).
+    ///
+    /// - Requests matching `streamPrefixes` skip eager heap buffering and discharge
+    ///   `RequestStream` lazily straight from Undertow's `InputStream` (enforcing
+    ///   `ServerConfig.maxBodyBytes` while streaming).
+    /// - Non-matching requests are buffered normally into `Request` and also expose their
+    ///   bytes via `RequestStream.runFromBytes`.
+    ///
+    pub def startStreaming(
+        cfg: ServerConfig,
+        streamPrefixes: List[String],
+        app: App[{RequestStream, IO}]
+    ): Result[String, ServerHandle] \ IO = {
+        let maxBytes64 = Int32.toInt64(ServerConfig.maxBodyBytes(cfg));
+        startInternal(cfg, streamPrefixes, (req, streamOpt) ->
+            match streamOpt {
+                case Some(inStream) =>
+                    HttpError.runAsJson(() ->
+                        RequestStream.runFromInputStream(inStream, maxBytes64, () -> app(req))
+                    )
+                case None =>
+                    RequestStream.runFromBytes(Request.bodyBytes(req), () -> app(req))
+            }
+        )
+    }
+
+    ///
+    /// Like `serveWithShutdown`, using `startStreaming` to support zero-heap-buffering
+    /// streaming request uploads on `streamPrefixes`.
+    ///
+    pub def serveStreaming(
+        cfg: ServerConfig,
+        streamPrefixes: List[String],
+        onShutdown: List[Unit -> Unit \ IO],
+        app: App[{RequestStream, IO}]
+    ): Result[String, Unit] \ IO =
+        match startStreaming(cfg, streamPrefixes, app) {
+            case Err(e) => Err(e)
+            case Ok(handle) =>
+                let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
+                let latch = new CountDownLatch(1);
+                let shutdownRunnable = new Runnable {
+                    def $run(_this: Runnable): Unit \ IO = {
+                        shutdownGracefully(graceSecs, handle, onShutdown);
+                        latch.countDown()
+                    }
+                };
+                Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
+                try {
+                    latch.await();
+                    Ok(())
+                } catch {
+                    case _: InterruptedException =>
+                        shutdownGracefully(graceSecs, handle, onShutdown);
+                        Ok(())
+                }
+        }
+
+    def startInternal(
+        cfg: ServerConfig,
+        streamPrefixes: List[String],
+        dispatchApp: (Request, Option[InputStream]) -> Response \ IO
+    ): Result[String, ServerHandle] \ IO = {
         let silencedLoggers = silenceRoutineServerLogs();
         let ServerConfig.ServerConfig(c) = cfg;
         let resolvedIoThreads =
@@ -104,8 +173,9 @@ pub mod Weft.Server {
                     c#handlerTimeoutMs,
                     c#exposeInternalErrors,
                     c#logServerErrors,
+                    streamPrefixes,
                     vExec,
-                    app
+                    dispatchApp
                 );
                 let graceful = new GracefulShutdownHandler(coreHandler);
                 try {
@@ -307,14 +377,23 @@ pub mod Weft.Server {
         case ReadFailed(String)
     }
 
+    def matchesStreamPrefix(prefixes: List[String], rawPath: String): Bool =
+        List.exists(p -> {
+            let clean = String.trim(p);
+            clean == "*" or clean == "/" or
+            rawPath == clean or
+            String.startsWith({prefix = if (String.endsWith({suffix = "/"}, clean)) clean else "${clean}/"}, rawPath)
+        }, prefixes)
+
     def makeHttpHandler(
         maxBodyBytes: Int32,
         readTimeoutMs: Int64,
         handlerTimeoutMs: Int64,
         exposeInternalErrors: Bool,
         logErrors: Bool,
+        streamPrefixes: List[String],
         vExec: ExecutorService,
-        app: App[IO]
+        dispatchApp: (Request, Option[InputStream]) -> Response \ IO
     ): HttpHandler \ IO =
         new HttpHandler {
             def handleRequest(_this: HttpHandler, exchange: HttpServerExchange): Unit \ IO =
@@ -327,7 +406,8 @@ pub mod Weft.Server {
                                 handlerTimeoutMs,
                                 exposeInternalErrors,
                                 logErrors,
-                                app,
+                                streamPrefixes,
+                                dispatchApp,
                                 exchange
                             )
                     });
@@ -339,7 +419,8 @@ pub mod Weft.Server {
                         handlerTimeoutMs,
                         exposeInternalErrors,
                         logErrors,
-                        app,
+                        streamPrefixes,
+                        dispatchApp,
                         exchange
                     )
                 }
@@ -351,14 +432,15 @@ pub mod Weft.Server {
         handlerTimeoutMs: Int64,
         exposeInternalErrors: Bool,
         logErrors: Bool,
-        app: App[IO],
+        streamPrefixes: List[String],
+        dispatchApp: (Request, Option[InputStream]) -> Response \ IO,
         exchange: HttpServerExchange
     ): Unit \ IO =
         try {
             let _ = exchange.startBlocking();
-            match readRequestWithTimeout(maxBodyBytes, readTimeoutMs, exchange) {
-                case Ok(req) =>
-                    match runWithTimeout(handlerTimeoutMs, () -> app(req)) {
+            match readRequestWithTimeout(maxBodyBytes, readTimeoutMs, streamPrefixes, exchange) {
+                case Ok((req, streamOpt)) =>
+                    match runWithTimeout(handlerTimeoutMs, () -> dispatchApp(req, streamOpt)) {
                         case TimedOutcome.Completed(res) =>
                             writeResponse(req, res, exchange)
                         case TimedOutcome.TimedOut =>
@@ -424,8 +506,9 @@ pub mod Weft.Server {
     def readRequestWithTimeout(
         maxBodyBytes: Int32,
         readTimeoutMs: Int64,
+        streamPrefixes: List[String],
         exchange: HttpServerExchange
-    ): Result[ReadError, Request] \ IO = {
+    ): Result[ReadError, (Request, Option[InputStream])] \ IO = {
         let method = Method.parse(exchange.getRequestMethod().toString());
         let rawPathObj = exchange.getRequestURI();
         let rawPath = if (Object.isNull(rawPathObj)) "/" else rawPathObj;
@@ -457,6 +540,9 @@ pub mod Weft.Server {
         if (declaredTooLarge)
             Err(ReadError.TooLarge("Request body exceeds maximum allowed size of ${maxBodyBytes} bytes"))
         else {
+            let baseReq = Request.make(method, fullRawPath)
+                |> Request.withHeaders(flixHeaders)
+                |> attachPeer;
             let hasBody =
                 hasTransferEnc
                 or (not exchange.isRequestComplete())
@@ -465,21 +551,17 @@ pub mod Weft.Server {
                     case None     => false
                 };
             if (not hasBody) {
-                Ok(
-                    Request.make(method, fullRawPath)
-                        |> Request.withHeaders(flixHeaders)
-                        |> attachPeer
-                )
+                Ok((baseReq, None))
+            } else if (not List.isEmpty(streamPrefixes) and matchesStreamPrefix(streamPrefixes, rawPath)) {
+                // Leave body unbuffered and stream lazily via `Weft.RequestStream`
+                Ok((baseReq, Some(exchange.getInputStream())))
             } else {
                 match runWithTimeout(readTimeoutMs, () -> readBoundedBytes(exchange.getInputStream(), maxBodyBytes)) {
                     case TimedOutcome.Completed(Ok(bodyVec)) =>
-                        let baseReq = Request.make(method, fullRawPath)
-                            |> Request.withHeaders(flixHeaders)
-                            |> attachPeer;
                         if (Vector.isEmpty(bodyVec))
-                            Ok(baseReq)
+                            Ok((baseReq, None))
                         else
-                            Ok(Request.withBytes(bodyVec, baseReq))
+                            Ok((Request.withBytes(bodyVec, baseReq), None))
                     case TimedOutcome.Completed(Err(msg)) => Err(ReadError.TooLarge(msg))
                     case TimedOutcome.TimedOut           => Err(ReadError.ReadTimeout)
                     case TimedOutcome.Failed(msg)        => Err(ReadError.ReadFailed(msg))

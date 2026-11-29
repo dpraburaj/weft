@@ -16,6 +16,7 @@ pub mod Weft.Middleware {
     use Weft.Json
     use Weft.MailError
     use Weft.Method
+    use Weft.Metrics
     use Weft.OptionalAuth
     use Weft.Principal
     use Weft.Random
@@ -28,8 +29,11 @@ pub mod Weft.Middleware {
     use Weft.Session
     use Weft.SessionConfig
     use Weft.SessionStore
+    use Weft.Span
     use Weft.Status
     use Weft.StorageError
+    use Weft.TraceContext
+    use Weft.Tracing
     use Weft.ValidationError
     use Weft.ValidationErrors
     use Time.Clock
@@ -368,6 +372,175 @@ pub mod Weft.Middleware {
         else
             Logger.info(msg);
         res
+    }
+
+    ///
+    /// Emits a structured RFC 8259 JSON log entry for every HTTP request via `Logger`,
+    /// automatically correlating `X-Request-Id`, `remote_addr`, and W3C `traceparent`
+    /// (`trace_id` / `span_id`) when present on either the request or response.
+    ///
+    pub def requestLoggerJson(app: App[ef]): App[ef + {Logger, Clock}] =
+        requestLoggerJsonWith((_, _) -> Nil, app)
+
+    ///
+    /// Like `requestLoggerJson`, allowing callers to attach custom structured JSON fields
+    /// derived from `(req, res)` (e.g. `user_agent`, `tenant_id`).
+    ///
+    pub def requestLoggerJsonWith(
+        extraFields: (Request, Response) -> List[(String, Json)] \ ef2,
+        app: App[ef1]
+    ): App[ef1 + ef2 + {Logger, Clock}] = req -> {
+        let startMs = Clock.now();
+        let res = app(req);
+        let endMs = Clock.now();
+        let elapsedMs = Int64.max(0i64, endMs - startMs);
+        let st = Response.status(res);
+        let levelStr =
+            if (Status.isServerError(st)) "error"
+            else if (Status.isClientError(st)) "warn"
+            else "info";
+        let reqIdOpt = match Request.header("X-Request-Id", req) {
+            case Some(rid) => Some(rid)
+            case None      => Response.header("X-Request-Id", res)
+        };
+        let traceCtxOpt = match Request.header("traceparent", req) {
+            case Some(tp) => TraceContext.parseTraceparent(tp)
+            case None     => Option.flatMap(TraceContext.parseTraceparent, Response.header("traceparent", res))
+        };
+        let baseFields =
+            ("ts",             Json.int64(endMs)) ::
+            ("level",          Json.str(levelStr)) ::
+            ("event",          Json.str("http.request")) ::
+            ("method",         Json.str("${Request.method(req)}")) ::
+            ("path",           Json.str(Request.path(req))) ::
+            ("status",         Json.int(Status.code(st))) ::
+            ("duration_ms",    Json.int64(elapsedMs)) ::
+            ("response_bytes", Json.int(Response.bodyLength(res))) ::
+            Nil;
+        let withRid = match reqIdOpt {
+            case Some(rid) => ("request_id", Json.str(rid)) :: baseFields
+            case None      => baseFields
+        };
+        let withPeer = match Request.remoteAddr(req) {
+            case Some(ip) => ("remote_addr", Json.str(ip)) :: withRid
+            case None     => withRid
+        };
+        let withTrace = match traceCtxOpt {
+            case Some(ctx) =>
+                ("trace_id", Json.str(TraceContext.traceId(ctx))) ::
+                ("span_id",  Json.str(TraceContext.spanId(ctx))) ::
+                withPeer
+            case None => withPeer
+        };
+        let extras = extraFields(req, res);
+        let encoded = Json.encode(Json.obj(List.append(withTrace, extras)));
+        if (Status.isServerError(st))
+            Logger.fatal(encoded)
+        else if (Status.isClientError(st))
+            Logger.warn(encoded)
+        else
+            Logger.info(encoded);
+        res
+    }
+
+    ///
+    /// Records Prometheus HTTP RED metrics via `Weft.Metrics`:
+    /// - `weft_http_requests_in_flight` (gauge)
+    /// - `weft_http_requests_total{method,status,status_class}` (counter)
+    /// - `weft_http_request_duration_seconds{method,status_class}` (histogram)
+    ///
+    /// Uses bounded low-cardinality labels (`method`, `status`, `status_class`) by default
+    /// to prevent metric cardinality explosion from dynamic URL parameters.
+    ///
+    pub def metrics(app: App[ef]): App[ef + {Metrics, Clock}] = req -> {
+        Metrics.incGauge("weft_http_requests_in_flight", Nil);
+        let startMs = Clock.now();
+        let res = app(req);
+        let elapsedSec = Int64.toFloat64(Int64.max(0i64, Clock.now() - startMs)) / 1000.0;
+        Metrics.decGauge("weft_http_requests_in_flight", Nil);
+        let m = "${Request.method(req)}";
+        let code = Status.code(Response.status(res));
+        let statusClass = "${code / 100}xx";
+        Metrics.inc("weft_http_requests_total",
+            ("method", m) :: ("status", "${code}") :: ("status_class", statusClass) :: Nil);
+        Metrics.observe("weft_http_request_duration_seconds",
+            ("method", m) :: ("status_class", statusClass) :: Nil, elapsedSec);
+        res
+    }
+
+    ///
+    /// Like `metrics`, additionally attaching a normalized `route` label produced by
+    /// `normalizePath` (e.g. collapsing numeric/UUID IDs into `:id` to keep cardinality bounded).
+    ///
+    pub def metricsWithPathLabel(
+        normalizePath: String -> String \ ef2,
+        app: App[ef1]
+    ): App[ef1 + ef2 + {Metrics, Clock}] = req -> {
+        Metrics.incGauge("weft_http_requests_in_flight", Nil);
+        let startMs = Clock.now();
+        let res = app(req);
+        let elapsedSec = Int64.toFloat64(Int64.max(0i64, Clock.now() - startMs)) / 1000.0;
+        Metrics.decGauge("weft_http_requests_in_flight", Nil);
+        let m = "${Request.method(req)}";
+        let code = Status.code(Response.status(res));
+        let statusClass = "${code / 100}xx";
+        let routeLbl = normalizePath(Request.path(req));
+        Metrics.inc("weft_http_requests_total",
+            ("method", m) :: ("route", routeLbl) :: ("status", "${code}") :: ("status_class", statusClass) :: Nil);
+        Metrics.observe("weft_http_request_duration_seconds",
+            ("method", m) :: ("route", routeLbl) :: ("status_class", statusClass) :: Nil, elapsedSec);
+        res
+    }
+
+    ///
+    /// Distributed tracing middleware implementing W3C Trace Context (`traceparent`):
+    /// - Extracts an inbound `traceparent` header (creating a child span) or generates a
+    ///   fresh root trace context via `Random`.
+    /// - Propagates the active `traceparent` header on both the incoming `Request` (visible
+    ///   to handlers and `requestLoggerJson`) and outgoing `Response`.
+    /// - Installs the active `TraceContext` via `Tracing.withContext` so nested `Tracing.inSpan`
+    ///   and outbound `Tracing.injectClientRequest` calls link cleanly to the HTTP server span.
+    ///
+    pub def tracing(app: App[ef]): App[ef + {Tracing, Random, Clock}] = req -> {
+        let inboundParentOpt = Option.flatMap(TraceContext.parseTraceparent, Request.header("traceparent", req));
+        let (spanCtx, parentSpanId) = match inboundParentOpt {
+            case Some(parent) => (TraceContext.newChild(parent), Some(TraceContext.spanId(parent)))
+            case None         => (TraceContext.newRoot(), None)
+        };
+        let tp = TraceContext.toTraceparent(spanCtx);
+        let tracedReq = Request.withHeader("traceparent", tp, req);
+        let startMs = Clock.now();
+        let res = Tracing.withContext(spanCtx, () -> app(tracedReq));
+        let endMs = Clock.now();
+        let st = Response.status(res);
+        let code = Status.code(st);
+        let methodStr = "${Request.method(req)}";
+        let pathStr = Request.path(req);
+        let baseAttrs =
+            ("http.method", methodStr) ::
+            ("http.target", pathStr) ::
+            ("http.status_code", "${code}") ::
+            Nil;
+        let attrsWithRid = match Request.header("X-Request-Id", tracedReq) {
+            case Some(rid) => ("request.id", rid) :: baseAttrs
+            case None      => baseAttrs
+        };
+        let isOk = not Status.isServerError(st);
+        let errOpt = if (isOk) None else Some("HTTP ${st}");
+        let span = Span.make(
+            "HTTP ${methodStr} ${pathStr}",
+            "server",
+            TraceContext.traceId(spanCtx),
+            TraceContext.spanId(spanCtx),
+            parentSpanId,
+            startMs,
+            endMs,
+            isOk,
+            errOpt,
+            List.toMap(attrsWithRid)
+        );
+        Tracing.recordSpan(span);
+        Response.withHeader("traceparent", tp, res)
     }
 
     ///

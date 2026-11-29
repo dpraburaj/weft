@@ -9,15 +9,23 @@ pub mod Weft.Storage {
     use Weft.StorageError
     use Weft.StorageErrorKind
     use Weft.StoredFile
+    use Weft.StreamWriter
     use Weft.UploadedFile
 
     import java.io.{File => JFile}
+    import java.io.FileInputStream
     import java.io.FileOutputStream
+    import java.io.InputStream
     import java.lang.Exception
+    import java.nio.ByteBuffer
+    import java.nio.channels.FileChannel
     import java.nio.file.Files
     import java.nio.file.LinkOption
+    import java.nio.file.OpenOption
     import java.nio.file.Path
     import java.nio.file.Paths
+    import java.nio.file.StandardCopyOption
+    import java.nio.file.StandardOpenOption
     import java.util.concurrent.locks.ReentrantLock
 
     ///
@@ -563,6 +571,210 @@ pub mod Weft.Storage {
                 let rawMsg = ex.getMessage();
                 Err((StorageErrorKind.IoError, if (Object.isNull(rawMsg)) "Failed to list files" else rawMsg))
         }
+
+    ///
+    /// Streams a file from local storage `rootDir` at `relPath` directly into `writer` in
+    /// 16 KiB `FileChannel` chunks with O(1) heap usage and full path-traversal/symlink checks.
+    /// Returns the total number of bytes streamed.
+    ///
+    pub def streamLocalFile(rootDir: String, relPath: String, writer: StreamWriter): Int64 \ {StorageError, IO} = {
+        let realPath = resolveReadableLocalPath(rootDir, relPath);
+        try {
+            let opts: Array[OpenOption, IO] = Array#{checked_cast(StandardOpenOption.READ)} @ Static;
+            let ch = FileChannel.open(realPath, opts);
+            try {
+                let buf: Array[Int8, IO] = Array.repeat(Static, 16384, 0i8);
+                let bb = ByteBuffer.wrap(buf);
+                def loop(total: Int64): Int64 \ IO = {
+                    let _ = bb.clear();
+                    let n = ch.read(bb);
+                    if (n <= 0)
+                        total
+                    else {
+                        let slice = Vector.slice({start = 0}, {end = n}, Array.toVector(buf));
+                        StreamWriter.writeBytes(slice, writer);
+                        loop(total + Int32.toInt64(n))
+                    }
+                };
+                let streamed = loop(0i64);
+                ch.close();
+                streamed
+            } catch {
+                case ex: Exception =>
+                    try { ch.close() } catch { case _: Exception => () };
+                    throw ex
+            }
+        } catch {
+            case ex: Exception =>
+                let raw = ex.getMessage();
+                StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to stream file" else raw)
+        }
+    }
+
+    ///
+    /// Opens a streaming `java.io.InputStream` for `relPath` inside `rootDir` with full
+    /// path-traversal and symlink-escape protection (caller is responsible for closing it).
+    ///
+    pub def openLocalStream(rootDir: String, relPath: String): InputStream \ {StorageError, IO} = {
+        let realPath = resolveReadableLocalPath(rootDir, relPath);
+        try {
+            checked_cast(new FileInputStream(realPath.toFile()))
+        } catch {
+            case ex: Exception =>
+                let raw = ex.getMessage();
+                StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to open file stream" else raw)
+        }
+    }
+
+    ///
+    /// Streams bytes from `input` into `rootDir`/`relPath` in 16 KiB chunks via an atomic
+    /// temp-file write + rename, enforcing `maxBytes` (`<= 0` disables the limit).
+    /// Returns the total number of bytes written.
+    ///
+    pub def writeLocalStream(
+        rootDir: String,
+        relPath: String,
+        input: InputStream,
+        maxBytes: Int64
+    ): Int64 \ {StorageError, IO} = {
+        let cleanRel = match sanitizePath(relPath) {
+            case Ok(p)    => p
+            case Err(msg) => StorageError.raise(StorageErrorKind.InvalidPath, msg)
+        };
+        let emptyParts: Array[String, IO] = Array#{} @ Static;
+        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
+        let rootReal = try {
+            let rootPath = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
+            let _ = Files.createDirectories(rootPath);
+            rootPath.toRealPath(linkOpts)
+        } catch {
+            case ex: Exception =>
+                let raw = ex.getMessage();
+                StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to prepare root dir" else raw)
+        };
+        let target = rootReal.resolve(cleanRel).normalize();
+        if (not target.startsWith(rootReal))
+            StorageError.raise(StorageErrorKind.InvalidPath, "Storage path escapes root directory: '${relPath}'")
+        else {
+            let parent = target.getParent();
+            let _ = try {
+                if (not Object.isNull(parent)) {
+                    let _ = Files.createDirectories(parent);
+                    let realParent = parent.toRealPath(linkOpts);
+                    if (not realParent.startsWith(rootReal))
+                        StorageError.raise(StorageErrorKind.InvalidPath, "Parent directory escapes storage root")
+                    else ()
+                } else ()
+            } catch {
+                case ex: Exception =>
+                    let raw = ex.getMessage();
+                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to create parent dir" else raw)
+            };
+            let tmpPath = try {
+                Files.createTempFile(parent, ".weft-store-", ".tmp")
+            } catch {
+                case ex: Exception =>
+                    let raw = ex.getMessage();
+                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to create temp file" else raw)
+            };
+            let out = try {
+                new FileOutputStream(tmpPath.toFile())
+            } catch {
+                case ex: Exception =>
+                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Exception => () };
+                    let raw = ex.getMessage();
+                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to open temp file" else raw)
+            };
+            def cleanupTmp(): Unit \ IO = {
+                try { out.close() } catch { case _: Exception => () };
+                try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Exception => () }
+            };
+            let buf: Array[Int8, IO] = Array.repeat(Static, 16384, 0i8);
+            def copyLoop(total: Int64): Result[String, Int64] \ IO = {
+                let nRes = try {
+                    Ok(input.read(buf, 0, 16384))
+                } catch {
+                    case ex: Exception =>
+                        let raw = ex.getMessage();
+                        Err(if (Object.isNull(raw)) "Read error" else raw)
+                };
+                match nRes {
+                    case Err(msg) => Err(msg)
+                    case Ok(n) if n < 0 => Ok(total)
+                    case Ok(n) =>
+                        let nextTotal = total + Int32.toInt64(n);
+                        if (maxBytes > 0i64 and nextTotal > maxBytes)
+                            Err("Stream exceeds maximum allowed size of ${maxBytes} bytes")
+                        else {
+                            try {
+                                out.write(buf, 0, n);
+                                copyLoop(nextTotal)
+                            } catch {
+                                case ex: Exception =>
+                                    let raw = ex.getMessage();
+                                    Err(if (Object.isNull(raw)) "Write error" else raw)
+                            }
+                        }
+                }
+            };
+            match copyLoop(0i64) {
+                case Err(errMsg) =>
+                    cleanupTmp();
+                    StorageError.raise(StorageErrorKind.IoError, errMsg)
+                case Ok(totalBytes) =>
+                    try {
+                        out.flush();
+                        out.close();
+                        let moveOpts: Array[StandardCopyOption, IO] = Array#{StandardCopyOption.REPLACE_EXISTING} @ Static;
+                        let _ = Files.move(tmpPath, target, moveOpts);
+                        totalBytes
+                    } catch {
+                        case ex: Exception =>
+                            cleanupTmp();
+                            let raw = ex.getMessage();
+                            StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to move file" else raw)
+                    }
+            }
+        }
+    }
+
+    def resolveReadableLocalPath(rootDir: String, relPath: String): Path \ {StorageError, IO} = {
+        let cleanRel = match sanitizePath(relPath) {
+            case Ok(p)    => p
+            case Err(msg) => StorageError.raise(StorageErrorKind.InvalidPath, msg)
+        };
+        let emptyParts: Array[String, IO] = Array#{} @ Static;
+        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
+        let rootReal = try {
+            let p = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
+            if (Files.isDirectory(p, linkOpts)) p.toRealPath(linkOpts)
+            else StorageError.raise(StorageErrorKind.NotFound, "Storage root directory not found")
+        } catch {
+            case ex: Exception =>
+                let raw = ex.getMessage();
+                StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to resolve root dir" else raw)
+        };
+        let candidate = rootReal.resolve(cleanRel).normalize();
+        if (not candidate.startsWith(rootReal))
+            StorageError.raise(StorageErrorKind.InvalidPath, "Storage path escapes root directory: '${relPath}'")
+        else if (not Files.isRegularFile(candidate, linkOpts))
+            StorageError.raise(StorageErrorKind.NotFound, "File not found: ${cleanRel}")
+        else {
+            let real = try {
+                candidate.toRealPath(linkOpts)
+            } catch {
+                case ex: Exception =>
+                    let raw = ex.getMessage();
+                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to resolve file" else raw)
+            };
+            if (not real.startsWith(rootReal))
+                StorageError.raise(StorageErrorKind.InvalidPath, "Symlink escapes storage root: '${relPath}'")
+            else if (not Files.isReadable(real))
+                StorageError.raise(StorageErrorKind.PermissionDenied, "File not readable: ${cleanRel}")
+            else
+                real
+        }
+    }
 
     def walkLocal(root: Path, dir: JFile, relDir: String, cleanPrefix: String, acc: List[StoredFile]): List[StoredFile] \ IO = {
         let children: Array[JFile, IO] = dir.listFiles();
