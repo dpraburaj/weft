@@ -5,7 +5,12 @@ pub mod Features.Catalog.CatalogStore {
     use weft::Weft.DbError
     use weft::Weft.Page
     use weft::Weft.Row
-    use weft::Weft.SqlBuilder
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Expr
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Query
+    use weft::Weft.Sql.Table
+    use weft::Weft.Sql.Update
     use weft::Weft.SqlValue
 
     ///
@@ -74,109 +79,108 @@ pub mod Features.Catalog.CatalogStore {
 
     // --- SQLite Repository Queries (Private to CatalogStore) ---
 
-    def selectSql(): String =
-        "SELECT id, sku, slug, name, category, description, price_cents, stock, " +
-        "CASE WHEN image_blob IS NOT NULL THEN 1 ELSE 0 END AS has_image " +
-        "FROM products"
+    def colId(): Col[Int64]          = Col.int64("id")
+    def colSku(): Col[String]        = Col.text("sku")
+    def colSlug(): Col[String]       = Col.text("slug")
+    def colName(): Col[String]       = Col.text("name")
+    def colCategory(): Col[String]   = Col.text("category")
+    def colDescription(): Col[String] = Col.text("description")
+    def colPriceCents(): Col[Int64]  = Col.int64("price_cents")
+    def colStock(): Col[Int32]       = Col.int("stock")
+
+    def productsTable(): Table[Product] =
+        Table.make(
+            "products",
+            "id" :: "sku" :: "slug" :: "name" :: "category" :: "description" :: "price_cents" :: "stock" ::
+            "CASE WHEN image_blob IS NOT NULL THEN 1 ELSE 0 END AS has_image" :: Nil,
+            decodeProduct
+        )
 
     def decodeProduct(r: Row): Product \ DbError = {
-        id          = Row.requireInt64("id", r),
-        sku         = Row.requireString("sku", r),
-        slug        = Row.requireString("slug", r),
-        name        = Row.requireString("name", r),
-        category    = Row.requireString("category", r),
-        description = Row.requireString("description", r),
-        priceCents  = Row.requireInt64("price_cents", r),
-        stock       = Row.requireInt("stock", r),
+        id          = Col.read(colId(), r),
+        sku         = Col.read(colSku(), r),
+        slug        = Col.read(colSlug(), r),
+        name        = Col.read(colName(), r),
+        category    = Col.read(colCategory(), r),
+        description = Col.read(colDescription(), r),
+        priceCents  = Col.read(colPriceCents(), r),
+        stock       = Col.read(colStock(), r),
         hasImage    = Row.requireInt("has_image", r) != 0
     }
 
     def dbListProducts(filter: CatalogFilter): Page[Product] \ {Db, DbError} = {
-        let p1: List[(String, List[SqlValue])] = match filter#category {
-            case Some(c) if not String.isEmpty(String.trim(c)) =>
-                ("category = ?", SqlValue.text(String.trim(c)) :: Nil) :: Nil
-            case _ => Nil
-        };
-        let p2: List[(String, List[SqlValue])] = match filter#search {
-            case Some(q) if not String.isEmpty(String.trim(q)) =>
-                let pattern = "%" + String.trim(q) + "%";
-                ("(name LIKE ? OR description LIKE ? OR sku LIKE ?)",
-                 SqlValue.text(pattern) :: SqlValue.text(pattern) :: SqlValue.text(pattern) :: Nil) :: Nil
-            case _ => Nil
-        };
-        let preds = List.append(p1, p2);
-
-        let (countSql, countParams) =
-            SqlBuilder.fromSql("SELECT COUNT(*) AS cnt FROM products")
-                |> SqlBuilder.appendWhere(preds)
-                |> SqlBuilder.build;
-        let total = Db.queryOneMap(countSql, countParams, Row.requireInt64("cnt"))
-            |> Option.getWithDefault(0i64);
-
-        let orderSql = match filter#sort {
-            case "price_asc"  => " ORDER BY price_cents ASC, id ASC"
-            case "price_desc" => " ORDER BY price_cents DESC, id ASC"
-            case "name_asc"   => " ORDER BY name ASC, id ASC"
-            case _            => " ORDER BY id ASC"
-        };
-
-        let pg = Page.normalizePage(filter#page);
+        let tbl = productsTable();
         let pp = Page.clampPerPage(24, filter#perPage);
-        let (listSql, listParams) =
-            SqlBuilder.fromSql(selectSql())
-                |> SqlBuilder.appendWhere(preds)
-                |> SqlBuilder.append(orderSql)
-                |> SqlBuilder.appendLimitOffset(pp, Page.offset(pg, pp))
-                |> SqlBuilder.build;
-
-        let rows = Db.queryMap(listSql, listParams, decodeProduct);
-        Page.make(rows, pg, pp, total)
+        let baseQuery = Table.read(tbl)
+            |> Query.whenNonBlank(filter#category, (c, q) ->
+                Query.filter(Col.eq(colCategory(), c), q)
+            )
+            |> Query.whenNonBlank(filter#search, (term, q) -> {
+                let pat = "%${term}%";
+                Query.filter(
+                    Expr.anyOf(
+                        Col.like(colName(), pat) ::
+                        Col.like(colDescription(), pat) ::
+                        Col.like(colSku(), pat) ::
+                        Nil
+                    ),
+                    q
+                )
+            });
+        let sortedQuery = match filter#sort {
+            case "price_asc"  => baseQuery |> Col.orderAsc(colPriceCents()) |> Col.orderAsc(colId())
+            case "price_desc" => baseQuery |> Col.orderDesc(colPriceCents()) |> Col.orderAsc(colId())
+            case "name_asc"   => baseQuery |> Col.orderAsc(colName()) |> Col.orderAsc(colId())
+            case _            => baseQuery |> Col.orderAsc(colId())
+        };
+        Table.paginate(tbl, filter#page, pp, sortedQuery)
     }
 
-    def dbListAllProducts(): List[Product] \ {Db, DbError} =
-        Db.queryMap(selectSql() + " ORDER BY id DESC", Nil, decodeProduct)
+    def dbListAllProducts(): List[Product] \ {Db, DbError} = {
+        let tbl = productsTable();
+        Table.read(tbl)
+            |> Col.orderDesc(colId())
+            |> Table.fetchAll(tbl)
+    }
 
     def dbFindBySlug(slug: String): Option[Product] \ {Db, DbError} =
-        Db.queryOneMap(selectSql() + " WHERE slug = ?", SqlValue.text(slug) :: Nil, decodeProduct)
+        Table.findBy(productsTable(), colSlug(), slug)
 
     def dbFindById(pid: Int64): Option[Product] \ {Db, DbError} =
-        Db.queryOneMap(selectSql() + " WHERE id = ?", SqlValue.int64(pid) :: Nil, decodeProduct)
+        Table.findBy(productsTable(), colId(), pid)
 
     def dbFindImage(pid: Int64): Option[ProductImage] \ {Db, DbError} =
-        Db.queryOneMap(
-            "SELECT image_mime, image_blob FROM products WHERE id = ? AND image_blob IS NOT NULL",
-            SqlValue.int64(pid) :: Nil,
-            r -> {
+        Query.table("products")
+            |> Query.columns("image_mime" :: "image_blob" :: Nil)
+            |> Query.filter(Col.eq(colId(), pid))
+            |> Query.whereNotNull("image_blob")
+            |> Query.fetchOneWith(r -> {
                 mime = Row.optionalString("image_mime", r) |> Option.getWithDefault("application/octet-stream"),
                 data = Row.requireBlob("image_blob", r)
-            }
-        )
+            })
 
     def dbCreateProduct(spec: NewProduct): Int64 \ {Db, DbError} = {
         let (mimeVal, blobVal) = match spec#image {
             case Some(img) => (SqlValue.text(img#mime), SqlValue.blob(img#data))
             case None      => (SqlValue.nullVal(), SqlValue.nullVal())
         };
-        Db.insertAndGetId(
-            "INSERT INTO products (sku, slug, name, category, description, price_cents, stock, image_mime, image_blob) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            SqlValue.text(spec#sku) ::
-            SqlValue.text(spec#slug) ::
-            SqlValue.text(spec#name) ::
-            SqlValue.text(spec#category) ::
-            SqlValue.text(spec#description) ::
-            SqlValue.int64(spec#priceCents) ::
-            SqlValue.int(spec#stock) ::
-            mimeVal ::
-            blobVal ::
-            Nil
-        )
+        Table.insert(productsTable())
+            |> Col.setInsert(colSku(), spec#sku)
+            |> Col.setInsert(colSlug(), spec#slug)
+            |> Col.setInsert(colName(), spec#name)
+            |> Col.setInsert(colCategory(), spec#category)
+            |> Col.setInsert(colDescription(), spec#description)
+            |> Col.setInsert(colPriceCents(), spec#priceCents)
+            |> Col.setInsert(colStock(), spec#stock)
+            |> Insert.set("image_mime", mimeVal)
+            |> Insert.set("image_blob", blobVal)
+            |> Insert.insertAndGetId
     }
 
     def dbUpdateStock(pid: Int64, newStock: Int32): Bool \ {Db, DbError} =
-        Db.execute(
-            "UPDATE products SET stock = ? WHERE id = ?",
-            SqlValue.int(Int32.max(0, newStock)) :: SqlValue.int64(pid) :: Nil
-        ) > 0
+        Table.update(productsTable())
+            |> Col.setUpdate(colStock(), Int32.max(0, newStock))
+            |> Update.filter(Col.eq(colId(), pid))
+            |> Update.execute > 0
 
 }

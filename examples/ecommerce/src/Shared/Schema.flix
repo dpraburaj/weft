@@ -7,10 +7,11 @@ pub mod Shared.Schema {
     use weft::Weft.Migration
     use weft::Weft.Random
     use weft::Weft.RateLimiter
-    use weft::Weft.Row
     use weft::Weft.ScheduleStore
     use weft::Weft.SessionStore
-    use weft::Weft.SqlValue
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Query
+    use weft::Weft.ToSql
 
     ///
     /// Versioned SQLite migrations for the Weft Roasters e-commerce store.
@@ -110,8 +111,7 @@ pub mod Shared.Schema {
     }
 
     def seedDemoData(passwordIterations: Int32): Unit \ {Db, DbError, Random} = {
-        let existingCount = Db.queryOneMap("SELECT COUNT(*) AS cnt FROM products", Nil, Row.requireInt64("cnt"))
-            |> Option.getWithDefault(0i64);
+        let existingCount = Query.table("products") |> Query.count;
         if (existingCount == 0i64) {
             seedProducts();
             seedPromoCodes();
@@ -143,46 +143,41 @@ pub mod Shared.Schema {
              "Hand-glazed 8oz double-walled ceramic cups engineered to concentrate coffee aromatics.", 3800i64, 4) ::
             Nil;
 
-        List.forEach(match (sku, slug, name, cat, desc, price, stock) -> {
-            let _ = Db.execute(
-                "INSERT OR IGNORE INTO products (sku, slug, name, category, description, price_cents, stock) " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                SqlValue.text(sku) ::
-                SqlValue.text(slug) ::
-                SqlValue.text(name) ::
-                SqlValue.text(cat) ::
-                SqlValue.text(desc) ::
-                SqlValue.int64(price) ::
-                SqlValue.int(stock) ::
-                Nil
-            );
-            ()
-        }, items)
+        let batch = List.foldLeft((acc, item) -> {
+            let (sku, slug, name, cat, desc, price, stock) = item;
+            Insert.addRow(
+                ToSql.toSql(sku) ::
+                ToSql.toSql(slug) ::
+                ToSql.toSql(name) ::
+                ToSql.toSql(cat) ::
+                ToSql.toSql(desc) ::
+                ToSql.toSql(price) ::
+                ToSql.toSql(stock) ::
+                Nil,
+                acc
+            )
+        }, Insert.batch("products", "sku" :: "slug" :: "name" :: "category" :: "description" :: "price_cents" :: "stock" :: Nil), items);
+        let _ = batch |> Insert.onConflictDoNothing("sku" :: Nil) |> Insert.execute;
+        ()
     }
 
     def seedPromoCodes(): Unit \ {Db, DbError} = {
-        let _ = Db.execute(
-            "INSERT OR IGNORE INTO promo_codes (code, percent_off, free_ship, description) VALUES (?, ?, ?, ?)",
-            SqlValue.text("WELCOME10") :: SqlValue.int(10) :: SqlValue.bool(false) :: SqlValue.text("10% off your order") :: Nil
-        );
-        let _ = Db.execute(
-            "INSERT OR IGNORE INTO promo_codes (code, percent_off, free_ship, description) VALUES (?, ?, ?, ?)",
-            SqlValue.text("FREESHIP") :: SqlValue.int(0) :: SqlValue.bool(true) :: SqlValue.text("Complimentary shipping") :: Nil
-        );
+        let _ = Insert.batch("promo_codes", "code" :: "percent_off" :: "free_ship" :: "description" :: Nil)
+            |> Insert.addRow(ToSql.toSql("WELCOME10") :: ToSql.toSql(10) :: ToSql.toSql(false) :: ToSql.toSql("10% off your order") :: Nil)
+            |> Insert.addRow(ToSql.toSql("FREESHIP") :: ToSql.toSql(0) :: ToSql.toSql(true) :: ToSql.toSql("Complimentary shipping") :: Nil)
+            |> Insert.onConflictDoNothing("code" :: Nil)
+            |> Insert.execute;
         ()
     }
 
     def seedUsers(passwordIterations: Int32): Unit \ {Db, DbError, Random} = {
         let custHash = Crypto.hashPasswordWithIterations(passwordIterations, "coffee123");
         let adminHash = Crypto.hashPasswordWithIterations(passwordIterations, "admin123");
-        let _ = Db.execute(
-            "INSERT OR IGNORE INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)",
-            SqlValue.text("ada@example.com") :: SqlValue.text("Ada Lovelace") :: SqlValue.text(custHash) :: SqlValue.text("customer") :: Nil
-        );
-        let _ = Db.execute(
-            "INSERT OR IGNORE INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)",
-            SqlValue.text("admin@weftroasters.com") :: SqlValue.text("Store Admin") :: SqlValue.text(adminHash) :: SqlValue.text("admin") :: Nil
-        );
+        let _ = Insert.batch("users", "email" :: "name" :: "password_hash" :: "role" :: Nil)
+            |> Insert.addRow(ToSql.toSql("ada@example.com") :: ToSql.toSql("Ada Lovelace") :: ToSql.toSql(custHash) :: ToSql.toSql("customer") :: Nil)
+            |> Insert.addRow(ToSql.toSql("admin@weftroasters.com") :: ToSql.toSql("Store Admin") :: ToSql.toSql(adminHash) :: ToSql.toSql("admin") :: Nil)
+            |> Insert.onConflictDoNothing("email" :: Nil)
+            |> Insert.execute;
         ()
     }
 

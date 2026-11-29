@@ -4,7 +4,11 @@ pub mod Features.Auth.UserStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.Row
-    use weft::Weft.SqlValue
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Query
+    use weft::Weft.Sql.Table
+    use weft::Weft.ToSql
 
     ///
     /// High-level persistence store for customer and admin accounts.
@@ -29,35 +33,37 @@ pub mod Features.Auth.UserStore {
 
     // --- SQLite Repository Queries (Private to UserStore) ---
 
+    def colId(): Col[Int64]            = Col.int64("id")
+    def colEmail(): Col[String]        = Col.text("email")
+    def colName(): Col[String]         = Col.text("name")
+    def colPasswordHash(): Col[String] = Col.text("password_hash")
+    def colRole(): Col[String]         = Col.text("role")
+
+    def usersTable(): Table[User] =
+        Table.make("users", "id" :: "email" :: "name" :: "password_hash" :: "role" :: Nil, decodeUser)
+
     def decodeUser(r: Row): User \ DbError = {
-        id           = Row.requireInt64("id", r),
-        email        = Row.requireString("email", r),
-        name         = Row.requireString("name", r),
-        passwordHash = Row.requireString("password_hash", r),
-        role         = Row.requireString("role", r)
+        id           = Col.read(colId(), r),
+        email        = Col.read(colEmail(), r),
+        name         = Col.read(colName(), r),
+        passwordHash = Col.read(colPasswordHash(), r),
+        role         = Col.read(colRole(), r)
     }
 
     def dbFindByEmail(email: String): Option[User] \ {Db, DbError} =
-        Db.queryOneMap(
-            "SELECT id, email, name, password_hash, role FROM users WHERE LOWER(email) = LOWER(?)",
-            SqlValue.text(String.trim(email)) :: Nil,
-            decodeUser
-        )
+        Table.read(usersTable())
+            |> Query.whereRaw("LOWER(email) = LOWER(?)", ToSql.toSql(String.trim(email)) :: Nil)
+            |> Table.fetchOne(usersTable())
 
     def dbFindById(uid: Int64): Option[User] \ {Db, DbError} =
-        Db.queryOneMap(
-            "SELECT id, email, name, password_hash, role FROM users WHERE id = ?",
-            SqlValue.int64(uid) :: Nil,
-            decodeUser
-        )
+        Table.findBy(usersTable(), colId(), uid)
 
     def dbCreateUser(email: String, name: String, passwordHash: String): Int64 \ {Db, DbError} =
-        Db.insertAndGetId(
-            "INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, 'customer')",
-            SqlValue.text(String.toLowerCase(String.trim(email))) ::
-            SqlValue.text(String.trim(name)) ::
-            SqlValue.text(passwordHash) ::
-            Nil
-        )
+        Table.insert(usersTable())
+            |> Col.setInsert(colEmail(), String.toLowerCase(String.trim(email)))
+            |> Col.setInsert(colName(), String.trim(name))
+            |> Col.setInsert(colPasswordHash(), passwordHash)
+            |> Col.setInsert(colRole(), "customer")
+            |> Insert.insertAndGetId
 
 }

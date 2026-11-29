@@ -8,7 +8,11 @@ pub mod Features.Checkout.OrderStore {
     use weft::Weft.Json
     use weft::Weft.Random
     use weft::Weft.Row
-    use weft::Weft.SqlValue
+    use weft::Weft.Sql.Delete
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Query
+    use weft::Weft.Sql.Update
+    use weft::Weft.ToSql
 
     ///
     /// High-level persistence & transactional outbox store for orders.
@@ -52,11 +56,15 @@ pub mod Features.Checkout.OrderStore {
 
     // --- SQLite Repository Queries & Transactions (Private to OrderStore) ---
 
-    def orderSelectSql(): String =
-        "SELECT o.id, o.order_number, o.user_id, u.email AS customer_email, " +
-        "o.shipping_name, o.address, o.city, o.postal_code, o.country, o.promo_code, " +
-        "o.subtotal_cents, o.discount_cents, o.shipping_cents, o.total_cents, o.status, o.created_at " +
-        "FROM orders o JOIN users u ON u.id = o.user_id"
+    def orderBaseQuery(): Query =
+        Query.tableAs("orders", "o")
+            |> Query.columns(
+                "o.id" :: "o.order_number" :: "o.user_id" :: "u.email AS customer_email" ::
+                "o.shipping_name" :: "o.address" :: "o.city" :: "o.postal_code" :: "o.country" ::
+                "o.promo_code" :: "o.subtotal_cents" :: "o.discount_cents" :: "o.shipping_cents" ::
+                "o.total_cents" :: "o.status" :: "o.created_at" :: Nil
+            )
+            |> Query.innerJoin("users u", "u.id = o.user_id")
 
     def decodeOrder(r: Row): Order \ DbError = {
         id            = Row.requireInt64("id", r),
@@ -78,14 +86,15 @@ pub mod Features.Checkout.OrderStore {
     }
 
     def dbLoadCartLines(ownerKey: String): List[CartLine] \ {Db, DbError} =
-        Db.queryMap(
-            "SELECT c.product_id, p.sku, p.slug, p.name, p.price_cents, c.quantity, p.stock " +
-            "FROM cart_items c " +
-            "JOIN products p ON p.id = c.product_id " +
-            "WHERE c.owner_key = ? " +
-            "ORDER BY c.updated_at ASC, c.product_id ASC",
-            SqlValue.text(ownerKey) :: Nil,
-            r -> {
+        Query.tableAs("cart_items", "c")
+            |> Query.columns(
+                "c.product_id" :: "p.sku" :: "p.slug" :: "p.name" :: "p.price_cents" :: "c.quantity" :: "p.stock" :: Nil
+            )
+            |> Query.innerJoin("products p", "p.id = c.product_id")
+            |> Query.whereEq("c.owner_key", ownerKey)
+            |> Query.orderByAsc("c.updated_at")
+            |> Query.orderByAsc("c.product_id")
+            |> Query.fetchAllWith(r -> {
                 let unit = Row.requireInt64("price_cents", r);
                 let qty = Row.requireInt("quantity", r);
                 {
@@ -98,17 +107,17 @@ pub mod Features.Checkout.OrderStore {
                     stock          = Row.requireInt("stock", r),
                     lineTotalCents = unit * Int32.toInt64(qty)
                 }
-            }
-        )
+            })
 
     def dbReserveAllStock(lines: List[CartLine]): Option[PlaceOrderError] \ {Db, DbError} =
         match lines {
             case Nil => None
             case line :: rest =>
-                let affected = Db.execute(
-                    "UPDATE products SET stock = stock - ? WHERE id = ? AND stock >= ?",
-                    SqlValue.int(line#quantity) :: SqlValue.int64(line#productId) :: SqlValue.int(line#quantity) :: Nil
-                );
+                let affected = Update.table("products")
+                    |> Update.setExpr1("stock", "stock - ?", line#quantity)
+                    |> Update.whereEq("id", line#productId)
+                    |> Update.whereGte("stock", line#quantity)
+                    |> Update.execute;
                 if (affected == 0)
                     Some(PlaceOrderError.InsufficientStock(line#name, line#quantity))
                 else
@@ -120,25 +129,8 @@ pub mod Features.Checkout.OrderStore {
         ownerKey: String,
         input: CheckoutInput,
         promoOpt: Option[PromoCode]
-    ): Result[PlaceOrderError, Order] \ {Db, DbError, JobQueue, Random} = {
-        Db.beginTx();
-        run {
-            let outcome = dbPlaceOrderBody(user, ownerKey, input, promoOpt);
-            match outcome {
-                case Ok(order) =>
-                    Db.commitTx();
-                    Ok(order)
-                case Err(err) =>
-                    Db.rollbackTx();
-                    Err(err)
-            }
-        } with handler DbError {
-            def raise(kind, msg, _k) = {
-                Db.rollbackTx();
-                DbError.raise(kind, msg)
-            }
-        }
-    }
+    ): Result[PlaceOrderError, Order] \ {Db, DbError, JobQueue, Random} =
+        Db.transactionResult(() -> dbPlaceOrderBody(user, ownerKey, input, promoOpt))
 
     def dbPlaceOrderBody(
         user: User,
@@ -155,50 +147,48 @@ pub mod Features.Checkout.OrderStore {
                 case None =>
                     let summary = Domain.summarizeCart(lines, promoOpt);
                     let orderNum = "WR-" + String.toUpperCase(Random.tokenHex(4));
-                    let promoVal = match promoOpt {
-                        case Some(p) => SqlValue.text(p#code)
-                        case None    => SqlValue.nullVal()
-                    };
+                    let promoCodeOpt = Option.map(p -> p#code, promoOpt);
 
-                    let orderId = Db.insertAndGetId(
-                        "INSERT INTO orders (order_number, user_id, shipping_name, address, city, postal_code, country, " +
-                        "promo_code, subtotal_cents, discount_cents, shipping_cents, total_cents, status) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid')",
-                        SqlValue.text(orderNum) ::
-                        SqlValue.int64(user#id) ::
-                        SqlValue.text(input#shippingName) ::
-                        SqlValue.text(input#address) ::
-                        SqlValue.text(input#city) ::
-                        SqlValue.text(input#postalCode) ::
-                        SqlValue.text(input#country) ::
-                        promoVal ::
-                        SqlValue.int64(summary#subtotalCents) ::
-                        SqlValue.int64(summary#discountCents) ::
-                        SqlValue.int64(summary#shippingCents) ::
-                        SqlValue.int64(summary#totalCents) ::
-                        Nil
+                    let orderId = Insert.table("orders")
+                        |> Insert.set("order_number", orderNum)
+                        |> Insert.set("user_id", user#id)
+                        |> Insert.set("shipping_name", input#shippingName)
+                        |> Insert.set("address", input#address)
+                        |> Insert.set("city", input#city)
+                        |> Insert.set("postal_code", input#postalCode)
+                        |> Insert.set("country", input#country)
+                        |> Insert.set("promo_code", promoCodeOpt)
+                        |> Insert.set("subtotal_cents", summary#subtotalCents)
+                        |> Insert.set("discount_cents", summary#discountCents)
+                        |> Insert.set("shipping_cents", summary#shippingCents)
+                        |> Insert.set("total_cents", summary#totalCents)
+                        |> Insert.set("status", "paid")
+                        |> Insert.insertAndGetId;
+
+                    let itemsBatch = List.foldLeft((acc, line) ->
+                        Insert.addRow(
+                            ToSql.toSql(orderId) ::
+                            ToSql.toSql(line#productId) ::
+                            ToSql.toSql(line#sku) ::
+                            ToSql.toSql(line#name) ::
+                            ToSql.toSql(line#unitCents) ::
+                            ToSql.toSql(line#quantity) ::
+                            ToSql.toSql(line#lineTotalCents) ::
+                            Nil,
+                            acc
+                        ),
+                        Insert.batch(
+                            "order_items",
+                            "order_id" :: "product_id" :: "sku" :: "product_name" ::
+                            "unit_cents" :: "quantity" :: "line_total_cents" :: Nil
+                        ),
+                        lines
                     );
+                    let _ = Insert.execute(itemsBatch);
 
-                    List.forEach(line -> {
-                        let _ = Db.execute(
-                            "INSERT INTO order_items (order_id, product_id, sku, product_name, unit_cents, quantity, line_total_cents) " +
-                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            SqlValue.int64(orderId) ::
-                            SqlValue.int64(line#productId) ::
-                            SqlValue.text(line#sku) ::
-                            SqlValue.text(line#name) ::
-                            SqlValue.int64(line#unitCents) ::
-                            SqlValue.int(line#quantity) ::
-                            SqlValue.int64(line#lineTotalCents) ::
-                            Nil
-                        );
-                        ()
-                    }, lines);
-
-                    let _ = Db.execute(
-                        "DELETE FROM cart_items WHERE owner_key = ?",
-                        SqlValue.text(ownerKey) :: Nil
-                    );
+                    let _ = Delete.table("cart_items")
+                        |> Delete.whereEq("owner_key", ownerKey)
+                        |> Delete.execute;
 
                     let payload = Json.obj(
                         ("orderId",      Json.int64(orderId)) ::
@@ -219,18 +209,19 @@ pub mod Features.Checkout.OrderStore {
     }
 
     def dbFindOrderById(orderId: Int64): Option[Order] \ {Db, DbError} =
-        Db.queryOneMap(
-            orderSelectSql() + " WHERE o.id = ?",
-            SqlValue.int64(orderId) :: Nil,
-            decodeOrder
-        )
+        orderBaseQuery()
+            |> Query.whereEq("o.id", orderId)
+            |> Query.fetchOneWith(decodeOrder)
 
     def dbListOrderItems(orderId: Int64): List[OrderItem] \ {Db, DbError} =
-        Db.queryMap(
-            "SELECT id, order_id, product_id, sku, product_name, unit_cents, quantity, line_total_cents " +
-            "FROM order_items WHERE order_id = ? ORDER BY id ASC",
-            SqlValue.int64(orderId) :: Nil,
-            r -> {
+        Query.table("order_items")
+            |> Query.columns(
+                "id" :: "order_id" :: "product_id" :: "sku" :: "product_name" ::
+                "unit_cents" :: "quantity" :: "line_total_cents" :: Nil
+            )
+            |> Query.whereEq("order_id", orderId)
+            |> Query.orderByAsc("id")
+            |> Query.fetchAllWith(r -> {
                 id             = Row.requireInt64("id", r),
                 orderId        = Row.requireInt64("order_id", r),
                 productId      = Row.requireInt64("product_id", r),
@@ -239,32 +230,28 @@ pub mod Features.Checkout.OrderStore {
                 unitCents      = Row.requireInt64("unit_cents", r),
                 quantity       = Row.requireInt("quantity", r),
                 lineTotalCents = Row.requireInt64("line_total_cents", r)
-            }
-        )
+            })
 
     def dbListOrdersForUser(userId: Int64): List[Order] \ {Db, DbError} =
-        Db.queryMap(
-            orderSelectSql() + " WHERE o.user_id = ? ORDER BY o.id DESC",
-            SqlValue.int64(userId) :: Nil,
-            decodeOrder
-        )
+        orderBaseQuery()
+            |> Query.whereEq("o.user_id", userId)
+            |> Query.orderByDesc("o.id")
+            |> Query.fetchAllWith(decodeOrder)
 
     def dbListAllOrders(): List[Order] \ {Db, DbError} =
-        Db.queryMap(
-            orderSelectSql() + " ORDER BY o.id DESC",
-            Nil,
-            decodeOrder
-        )
+        orderBaseQuery()
+            |> Query.orderByDesc("o.id")
+            |> Query.fetchAllWith(decodeOrder)
 
     def dbUpdateOrderStatus(orderId: Int64, newStatus: String): Option[Order] \ {Db, DbError, JobQueue} =
         Db.transaction(() -> {
             match dbFindOrderById(orderId) {
                 case None => None
                 case Some(order) =>
-                    let _ = Db.execute(
-                        "UPDATE orders SET status = ? WHERE id = ?",
-                        SqlValue.text(newStatus) :: SqlValue.int64(orderId) :: Nil
-                    );
+                    let _ = Update.table("orders")
+                        |> Update.set("status", newStatus)
+                        |> Update.whereEq("id", orderId)
+                        |> Update.execute;
                     let payload = Json.obj(
                         ("orderId",      Json.int64(orderId)) ::
                         ("orderNumber",  Json.str(order#orderNumber)) ::

@@ -14,7 +14,11 @@ mod NotesApp {
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Row
-    use weft::Weft.SqlValue
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Query
+    use weft::Weft.Sql.Table
+    use weft::Weft.Sql.Update
     use weft::Weft.Status
     use weft::Weft.WithStatus
 
@@ -47,23 +51,40 @@ mod NotesApp {
         case _              => None
     }
 
+    // --- Typed Table & Column Descriptors (`Weft.Sql.Col` / `Weft.Sql.Table`) ---
+
+    def colId(): Col[Int64]        = Col.int64("id")
+    def colSlug(): Col[String]     = Col.text("slug")
+    def colTitle(): Col[String]    = Col.text("title")
+    def colBody(): Col[String]     = Col.text("body")
+    def colAuthor(): Col[String]   = Col.text("author")
+    def colArchived(): Col[Bool]   = Col.bool("archived")
+
+    def notesTable(): Table[Json] =
+        Table.make(
+            "notes",
+            "id" :: "slug" :: "title" :: "body" :: "author" :: "archived" :: Nil,
+            rowToNoteJson
+        )
+
     def rowToNoteJson(row: Row): Json \ DbError =
         Json.obj(
-            ("id",       Json.int64(Row.requireInt64("id", row))) ::
-            ("slug",     Json.str(Row.requireString("slug", row))) ::
-            ("title",    Json.str(Row.requireString("title", row))) ::
-            ("body",     Json.str(Row.requireString("body", row))) ::
-            ("author",   Json.str(Row.requireString("author", row))) ::
-            ("archived", Json.bool(Row.requireBool("archived", row))) ::
+            ("id",       Json.int64(Col.read(colId(), row))) ::
+            ("slug",     Json.str(Col.read(colSlug(), row))) ::
+            ("title",    Json.str(Col.read(colTitle(), row))) ::
+            ("body",     Json.str(Col.read(colBody(), row))) ::
+            ("author",   Json.str(Col.read(colAuthor(), row))) ::
+            ("archived", Json.bool(Col.read(colArchived(), row))) ::
             Nil
         )
 
     def listNotes(): Json \ {Req, Db, DbError} = {
         let includeArchived = Req.queryParam("archived") == Some("true");
-        let rows = if (includeArchived)
-            Db.queryMap("SELECT id, slug, title, body, author, archived FROM notes ORDER BY id", Nil, rowToNoteJson)
-        else
-            Db.queryMap("SELECT id, slug, title, body, author, archived FROM notes WHERE archived = 0 ORDER BY id", Nil, rowToNoteJson);
+        let tbl = notesTable();
+        let rows = Table.read(tbl)
+            |> Query.when(not includeArchived, Query.filter(Col.eq(colArchived(), false)))
+            |> Col.orderAsc(colId())
+            |> Table.fetchAll(tbl);
         Json.obj(
             ("count", Json.int(List.length(rows))) ::
             ("notes", Json.arr(rows)) ::
@@ -72,13 +93,9 @@ mod NotesApp {
     }
 
     def getNote(): Json \ {Req, HttpError, Db, DbError} = {
-        let id = Req.requireIntParam("id");
-        let note = Db.queryOneMap(
-            "SELECT id, slug, title, body, author, archived FROM notes WHERE id = ?",
-            SqlValue.int(id) :: Nil,
-            rowToNoteJson
-        ) |> HttpError.orNotFound("Note #${id} not found");
-        note
+        let id = Req.requireInt64Param("id");
+        Table.findBy(notesTable(), colId(), id)
+            |> HttpError.orNotFound("Note #${id} not found")
     }
 
     def createNote(): WithStatus[Json] \ {Req, HttpError, Auth, Db, DbError} = {
@@ -87,15 +104,15 @@ mod NotesApp {
         let slug = Json.requireNonEmptyString("slug", body);
         let title = Json.requireNonEmptyString("title", body);
         let content = Json.requireNonEmptyString("body", body);
-        let id = Db.insertAndGetId(
-            "INSERT INTO notes (slug, title, body, author) VALUES (?, ?, ?, ?)",
-            SqlValue.text(slug) :: SqlValue.text(title) :: SqlValue.text(content) :: SqlValue.text(Auth.userName()) :: Nil
-        );
-        let created = Db.queryOneMap(
-            "SELECT id, slug, title, body, author, archived FROM notes WHERE id = ?",
-            SqlValue.int64(id) :: Nil,
-            rowToNoteJson
-        ) |> HttpError.orNotFound("Created note missing");
+        let tbl = notesTable();
+        let id = Table.insert(tbl)
+            |> Col.setInsert(colSlug(), slug)
+            |> Col.setInsert(colTitle(), title)
+            |> Col.setInsert(colBody(), content)
+            |> Col.setInsert(colAuthor(), Auth.userName())
+            |> Insert.insertAndGetId;
+        let created = Table.findBy(tbl, colId(), id)
+            |> HttpError.orNotFound("Created note missing");
         WithStatus.WithStatus(Status.created(), created)
     }
 
@@ -112,15 +129,18 @@ mod NotesApp {
             |> HttpError.orBadRequest("Field 'notes' must be a JSON array");
         HttpError.ensure(not List.isEmpty(items), Status.badRequest(), "Field 'notes' must not be empty");
 
+        let tbl = notesTable();
         let insertedIds = Db.transactionHttp(() ->
             List.map(item -> {
                 let slug = Json.requireNonEmptyString("slug", item);
                 let title = Json.requireNonEmptyString("title", item);
                 let content = Json.requireNonEmptyString("body", item);
-                let id = Db.insertAndGetId(
-                    "INSERT INTO notes (slug, title, body, author) VALUES (?, ?, ?, ?)",
-                    SqlValue.text(slug) :: SqlValue.text(title) :: SqlValue.text(content) :: SqlValue.text(Auth.userName()) :: Nil
-                );
+                let id = Table.insert(tbl)
+                    |> Col.setInsert(colSlug(), slug)
+                    |> Col.setInsert(colTitle(), title)
+                    |> Col.setInsert(colBody(), content)
+                    |> Col.setInsert(colAuthor(), Auth.userName())
+                    |> Insert.insertAndGetId;
                 Json.int64(id)
             }, items)
         );
@@ -132,23 +152,21 @@ mod NotesApp {
 
     def archiveNote(): Json \ {Req, HttpError, Auth, Db, DbError} = {
         Auth.requireRole("writer");
-        let id = Req.requireIntParam("id");
-        let updated = Db.execute(
-            "UPDATE notes SET archived = 1 WHERE id = ?",
-            SqlValue.int(id) :: Nil
-        );
+        let id = Req.requireInt64Param("id");
+        let tbl = notesTable();
+        let updated = Table.update(tbl)
+            |> Col.setUpdate(colArchived(), true)
+            |> Update.filter(Col.eq(colId(), id))
+            |> Update.execute;
         HttpError.ensure(updated > 0, Status.notFound(), "Note #${id} not found");
-        Db.queryOneMap(
-            "SELECT id, slug, title, body, author, archived FROM notes WHERE id = ?",
-            SqlValue.int(id) :: Nil,
-            rowToNoteJson
-        ) |> HttpError.orNotFound("Note #${id} not found")
+        Table.findBy(tbl, colId(), id)
+            |> HttpError.orNotFound("Note #${id} not found")
     }
 
     def deleteNote(): Response \ {Req, HttpError, Auth, Db, DbError} = {
         Auth.requireRole("admin");
-        let id = Req.requireIntParam("id");
-        let deleted = Db.execute("DELETE FROM notes WHERE id = ?", SqlValue.int(id) :: Nil);
+        let id = Req.requireInt64Param("id");
+        let deleted = Table.deleteBy(notesTable(), colId(), id);
         HttpError.ensure(deleted > 0, Status.notFound(), "Note #${id} not found");
         Response.noContent()
     }
