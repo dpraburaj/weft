@@ -134,6 +134,29 @@ pub mod Weft.Db {
     }
 
     ///
+    /// Runs `f` inside a database transaction (or nested `SAVEPOINT`) that commits on `Ok(v)`
+    /// and automatically rolls back on EITHER a domain `Err(e)` OR a `DbError`!
+    ///
+    pub def transactionResult(f: Unit -> Result[e, a] \ ef): Result[e, a] \ ef + {Db, DbError} = {
+        beginTx();
+        run {
+            match f() {
+                case Ok(v) =>
+                    commitTx();
+                    Ok(v)
+                case Err(e) =>
+                    rollbackTx();
+                    Err(e)
+            }
+        } with handler DbError {
+            def raise(kind, msg, _k) = {
+                rollbackTx();
+                DbError.raise(kind, msg)
+            }
+        }
+    }
+
+    ///
     /// Pure mock handler for `Db` — useful for unit testing SQL-calling code with zero `IO`.
     ///
     pub def runMock(
