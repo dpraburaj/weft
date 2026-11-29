@@ -3,6 +3,7 @@ pub mod Weft.Middleware {
     use Weft.App
     use Weft.Auth
     use Weft.Body
+    use Weft.Cache
     use Weft.Compression
     use Weft.CompressionConfig
     use Weft.CorsConfig
@@ -12,8 +13,12 @@ pub mod Weft.Middleware {
     use Weft.Handler
     use Weft.Html
     use Weft.HtmlDoc
+    use Weft.HttpClient
     use Weft.HttpError
     use Weft.Json
+    use Weft.Jwt
+    use Weft.Jwt.JwtClaims
+    use Weft.Jwt.JwtValidation
     use Weft.MailError
     use Weft.Method
     use Weft.Metrics
@@ -238,6 +243,43 @@ pub mod Weft.Middleware {
         h: Handler[ef1]
     ): Handler[(ef1 - Auth) + {Req, HttpError} + ef2] = () ->
         Auth.runWithBearer(verify, h)
+
+    ///
+    /// Route middleware discharging `Auth` by verifying an HS256 Bearer JWT against `secret`
+    /// and `validation` (using `Clock`), mapping verified claims to a `Principal` via `toPrincipal`.
+    ///
+    pub def jwtHs256Auth(
+        secret: String,
+        validation: JwtValidation,
+        toPrincipal: JwtClaims -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + {Req, HttpError, Clock} + ef2] = () ->
+        Auth.runWithBearer(token ->
+            match Jwt.verifyHs256(secret, validation, token) {
+                case Ok(claims) => toPrincipal(claims)
+                case Err(_)     => None
+            },
+            h
+        )
+
+    ///
+    /// Route middleware discharging `Auth` by verifying a `RS256` / `EdDSA` Bearer JWT
+    /// against a cached remote JWKS URL (via `HttpClient` + `Cache` + `Clock`).
+    ///
+    pub def jwksAuth(
+        jwksUrl: String,
+        cacheTtlMs: Int64,
+        validation: JwtValidation,
+        toPrincipal: JwtClaims -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + {Req, HttpError, HttpClient, Cache, Clock} + ef2] = () ->
+        Auth.runWithBearer(token ->
+            match Jwt.verifyWithJwksUrl(jwksUrl, cacheTtlMs, validation, token) {
+                case Ok(claims) => toPrincipal(claims)
+                case Err(_)     => None
+            },
+            h
+        )
 
     ///
     /// Route middleware that discharges `Auth` from the active `Session`, resolving

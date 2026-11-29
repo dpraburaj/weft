@@ -12,7 +12,12 @@ pub mod Weft.Server {
     use Weft.Status
     use Weft.StreamWriter
     use Weft.TlsConfig
+    use Weft.Url
+    use Weft.WebSocket
+    use Weft.WebSocket.WsHandler
+    use Weft.WebSocket.WsMessage
 
+    import io.undertow.Handlers
     import io.undertow.Undertow
     import io.undertow.Undertow$ListenerInfo
     import io.undertow.UndertowOptions
@@ -22,6 +27,15 @@ pub mod Weft.Server {
     import io.undertow.util.HeaderMap
     import io.undertow.util.HeaderValues
     import io.undertow.util.HttpString
+    import io.undertow.websockets.WebSocketConnectionCallback
+    import io.undertow.websockets.core.AbstractReceiveListener
+    import io.undertow.websockets.core.BufferedBinaryMessage
+    import io.undertow.websockets.core.BufferedTextMessage
+    import io.undertow.websockets.core.CloseMessage
+    import io.undertow.websockets.core.WebSocketCallback
+    import io.undertow.websockets.core.WebSocketChannel
+    import io.undertow.websockets.core.WebSockets
+    import io.undertow.websockets.spi.WebSocketHttpExchange
     import java.io.ByteArrayOutputStream
     import java.io.InputStream
     import java.lang.{Boolean => JBoolean}
@@ -35,7 +49,9 @@ pub mod Weft.Server {
     import java.lang.System
     import java.lang.Thread
     import java.lang.Throwable
+    import java.lang.{Void => JVoid}
     import java.net.InetSocketAddress
+    import java.nio.ByteBuffer
     import java.nio.charset.StandardCharsets
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.ExecutorService
@@ -83,7 +99,53 @@ pub mod Weft.Server {
     /// `HttpError`, `Auth`, `Logger`, `Clock`, domain stores, etc.) has been handled!
     ///
     pub def start(cfg: ServerConfig, app: App[IO]): Result[String, ServerHandle] \ IO =
-        startInternal(cfg, Nil, (req, _streamOpt) -> app(req))
+        startInternal(cfg, Nil, WebSocket.empty(), (req, _streamOpt) -> app(req))
+
+    ///
+    /// Starts the embedded Undertow HTTP/HTTPS server with live WebSocket upgrade routes
+    /// (`Weft.WebSocket`) mounted alongside your HTTP `App[IO]`.
+    ///
+    /// WebSocket callbacks (`onOpen`, `onMessage`, `onClose`) execute on Java 21 virtual
+    /// threads so handlers can safely call `Weft.PubSub`, `Weft.Db`, or `HttpClient`.
+    ///
+    pub def startWithWebSockets(
+        cfg: ServerConfig,
+        wsRouter: WebSocket,
+        app: App[IO]
+    ): Result[String, ServerHandle] \ IO =
+        startInternal(cfg, Nil, wsRouter, (req, _streamOpt) -> app(req))
+
+    ///
+    /// Starts the server with WebSocket routes and blocks until Ctrl+C / SIGTERM,
+    /// coordinating graceful shutdown and running `onShutdown` hooks.
+    ///
+    pub def serveWithWebSockets(
+        cfg: ServerConfig,
+        wsRouter: WebSocket,
+        onShutdown: List[Unit -> Unit \ IO],
+        app: App[IO]
+    ): Result[String, Unit] \ IO =
+        match startWithWebSockets(cfg, wsRouter, app) {
+            case Err(e) => Err(e)
+            case Ok(handle) =>
+                let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
+                let latch = new CountDownLatch(1);
+                let shutdownRunnable = new Runnable {
+                    def $run(_this: Runnable): Unit \ IO = {
+                        shutdownGracefully(graceSecs, handle, onShutdown);
+                        latch.countDown()
+                    }
+                };
+                Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
+                try {
+                    latch.await();
+                    Ok(())
+                } catch {
+                    case _: InterruptedException =>
+                        shutdownGracefully(graceSecs, handle, onShutdown);
+                        Ok(())
+                }
+        }
 
     ///
     /// Starts the embedded Undertow server with streaming incoming request body support
@@ -101,7 +163,7 @@ pub mod Weft.Server {
         app: App[{RequestStream, IO}]
     ): Result[String, ServerHandle] \ IO = {
         let maxBytes64 = Int32.toInt64(ServerConfig.maxBodyBytes(cfg));
-        startInternal(cfg, streamPrefixes, (req, streamOpt) ->
+        startInternal(cfg, streamPrefixes, WebSocket.empty(), (req, streamOpt) ->
             match streamOpt {
                 case Some(inStream) =>
                     HttpError.runAsJson(() ->
@@ -148,6 +210,7 @@ pub mod Weft.Server {
     def startInternal(
         cfg: ServerConfig,
         streamPrefixes: List[String],
+        wsRouter: WebSocket,
         dispatchApp: (Request, Option[InputStream]) -> Response \ IO
     ): Result[String, ServerHandle] \ IO = {
         let silencedLoggers = silenceRoutineServerLogs();
@@ -174,6 +237,7 @@ pub mod Weft.Server {
                     c#exposeInternalErrors,
                     c#logServerErrors,
                     streamPrefixes,
+                    wsRouter,
                     vExec,
                     dispatchApp
                 );
@@ -392,14 +456,46 @@ pub mod Weft.Server {
         exposeInternalErrors: Bool,
         logErrors: Bool,
         streamPrefixes: List[String],
+        wsRouter: WebSocket,
         vExec: ExecutorService,
         dispatchApp: (Request, Option[InputStream]) -> Response \ IO
     ): HttpHandler \ IO =
         new HttpHandler {
-            def handleRequest(_this: HttpHandler, exchange: HttpServerExchange): Unit \ IO =
-                if (exchange.isInIoThread()) {
-                    let _ = exchange.dispatch(vExec, new Runnable {
-                        def $run(_r: Runnable): Unit \ IO =
+            def handleRequest(_this: HttpHandler, exchange: HttpServerExchange): Unit \ IO = {
+                let rawPathObj = exchange.getRequestURI();
+                let rawPath = if (Object.isNull(rawPathObj)) "/" else rawPathObj;
+                let upgradeVal = exchange.getRequestHeaders().getFirst("Upgrade");
+                let isWsUpgrade =
+                    not WebSocket.isEmpty(wsRouter) and
+                    not Object.isNull(upgradeVal) and
+                    String.toLowerCase(String.trim(upgradeVal)) == "websocket";
+                let wsMatchOpt = if (isWsUpgrade) WebSocket.matchRoute(rawPath, wsRouter) else None;
+                match wsMatchOpt {
+                    case Some((wsHandler, wsParams)) =>
+                        let flixHeaders = readHeaders(exchange.getRequestHeaders());
+                        let rawQObj = exchange.getQueryString();
+                        let rawQ = if (Object.isNull(rawQObj)) "" else rawQObj;
+                        let queryMap = Url.parseQuery(rawQ);
+                        let cb = makeWsConnectCallback(rawPath, wsParams, queryMap, flixHeaders, wsHandler, vExec);
+                        let handshakeHandler = Handlers.websocket(cb);
+                        handshakeHandler.handleRequest(exchange)
+                    case None =>
+                        if (exchange.isInIoThread()) {
+                            let _ = exchange.dispatch(vExec, new Runnable {
+                                def $run(_r: Runnable): Unit \ IO =
+                                    processExchange(
+                                        maxBodyBytes,
+                                        readTimeoutMs,
+                                        handlerTimeoutMs,
+                                        exposeInternalErrors,
+                                        logErrors,
+                                        streamPrefixes,
+                                        dispatchApp,
+                                        exchange
+                                    )
+                            });
+                            ()
+                        } else {
                             processExchange(
                                 maxBodyBytes,
                                 readTimeoutMs,
@@ -410,20 +506,72 @@ pub mod Weft.Server {
                                 dispatchApp,
                                 exchange
                             )
-                    });
-                    ()
-                } else {
-                    processExchange(
-                        maxBodyBytes,
-                        readTimeoutMs,
-                        handlerTimeoutMs,
-                        exposeInternalErrors,
-                        logErrors,
-                        streamPrefixes,
-                        dispatchApp,
-                        exchange
-                    )
+                        }
                 }
+            }
+        }
+
+    def makeWsConnectCallback(
+        reqPath: String,
+        wsParams: Map[String, String],
+        queryMap: Map[String, String],
+        flixHeaders: Headers,
+        wsHandler: WsHandler,
+        vExec: ExecutorService
+    ): WebSocketConnectionCallback \ IO =
+        new WebSocketConnectionCallback {
+            def onConnect(_this: WebSocketConnectionCallback, _wsEx: WebSocketHttpExchange, channel: WebSocketChannel): Unit \ IO = {
+                let nullCb: WebSocketCallback[JVoid] = unchecked_cast(null as WebSocketCallback[JVoid]);
+                let session = WebSocket.makeSession(
+                    reqPath,
+                    wsParams,
+                    queryMap,
+                    flixHeaders,
+                    txt -> WebSockets.sendText(txt, channel, nullCb),
+                    bs  -> WebSockets.sendBinary(ByteBuffer.wrap(Vector.toArray(Static, bs)), channel, nullCb),
+                    (code, reason) -> WebSockets.sendClose(code, reason, channel, nullCb)
+                );
+                let _ = vExec.submit(new Runnable {
+                    def $run(_r: Runnable): Unit \ IO =
+                        try { WebSocket.invokeOpen(session, wsHandler) } catch { case _: Throwable => () }
+                });
+                let listener = new AbstractReceiveListener {
+                    def onFullTextMessage(_l: AbstractReceiveListener, _ch: WebSocketChannel, message: BufferedTextMessage): Unit \ IO = {
+                        let txt = message.getData();
+                        let _ = vExec.submit(new Runnable {
+                            def $run(_r: Runnable): Unit \ IO =
+                                try { WebSocket.invokeMessage(session, WsMessage.Text(txt), wsHandler) } catch { case _: Throwable => () }
+                        });
+                        ()
+                    }
+                    def onFullBinaryMessage(_l: AbstractReceiveListener, _ch: WebSocketChannel, message: BufferedBinaryMessage): Unit \ IO = {
+                        let pooled = message.getData();
+                        let merged = WebSockets.mergeBuffers(pooled.getResource());
+                        let len = merged.remaining();
+                        let arr: Array[Int8, IO] = Array.repeat(Static, len, 0i8);
+                        let _ = merged.get(arr);
+                        pooled.free();
+                        let vec = Array.toVector(arr);
+                        let _ = vExec.submit(new Runnable {
+                            def $run(_r: Runnable): Unit \ IO =
+                                try { WebSocket.invokeMessage(session, WsMessage.Binary(vec), wsHandler) } catch { case _: Throwable => () }
+                        });
+                        ()
+                    }
+                    def onCloseMessage(_l: AbstractReceiveListener, cm: CloseMessage, _ch: WebSocketChannel): Unit \ IO = {
+                        let code = cm.getCode();
+                        let rawReason = cm.getReason();
+                        let reason = if (Object.isNull(rawReason)) "" else rawReason;
+                        let _ = vExec.submit(new Runnable {
+                            def $run(_r: Runnable): Unit \ IO =
+                                try { WebSocket.invokeClose(session, code, reason, wsHandler) } catch { case _: Throwable => () }
+                        });
+                        ()
+                    }
+                };
+                channel.getReceiveSetter().set(listener);
+                channel.resumeReceives()
+            }
         }
 
     def processExchange(

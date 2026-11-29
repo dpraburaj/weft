@@ -151,6 +151,65 @@ pub mod Weft.Router {
             (label, pat)
         }, rs)
 
+    // --- Compiled Prefix / Radix Trie ---
+
+    enum TrieNode[ef: Eff] {
+        case TrieNode({
+            literals  = Map[String, TrieNode[ef]],
+            params    = List[(String, TrieNode[ef])],
+            wildcards = List[(String, Option[Method], Handler[ef])],
+            handlers  = List[(Option[Method], Handler[ef])]
+        })
+    }
+
+    def emptyNode(): TrieNode[ef] =
+        TrieNode.TrieNode({
+            literals  = Map.empty(),
+            params    = Nil,
+            wildcards = Nil,
+            handlers  = Nil
+        })
+
+    def insertIntoTrie(
+        segs: List[PathSegment],
+        mOpt: Option[Method],
+        h: Handler[ef],
+        node: TrieNode[ef]
+    ): TrieNode[ef] = {
+        let TrieNode.TrieNode(n) = node;
+        match segs {
+            case Nil =>
+                TrieNode.TrieNode({ handlers = List.append(n#handlers, (mOpt, h) :: Nil) | n })
+            case PathSegment.Wildcard(name) :: Nil =>
+                TrieNode.TrieNode({ wildcards = List.append(n#wildcards, (name, mOpt, h) :: Nil) | n })
+            case PathSegment.Literal(lit) :: rest =>
+                let child = Map.getWithDefault(lit, emptyNode(), n#literals);
+                let updated = insertIntoTrie(rest, mOpt, h, child);
+                TrieNode.TrieNode({ literals = Map.insert(lit, updated, n#literals) | n })
+            case PathSegment.Param(pName) :: rest =>
+                def updateParam(ps: List[(String, TrieNode[ef])], found: Bool, acc: List[(String, TrieNode[ef])]): List[(String, TrieNode[ef])] =
+                    match ps {
+                        case Nil =>
+                            if (found) List.reverse(acc)
+                            else List.reverse((pName, insertIntoTrie(rest, mOpt, h, emptyNode())) :: acc)
+                        case (k, child) :: tail =>
+                            if (k == pName and not found)
+                                updateParam(tail, true, (k, insertIntoTrie(rest, mOpt, h, child)) :: acc)
+                            else
+                                updateParam(tail, found, (k, child) :: acc)
+                    };
+                TrieNode.TrieNode({ params = updateParam(n#params, false, Nil) | n })
+            case PathSegment.Wildcard(name) :: _ =>
+                TrieNode.TrieNode({ wildcards = List.append(n#wildcards, (name, mOpt, h) :: Nil) | n })
+        }
+    }
+
+    def buildTrie(routes: List[Route[ef]]): TrieNode[ef] =
+        List.foldLeft((acc, r) -> {
+            let Route.Route(mOpt, _, segs, h) = r;
+            insertIntoTrie(segs, mOpt, h, acc)
+        }, emptyNode(), routes)
+
     // --- Dispatching ---
 
     enum MatchOutcome[ef: Eff] {
@@ -161,7 +220,8 @@ pub mod Weft.Router {
     }
 
     ///
-    /// Compiles a `Router[ef]` into an `App[(ef - Req - Res) + HttpError]`.
+    /// Compiles a `Router[ef]` into an `App[(ef - Req - Res) + HttpError]` backed by a
+    /// pre-compiled prefix/radix trie for O(path-depth) route dispatch.
     ///
     /// - Automatically handles `Req` (populated with matched `:param` / `*wildcard` values)
     ///   and `Res` (applying any ambient headers/cookies/status set during the handler).
@@ -171,38 +231,41 @@ pub mod Weft.Router {
     /// - Raises `HttpError.notFound` when no route matches so your chosen error middleware
     ///   renders 404 responses consistently with all other errors.
     ///
-    pub def toApp(router: Router[ef]): App[(ef - Req - Res) + HttpError] = req -> {
+    pub def toApp(router: Router[ef]): App[(ef - Req - Res) + HttpError] = {
         let Router.Router(routes) = router;
-        let reqMethod = Request.method(req);
-        let reqSegs = Url.splitPath(Request.path(req));
-        match findMatch(reqMethod, reqSegs, routes) {
-            case MatchOutcome.ExactMatch(h, params) =>
-                let matchedReq = Request.withParams(params, req);
-                run {
-                    checked_ecast(h())
-                } with Res.runCollecting
-                  with Req.runWith(matchedReq)
-            case MatchOutcome.HeadFallback(h, params) =>
-                let matchedReq = Request.withParams(params, req);
-                let res = run {
-                    checked_ecast(h())
-                } with Res.runCollecting
-                  with Req.runWith(matchedReq);
-                Response.withBody("", res)
-            case MatchOutcome.WrongMethod(allowed) =>
-                let withHead = if (List.memberOf(Method.Get, allowed) and not List.memberOf(Method.Head, allowed))
-                    List.append(allowed, Method.Head :: Nil)
-                else
-                    allowed;
-                let allowHeader = withHead
-                    |> List.distinct
-                    |> List.map(m -> "${m}")
-                    |> String.intercalate(", ");
-                Response.text("Method ${reqMethod} not allowed for ${Request.path(req)}")
-                    |> Response.withStatus(Status.methodNotAllowed())
-                    |> Response.withHeader("Allow", allowHeader)
-            case MatchOutcome.NoMatch =>
-                HttpError.notFound("Route not found: ${reqMethod} ${Request.path(req)}")
+        let compiledTrie = buildTrie(routes);
+        req -> {
+            let reqMethod = Request.method(req);
+            let reqSegs = Url.splitPath(Request.path(req));
+            match lookupTrie(reqMethod, reqSegs, compiledTrie) {
+                case MatchOutcome.ExactMatch(h, params) =>
+                    let matchedReq = Request.withParams(params, req);
+                    run {
+                        checked_ecast(h())
+                    } with Res.runCollecting
+                      with Req.runWith(matchedReq)
+                case MatchOutcome.HeadFallback(h, params) =>
+                    let matchedReq = Request.withParams(params, req);
+                    let res = run {
+                        checked_ecast(h())
+                    } with Res.runCollecting
+                      with Req.runWith(matchedReq);
+                    Response.withBody("", res)
+                case MatchOutcome.WrongMethod(allowed) =>
+                    let withHead = if (List.memberOf(Method.Get, allowed) and not List.memberOf(Method.Head, allowed))
+                        List.append(allowed, Method.Head :: Nil)
+                    else
+                        allowed;
+                    let allowHeader = withHead
+                        |> List.distinct
+                        |> List.map(m -> "${m}")
+                        |> String.intercalate(", ");
+                    Response.text("Method ${reqMethod} not allowed for ${Request.path(req)}")
+                        |> Response.withStatus(Status.methodNotAllowed())
+                        |> Response.withHeader("Allow", allowHeader)
+                case MatchOutcome.NoMatch =>
+                    HttpError.notFound("Route not found: ${reqMethod} ${Request.path(req)}")
+            }
         }
     }
 
@@ -230,58 +293,122 @@ pub mod Weft.Router {
                 PathSegment.Literal(seg)
         })
 
-    def matchSegments(pattern: List[PathSegment], path: List[String], acc: Map[String, String]): Option[Map[String, String]] =
-        match (pattern, path) {
-            case (Nil, Nil) =>
-                Some(acc)
-            case (PathSegment.Wildcard(name) :: Nil, rest) =>
-                let joined = String.intercalate("/", rest);
-                if (String.isEmpty(name))
-                    Some(acc)
-                else
-                    Some(Map.insert(name, joined, acc))
-            case (PathSegment.Literal(expected) :: pTail, actual :: sTail) =>
-                if (expected == actual)
-                    matchSegments(pTail, sTail, acc)
-                else
-                    None
-            case (PathSegment.Param(name) :: pTail, actual :: sTail) =>
-                matchSegments(pTail, sTail, Map.insert(name, actual, acc))
-            case _ =>
-                None
+    def mergeOutcome(primary: MatchOutcome[ef], fallback: MatchOutcome[ef]): MatchOutcome[ef] =
+        match primary {
+            case MatchOutcome.ExactMatch(_, _) => primary
+            case MatchOutcome.HeadFallback(h, ps) =>
+                match fallback {
+                    case MatchOutcome.ExactMatch(_, _) => fallback
+                    case _                             => MatchOutcome.HeadFallback(h, ps)
+                }
+            case MatchOutcome.WrongMethod(ms1) =>
+                match fallback {
+                    case MatchOutcome.ExactMatch(_, _)   => fallback
+                    case MatchOutcome.HeadFallback(_, _) => fallback
+                    case MatchOutcome.WrongMethod(ms2)   => MatchOutcome.WrongMethod(List.append(ms1, ms2))
+                    case MatchOutcome.NoMatch            => MatchOutcome.WrongMethod(ms1)
+                }
+            case MatchOutcome.NoMatch => fallback
         }
 
-    def findMatch(reqMethod: Method, reqSegs: List[String], routes: List[Route[ef]]): MatchOutcome[ef] =
-        def loop(rs, headCandidate, allowedMethods) = match rs {
+    def evalHandlers(
+        reqMethod: Method,
+        params: Map[String, String],
+        hs: List[(Option[Method], Handler[ef])]
+    ): MatchOutcome[ef] = {
+        def loop(xs, headCand, allowed) = match xs {
             case Nil =>
-                match headCandidate {
-                    case Some((h, params)) => MatchOutcome.HeadFallback(h, params)
-                    case None => match allowedMethods {
+                match headCand {
+                    case Some((h, ps)) => MatchOutcome.HeadFallback(h, ps)
+                    case None => match allowed {
                         case Nil => MatchOutcome.NoMatch
                         case ms  => MatchOutcome.WrongMethod(List.reverse(ms))
                     }
                 }
-            case Route.Route(mOpt, _, segs, h) :: rest =>
-                match matchSegments(segs, reqSegs, Map.empty()) {
+            case (mOpt, h) :: rest =>
+                match mOpt {
                     case None =>
-                        loop(rest, headCandidate, allowedMethods)
-                    case Some(params) =>
-                        match mOpt {
-                            case None =>
-                                MatchOutcome.ExactMatch(h, params)
-                            case Some(m) if m == reqMethod =>
-                                MatchOutcome.ExactMatch(h, params)
-                            case Some(Method.Get) if reqMethod == Method.Head =>
-                                let nextHead = match headCandidate {
-                                    case Some(_) => headCandidate
-                                    case None    => Some((h, params))
-                                };
-                                loop(rest, nextHead, Method.Get :: allowedMethods)
-                            case Some(m) =>
-                                loop(rest, headCandidate, m :: allowedMethods)
-                        }
+                        MatchOutcome.ExactMatch(h, params)
+                    case Some(m) if m == reqMethod =>
+                        MatchOutcome.ExactMatch(h, params)
+                    case Some(Method.Get) if reqMethod == Method.Head =>
+                        let nextHead = match headCand {
+                            case Some(_) => headCand
+                            case None    => Some((h, params))
+                        };
+                        loop(rest, nextHead, Method.Get :: allowed)
+                    case Some(m) =>
+                        loop(rest, headCand, m :: allowed)
                 }
         };
-        loop(routes, None, Nil)
+        loop(hs, None, Nil)
+    }
+
+    def evalWildcards(
+        reqMethod: Method,
+        restSegs: List[String],
+        params: Map[String, String],
+        ws: List[(String, Option[Method], Handler[ef])]
+    ): MatchOutcome[ef] = {
+        let joined = String.intercalate("/", restSegs);
+        def loop(xs, accOutcome) = match xs {
+            case Nil => accOutcome
+            case (wName, mOpt, h) :: tail =>
+                let nextParams = if (String.isEmpty(wName)) params else Map.insert(wName, joined, params);
+                let out = evalHandlers(reqMethod, nextParams, (mOpt, h) :: Nil);
+                let merged = mergeOutcome(accOutcome, out);
+                match merged {
+                    case MatchOutcome.ExactMatch(_, _) => merged
+                    case _                             => loop(tail, merged)
+                }
+        };
+        loop(ws, MatchOutcome.NoMatch)
+    }
+
+    def lookupTrie(reqMethod: Method, reqSegs: List[String], root: TrieNode[ef]): MatchOutcome[ef] = {
+        def walk(segs: List[String], node: TrieNode[ef], params: Map[String, String]): MatchOutcome[ef] = {
+            let TrieNode.TrieNode(n) = node;
+            match segs {
+                case Nil =>
+                    let exact = evalHandlers(reqMethod, params, n#handlers);
+                    match exact {
+                        case MatchOutcome.ExactMatch(_, _) => exact
+                        case _ =>
+                            if (List.isEmpty(n#wildcards)) exact
+                            else mergeOutcome(exact, evalWildcards(reqMethod, Nil, params, n#wildcards))
+                    }
+                case seg :: tail =>
+                    // 1. Literal child (O(log k) map lookup — highest precedence)
+                    let litOut = match Map.get(seg, n#literals) {
+                        case Some(child) => walk(tail, child, params)
+                        case None        => MatchOutcome.NoMatch
+                    };
+                    match litOut {
+                        case MatchOutcome.ExactMatch(_, _) => litOut
+                        case _ =>
+                            // 2. Parameter children (`:param`)
+                            def tryParams(ps, acc) = match ps {
+                                case Nil => acc
+                                case (pName, child) :: pRest =>
+                                    let pOut = walk(tail, child, Map.insert(pName, seg, params));
+                                    let merged = mergeOutcome(acc, pOut);
+                                    match merged {
+                                        case MatchOutcome.ExactMatch(_, _) => merged
+                                        case _                             => tryParams(pRest, merged)
+                                    }
+                            };
+                            let afterParams = tryParams(n#params, litOut);
+                            match afterParams {
+                                case MatchOutcome.ExactMatch(_, _) => afterParams
+                                case _ =>
+                                    // 3. Wildcard fallback (`*rest`)
+                                    if (List.isEmpty(n#wildcards)) afterParams
+                                    else mergeOutcome(afterParams, evalWildcards(reqMethod, segs, params, n#wildcards))
+                            }
+                    }
+            }
+        };
+        walk(reqSegs, root, Map.empty())
+    }
 
 }

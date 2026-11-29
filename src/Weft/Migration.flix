@@ -1,4 +1,5 @@
 pub mod Weft.Migration {
+    use Weft.Crypto
     use Weft.Db
     use Weft.DbError
     use Weft.DbErrorKind
@@ -7,36 +8,68 @@ pub mod Weft.Migration {
     use Weft.SqlValue
 
     ///
-    /// A versioned, forward-only SQL schema migration.
+    /// A versioned SQL schema migration with optional `downSql` rollback support and
+    /// SHA-256 checksum drift verification.
     ///
     pub enum Migration {
         case Migration({
             version = Int32,
             name    = String,
-            sql     = String
+            sql     = String,
+            downSql = Option[String]
         })
     }
 
     pub def make(version: Int32, name: String, sql: String): Migration =
-        Migration.Migration({ version = version, name = name, sql = sql })
-
-    pub def version(m: Migration): Int32 = let Migration.Migration(r) = m; r#version
-    pub def name(m: Migration): String   = let Migration.Migration(r) = m; r#name
-    pub def sql(m: Migration): String    = let Migration.Migration(r) = m; r#sql
+        Migration.Migration({ version = version, name = name, sql = sql, downSql = None })
 
     ///
-    /// Applies all pending migrations in ascending `version` order, tracking applied
-    /// versions in `_weft_migrations`. Safe and idempotent to call on every startup.
+    /// Creates a reversible migration with both `upSql` and `downSql` rollback statements.
     ///
-    /// Returns the list of newly applied migration versions.
+    pub def makeReversible(version: Int32, name: String, upSql: String, downSql: String): Migration =
+        Migration.Migration({ version = version, name = name, sql = upSql, downSql = Some(downSql) })
+
     ///
-    pub def runAll(migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
+    /// Attaches rollback `downSql` to an existing `Migration`.
+    ///
+    pub def withDown(downSql: String, m: Migration): Migration =
+        let Migration.Migration(r) = m;
+        Migration.Migration({ downSql = Some(downSql) | r })
+
+    pub def version(m: Migration): Int32          = let Migration.Migration(r) = m; r#version
+    pub def name(m: Migration): String            = let Migration.Migration(r) = m; r#name
+    pub def sql(m: Migration): String             = let Migration.Migration(r) = m; r#sql
+    pub def downSql(m: Migration): Option[String] = let Migration.Migration(r) = m; r#downSql
+
+    ///
+    /// Returns the SHA-256 hex digest of `sql(m)` for migration checksum drift detection.
+    ///
+    pub def checksum(m: Migration): String =
+        Crypto.sha256Hex(sql(m))
+
+    def ensureMigrationsTable(): Unit \ {Db, DbError} = {
         let _ = Db.executeSql(
             "CREATE TABLE IF NOT EXISTS _weft_migrations (" +
             "version INTEGER PRIMARY KEY, " +
             "name TEXT NOT NULL, " +
+            "checksum TEXT, " +
             "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
         );
+        // Upgrade older `_weft_migrations` tables lacking the `checksum` column safely
+        let _ = DbError.runToResult(() ->
+            Db.executeSql("ALTER TABLE _weft_migrations ADD COLUMN checksum TEXT")
+        );
+        ()
+    }
+
+    ///
+    /// Applies all pending migrations in ascending `version` order, tracking applied
+    /// versions and SHA-256 checksums in `_weft_migrations`. Safe and idempotent on startup.
+    ///
+    /// Returns the list of newly applied migration versions.
+    ///
+    pub def runAll(migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
+        ensureMigrationsTable();
         let appliedRows = Db.querySql("SELECT version FROM _weft_migrations");
         let appliedSet = List.foldLeft((acc, row) -> {
             let v = Row.requireInt("version", row);
@@ -48,6 +81,7 @@ pub mod Weft.Migration {
 
         List.filterMap(m -> {
             let v = version(m);
+            let sum = checksum(m);
             let attempt = DbError.runToResult(() ->
                 Db.transaction(() -> {
                     let alreadyApplied = Option.nonEmpty(
@@ -65,8 +99,8 @@ pub mod Weft.Migration {
                             ()
                         }, stmts);
                         let _ = Db.execute(
-                            "INSERT INTO _weft_migrations (version, name) VALUES (?, ?)",
-                            SqlValue.int(v) :: SqlValue.text(name(m)) :: Nil
+                            "INSERT INTO _weft_migrations (version, name, checksum) VALUES (?, ?, ?)",
+                            SqlValue.int(v) :: SqlValue.text(name(m)) :: SqlValue.text(sum) :: Nil
                         );
                         Some(v)
                     }
@@ -75,8 +109,6 @@ pub mod Weft.Migration {
             match attempt {
                 case Ok(appliedOpt) => appliedOpt
                 case Err((DbErrorKind.ConstraintViolation, msg)) =>
-                    // Another replica may have raced and committed this migration concurrently;
-                    // verify it is now recorded before treating as idempotent.
                     let nowRecorded = Option.nonEmpty(
                         Db.queryOne(
                             "SELECT version FROM _weft_migrations WHERE version = ?",
@@ -102,9 +134,114 @@ pub mod Weft.Migration {
         })
 
     ///
+    /// Verifies that every previously applied migration's stored SHA-256 checksum matches
+    /// the current SQL in `migrations`, detecting accidental edits to applied migrations.
+    ///
+    /// Returns `Ok(())` when clean, or `Err(mismatches)` listing each drifted migration.
+    ///
+    pub def verifyChecksums(migrations: List[Migration]): Result[List[String], Unit] \ {Db, DbError} = {
+        ensureMigrationsTable();
+        let byVersion = List.foldLeft((acc, m) -> Map.insert(version(m), m, acc), Map.empty(), migrations);
+        let rows = Db.querySql("SELECT version, name, checksum FROM _weft_migrations ORDER BY version ASC");
+        let drifts = List.filterMap(row -> {
+            let v = Row.requireInt("version", row);
+            let storedSumOpt = Row.optionalString("checksum", row);
+            match (Map.get(v, byVersion), storedSumOpt) {
+                case (Some(m), Some(stored)) if not String.isEmpty(stored) =>
+                    let current = checksum(m);
+                    if (stored == current) None
+                    else Some("Migration v${v} (${name(m)}) checksum drift: expected ${stored}, got ${current}")
+                case _ => None
+            }
+        }, rows);
+        if (List.isEmpty(drifts)) Ok(()) else Err(drifts)
+    }
+
+    ///
+    /// Returns the sorted list of currently applied migration version numbers.
+    ///
+    pub def appliedVersions(): List[Int32] \ {Db, DbError} = {
+        ensureMigrationsTable();
+        Db.queryMap("SELECT version FROM _weft_migrations ORDER BY version ASC", Nil, Row.requireInt("version"))
+    }
+
+    ///
+    /// Returns the sorted list of migration versions in `migrations` that have not yet been applied.
+    ///
+    pub def pendingVersions(migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
+        let applied = List.toSet(appliedVersions());
+        migrations
+            |> List.sortBy(version)
+            |> List.map(version)
+            |> List.filter(v -> not Set.memberOf(v, applied))
+    }
+
+    ///
+    /// Rolls back the single most recently applied migration using its `downSql`.
+    /// Raises `DbError` if the migration definition or its `downSql` is missing.
+    /// Returns `Some(rolledBackVersion)` or `None` if no migrations are applied.
+    ///
+    pub def rollbackLast(migrations: List[Migration]): Option[Int32] \ {Db, DbError} = {
+        ensureMigrationsTable();
+        let latestOpt = Db.queryOneMap(
+            "SELECT version FROM _weft_migrations ORDER BY version DESC LIMIT 1",
+            Nil,
+            Row.requireInt("version")
+        );
+        match latestOpt {
+            case None => None
+            case Some(v) =>
+                rollbackOne(v, migrations);
+                Some(v)
+        }
+    }
+
+    ///
+    /// Rolls back all applied migrations with `version > targetVersion` in descending order,
+    /// returning the list of rolled-back version numbers.
+    ///
+    pub def rollbackTo(targetVersion: Int32, migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
+        ensureMigrationsTable();
+        let toUndo = Db.queryMap(
+            "SELECT version FROM _weft_migrations WHERE version > ? ORDER BY version DESC",
+            SqlValue.int(targetVersion) :: Nil,
+            Row.requireInt("version")
+        );
+        List.map(v -> {
+            rollbackOne(v, migrations);
+            v
+        }, toUndo)
+    }
+
+    def rollbackOne(v: Int32, migrations: List[Migration]): Unit \ {Db, DbError} =
+        match List.find(m -> version(m) == v, migrations) {
+            case None =>
+                DbError.raise(DbErrorKind.QueryFailed, "Cannot roll back migration v${v}: definition not provided")
+            case Some(m) =>
+                match downSql(m) {
+                    case None =>
+                        DbError.raise(DbErrorKind.QueryFailed, "Cannot roll back migration v${v} (${name(m)}): no downSql defined")
+                    case Some(down) =>
+                        Db.transaction(() -> {
+                            let stmts = splitStatements(down);
+                            List.forEach(stmt -> {
+                                let _ = Db.executeSql(stmt);
+                                ()
+                            }, stmts);
+                            let _ = Db.execute(
+                                "DELETE FROM _weft_migrations WHERE version = ?",
+                                SqlValue.int(v) :: Nil
+                            );
+                            ()
+                        })
+                }
+        }
+
+    ///
     /// Splits a multi-statement SQL migration safely without splitting inside:
     /// - single-quoted string literals (`'a;b'`, `'it''s'`)
     /// - double-quoted identifiers (`"col;name"`)
+    /// - PostgreSQL dollar-quoted strings (`$$ ... $$`, `$body$ ... $body$`)
     /// - line (`-- ...`) and block (`/* ... */`) comments
     /// - `BEGIN ... END` compound blocks (e.g. `CREATE TRIGGER ... BEGIN ...; END;`)
     ///
@@ -125,6 +262,33 @@ pub mod Weft.Migration {
             }
         };
 
+        // Checks whether index `i` begins a PostgreSQL dollar-quote delimiter (`$$` or `$tag$`),
+        // returning `Some(delimiter)` (including both `$` signs) if valid.
+        def matchDollarTagAt(i: Int32): Option[String] =
+            if (i >= len or String.charAt(i, rawSql) != '$')
+                None
+            else {
+                def scan(j: Int32): Option[String] =
+                    if (j >= len)
+                        None
+                    else {
+                        let ch = String.charAt(j, rawSql);
+                        if (ch == '$')
+                            Some(String.slice({start = i}, {end = j + 1}, rawSql))
+                        else if (isWordChar(ch) and (j > i + 1 or not Char.isAsciiDigit(ch)))
+                            scan(j + 1)
+                        else
+                            None
+                    };
+                scan(i + 1)
+            };
+
+        def startsWithAt(i: Int32, needle: String): Bool = {
+            let nLen = String.length(needle);
+            if (i + nLen > len) false
+            else String.slice({start = i}, {end = i + nLen}, rawSql) == needle
+        };
+
         def loop(
             i: Int32,
             stmtStart: Int32,
@@ -132,6 +296,7 @@ pub mod Weft.Migration {
             inDouble: Bool,
             inLineComment: Bool,
             inBlockComment: Bool,
+            dollarTag: Option[String],
             beginDepth: Int32,
             acc: List[String]
         ): List[String] = {
@@ -140,53 +305,68 @@ pub mod Weft.Migration {
                 let finalAcc = if (String.isEmpty(tail)) acc else tail :: acc;
                 List.reverse(finalAcc)
             } else {
-                let c = String.charAt(i, rawSql);
-                if (inLineComment) {
-                    if (c == '\n')
-                        loop(i + 1, stmtStart, false, false, false, false, beginDepth, acc)
-                    else
-                        loop(i + 1, stmtStart, false, false, true, false, beginDepth, acc)
-                } else if (inBlockComment) {
-                    if (c == '*' and i + 1 < len and String.charAt(i + 1, rawSql) == '/')
-                        loop(i + 2, stmtStart, false, false, false, false, beginDepth, acc)
-                    else
-                        loop(i + 1, stmtStart, false, false, false, true, beginDepth, acc)
-                } else if (inSingle) {
-                    if (c == '\'' and i + 1 < len and String.charAt(i + 1, rawSql) == '\'')
-                        loop(i + 2, stmtStart, true, false, false, false, beginDepth, acc)
-                    else if (c == '\'')
-                        loop(i + 1, stmtStart, false, false, false, false, beginDepth, acc)
-                    else
-                        loop(i + 1, stmtStart, true, false, false, false, beginDepth, acc)
-                } else if (inDouble) {
-                    if (c == '"' and i + 1 < len and String.charAt(i + 1, rawSql) == '"')
-                        loop(i + 2, stmtStart, false, true, false, false, beginDepth, acc)
-                    else if (c == '"')
-                        loop(i + 1, stmtStart, false, false, false, false, beginDepth, acc)
-                    else
-                        loop(i + 1, stmtStart, false, true, false, false, beginDepth, acc)
-                } else if (c == '-' and i + 1 < len and String.charAt(i + 1, rawSql) == '-') {
-                    loop(i + 2, stmtStart, false, false, true, false, beginDepth, acc)
-                } else if (c == '/' and i + 1 < len and String.charAt(i + 1, rawSql) == '*') {
-                    loop(i + 2, stmtStart, false, false, false, true, beginDepth, acc)
-                } else if (c == '\'') {
-                    loop(i + 1, stmtStart, true, false, false, false, beginDepth, acc)
-                } else if (c == '"') {
-                    loop(i + 1, stmtStart, false, true, false, false, beginDepth, acc)
-                } else if (matchKeywordAt(i, "BEGIN")) {
-                    loop(i + 5, stmtStart, false, false, false, false, beginDepth + 1, acc)
-                } else if (beginDepth > 0 and matchKeywordAt(i, "END")) {
-                    loop(i + 3, stmtStart, false, false, false, false, beginDepth - 1, acc)
-                } else if (c == ';' and beginDepth == 0) {
-                    let chunk = String.trim(String.slice({start = stmtStart}, {end = i}, rawSql));
-                    let nextAcc = if (String.isEmpty(chunk)) acc else chunk :: acc;
-                    loop(i + 1, i + 1, false, false, false, false, 0, nextAcc)
-                } else {
-                    loop(i + 1, stmtStart, false, false, false, false, beginDepth, acc)
+                match dollarTag {
+                    case Some(tag) =>
+                        if (startsWithAt(i, tag))
+                            loop(i + String.length(tag), stmtStart, false, false, false, false, None, beginDepth, acc)
+                        else
+                            loop(i + 1, stmtStart, false, false, false, false, Some(tag), beginDepth, acc)
+                    case None =>
+                        let c = String.charAt(i, rawSql);
+                        if (inLineComment) {
+                            if (c == '\n')
+                                loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                            else
+                                loop(i + 1, stmtStart, false, false, true, false, None, beginDepth, acc)
+                        } else if (inBlockComment) {
+                            if (c == '*' and i + 1 < len and String.charAt(i + 1, rawSql) == '/')
+                                loop(i + 2, stmtStart, false, false, false, false, None, beginDepth, acc)
+                            else
+                                loop(i + 1, stmtStart, false, false, false, true, None, beginDepth, acc)
+                        } else if (inSingle) {
+                            if (c == '\'' and i + 1 < len and String.charAt(i + 1, rawSql) == '\'')
+                                loop(i + 2, stmtStart, true, false, false, false, None, beginDepth, acc)
+                            else if (c == '\'')
+                                loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                            else
+                                loop(i + 1, stmtStart, true, false, false, false, None, beginDepth, acc)
+                        } else if (inDouble) {
+                            if (c == '"' and i + 1 < len and String.charAt(i + 1, rawSql) == '"')
+                                loop(i + 2, stmtStart, false, true, false, false, None, beginDepth, acc)
+                            else if (c == '"')
+                                loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                            else
+                                loop(i + 1, stmtStart, false, true, false, false, None, beginDepth, acc)
+                        } else if (c == '-' and i + 1 < len and String.charAt(i + 1, rawSql) == '-') {
+                            loop(i + 2, stmtStart, false, false, true, false, None, beginDepth, acc)
+                        } else if (c == '/' and i + 1 < len and String.charAt(i + 1, rawSql) == '*') {
+                            loop(i + 2, stmtStart, false, false, false, true, None, beginDepth, acc)
+                        } else if (c == '\'') {
+                            loop(i + 1, stmtStart, true, false, false, false, None, beginDepth, acc)
+                        } else if (c == '"') {
+                            loop(i + 1, stmtStart, false, true, false, false, None, beginDepth, acc)
+                        } else if (c == '$') {
+                            match matchDollarTagAt(i) {
+                                case Some(tag) =>
+                                    loop(i + String.length(tag), stmtStart, false, false, false, false, Some(tag), beginDepth, acc)
+                                case None =>
+                                    loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                            }
+                        } else if (matchKeywordAt(i, "BEGIN")) {
+                            loop(i + 5, stmtStart, false, false, false, false, None, beginDepth + 1, acc)
+                        } else if (beginDepth > 0 and matchKeywordAt(i, "END")) {
+                            loop(i + 3, stmtStart, false, false, false, false, None, beginDepth - 1, acc)
+                        } else if (c == ';' and beginDepth == 0) {
+                            let chunk = String.trim(String.slice({start = stmtStart}, {end = i}, rawSql));
+                            let nextAcc = if (String.isEmpty(chunk)) acc else chunk :: acc;
+                            loop(i + 1, i + 1, false, false, false, false, None, 0, nextAcc)
+                        } else {
+                            loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                        }
                 }
             }
         };
-        loop(0, 0, false, false, false, false, 0, Nil)
+        loop(0, 0, false, false, false, false, None, 0, Nil)
     }
 
 }
