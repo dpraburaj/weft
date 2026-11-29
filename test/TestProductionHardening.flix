@@ -489,7 +489,10 @@ mod TestProductionHardening {
                                 })
                             }));
                             Postgres.close(pg);
-                            assertTrue(Result.isOk(res))
+                            match res {
+                                case Ok(())           => ()
+                                case Err((kind, msg)) => Assert.fail("Live Postgres integration failed (${kind}): ${msg}")
+                            }
                     }
             }
         }

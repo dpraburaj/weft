@@ -55,9 +55,14 @@ pub mod Weft.Migration {
             "checksum TEXT, " +
             "applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
         );
-        // Upgrade older `_weft_migrations` tables lacking the `checksum` column safely
+        // Upgrade older `_weft_migrations` tables lacking the `checksum` column safely.
+        // Wrapped in a nested `Db.transaction` (SAVEPOINT when already in a transaction)
+        // so PostgreSQL does not abort an enclosing `runAllPostgres` transaction when
+        // the column already exists!
         let _ = DbError.runToResult(() ->
-            Db.executeSql("ALTER TABLE _weft_migrations ADD COLUMN checksum TEXT")
+            Db.transaction(() ->
+                Db.executeSql("ALTER TABLE _weft_migrations ADD COLUMN checksum TEXT")
+            )
         );
         ()
     }
