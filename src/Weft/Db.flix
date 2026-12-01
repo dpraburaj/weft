@@ -6,6 +6,8 @@ pub mod Weft.Db {
     use Weft.Row
     use Weft.SqlValue
 
+    import java.lang.Throwable
+
     ///
     /// Driver-agnostic algebraic effect for relational database operations.
     ///
@@ -90,36 +92,80 @@ pub mod Weft.Db {
     pub def executeSql(sql: String): Int32 \ {Db, DbError} =
         execute(sql, Nil)
 
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
+
     ///
     /// Runs `f` inside a database transaction (or a nested `SAVEPOINT` when already in a tx).
     ///
     /// - Commits/releases automatically if `f` returns normally.
-    /// - Automatically rolls back and re-raises if `f` raises `DbError`!
+    /// - Automatically rolls back and re-raises if `f` raises `DbError` or throws a JVM `Throwable`.
+    /// - Commits outside the `DbError` handler so a failed nested savepoint release never rolls
+    ///   back an enclosing outer transaction.
     ///
     pub def transaction(f: Unit -> a \ ef): a \ ef + {Db, DbError} = {
         beginTx();
-        run {
-            let result = f();
-            commitTx();
-            result
+        let result = run {
+            try {
+                f()
+            } catch {
+                case ex: Throwable =>
+                    rollbackTx();
+                    rethrow(ex)
+            }
         } with handler DbError {
             def raise(kind, msg, _k) = {
                 rollbackTx();
                 DbError.raise(kind, msg)
             }
-        }
+        };
+        commitTx();
+        result
     }
 
     ///
     /// Runs `f` inside a database transaction (or nested `SAVEPOINT`) that automatically
-    /// rolls back on EITHER `DbError` OR `HttpError`!
+    /// rolls back on `DbError`, `Abort`, or JVM `Throwable`.
+    ///
+    pub def transactionAbort(f: Unit -> a \ ef): a \ ef + {Db, DbError, Abort} = {
+        beginTx();
+        let result = run {
+            try {
+                f()
+            } catch {
+                case ex: Throwable =>
+                    rollbackTx();
+                    rethrow(ex)
+            }
+        } with handler DbError {
+            def raise(kind, msg, _k) = {
+                rollbackTx();
+                DbError.raise(kind, msg)
+            }
+        } with handler Abort {
+            def abort(reason, _k) = {
+                rollbackTx();
+                Abort.abort(reason)
+            }
+        };
+        commitTx();
+        result
+    }
+
+    ///
+    /// Runs `f` inside a database transaction (or nested `SAVEPOINT`) that automatically
+    /// rolls back on `DbError`, `HttpError`, or JVM `Throwable`.
     ///
     pub def transactionHttp(f: Unit -> a \ ef): a \ ef + {Db, DbError, HttpError} = {
         beginTx();
-        run {
-            let result = f();
-            commitTx();
-            result
+        let result = run {
+            try {
+                f()
+            } catch {
+                case ex: Throwable =>
+                    rollbackTx();
+                    rethrow(ex)
+            }
         } with handler DbError {
             def raise(kind, msg, _k) = {
                 rollbackTx();
@@ -130,29 +176,72 @@ pub mod Weft.Db {
                 rollbackTx();
                 HttpError.raise(st, msg)
             }
-        }
+        };
+        commitTx();
+        result
     }
 
     ///
-    /// Runs `f` inside a database transaction (or nested `SAVEPOINT`) that commits on `Ok(v)`
-    /// and automatically rolls back on EITHER a domain `Err(e)` OR a `DbError`!
+    /// Runs `f` inside a database transaction (or nested `SAVEPOINT`) that automatically
+    /// rolls back on `DbError`, `HttpError`, `Abort`, or JVM `Throwable`.
     ///
-    pub def transactionResult(f: Unit -> Result[e, a] \ ef): Result[e, a] \ ef + {Db, DbError} = {
+    pub def transactionHttpAbort(f: Unit -> a \ ef): a \ ef + {Db, DbError, HttpError, Abort} = {
         beginTx();
-        run {
-            match f() {
-                case Ok(v) =>
-                    commitTx();
-                    Ok(v)
-                case Err(e) =>
+        let result = run {
+            try {
+                f()
+            } catch {
+                case ex: Throwable =>
                     rollbackTx();
-                    Err(e)
+                    rethrow(ex)
             }
         } with handler DbError {
             def raise(kind, msg, _k) = {
                 rollbackTx();
                 DbError.raise(kind, msg)
             }
+        } with handler HttpError {
+            def raise(st, msg, _k) = {
+                rollbackTx();
+                HttpError.raise(st, msg)
+            }
+        } with handler Abort {
+            def abort(reason, _k) = {
+                rollbackTx();
+                Abort.abort(reason)
+            }
+        };
+        commitTx();
+        result
+    }
+
+    ///
+    /// Runs `f` inside a database transaction (or nested `SAVEPOINT`) that commits on `Ok(v)`
+    /// and automatically rolls back on a domain `Err(e)`, `DbError`, or JVM `Throwable`.
+    ///
+    pub def transactionResult(f: Unit -> Result[e, a] \ ef): Result[e, a] \ ef + {Db, DbError} = {
+        beginTx();
+        let outcome = run {
+            try {
+                f()
+            } catch {
+                case ex: Throwable =>
+                    rollbackTx();
+                    rethrow(ex)
+            }
+        } with handler DbError {
+            def raise(kind, msg, _k) = {
+                rollbackTx();
+                DbError.raise(kind, msg)
+            }
+        };
+        match outcome {
+            case Ok(v) =>
+                commitTx();
+                Ok(v)
+            case Err(e) =>
+                rollbackTx();
+                Err(e)
         }
     }
 

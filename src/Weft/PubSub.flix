@@ -76,14 +76,23 @@ pub mod Weft.PubSub {
     }
 
     ///
-    /// Removes subscription `subId` from `topic`.
+    /// Removes subscription `subId` from `topic`, garbage-collecting empty topic maps
+    /// so dynamic per-entity topics do not leak heap memory.
     ///
     pub def unsubscribe(broker: InMemoryPubSub, topic: String, subId: String): Unit \ IO = {
         let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
         let subs = topics.get(topic);
         if (not Object.isNull(subs)) {
             let _ = subs.remove(subId);
-            ()
+            if (subs.isEmpty()) {
+                let removed = topics.remove(topic, subs);
+                if (removed and not subs.isEmpty()) {
+                    let prev = topics.putIfAbsent(topic, subs);
+                    if (not Object.isNull(prev)) {
+                        prev.putAll(subs)
+                    } else ()
+                } else ()
+            } else ()
         } else ()
     }
 
@@ -123,6 +132,14 @@ pub mod Weft.PubSub {
         let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
         let subs = topics.get(topic);
         if (Object.isNull(subs)) 0 else subs.size()
+    }
+
+    ///
+    /// Returns the number of currently tracked topics in `broker`.
+    ///
+    pub def topicCount(broker: InMemoryPubSub): Int32 \ IO = {
+        let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
+        topics.size()
     }
 
     ///

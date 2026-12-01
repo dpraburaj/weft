@@ -7,6 +7,7 @@ pub mod Weft.Db.Postgres {
     use Weft.Db.PostgresDb
     use Weft.DbError
 
+    import java.lang.Throwable
     import java.sql.Connection
     import java.sql.SQLException
     import java.util.Properties
@@ -64,13 +65,19 @@ pub mod Weft.Db.Postgres {
         match open(cfg) {
             case Err(msg) => Err(msg)
             case Ok(db) =>
-                let res = run {
-                    Ok(runWith(db, f))
-                } with handler DbError {
-                    def raise(kind, msg, _k) = {
-                        close(db);
-                        DbError.raise(kind, msg)
+                let res = try {
+                    run {
+                        Ok(runWith(db, f))
+                    } with handler DbError {
+                        def raise(kind, msg, _k) = {
+                            close(db);
+                            DbError.raise(kind, msg)
+                        }
                     }
+                } catch {
+                    case ex: Throwable =>
+                        close(db);
+                        throw ex
                 };
                 close(db);
                 res

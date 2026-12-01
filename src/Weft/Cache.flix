@@ -11,6 +11,7 @@ pub mod Weft.Cache {
     use Weft.SqlValue
 
     import java.lang.Exception
+    import java.lang.Throwable
     import java.util.concurrent.locks.ReentrantLock
 
     ///
@@ -142,15 +143,51 @@ pub mod Weft.Cache {
     pub def unlock(name: String, owner: String): Bool \ Cache =
         Cache.releaseLock(name, owner)
 
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
+
     ///
     /// Runs `f` while holding an atomic lock `name` (with explicit `owner` token) for up to `ttlMs`.
     /// Returns `Some(result)` if the lock was acquired, or `None` if already locked.
+    /// Guarantees the lock is released on normal return or JVM `Throwable`.
     ///
     pub def withLockOwner(name: String, owner: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock} =
         if (tryLock(name, owner, ttlMs)) {
-            let res = f();
-            let _ = unlock(name, owner);
-            Some(res)
+            try {
+                let res = f();
+                let _ = unlock(name, owner);
+                Some(res)
+            } catch {
+                case ex: Throwable =>
+                    let _ = unlock(name, owner);
+                    rethrow(ex)
+            }
+        } else {
+            None
+        }
+
+    ///
+    /// Like `withLockOwner`, additionally releasing the lock if `f` aborts via `Abort`
+    /// (before re-aborting) or throws a JVM `Throwable`.
+    ///
+    pub def withLockOwnerAbort(name: String, owner: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Abort} =
+        if (tryLock(name, owner, ttlMs)) {
+            run {
+                try {
+                    let res = f();
+                    let _ = unlock(name, owner);
+                    Some(res)
+                } catch {
+                    case ex: Throwable =>
+                        let _ = unlock(name, owner);
+                        rethrow(ex)
+                }
+            } with handler Abort {
+                def abort(reason, _k) = {
+                    let _ = unlock(name, owner);
+                    Abort.abort(reason)
+                }
+            }
         } else {
             None
         }
@@ -162,6 +199,14 @@ pub mod Weft.Cache {
     pub def withLock(name: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Random} = {
         let owner = Random.tokenBase64Url(16);
         withLockOwner(name, owner, ttlMs, f)
+    }
+
+    ///
+    /// Like `withLock`, additionally releasing the lock if `f` aborts via `Abort` or throws a JVM `Throwable`.
+    ///
+    pub def withLockAbort(name: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Random, Abort} = {
+        let owner = Random.tokenBase64Url(16);
+        withLockOwnerAbort(name, owner, ttlMs, f)
     }
 
     // --- Internal Expiration Helpers ---
@@ -271,7 +316,7 @@ pub mod Weft.Cache {
             lock.unlock();
             r
         } catch {
-            case ex: Exception =>
+            case ex: Throwable =>
                 lock.unlock();
                 throw ex
         }

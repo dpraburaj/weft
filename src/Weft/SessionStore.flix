@@ -9,7 +9,7 @@ pub mod Weft.SessionStore {
     use Weft.SessionStore
     use Weft.SqlValue
 
-    import java.lang.Exception
+    import java.lang.Throwable
     import java.util.concurrent.locks.ReentrantLock
 
     ///
@@ -91,7 +91,7 @@ pub mod Weft.SessionStore {
             lock.unlock();
             r
         } catch {
-            case ex: Exception =>
+            case ex: Throwable =>
                 lock.unlock();
                 throw ex
         }

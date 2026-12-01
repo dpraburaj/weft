@@ -1,11 +1,15 @@
 pub mod Weft.Tracing {
     use Time.Clock
     use Weft.ClientRequest
+    use Weft.DbError
+    use Weft.HttpError
     use Weft.Json
     use Weft.Random
     use Weft.Span
     use Weft.TraceContext
     use Weft.Tracing
+
+    import java.lang.Throwable
 
     ///
     /// Algebraic effect for distributed tracing with W3C Trace Context propagation.
@@ -53,24 +57,25 @@ pub mod Weft.Tracing {
             }
         }
 
-    ///
-    /// Executes `f` inside a new child span (or root span if none is active), measuring
-    /// duration with `Clock.now()`, propagating the child `TraceContext`, and emitting
-    /// the completed `Span` via `Tracing.recordSpan`.
-    ///
-    pub def inSpan(
-        name: String,
-        kind: String,
-        attributes: List[(String, String)],
-        f: Unit -> a \ ef
-    ): a \ ef + {Tracing, Clock, Random} = {
+    def startChildSpan(): (TraceContext, Option[String], Int64) \ {Tracing, Clock, Random} = {
         let parentOpt = Tracing.currentContext();
         let (childCtx, parentSpanId) = match parentOpt {
             case Some(p) => (TraceContext.newChild(p), Some(TraceContext.spanId(p)))
             case None    => (TraceContext.newRoot(), None)
         };
-        let startMs = Clock.now();
-        let result = withContext(childCtx, f);
+        (childCtx, parentSpanId, Clock.now())
+    }
+
+    def finishSpan(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        childCtx: TraceContext,
+        parentSpanId: Option[String],
+        startMs: Int64,
+        statusOk: Bool,
+        errorMessage: Option[String]
+    ): Unit \ {Tracing, Clock} = {
         let endMs = Clock.now();
         let span = Span.make(
             name,
@@ -80,11 +85,158 @@ pub mod Weft.Tracing {
             parentSpanId,
             startMs,
             endMs,
-            true,
-            None,
+            statusOk,
+            errorMessage,
             List.toMap(attributes)
         );
-        Tracing.recordSpan(span);
+        Tracing.recordSpan(span)
+    }
+
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
+
+    def throwableMessage(ex: Throwable): String =
+        unsafe IO {
+            let raw = ex.getMessage();
+            let cls = ex.getClass().getSimpleName();
+            if (Object.isNull(raw)) cls else "${cls}: ${raw}"
+        }
+
+    ///
+    /// Executes `f` inside a new child span (or root span if none is active), measuring
+    /// duration with `Clock.now()`, propagating the child `TraceContext`, and emitting
+    /// the completed `Span` via `Tracing.recordSpan`.
+    ///
+    /// If `f` throws a JVM `Throwable`, records a failed span (`statusOk = false`) before rethrowing.
+    ///
+    pub def inSpan(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        f: Unit -> a \ ef
+    ): a \ ef + {Tracing, Clock, Random} = {
+        let (childCtx, parentSpanId, startMs) = startChildSpan();
+        let result = try {
+            withContext(childCtx, f)
+        } catch {
+            case ex: Throwable =>
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
+                rethrow(ex)
+        };
+        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
+        result
+    }
+
+    ///
+    /// Like `inSpan`, recording `statusOk = false` when `f` returns `Err(e)` or throws a JVM `Throwable`.
+    ///
+    pub def inSpanResult(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        f: Unit -> Result[e, a] \ ef
+    ): Result[e, a] \ ef + {Tracing, Clock, Random} with ToString[e] = {
+        let (childCtx, parentSpanId, startMs) = startChildSpan();
+        let result = try {
+            withContext(childCtx, f)
+        } catch {
+            case ex: Throwable =>
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
+                rethrow(ex)
+        };
+        match result {
+            case Ok(_) =>
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None)
+            case Err(e) =>
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some("${e}"))
+        };
+        result
+    }
+
+    ///
+    /// Like `inSpan`, additionally recording a failed span (`statusOk = false`) if `f` aborts via `Abort`
+    /// before re-aborting.
+    ///
+    pub def inSpanAbort(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        f: Unit -> a \ ef
+    ): a \ ef + {Tracing, Clock, Random, Abort} = {
+        let (childCtx, parentSpanId, startMs) = startChildSpan();
+        let result = run {
+            try {
+                withContext(childCtx, f)
+            } catch {
+                case ex: Throwable =>
+                    finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
+                    rethrow(ex)
+            }
+        } with handler Abort {
+            def abort(reason, _k) = {
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(RichString.toString(reason)));
+                Abort.abort(reason)
+            }
+        };
+        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
+        result
+    }
+
+    ///
+    /// Like `inSpan`, additionally recording a failed span (`statusOk = false`) if `f` raises `HttpError`
+    /// before re-raising.
+    ///
+    pub def inSpanHttp(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        f: Unit -> a \ ef
+    ): a \ ef + {Tracing, Clock, Random, HttpError} = {
+        let (childCtx, parentSpanId, startMs) = startChildSpan();
+        let result = run {
+            try {
+                withContext(childCtx, f)
+            } catch {
+                case ex: Throwable =>
+                    finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
+                    rethrow(ex)
+            }
+        } with handler HttpError {
+            def raise(st, msg, _k) = {
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some("HTTP ${st}: ${msg}"));
+                HttpError.raise(st, msg)
+            }
+        };
+        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
+        result
+    }
+
+    ///
+    /// Like `inSpan`, additionally recording a failed span (`statusOk = false`) if `f` raises `DbError`
+    /// before re-raising.
+    ///
+    pub def inSpanDb(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        f: Unit -> a \ ef
+    ): a \ ef + {Tracing, Clock, Random, DbError} = {
+        let (childCtx, parentSpanId, startMs) = startChildSpan();
+        let result = run {
+            try {
+                withContext(childCtx, f)
+            } catch {
+                case ex: Throwable =>
+                    finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
+                    rethrow(ex)
+            }
+        } with handler DbError {
+            def raise(errKind, msg, _k) = {
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some("${errKind}: ${msg}"));
+                DbError.raise(errKind, msg)
+            }
+        };
+        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
         result
     }
 

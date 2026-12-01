@@ -11,7 +11,7 @@ pub mod Weft.RateLimiter {
     use Weft.Row
     use Weft.SqlValue
 
-    import java.lang.Exception
+    import java.lang.Throwable
     import java.util.concurrent.locks.ReentrantLock
 
     ///
@@ -192,7 +192,7 @@ pub mod Weft.RateLimiter {
             lock.unlock();
             r
         } catch {
-            case ex: Exception =>
+            case ex: Throwable =>
                 lock.unlock();
                 throw ex
         }

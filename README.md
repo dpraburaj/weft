@@ -17,7 +17,7 @@ Or add it directly to your `flix.toml`:
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.16.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.17.0", mount = "weft", security = "unrestricted" }
 ```
 
 > `security = "unrestricted"` is required by Flix because Weft uses Java interop (Undertow, virtual threads) and bundles `io.undertow:undertow-core`, `org.xerial:sqlite-jdbc`, and `org.postgresql:postgresql`.

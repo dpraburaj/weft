@@ -43,6 +43,11 @@ pub mod Weft.Middleware {
     use Weft.ValidationErrors
     use Time.Clock
 
+    import java.lang.Throwable
+
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
+
     // --- Effect-Discharging App Middleware ---
 
     ///
@@ -494,13 +499,28 @@ pub mod Weft.Middleware {
     /// Uses bounded low-cardinality labels (`method`, `status`, `status_class`) by default
     /// to prevent metric cardinality explosion from dynamic URL parameters.
     ///
+    /// Place *outside* `errorJson`/`errorHtml`/`recoverAbort` so effect aborts are converted
+    /// to HTTP responses before exiting `metrics`; unhandled JVM `Throwable`s still decrement
+    /// `weft_http_requests_in_flight` and record a `500`/`5xx` sample before rethrowing.
+    ///
     pub def metrics(app: App[ef]): App[ef + {Metrics, Clock}] = req -> {
+        let m = "${Request.method(req)}";
         Metrics.incGauge("weft_http_requests_in_flight", Nil);
         let startMs = Clock.now();
-        let res = app(req);
+        let res = try {
+            app(req)
+        } catch {
+            case ex: Throwable =>
+                let elapsedSec = Int64.toFloat64(Int64.max(0i64, Clock.now() - startMs)) / 1000.0;
+                Metrics.decGauge("weft_http_requests_in_flight", Nil);
+                Metrics.inc("weft_http_requests_total",
+                    ("method", m) :: ("status", "500") :: ("status_class", "5xx") :: Nil);
+                Metrics.observe("weft_http_request_duration_seconds",
+                    ("method", m) :: ("status_class", "5xx") :: Nil, elapsedSec);
+                rethrow(ex)
+        };
         let elapsedSec = Int64.toFloat64(Int64.max(0i64, Clock.now() - startMs)) / 1000.0;
         Metrics.decGauge("weft_http_requests_in_flight", Nil);
-        let m = "${Request.method(req)}";
         let code = Status.code(Response.status(res));
         let statusClass = "${code / 100}xx";
         Metrics.inc("weft_http_requests_total",
@@ -514,19 +534,33 @@ pub mod Weft.Middleware {
     /// Like `metrics`, additionally attaching a normalized `route` label produced by
     /// `normalizePath` (e.g. collapsing numeric/UUID IDs into `:id` to keep cardinality bounded).
     ///
+    /// Place *outside* `errorJson`/`errorHtml`/`recoverAbort`; unhandled JVM `Throwable`s still
+    /// decrement `weft_http_requests_in_flight` and record a `500`/`5xx` sample before rethrowing.
+    ///
     pub def metricsWithPathLabel(
         normalizePath: String -> String \ ef2,
         app: App[ef1]
     ): App[ef1 + ef2 + {Metrics, Clock}] = req -> {
+        let m = "${Request.method(req)}";
+        let routeLbl = normalizePath(Request.path(req));
         Metrics.incGauge("weft_http_requests_in_flight", Nil);
         let startMs = Clock.now();
-        let res = app(req);
+        let res = try {
+            app(req)
+        } catch {
+            case ex: Throwable =>
+                let elapsedSec = Int64.toFloat64(Int64.max(0i64, Clock.now() - startMs)) / 1000.0;
+                Metrics.decGauge("weft_http_requests_in_flight", Nil);
+                Metrics.inc("weft_http_requests_total",
+                    ("method", m) :: ("route", routeLbl) :: ("status", "500") :: ("status_class", "5xx") :: Nil);
+                Metrics.observe("weft_http_request_duration_seconds",
+                    ("method", m) :: ("route", routeLbl) :: ("status_class", "5xx") :: Nil, elapsedSec);
+                rethrow(ex)
+        };
         let elapsedSec = Int64.toFloat64(Int64.max(0i64, Clock.now() - startMs)) / 1000.0;
         Metrics.decGauge("weft_http_requests_in_flight", Nil);
-        let m = "${Request.method(req)}";
         let code = Status.code(Response.status(res));
         let statusClass = "${code / 100}xx";
-        let routeLbl = normalizePath(Request.path(req));
         Metrics.inc("weft_http_requests_total",
             ("method", m) :: ("route", routeLbl) :: ("status", "${code}") :: ("status_class", statusClass) :: Nil);
         Metrics.observe("weft_http_request_duration_seconds",
@@ -543,6 +577,9 @@ pub mod Weft.Middleware {
     /// - Installs the active `TraceContext` via `Tracing.withContext` so nested `Tracing.inSpan`
     ///   and outbound `Tracing.injectClientRequest` calls link cleanly to the HTTP server span.
     ///
+    /// Place *outside* `errorJson`/`errorHtml`/`recoverAbort`; unhandled JVM `Throwable`s still
+    /// emit an error server span (`statusOk = false`) before rethrowing.
+    ///
     pub def tracing(app: App[ef]): App[ef + {Tracing, Random, Clock}] = req -> {
         let inboundParentOpt = Option.flatMap(TraceContext.parseTraceparent, Request.header("traceparent", req));
         let (spanCtx, parentSpanId) = match inboundParentOpt {
@@ -551,13 +588,46 @@ pub mod Weft.Middleware {
         };
         let tp = TraceContext.toTraceparent(spanCtx);
         let tracedReq = Request.withHeader("traceparent", tp, req);
+        let methodStr = "${Request.method(req)}";
+        let pathStr = Request.path(req);
         let startMs = Clock.now();
-        let res = Tracing.withContext(spanCtx, () -> app(tracedReq));
+        let res = try {
+            Tracing.withContext(spanCtx, () -> app(tracedReq))
+        } catch {
+            case ex: Throwable =>
+                let endMs = Clock.now();
+                let errMsg = unsafe IO {
+                    let rawMsg = ex.getMessage();
+                    let cls = ex.getClass().getSimpleName();
+                    if (Object.isNull(rawMsg)) cls else "${cls}: ${rawMsg}"
+                };
+                let errBaseAttrs =
+                    ("http.method", methodStr) ::
+                    ("http.target", pathStr) ::
+                    ("http.status_code", "500") ::
+                    Nil;
+                let errAttrs = match Request.header("X-Request-Id", tracedReq) {
+                    case Some(rid) => ("request.id", rid) :: errBaseAttrs
+                    case None      => errBaseAttrs
+                };
+                let errSpan = Span.make(
+                    "HTTP ${methodStr} ${pathStr}",
+                    "server",
+                    TraceContext.traceId(spanCtx),
+                    TraceContext.spanId(spanCtx),
+                    parentSpanId,
+                    startMs,
+                    endMs,
+                    false,
+                    Some(errMsg),
+                    List.toMap(errAttrs)
+                );
+                Tracing.recordSpan(errSpan);
+                rethrow(ex)
+        };
         let endMs = Clock.now();
         let st = Response.status(res);
         let code = Status.code(st);
-        let methodStr = "${Request.method(req)}";
-        let pathStr = Request.path(req);
         let baseAttrs =
             ("http.method", methodStr) ::
             ("http.target", pathStr) ::

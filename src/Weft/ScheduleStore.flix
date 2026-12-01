@@ -7,7 +7,7 @@ pub mod Weft.ScheduleStore {
     use Weft.ScheduleStore
     use Weft.SqlValue
 
-    import java.lang.Exception
+    import java.lang.Throwable
     import java.util.concurrent.locks.ReentrantLock
 
     ///
@@ -60,7 +60,7 @@ pub mod Weft.ScheduleStore {
             lock.unlock();
             r
         } catch {
-            case ex: Exception =>
+            case ex: Throwable =>
                 lock.unlock();
                 throw ex
         }

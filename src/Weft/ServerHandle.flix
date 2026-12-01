@@ -6,19 +6,21 @@ pub mod Weft.ServerHandle {
     import java.lang.Exception
     import java.lang.InterruptedException
     import java.util.concurrent.ExecutorService
+    import java.util.logging.{Logger => JulLogger}
 
     ///
     /// Handle to a running embedded Undertow HTTP or HTTPS server.
     ///
     pub enum ServerHandle {
         case ServerHandle({
-            server    = Undertow,
-            graceful  = GracefulShutdownHandler,
-            executor  = ExecutorService,
-            host      = String,
-            boundPort = Int32,
-            ioThreads = Int32,
-            tls       = Bool
+            server          = Undertow,
+            graceful        = GracefulShutdownHandler,
+            executor        = ExecutorService,
+            host            = String,
+            boundPort       = Int32,
+            ioThreads       = Int32,
+            tls             = Bool,
+            silencedLoggers = List[JulLogger]
         })
     }
 
@@ -88,6 +90,7 @@ pub mod Weft.ServerHandle {
         } catch {
             case _: Exception => ()
         };
+        let _ = List.foldLeft((acc, l) -> acc + String.length(l.getName()), 0, r#silencedLoggers);
         try {
             r#executor.shutdown()
         } catch {

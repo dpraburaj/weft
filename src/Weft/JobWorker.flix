@@ -11,9 +11,11 @@ pub mod Weft.JobWorker {
     import java.lang.InterruptedException
     import java.lang.Runnable
     import java.lang.Thread
+    import java.lang.Throwable
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
+    import java.util.logging.{Logger => JulLogger}
 
     ///
     /// Claims and processes at most one due job from `cfg#queue`.
@@ -40,7 +42,17 @@ pub mod Weft.JobWorker {
                         true
                     case Some(handlerFn) =>
                         let execRes = run {
-                            Ok(handlerFn(job))
+                            try {
+                                Ok(handlerFn(job))
+                            } catch {
+                                case ex: Exception =>
+                                    let msg = unsafe IO {
+                                        let raw = ex.getMessage();
+                                        let cls = ex.getClass().getSimpleName();
+                                        "Unhandled ${cls}: ${if (Object.isNull(raw)) "no message" else raw}"
+                                    };
+                                    Err(msg)
+                            }
                         } with handler JobError {
                             def fail(reason, _k) = Err(reason)
                         } with handler Abort {
@@ -111,29 +123,56 @@ pub mod Weft.JobWorker {
         let threads = List.range(0, count) |> List.map(idx -> {
             let task = new Runnable {
                 def $run(_this: Runnable): Unit \ IO =
-                    workerLoop(running, stopSignal, pollMs, runOnce)
+                    workerLoop(running, stopSignal, pollMs, 0, runOnce)
             };
             Thread.ofVirtual().name("weft-worker-${WorkerConfig.queue(cfg)}-${idx}").start(task)
         });
         WorkerHandle.WorkerHandle(running, stopSignal, threads)
     }
 
-    def workerLoop(running: AtomicBoolean, stopSignal: CountDownLatch, pollMs: Int64, runOnce: Unit -> Bool \ IO): Unit \ IO = {
+    def workerLoop(
+        running: AtomicBoolean,
+        stopSignal: CountDownLatch,
+        pollMs: Int64,
+        consecutiveErrors: Int32,
+        runOnce: Unit -> Bool \ IO
+    ): Unit \ IO = {
         if (running.get()) {
-            let didWork = try {
-                runOnce()
+            let outcome = try {
+                Ok(runOnce())
             } catch {
-                case _: Exception => false
+                case ex: Exception =>
+                    let raw = ex.getMessage();
+                    let cls = ex.getClass().getSimpleName();
+                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    JulLogger.getLogger("weft.jobs").warning("JobWorker poll loop error: ${msg}");
+                    Err(())
+                case ex: Throwable =>
+                    let raw = ex.getMessage();
+                    let cls = ex.getClass().getName();
+                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    JulLogger.getLogger("weft.jobs").severe("JobWorker fatal error: ${msg}");
+                    throw ex
+            };
+            let (didWork, nextErrors) = match outcome {
+                case Ok(w)   => (w, 0)
+                case Err(()) => (false, Int32.min(10, consecutiveErrors + 1))
             };
             if (not didWork and running.get()) {
+                let waitMs = if (nextErrors > 0) {
+                    let maxErrBackoff = Int64.max(pollMs * 16i64, 5000i64);
+                    Int64.min(maxErrBackoff, computeBackoff(Int64.max(50i64, pollMs), nextErrors))
+                } else {
+                    pollMs
+                };
                 try {
-                    let _ = stopSignal.await(pollMs, TimeUnit.MILLISECONDS);
+                    let _ = stopSignal.await(waitMs, TimeUnit.MILLISECONDS);
                     ()
                 } catch {
                     case _: InterruptedException => ()
                 }
             } else ();
-            workerLoop(running, stopSignal, pollMs, runOnce)
+            workerLoop(running, stopSignal, pollMs, nextErrors, runOnce)
         } else {
             ()
         }

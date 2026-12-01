@@ -6,6 +6,7 @@ pub mod Weft.Db.Jdbc {
     use Weft.SqlValue
 
     import java.lang.Exception
+    import java.lang.Throwable
     import java.sql.Connection
     import java.sql.PreparedStatement
     import java.sql.ResultSet
@@ -34,11 +35,18 @@ pub mod Weft.Db.Jdbc {
     def runOnConn(
         pool: ConnectionPool,
         pinnedConn: Ref[Option[Connection], r],
+        connBroken: Ref[Bool, r],
         action: Connection -> Result[(DbErrorKind, String), b] \ IO
     ): Result[(DbErrorKind, String), b] \ {r, IO} =
         match Ref.get(pinnedConn) {
-            case Some(conn) => action(conn)
-            case None       => ConnectionPool.withConnection(pool, action)
+            case Some(conn) =>
+                let res = action(conn);
+                match res {
+                    case Err((DbErrorKind.ConnectionFailed, _)) => Ref.put(true, connBroken)
+                    case _                                      => ()
+                };
+                res
+            case None => ConnectionPool.withConnection(pool, action)
         }
 
     pub def runPooledDb(
@@ -49,21 +57,39 @@ pub mod Weft.Db.Jdbc {
     ): a \ (ef - Db) + IO =
         region rc {
             let pinnedConn: Ref[Option[Connection], rc] = Ref.fresh(rc, None);
+            let connBroken: Ref[Bool, rc] = Ref.fresh(rc, false);
             let txDepth: Ref[Int32, rc] = Ref.fresh(rc, 0);
+
+            def finishOuterConn(conn: Connection): Unit \ {rc, IO} = {
+                let broken = Ref.get(connBroken);
+                Ref.put(None, pinnedConn);
+                Ref.put(false, connBroken);
+                Ref.put(0, txDepth);
+                if (broken)
+                    ConnectionPool.evict(pool, conn)
+                else
+                    ConnectionPool.release(pool, conn)
+            };
 
             def cleanupLeakedTx(): Unit \ {rc, IO} =
                 match Ref.get(pinnedConn) {
                     case None => ()
                     case Some(conn) =>
+                        let broken = Ref.get(connBroken);
                         Ref.put(None, pinnedConn);
+                        Ref.put(false, connBroken);
                         Ref.put(0, txDepth);
-                        try {
-                            conn.rollback();
-                            conn.setAutoCommit(true);
-                            ConnectionPool.release(pool, conn)
-                        } catch {
-                            case _: Exception =>
-                                ConnectionPool.evict(pool, conn)
+                        if (broken) {
+                            ConnectionPool.evict(pool, conn)
+                        } else {
+                            try {
+                                conn.rollback();
+                                conn.setAutoCommit(true);
+                                ConnectionPool.release(pool, conn)
+                            } catch {
+                                case _: Throwable =>
+                                    ConnectionPool.evict(pool, conn)
+                            }
                         }
                 };
 
@@ -72,13 +98,13 @@ pub mod Weft.Db.Jdbc {
                     f()
                 } with handler Db {
                     def rawQueryRows(sql, params, k) =
-                        k(runOnConn(pool, pinnedConn, conn -> doQuery(boolAsInt, conn, sql, params)))
+                        k(runOnConn(pool, pinnedConn, connBroken, conn -> doQuery(boolAsInt, conn, sql, params)))
 
                     def rawExecute(sql, params, k) =
-                        k(runOnConn(pool, pinnedConn, conn -> doExecute(boolAsInt, conn, sql, params)))
+                        k(runOnConn(pool, pinnedConn, connBroken, conn -> doExecute(boolAsInt, conn, sql, params)))
 
                     def rawInsertAndGetId(sql, params, k) =
-                        k(runOnConn(pool, pinnedConn, conn -> insertFn(conn, sql, params)))
+                        k(runOnConn(pool, pinnedConn, connBroken, conn -> insertFn(conn, sql, params)))
 
                     def rawBeginTx(k) = {
                         let depth = Ref.get(txDepth);
@@ -89,12 +115,16 @@ pub mod Weft.Db.Jdbc {
                                     try {
                                         conn.setAutoCommit(false);
                                         Ref.put(Some(conn), pinnedConn);
+                                        Ref.put(false, connBroken);
                                         Ref.put(1, txDepth);
                                         Ok(())
                                     } catch {
                                         case ex: SQLException =>
                                             ConnectionPool.evict(pool, conn);
                                             Err((DbErrorKind.TransactionFailed, "Failed to begin transaction: ${ex.getMessage()}"))
+                                        case ex: Throwable =>
+                                            ConnectionPool.evict(pool, conn);
+                                            throw ex
                                     }
                             }
                         } else {
@@ -108,6 +138,8 @@ pub mod Weft.Db.Jdbc {
                                         Ok(())
                                     } catch {
                                         case ex: SQLException =>
+                                            let (k2, _) = classifySqlException(ex);
+                                            if (k2 == DbErrorKind.ConnectionFailed) Ref.put(true, connBroken) else ();
                                             Err((DbErrorKind.TransactionFailed, "Failed to create savepoint: ${ex.getMessage()}"))
                                     }
                             }
@@ -125,9 +157,7 @@ pub mod Weft.Db.Jdbc {
                                     if (depth <= 1) {
                                         conn.commit();
                                         conn.setAutoCommit(true);
-                                        Ref.put(None, pinnedConn);
-                                        Ref.put(0, txDepth);
-                                        ConnectionPool.release(pool, conn);
+                                        finishOuterConn(conn);
                                         Ok(())
                                     } else {
                                         let spLevel = depth - 1;
@@ -138,13 +168,31 @@ pub mod Weft.Db.Jdbc {
                                 } catch {
                                     case ex: SQLException =>
                                         if (depth <= 1) {
+                                            try { conn.rollback() } catch { case _: Throwable => () };
                                             Ref.put(None, pinnedConn);
+                                            Ref.put(false, connBroken);
+                                            Ref.put(0, txDepth);
+                                            ConnectionPool.evict(pool, conn)
+                                        } else {
+                                            let spLevel = depth - 1;
+                                            try { execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
+                                            try { execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
+                                            let (k2, _) = classifySqlException(ex);
+                                            if (k2 == DbErrorKind.ConnectionFailed) Ref.put(true, connBroken) else ();
+                                            Ref.put(spLevel, txDepth)
+                                        };
+                                        Err((DbErrorKind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}"))
+                                    case ex: Throwable =>
+                                        if (depth <= 1) {
+                                            try { conn.rollback() } catch { case _: Throwable => () };
+                                            Ref.put(None, pinnedConn);
+                                            Ref.put(false, connBroken);
                                             Ref.put(0, txDepth);
                                             ConnectionPool.evict(pool, conn)
                                         } else {
                                             Ref.put(depth - 1, txDepth)
                                         };
-                                        Err((DbErrorKind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}"))
+                                        throw ex
                                 }
                         };
                         k(res)
@@ -157,11 +205,13 @@ pub mod Weft.Db.Jdbc {
                             case Some(conn) =>
                                 try {
                                     if (depth <= 1) {
-                                        conn.rollback();
-                                        conn.setAutoCommit(true);
-                                        Ref.put(None, pinnedConn);
-                                        Ref.put(0, txDepth);
-                                        ConnectionPool.release(pool, conn)
+                                        if (Ref.get(connBroken)) {
+                                            finishOuterConn(conn)
+                                        } else {
+                                            conn.rollback();
+                                            conn.setAutoCommit(true);
+                                            finishOuterConn(conn)
+                                        }
                                     } else {
                                         let spLevel = depth - 1;
                                         execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}");
@@ -169,9 +219,10 @@ pub mod Weft.Db.Jdbc {
                                         Ref.put(spLevel, txDepth)
                                     }
                                 } catch {
-                                    case _: Exception =>
+                                    case _: Throwable =>
                                         if (depth <= 1) {
                                             Ref.put(None, pinnedConn);
+                                            Ref.put(false, connBroken);
                                             Ref.put(0, txDepth);
                                             ConnectionPool.evict(pool, conn)
                                         } else {
@@ -185,7 +236,7 @@ pub mod Weft.Db.Jdbc {
                 cleanupLeakedTx();
                 out
             } catch {
-                case ex: Exception =>
+                case ex: Throwable =>
                     cleanupLeakedTx();
                     throw ex
             };
@@ -215,11 +266,18 @@ pub mod Weft.Db.Jdbc {
                         safeCloseRs(rs);
                         safeClosePs(ps);
                         Err(classifySqlException(ex))
+                    case ex: Throwable =>
+                        safeCloseRs(rs);
+                        safeClosePs(ps);
+                        throw ex
                 }
             } catch {
                 case ex: SQLException =>
                     safeClosePs(ps);
                     Err(classifySqlException(ex))
+                case ex: Throwable =>
+                    safeClosePs(ps);
+                    throw ex
             }
         } catch {
             case ex: SQLException => Err(classifySqlException(ex))
@@ -242,6 +300,9 @@ pub mod Weft.Db.Jdbc {
                 case ex: SQLException =>
                     safeClosePs(ps);
                     Err(classifySqlException(ex))
+                case ex: Throwable =>
+                    safeClosePs(ps);
+                    throw ex
             }
         } catch {
             case ex: SQLException => Err(classifySqlException(ex))
@@ -259,7 +320,7 @@ pub mod Weft.Db.Jdbc {
                 let _ = ps.executeUpdate();
                 safeClosePs(ps)
             } catch {
-                case ex: SQLException =>
+                case ex: Throwable =>
                     safeClosePs(ps);
                     throw ex
             };
@@ -276,11 +337,18 @@ pub mod Weft.Db.Jdbc {
                         safeCloseRs(rs);
                         safeCloseStmt(idStmt);
                         Err(classifySqlException(ex))
+                    case ex: Throwable =>
+                        safeCloseRs(rs);
+                        safeCloseStmt(idStmt);
+                        throw ex
                 }
             } catch {
                 case ex: SQLException =>
                     safeCloseStmt(idStmt);
                     Err(classifySqlException(ex))
+                case ex: Throwable =>
+                    safeCloseStmt(idStmt);
+                    throw ex
             }
         } catch {
             case ex: SQLException => Err(classifySqlException(ex))
@@ -315,11 +383,18 @@ pub mod Weft.Db.Jdbc {
                             safeCloseRs(rs);
                             safeClosePs(ps);
                             Err(classifySqlException(ex))
+                        case ex: Throwable =>
+                            safeCloseRs(rs);
+                            safeClosePs(ps);
+                            throw ex
                     }
                 } catch {
                     case ex: SQLException =>
                         safeClosePs(ps);
                         Err(classifySqlException(ex))
+                    case ex: Throwable =>
+                        safeClosePs(ps);
+                        throw ex
                 }
             } catch {
                 case ex: SQLException => Err(classifySqlException(ex))
@@ -341,11 +416,18 @@ pub mod Weft.Db.Jdbc {
                             safeCloseRs(rs);
                             safeClosePs(ps);
                             Err(classifySqlException(ex))
+                        case ex: Throwable =>
+                            safeCloseRs(rs);
+                            safeClosePs(ps);
+                            throw ex
                     }
                 } catch {
                     case ex: SQLException =>
                         safeClosePs(ps);
                         Err(classifySqlException(ex))
+                    case ex: Throwable =>
+                        safeClosePs(ps);
+                        throw ex
                 }
             } catch {
                 case ex: SQLException => Err(classifySqlException(ex))
@@ -359,23 +441,23 @@ pub mod Weft.Db.Jdbc {
             let _ = stmt.execute(sql);
             safeCloseStmt(stmt)
         } catch {
-            case ex: SQLException =>
+            case ex: Throwable =>
                 safeCloseStmt(stmt);
                 throw ex
         }
     }
 
     pub def safeCloseStmt(stmt: Statement): Unit \ IO =
-        try { stmt.close() } catch { case _: Exception => () }
+        try { stmt.close() } catch { case _: Throwable => () }
 
     pub def safeClosePs(ps: PreparedStatement): Unit \ IO =
-        try { ps.close() } catch { case _: Exception => () }
+        try { ps.close() } catch { case _: Throwable => () }
 
     pub def safeCloseRs(rs: ResultSet): Unit \ IO =
-        try { rs.close() } catch { case _: Exception => () }
+        try { rs.close() } catch { case _: Throwable => () }
 
     pub def safeRestoreAutoCommit(conn: Connection): Unit \ IO =
-        try { conn.setAutoCommit(true) } catch { case _: Exception => () }
+        try { conn.setAutoCommit(true) } catch { case _: Throwable => () }
 
     pub def bindParams(boolAsInt: Bool, ps: PreparedStatement, params: List[SqlValue]): Unit \ IO = {
         def loop(idx: Int32, rest: List[SqlValue]): Unit \ IO = match rest {

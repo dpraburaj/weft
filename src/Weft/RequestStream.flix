@@ -1,6 +1,7 @@
 pub mod Weft.RequestStream {
     use Weft.HttpError
     use Weft.RequestStream
+    use Weft.Status
     use Weft.Storage
     use Weft.StorageError
     use Weft.StorageErrorKind
@@ -10,6 +11,7 @@ pub mod Weft.RequestStream {
     import java.io.FileOutputStream
     import java.io.InputStream
     import java.lang.Exception
+    import java.lang.Throwable
     import java.nio.file.Files
     import java.nio.file.LinkOption
     import java.nio.file.Path
@@ -29,6 +31,13 @@ pub mod Weft.RequestStream {
         /// Reads the next chunk of up to `maxBytes` bytes, returning `None` at EOF.
         ///
         def readChunk(maxBytes: Int32): Option[Vector[Int8]]
+
+        ///
+        /// Reads the next chunk, returning stream/limit errors as `Result[(Status, String), ...]`
+        /// directly to the call site so callers (like `copyToLocalFile`) can reliably run cleanup
+        /// before raising `HttpError`.
+        ///
+        def readChunkResult(maxBytes: Int32): Result[(Status, String), Option[Vector[Int8]]]
     }
 
     // --- Ergonomic Streaming Consumers ---
@@ -64,9 +73,10 @@ pub mod Weft.RequestStream {
     pub def collectBytes(maxBytes: Int32): Vector[Int8] \ {RequestStream, HttpError} = {
         let safeMax = Int32.max(0, maxBytes);
         def loop(total: Int32, chunks: List[Vector[Int8]]): List[Vector[Int8]] \ {RequestStream, HttpError} =
-            match RequestStream.readChunk(16384) {
-                case None => List.reverse(chunks)
-                case Some(chunk) =>
+            match RequestStream.readChunkResult(16384) {
+                case Err((st, msg)) => HttpError.raise(st, msg)
+                case Ok(None) => List.reverse(chunks)
+                case Ok(Some(chunk)) =>
                     let nextTotal = total + Vector.length(chunk);
                     if (safeMax > 0 and nextTotal > safeMax)
                         HttpError.payloadTooLarge("Streaming request body exceeds limit of ${safeMax} bytes")
@@ -93,6 +103,11 @@ pub mod Weft.RequestStream {
             copyAll(0, ordered);
             Array.toVector(arr)
         }
+    }
+
+    enum CopyFail {
+        case Http(Status, String)
+        case Io(String)
     }
 
     ///
@@ -149,24 +164,28 @@ pub mod Weft.RequestStream {
                 new FileOutputStream(tmpPath.toFile())
             } catch {
                 case ex: Exception =>
-                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Exception => () };
+                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () };
                     let raw = ex.getMessage();
                     StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to open temp upload file" else raw)
+                case ex: Throwable =>
+                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () };
+                    throw ex
             };
 
             def cleanupTmp(): Unit \ IO = {
-                try { out.close() } catch { case _: Exception => () };
-                try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Exception => () }
+                try { out.close() } catch { case _: Throwable => () };
+                try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () }
             };
 
-            def writeLoop(written: Int64): Result[String, Int64] \ {RequestStream, IO} =
-                match RequestStream.readChunk(16384) {
-                    case None => Ok(written)
-                    case Some(chunk) =>
+            def writeLoop(written: Int64): Result[CopyFail, Int64] \ {RequestStream, IO} =
+                match RequestStream.readChunkResult(16384) {
+                    case Err((st, msg)) => Err(CopyFail.Http(st, msg))
+                    case Ok(None) => Ok(written)
+                    case Ok(Some(chunk)) =>
                         let n = Int32.toInt64(Vector.length(chunk));
                         let nextTotal = written + n;
                         if (maxBytes > 0i64 and nextTotal > maxBytes)
-                            Err("TOO_LARGE")
+                            Err(CopyFail.Http(Status.payloadTooLarge(), "Streaming upload exceeds maximum allowed size of ${maxBytes} bytes"))
                         else {
                             try {
                                 out.write(Vector.toArray(Static, chunk));
@@ -174,34 +193,55 @@ pub mod Weft.RequestStream {
                             } catch {
                                 case ex: Exception =>
                                     let raw = ex.getMessage();
-                                    Err(if (Object.isNull(raw)) "Write failed" else raw)
+                                    Err(CopyFail.Io(if (Object.isNull(raw)) "Write failed" else raw))
                             }
                         }
                 };
 
-            match writeLoop(0i64) {
-                case Err("TOO_LARGE") =>
-                    cleanupTmp();
-                    HttpError.payloadTooLarge("Streaming upload exceeds maximum allowed size of ${maxBytes} bytes")
-                case Err(ioMsg) =>
-                    cleanupTmp();
-                    StorageError.raise(StorageErrorKind.IoError, "Failed to write streamed upload: ${ioMsg}")
-                case Ok(totalBytes) =>
-                    try {
-                        out.flush();
-                        out.close();
-                        let moveOpts: Array[StandardCopyOption, IO] = Array#{StandardCopyOption.REPLACE_EXISTING} @ Static;
-                        let _ = Files.move(tmpPath, target, moveOpts);
-                        totalBytes
-                    } catch {
-                        case ex: Exception =>
+            run {
+                try {
+                    match writeLoop(0i64) {
+                        case Err(CopyFail.Http(st, msg)) =>
                             cleanupTmp();
-                            let raw = ex.getMessage();
-                            StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to finalize upload" else raw)
+                            HttpError.raise(st, msg)
+                        case Err(CopyFail.Io(ioMsg)) =>
+                            cleanupTmp();
+                            StorageError.raise(StorageErrorKind.IoError, "Failed to write streamed upload: ${ioMsg}")
+                        case Ok(totalBytes) =>
+                            try {
+                                out.flush();
+                                out.close();
+                                let moveOpts: Array[StandardCopyOption, IO] = Array#{StandardCopyOption.REPLACE_EXISTING} @ Static;
+                                let _ = Files.move(tmpPath, target, moveOpts);
+                                totalBytes
+                            } catch {
+                                case ex: Exception =>
+                                    cleanupTmp();
+                                    let raw = ex.getMessage();
+                                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to finalize upload" else raw)
+                            }
                     }
+                } catch {
+                    case ex: Throwable =>
+                        cleanupTmp();
+                        rethrow(ex)
+                }
+            } with handler HttpError {
+                def raise(st, msg, _k) = {
+                    cleanupTmp();
+                    HttpError.raise(st, msg)
+                }
+            } with handler StorageError {
+                def raise(kind, msg, _k) = {
+                    cleanupTmp();
+                    StorageError.raise(kind, msg)
+                }
             }
         }
     }
+
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
 
     // --- 1. Pure Region-Scoped Handlers (Zero IO!) ---
 
@@ -213,20 +253,22 @@ pub mod Weft.RequestStream {
         region rc {
             let offsetRef = Ref.fresh(rc, 0);
             let totalLen = Vector.length(data);
+            def nextChunk(maxBytes: Int32): Option[Vector[Int8]] \ rc = {
+                let pos = Ref.get(offsetRef);
+                if (pos >= totalLen)
+                    None
+                else {
+                    let take = Int32.min(Int32.max(1, maxBytes), totalLen - pos);
+                    let slice = Vector.slice({start = pos}, {end = pos + take}, data);
+                    Ref.put(pos + take, offsetRef);
+                    Some(slice)
+                }
+            };
             run {
                 f()
             } with handler RequestStream {
-                def readChunk(maxBytes, k) = {
-                    let pos = Ref.get(offsetRef);
-                    if (pos >= totalLen)
-                        k(None)
-                    else {
-                        let take = Int32.min(Int32.max(1, maxBytes), totalLen - pos);
-                        let slice = Vector.slice({start = pos}, {end = pos + take}, data);
-                        Ref.put(pos + take, offsetRef);
-                        k(Some(slice))
-                    }
-                }
+                def readChunk(maxBytes, k)       = k(nextChunk(maxBytes))
+                def readChunkResult(maxBytes, k) = k(Ok(nextChunk(maxBytes)))
             }
         }
 
@@ -251,43 +293,50 @@ pub mod Weft.RequestStream {
         region rc {
             let totalReadRef = Ref.fresh(rc, 0i64);
             let eofRef = Ref.fresh(rc, false);
+            def nextInputChunk(reqSize: Int32): Result[(Status, String), Option[Vector[Int8]]] \ {rc, IO} = {
+                if (Ref.get(eofRef))
+                    Ok(None)
+                else {
+                    let bufSize = Int32.min(65536, Int32.max(1, reqSize));
+                    let buf: Array[Int8, IO] = Array.repeat(Static, bufSize, 0i8);
+                    let readRes = try {
+                        Ok(stream.read(buf, 0, bufSize))
+                    } catch {
+                        case ex: Exception =>
+                            let raw = ex.getMessage();
+                            Err(if (Object.isNull(raw)) "Stream read error" else raw)
+                    };
+                    match readRes {
+                        case Err(msg) =>
+                            Ref.put(true, eofRef);
+                            Err((Status.badRequest(), "Failed reading request body stream: ${msg}"))
+                        case Ok(n) if n < 0 =>
+                            Ref.put(true, eofRef);
+                            Ok(None)
+                        case Ok(n) =>
+                            let nextTotal = Ref.get(totalReadRef) + Int32.toInt64(n);
+                            if (maxBytes > 0i64 and nextTotal > maxBytes) {
+                                Ref.put(true, eofRef);
+                                Err((Status.payloadTooLarge(), "Request body stream exceeds maximum allowed size of ${maxBytes} bytes"))
+                            } else {
+                                Ref.put(nextTotal, totalReadRef);
+                                let out = new ByteArrayOutputStream(n);
+                                out.write(buf, 0, n);
+                                Ok(Some(Array.toVector(out.toByteArray())))
+                            }
+                    }
+                }
+            };
             run {
                 f()
             } with handler RequestStream {
-                def readChunk(reqSize, k) = {
-                    if (Ref.get(eofRef))
-                        k(None)
-                    else {
-                        let bufSize = Int32.min(65536, Int32.max(1, reqSize));
-                        let buf: Array[Int8, IO] = Array.repeat(Static, bufSize, 0i8);
-                        let readRes = try {
-                            Ok(stream.read(buf, 0, bufSize))
-                        } catch {
-                            case ex: Exception =>
-                                let raw = ex.getMessage();
-                                Err(if (Object.isNull(raw)) "Stream read error" else raw)
-                        };
-                        match readRes {
-                            case Err(msg) =>
-                                Ref.put(true, eofRef);
-                                HttpError.badRequest("Failed reading request body stream: ${msg}")
-                            case Ok(n) if n < 0 =>
-                                Ref.put(true, eofRef);
-                                k(None)
-                            case Ok(n) =>
-                                let nextTotal = Ref.get(totalReadRef) + Int32.toInt64(n);
-                                if (maxBytes > 0i64 and nextTotal > maxBytes) {
-                                    Ref.put(true, eofRef);
-                                    HttpError.payloadTooLarge("Request body stream exceeds maximum allowed size of ${maxBytes} bytes")
-                                } else {
-                                    Ref.put(nextTotal, totalReadRef);
-                                    let out = new ByteArrayOutputStream(n);
-                                    out.write(buf, 0, n);
-                                    k(Some(Array.toVector(out.toByteArray())))
-                                }
-                        }
+                def readChunkResult(reqSize, k) =
+                    k(nextInputChunk(reqSize))
+                def readChunk(reqSize, k) =
+                    match nextInputChunk(reqSize) {
+                        case Ok(opt)        => k(opt)
+                        case Err((st, msg)) => HttpError.raise(st, msg)
                     }
-                }
             }
         }
 

@@ -7,6 +7,7 @@ pub mod Weft.TlsConfig {
     import java.io.FileInputStream
     import java.lang.Exception
     import java.lang.System
+    import java.lang.Throwable
     import java.net.Socket
     import java.nio.file.Files
     import java.nio.file.Paths
@@ -237,6 +238,9 @@ pub mod Weft.TlsConfig {
                                     "Failed to reload TLS certificate from ${label} (keeping previous cert): ${m}"
                                 )
                             } else ()
+                        case ex: Throwable =>
+                            reloadLock.unlock();
+                            throw ex
                     }
                 } else ()
             } else ()

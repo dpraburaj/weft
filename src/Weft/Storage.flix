@@ -17,6 +17,7 @@ pub mod Weft.Storage {
     import java.io.FileOutputStream
     import java.io.InputStream
     import java.lang.Exception
+    import java.lang.Throwable
     import java.nio.ByteBuffer
     import java.nio.channels.FileChannel
     import java.nio.file.Files
@@ -299,7 +300,7 @@ pub mod Weft.Storage {
             lock.unlock();
             r
         } catch {
-            case ex: Exception =>
+            case ex: Throwable =>
                 lock.unlock();
                 throw ex
         }
@@ -472,8 +473,8 @@ pub mod Weft.Storage {
                         fos.close();
                         Ok(())
                     } catch {
-                        case ex: Exception =>
-                            try { fos.close() } catch { case _: Exception => () };
+                        case ex: Throwable =>
+                            try { fos.close() } catch { case _: Throwable => () };
                             throw ex
                     }
                 }
@@ -600,8 +601,8 @@ pub mod Weft.Storage {
                 ch.close();
                 streamed
             } catch {
-                case ex: Exception =>
-                    try { ch.close() } catch { case _: Exception => () };
+                case ex: Throwable =>
+                    try { ch.close() } catch { case _: Throwable => () };
                     throw ex
             }
         } catch {
@@ -681,13 +682,16 @@ pub mod Weft.Storage {
                 new FileOutputStream(tmpPath.toFile())
             } catch {
                 case ex: Exception =>
-                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Exception => () };
+                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () };
                     let raw = ex.getMessage();
                     StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to open temp file" else raw)
+                case ex: Throwable =>
+                    try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () };
+                    throw ex
             };
             def cleanupTmp(): Unit \ IO = {
-                try { out.close() } catch { case _: Exception => () };
-                try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Exception => () }
+                try { out.close() } catch { case _: Throwable => () };
+                try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () }
             };
             let buf: Array[Int8, IO] = Array.repeat(Static, 16384, 0i8);
             def copyLoop(total: Int64): Result[String, Int64] \ IO = {
@@ -717,23 +721,29 @@ pub mod Weft.Storage {
                         }
                 }
             };
-            match copyLoop(0i64) {
-                case Err(errMsg) =>
+            try {
+                match copyLoop(0i64) {
+                    case Err(errMsg) =>
+                        cleanupTmp();
+                        StorageError.raise(StorageErrorKind.IoError, errMsg)
+                    case Ok(totalBytes) =>
+                        try {
+                            out.flush();
+                            out.close();
+                            let moveOpts: Array[StandardCopyOption, IO] = Array#{StandardCopyOption.REPLACE_EXISTING} @ Static;
+                            let _ = Files.move(tmpPath, target, moveOpts);
+                            totalBytes
+                        } catch {
+                            case ex: Exception =>
+                                cleanupTmp();
+                                let raw = ex.getMessage();
+                                StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to move file" else raw)
+                        }
+                }
+            } catch {
+                case ex: Throwable =>
                     cleanupTmp();
-                    StorageError.raise(StorageErrorKind.IoError, errMsg)
-                case Ok(totalBytes) =>
-                    try {
-                        out.flush();
-                        out.close();
-                        let moveOpts: Array[StandardCopyOption, IO] = Array#{StandardCopyOption.REPLACE_EXISTING} @ Static;
-                        let _ = Files.move(tmpPath, target, moveOpts);
-                        totalBytes
-                    } catch {
-                        case ex: Exception =>
-                            cleanupTmp();
-                            let raw = ex.getMessage();
-                            StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to move file" else raw)
-                    }
+                    throw ex
             }
         }
     }

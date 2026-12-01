@@ -4,6 +4,7 @@ pub mod Weft.Compression {
     import java.io.ByteArrayInputStream
     import java.io.ByteArrayOutputStream
     import java.lang.Exception
+    import java.lang.Throwable
     import java.util.zip.DeflaterOutputStream
     import java.util.zip.GZIPInputStream
     import java.util.zip.GZIPOutputStream
@@ -16,10 +17,16 @@ pub mod Weft.Compression {
         unsafe IO {
             let baos = new ByteArrayOutputStream();
             let gos = new GZIPOutputStream(baos);
-            gos.write(Vector.toArray(Static, data));
-            gos.finish();
-            gos.close();
-            Array.toVector(baos.toByteArray())
+            try {
+                gos.write(Vector.toArray(Static, data));
+                gos.finish();
+                gos.close();
+                Array.toVector(baos.toByteArray())
+            } catch {
+                case ex: Throwable =>
+                    try { gos.close() } catch { case _: Throwable => () };
+                    throw ex
+            }
         }
 
     ///
@@ -30,9 +37,15 @@ pub mod Weft.Compression {
             unsafe IO {
                 let bais = new ByteArrayInputStream(Vector.toArray(Static, data));
                 let gis = new GZIPInputStream(bais);
-                let out = gis.readAllBytes();
-                gis.close();
-                Ok(Array.toVector(out))
+                try {
+                    let out = gis.readAllBytes();
+                    gis.close();
+                    Ok(Array.toVector(out))
+                } catch {
+                    case ex: Throwable =>
+                        try { gis.close() } catch { case _: Throwable => () };
+                        throw ex
+                }
             }
         } catch {
             case ex: Exception =>
@@ -47,10 +60,16 @@ pub mod Weft.Compression {
         unsafe IO {
             let baos = new ByteArrayOutputStream();
             let dos = new DeflaterOutputStream(baos);
-            dos.write(Vector.toArray(Static, data));
-            dos.finish();
-            dos.close();
-            Array.toVector(baos.toByteArray())
+            try {
+                dos.write(Vector.toArray(Static, data));
+                dos.finish();
+                dos.close();
+                Array.toVector(baos.toByteArray())
+            } catch {
+                case ex: Throwable =>
+                    try { dos.close() } catch { case _: Throwable => () };
+                    throw ex
+            }
         }
 
     ///
@@ -61,9 +80,15 @@ pub mod Weft.Compression {
             unsafe IO {
                 let bais = new ByteArrayInputStream(Vector.toArray(Static, data));
                 let iis = new InflaterInputStream(bais);
-                let out = iis.readAllBytes();
-                iis.close();
-                Ok(Array.toVector(out))
+                try {
+                    let out = iis.readAllBytes();
+                    iis.close();
+                    Ok(Array.toVector(out))
+                } catch {
+                    case ex: Throwable =>
+                        try { iis.close() } catch { case _: Throwable => () };
+                        throw ex
+                }
             }
         } catch {
             case ex: Exception =>

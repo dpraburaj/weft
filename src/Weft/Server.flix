@@ -38,6 +38,7 @@ pub mod Weft.Server {
     import io.undertow.websockets.spi.WebSocketHttpExchange
     import java.io.ByteArrayOutputStream
     import java.io.InputStream
+    import java.io.OutputStream
     import java.lang.{Boolean => JBoolean}
     import java.lang.Exception
     import java.lang.Integer
@@ -57,25 +58,31 @@ pub mod Weft.Server {
     import java.util.concurrent.ExecutorService
     import java.util.concurrent.Executors
     import java.util.concurrent.TimeUnit
+    import java.util.concurrent.atomic.AtomicBoolean
     import java.util.logging.{Level => JulLevel}
     import java.util.logging.{Logger => JulLogger}
+    import org.xnio.ChannelListener
     import org.xnio.Options
 
     def silenceRoutineServerLogs(): List[JulLogger] \ IO = {
         let _ = System.setProperty("jboss.log-version", "false");
         let l1 = JulLogger.getLogger("io.undertow");
-        let l2 = JulLogger.getLogger("org.xnio");
-        let l3 = JulLogger.getLogger("org.jboss.xnio");
-        let l4 = JulLogger.getLogger("org.jboss.threads");
-        let l5 = JulLogger.getLogger("org.jboss.threads.version");
-        let l6 = JulLogger.getLogger("org.jboss.logging");
+        let l2 = JulLogger.getLogger("io.undertow.Undertow");
+        let l3 = JulLogger.getLogger("org.xnio");
+        let l4 = JulLogger.getLogger("org.xnio.nio");
+        let l5 = JulLogger.getLogger("org.jboss.xnio");
+        let l6 = JulLogger.getLogger("org.jboss.threads");
+        let l7 = JulLogger.getLogger("org.jboss.threads.version");
+        let l8 = JulLogger.getLogger("org.jboss.logging");
         l1.setLevel(JulLevel.WARNING);
         l2.setLevel(JulLevel.WARNING);
         l3.setLevel(JulLevel.WARNING);
         l4.setLevel(JulLevel.WARNING);
         l5.setLevel(JulLevel.WARNING);
         l6.setLevel(JulLevel.WARNING);
-        l1 :: l2 :: l3 :: l4 :: l5 :: l6 :: Nil
+        l7.setLevel(JulLevel.WARNING);
+        l8.setLevel(JulLevel.WARNING);
+        l1 :: l2 :: l3 :: l4 :: l5 :: l6 :: l7 :: l8 :: Nil
     }
 
     def logServerError(enabled: Bool, msg: String): Unit \ IO =
@@ -275,26 +282,40 @@ pub mod Weft.Server {
                         case Some(sslCtx) => b7.addHttpsListener(c#port, c#host, sslCtx)
                     };
                     let srv = b8.build();
-                    srv.start();
-                    // Keep strong references to JUL loggers alive through Undertow/XNIO initialization
-                    let _ = List.length(silencedLoggers);
-                    let boundPort = extractBoundPort(srv, c#port);
-                    Ok(ServerHandle.ServerHandle({
-                        server    = srv,
-                        graceful  = graceful,
-                        executor  = vExec,
-                        host      = c#host,
-                        boundPort = boundPort,
-                        ioThreads = resolvedIoThreads,
-                        tls       = isTls
-                    }))
+                    let startedRef = Ref.fresh(Static, false);
+                    try {
+                        srv.start();
+                        Ref.put(true, startedRef);
+                        // Keep strong references to JUL loggers alive through Undertow/XNIO initialization and ServerHandle lifetime
+                        let _ = List.foldLeft((acc, l) -> acc + String.length(l.getName()), 0, silencedLoggers);
+                        let boundPort = extractBoundPort(srv, c#port);
+                        Ok(ServerHandle.ServerHandle({
+                            server          = srv,
+                            graceful        = graceful,
+                            executor        = vExec,
+                            host            = c#host,
+                            boundPort       = boundPort,
+                            ioThreads       = resolvedIoThreads,
+                            tls             = isTls,
+                            silencedLoggers = silencedLoggers
+                        }))
+                    } catch {
+                        case ex: Throwable =>
+                            if (Ref.get(startedRef)) {
+                                try { srv.stop() } catch { case _: Throwable => () }
+                            } else ();
+                            throw ex
+                    }
                 } catch {
                     case ex: Exception =>
-                        try { vExec.shutdown() } catch { case _: Exception => () };
+                        try { vExec.shutdownNow(); () } catch { case _: Throwable => () };
                         let rawMsg = ex.getMessage();
                         let msg = if (Object.isNull(rawMsg)) "Unexpected startup error" else rawMsg;
                         let proto = if (Option.nonEmpty(sslCtxOpt)) "HTTPS" else "HTTP";
                         Err("Failed to start ${proto} server on ${c#host}:${c#port}: ${msg}")
+                    case ex: Throwable =>
+                        try { vExec.shutdownNow(); () } catch { case _: Throwable => () };
+                        throw ex
                 }
         }
     }
@@ -420,7 +441,9 @@ pub mod Weft.Server {
             let finished = try {
                 latch.await(timeoutMs, TimeUnit.MILLISECONDS)
             } catch {
-                case _: InterruptedException => false
+                case _: InterruptedException =>
+                    Thread.currentThread().interrupt();
+                    false
             };
             if (finished) {
                 match Ref.get(resultRef) {
@@ -476,7 +499,7 @@ pub mod Weft.Server {
                         let rawQObj = exchange.getQueryString();
                         let rawQ = if (Object.isNull(rawQObj)) "" else rawQObj;
                         let queryMap = Url.parseQuery(rawQ);
-                        let cb = makeWsConnectCallback(rawPath, wsParams, queryMap, flixHeaders, wsHandler, vExec);
+                        let cb = makeWsConnectCallback(rawPath, wsParams, queryMap, flixHeaders, wsHandler, logErrors, vExec);
                         let handshakeHandler = Handlers.websocket(cb);
                         handshakeHandler.handleRequest(exchange)
                     case None =>
@@ -517,11 +540,13 @@ pub mod Weft.Server {
         queryMap: Map[String, String],
         flixHeaders: Headers,
         wsHandler: WsHandler,
+        logErrors: Bool,
         vExec: ExecutorService
     ): WebSocketConnectionCallback \ IO =
         new WebSocketConnectionCallback {
             def onConnect(_this: WebSocketConnectionCallback, _wsEx: WebSocketHttpExchange, channel: WebSocketChannel): Unit \ IO = {
                 let nullCb: WebSocketCallback[JVoid] = unchecked_cast(null as WebSocketCallback[JVoid]);
+                let closedFired = new AtomicBoolean(false);
                 let session = WebSocket.makeSession(
                     reqPath,
                     wsParams,
@@ -531,30 +556,81 @@ pub mod Weft.Server {
                     bs  -> WebSockets.sendBinary(ByteBuffer.wrap(Vector.toArray(Static, bs)), channel, nullCb),
                     (code, reason) -> WebSockets.sendClose(code, reason, channel, nullCb)
                 );
+
+                def fireCloseOnce(code: Int32, reason: String): Unit \ IO =
+                    if (closedFired.compareAndSet(false, true)) {
+                        try {
+                            let _ = vExec.submit(new Runnable {
+                                def $run(_r: Runnable): Unit \ IO =
+                                    try {
+                                        WebSocket.invokeClose(session, code, reason, wsHandler)
+                                    } catch {
+                                        case ex: Throwable =>
+                                            let raw = ex.getMessage();
+                                            let msg = if (Object.isNull(raw)) ex.getClass().getName() else raw;
+                                            logServerWarn(logErrors, "WebSocket onClose error on ${reqPath}: ${msg}")
+                                    }
+                            });
+                            ()
+                        } catch {
+                            case ex: Throwable =>
+                                let raw = ex.getMessage();
+                                let msg = if (Object.isNull(raw)) ex.getClass().getName() else raw;
+                                logServerWarn(logErrors, "WebSocket failed to schedule onClose on ${reqPath}: ${msg}")
+                        }
+                    } else ();
+
                 let _ = vExec.submit(new Runnable {
                     def $run(_r: Runnable): Unit \ IO =
-                        try { WebSocket.invokeOpen(session, wsHandler) } catch { case _: Throwable => () }
+                        try {
+                            WebSocket.invokeOpen(session, wsHandler)
+                        } catch {
+                            case ex: Throwable =>
+                                let raw = ex.getMessage();
+                                let msg = if (Object.isNull(raw)) ex.getClass().getName() else raw;
+                                logServerWarn(logErrors, "WebSocket onOpen error on ${reqPath}: ${msg}")
+                        }
                 });
                 let listener = new AbstractReceiveListener {
                     def onFullTextMessage(_l: AbstractReceiveListener, _ch: WebSocketChannel, message: BufferedTextMessage): Unit \ IO = {
                         let txt = message.getData();
                         let _ = vExec.submit(new Runnable {
                             def $run(_r: Runnable): Unit \ IO =
-                                try { WebSocket.invokeMessage(session, WsMessage.Text(txt), wsHandler) } catch { case _: Throwable => () }
+                                try {
+                                    WebSocket.invokeMessage(session, WsMessage.Text(txt), wsHandler)
+                                } catch {
+                                    case ex: Throwable =>
+                                        let raw = ex.getMessage();
+                                        let msg = if (Object.isNull(raw)) ex.getClass().getName() else raw;
+                                        logServerWarn(logErrors, "WebSocket onMessage(text) error on ${reqPath}: ${msg}")
+                                }
                         });
                         ()
                     }
                     def onFullBinaryMessage(_l: AbstractReceiveListener, _ch: WebSocketChannel, message: BufferedBinaryMessage): Unit \ IO = {
                         let pooled = message.getData();
-                        let merged = WebSockets.mergeBuffers(pooled.getResource());
-                        let len = merged.remaining();
-                        let arr: Array[Int8, IO] = Array.repeat(Static, len, 0i8);
-                        let _ = merged.get(arr);
-                        pooled.free();
-                        let vec = Array.toVector(arr);
+                        let vec = try {
+                            let merged = WebSockets.mergeBuffers(pooled.getResource());
+                            let len = merged.remaining();
+                            let arr: Array[Int8, IO] = Array.repeat(Static, len, 0i8);
+                            let _ = merged.get(arr);
+                            pooled.free();
+                            Array.toVector(arr)
+                        } catch {
+                            case ex: Throwable =>
+                                try { pooled.free() } catch { case _: Throwable => () };
+                                throw ex
+                        };
                         let _ = vExec.submit(new Runnable {
                             def $run(_r: Runnable): Unit \ IO =
-                                try { WebSocket.invokeMessage(session, WsMessage.Binary(vec), wsHandler) } catch { case _: Throwable => () }
+                                try {
+                                    WebSocket.invokeMessage(session, WsMessage.Binary(vec), wsHandler)
+                                } catch {
+                                    case ex: Throwable =>
+                                        let raw = ex.getMessage();
+                                        let msg = if (Object.isNull(raw)) ex.getClass().getName() else raw;
+                                        logServerWarn(logErrors, "WebSocket onMessage(binary) error on ${reqPath}: ${msg}")
+                                }
                         });
                         ()
                     }
@@ -562,13 +638,20 @@ pub mod Weft.Server {
                         let code = cm.getCode();
                         let rawReason = cm.getReason();
                         let reason = if (Object.isNull(rawReason)) "" else rawReason;
-                        let _ = vExec.submit(new Runnable {
-                            def $run(_r: Runnable): Unit \ IO =
-                                try { WebSocket.invokeClose(session, code, reason, wsHandler) } catch { case _: Throwable => () }
-                        });
-                        ()
+                        fireCloseOnce(code, reason)
+                    }
+                    def onError(_l: AbstractReceiveListener, ch: WebSocketChannel, err: Throwable): Unit \ IO = {
+                        let raw = if (Object.isNull(err)) "WebSocket error" else err.getMessage();
+                        let reason = if (Object.isNull(raw)) err.getClass().getName() else raw;
+                        logServerWarn(logErrors, "WebSocket transport error on ${reqPath}: ${reason}");
+                        fireCloseOnce(1011, reason);
+                        try { ch.close() } catch { case _: Throwable => () }
                     }
                 };
+                channel.addCloseTask(new ChannelListener[WebSocketChannel] {
+                    def handleEvent(_this: ChannelListener[WebSocketChannel], _ch: WebSocketChannel): Unit \ IO =
+                        fireCloseOnce(1006, "Connection closed")
+                });
                 channel.getReceiveSetter().set(listener);
                 channel.resumeReceives()
             }
@@ -590,12 +673,12 @@ pub mod Weft.Server {
                 case Ok((req, streamOpt)) =>
                     match runWithTimeout(handlerTimeoutMs, () -> dispatchApp(req, streamOpt)) {
                         case TimedOutcome.Completed(res) =>
-                            writeResponse(req, res, exchange)
+                            writeResponse(req, res, logErrors, exchange)
                         case TimedOutcome.TimedOut =>
                             logServerWarn(logErrors, "504 Gateway Timeout on ${Request.method(req)} ${Request.path(req)} after ${handlerTimeoutMs}ms");
                             let timeoutRes = Response.text("Gateway Timeout: handler exceeded ${handlerTimeoutMs}ms")
                                 |> Response.withStatus(Status.gatewayTimeout());
-                            writeResponse(req, timeoutRes, exchange)
+                            writeResponse(req, timeoutRes, logErrors, exchange)
                         case TimedOutcome.Failed(errMsg) =>
                             logServerError(logErrors, "500 Internal Server Error on ${Request.method(req)} ${Request.path(req)}: ${errMsg}");
                             let bodyMsg = if (exposeInternalErrors)
@@ -604,26 +687,26 @@ pub mod Weft.Server {
                                 "Internal Server Error";
                             let fallback = Response.text(bodyMsg)
                                 |> Response.withStatus(Status.internalServerError());
-                            writeResponse(req, fallback, exchange)
+                            writeResponse(req, fallback, logErrors, exchange)
                     }
                 case Err(ReadError.TooLarge(limitMsg)) =>
                     let tooLarge = Response.text(limitMsg)
                         |> Response.withStatus(Status.payloadTooLarge());
                     let dummyReq = Request.make(Method.parse(exchange.getRequestMethod().toString()), "/");
-                    writeResponse(dummyReq, tooLarge, exchange)
+                    writeResponse(dummyReq, tooLarge, logErrors, exchange)
                 case Err(ReadError.ReadTimeout) =>
                     logServerWarn(logErrors, "408 Request Timeout reading body on ${exchange.getRequestMethod().toString()} ${exchange.getRequestURI()} after ${readTimeoutMs}ms");
                     let timedOut = Response.text("Request Timeout: reading request body exceeded ${readTimeoutMs}ms")
                         |> Response.withStatus(Status.requestTimeout());
                     let dummyReq = Request.make(Method.parse(exchange.getRequestMethod().toString()), "/");
-                    writeResponse(dummyReq, timedOut, exchange)
+                    writeResponse(dummyReq, timedOut, logErrors, exchange)
                 case Err(ReadError.ReadFailed(msg)) =>
                     logServerWarn(logErrors, "400 Bad Request reading body on ${exchange.getRequestMethod().toString()} ${exchange.getRequestURI()}: ${msg}");
                     let bodyMsg = if (exposeInternalErrors) "Bad Request: ${msg}" else "Bad Request";
                     let bad = Response.text(bodyMsg)
                         |> Response.withStatus(Status.badRequest());
                     let dummyReq = Request.make(Method.parse(exchange.getRequestMethod().toString()), "/");
-                    writeResponse(dummyReq, bad, exchange)
+                    writeResponse(dummyReq, bad, logErrors, exchange)
             }
         } catch {
             case ex: Throwable =>
@@ -640,14 +723,13 @@ pub mod Weft.Server {
                         let fallback = Response.text(bodyMsg)
                             |> Response.withStatus(Status.internalServerError());
                         let dummyReq = Request.get("/");
-                        writeResponse(dummyReq, fallback, exchange)
+                        writeResponse(dummyReq, fallback, logErrors, exchange)
                     } else {
-                        let _ = exchange.endExchange();
-                        ()
+                        try { exchange.getConnection().close() } catch { case _: Throwable => () }
                     }
                 } catch {
                     case _: Throwable =>
-                        try { let _ = exchange.endExchange(); () } catch { case _: Throwable => () }
+                        try { exchange.getConnection().close() } catch { case _: Throwable => () }
                 }
         }
 
@@ -781,7 +863,10 @@ pub mod Weft.Server {
         loopHeaders(Headers.empty())
     }
 
-    def writeResponse(req: Request, res: Response, exchange: HttpServerExchange): Unit \ IO = {
+    def safeCloseOut(out: OutputStream): Unit \ IO =
+        try { out.close() } catch { case _: Throwable => () }
+
+    def writeResponse(req: Request, res: Response, logErrors: Bool, exchange: HttpServerExchange): Unit \ IO = {
         let statusCode = Status.code(Response.status(res));
         let _ = exchange.setStatusCode(statusCode);
         let respHeaders = exchange.getResponseHeaders();
@@ -808,16 +893,24 @@ pub mod Weft.Server {
                         bs -> out.write(Vector.toArray(Static, bs)),
                         () -> out.flush()
                     );
-                    try {
+                    let completedOk = try {
                         streamFn(writer);
                         out.flush();
-                        out.close()
+                        out.close();
+                        true
                     } catch {
-                        case _: Exception =>
-                            try { out.close() } catch { case _: Exception => () }
+                        case ex: Throwable =>
+                            let raw = ex.getMessage();
+                            let msg = if (Object.isNull(raw)) ex.getClass().getName() else raw;
+                            logServerError(logErrors, "Streaming response error on ${Request.method(req)} ${Request.path(req)}: ${msg}");
+                            // Abort the underlying connection rather than sending a deceptive clean chunked EOF
+                            try { exchange.getConnection().close() } catch { case _: Throwable => () };
+                            false
                     };
-                    let _ = exchange.endExchange();
-                    ()
+                    if (completedOk) {
+                        let _ = exchange.endExchange();
+                        ()
+                    } else ()
                 case Body.Empty =>
                     let _ = exchange.setResponseContentLength(0i64);
                     let _ = exchange.endExchange();
@@ -831,8 +924,14 @@ pub mod Weft.Server {
                         let bodyBytes = s.getBytes(StandardCharsets.UTF_8);
                         let _ = exchange.setResponseContentLength(Int32.toInt64(Array.length(bodyBytes)));
                         let out = exchange.getOutputStream();
-                        out.write(bodyBytes);
-                        out.close();
+                        try {
+                            out.write(bodyBytes);
+                            out.close()
+                        } catch {
+                            case ex: Throwable =>
+                                safeCloseOut(out);
+                                throw ex
+                        };
                         let _ = exchange.endExchange();
                         ()
                     }
@@ -846,8 +945,14 @@ pub mod Weft.Server {
                         let bodyBytes = Vector.toArray(Static, bodyVec);
                         let _ = exchange.setResponseContentLength(Int32.toInt64(len));
                         let out = exchange.getOutputStream();
-                        out.write(bodyBytes);
-                        out.close();
+                        try {
+                            out.write(bodyBytes);
+                            out.close()
+                        } catch {
+                            case ex: Throwable =>
+                                safeCloseOut(out);
+                                throw ex
+                        };
                         let _ = exchange.endExchange();
                         ()
                     }

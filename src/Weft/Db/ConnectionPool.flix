@@ -8,6 +8,8 @@ pub mod Weft.Db.ConnectionPool {
     import java.lang.InterruptedException
     import java.lang.{Long => JLong}
     import java.lang.System
+    import java.lang.Thread
+    import java.lang.Throwable
     import java.sql.Connection
     import java.util.concurrent.ConcurrentHashMap
     import java.util.concurrent.LinkedBlockingDeque
@@ -73,7 +75,14 @@ pub mod Weft.Db.ConnectionPool {
             Ok(())
         else {
             let ConnectionPool.ConnectionPool(p) = pool;
-            match (p#factory)() {
+            let openRes = try {
+                (p#factory)()
+            } catch {
+                case ex: Throwable =>
+                    close(pool);
+                    throw ex
+            };
+            match openRes {
                 case Err(msg) => Err(msg)
                 case Ok(conn) =>
                     let now = System.currentTimeMillis();
@@ -93,84 +102,129 @@ pub mod Weft.Db.ConnectionPool {
             Err((DbErrorKind.ConnectionFailed, "Database connection pool is closed"))
         else {
             let timeoutMs = PoolConfig.acquireTimeoutMs(p#config);
-            let acquired = try {
-                p#permits.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)
+            let deadlineNanos = System.nanoTime() + Int64.max(0i64, timeoutMs) * 1000000i64;
+            let acquireRes = try {
+                Ok(p#permits.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS))
             } catch {
-                case _: InterruptedException => false
+                case _: InterruptedException =>
+                    Thread.currentThread().interrupt();
+                    Err("Interrupted while waiting for a database connection")
             };
-            if (not acquired)
-                Err((DbErrorKind.ConnectionFailed, "Timed out waiting for a database connection after ${timeoutMs}ms"))
-            else if (p#closed.get()) {
-                p#permits.release();
-                Err((DbErrorKind.ConnectionFailed, "Database connection pool is closed"))
-            } else {
-                let now = System.currentTimeMillis();
-                match pollValidIdle(p#config, now, p#idle) {
-                    case Some((conn, createdAtMs)) =>
-                        let _ = p#activeMeta.put(conn, JLong.valueOf(createdAtMs));
-                        let _ = p#activeCount.incrementAndGet();
-                        Ok(conn)
-                    case None =>
-                        match (p#factory)() {
-                            case Ok(conn) =>
-                                let createdAt = System.currentTimeMillis();
-                                let _ = p#activeMeta.put(conn, JLong.valueOf(createdAt));
-                                let _ = p#totalCreated.incrementAndGet();
-                                let _ = p#activeCount.incrementAndGet();
-                                Ok(conn)
-                            case Err(msg) =>
+            match acquireRes {
+                case Err(intMsg) =>
+                    Err((DbErrorKind.ConnectionFailed, intMsg))
+                case Ok(false) =>
+                    Err((DbErrorKind.ConnectionFailed, "Timed out waiting for a database connection after ${timeoutMs}ms"))
+                case Ok(true) =>
+                    if (p#closed.get()) {
+                        p#permits.release();
+                        Err((DbErrorKind.ConnectionFailed, "Database connection pool is closed"))
+                    } else {
+                        try {
+                            let now = System.currentTimeMillis();
+                            evictExpiredTail(p#config, now, p#idle);
+                            match pollValidIdle(p#config, now, deadlineNanos, p#idle) {
+                                case IdlePoll.Found(conn, createdAtMs) =>
+                                    if (p#closed.get()) {
+                                        safeClose(conn);
+                                        p#permits.release();
+                                        Err((DbErrorKind.ConnectionFailed, "Database connection pool is closed"))
+                                    } else {
+                                        let _ = p#activeMeta.put(conn, JLong.valueOf(createdAtMs));
+                                        let _ = p#activeCount.incrementAndGet();
+                                        Ok(conn)
+                                    }
+                                case IdlePoll.DeadlineExceeded =>
+                                    p#permits.release();
+                                    Err((DbErrorKind.ConnectionFailed, "Timed out validating idle database connections after ${timeoutMs}ms"))
+                                case IdlePoll.Empty =>
+                                    match (p#factory)() {
+                                        case Ok(conn) =>
+                                            if (p#closed.get()) {
+                                                safeClose(conn);
+                                                p#permits.release();
+                                                Err((DbErrorKind.ConnectionFailed, "Database connection pool is closed"))
+                                            } else {
+                                                let createdAt = System.currentTimeMillis();
+                                                let _ = p#activeMeta.put(conn, JLong.valueOf(createdAt));
+                                                let _ = p#totalCreated.incrementAndGet();
+                                                let _ = p#activeCount.incrementAndGet();
+                                                Ok(conn)
+                                            }
+                                        case Err(msg) =>
+                                            p#permits.release();
+                                            Err((DbErrorKind.ConnectionFailed, msg))
+                                    }
+                            }
+                        } catch {
+                            case ex: Throwable =>
                                 p#permits.release();
-                                Err((DbErrorKind.ConnectionFailed, msg))
+                                throw ex
                         }
-                }
+                    }
             }
         }
     }
 
     ///
     /// Returns a healthy `conn` back to `pool` (or closes it if broken/closed/non-autocommit/past maxLifetime)
-    /// and releases its semaphore permit.
+    /// and releases its semaphore permit. Idempotent if called more than once for the same checkout.
     ///
     pub def release(pool: ConnectionPool, conn: Connection): Unit \ IO = {
         let ConnectionPool.ConnectionPool(p) = pool;
-        let now = System.currentTimeMillis();
         let createdObj = p#activeMeta.remove(conn);
-        let createdAtMs = if (Object.isNull(createdObj)) now else createdObj.longValue();
-        let _ = p#activeCount.decrementAndGet();
-        let maxLife = PoolConfig.maxLifetimeMs(p#config);
-        let expired = maxLife > 0i64 and (now - createdAtMs) >= maxLife;
-        let reusable = if (p#closed.get() or expired)
-            false
-        else
-            try {
-                not conn.isClosed() and conn.getAutoCommit()
-            } catch {
-                case _: Exception => false
-            };
-        if (reusable) {
-            let offered = p#idle.offerFirst(PooledConn.PooledConn(conn, createdAtMs, now));
-            if (not offered) safeClose(conn) else ()
+        if (Object.isNull(createdObj)) {
+            ()
         } else {
-            safeClose(conn)
-        };
-        p#permits.release()
+            let now = System.currentTimeMillis();
+            let createdAtMs = createdObj.longValue();
+            let _ = p#activeCount.decrementAndGet();
+            evictExpiredTail(p#config, now, p#idle);
+            let maxLife = PoolConfig.maxLifetimeMs(p#config);
+            let expired = maxLife > 0i64 and (now - createdAtMs) >= maxLife;
+            let reusable = if (p#closed.get() or expired)
+                false
+            else
+                try {
+                    not conn.isClosed() and conn.getAutoCommit()
+                } catch {
+                    case _: Throwable => false
+                };
+            if (reusable) {
+                let offered = p#idle.offerFirst(PooledConn.PooledConn(conn, createdAtMs, now));
+                if (not offered)
+                    safeClose(conn)
+                else if (p#closed.get())
+                    drainAndClose(p#idle)
+                else
+                    ()
+            } else {
+                safeClose(conn)
+            };
+            p#permits.release()
+        }
     }
 
     ///
     /// Permanently closes a broken `conn` without returning it to the idle queue,
     /// releasing its permit so future callers can open a fresh replacement.
+    /// Idempotent if called more than once for the same checkout.
     ///
     pub def evict(pool: ConnectionPool, conn: Connection): Unit \ IO = {
         let ConnectionPool.ConnectionPool(p) = pool;
-        let _ = p#activeMeta.remove(conn);
-        let _ = p#activeCount.decrementAndGet();
+        let removed = p#activeMeta.remove(conn);
         safeClose(conn);
-        p#permits.release()
+        if (not Object.isNull(removed)) {
+            let _ = p#activeCount.decrementAndGet();
+            p#permits.release()
+        } else {
+            ()
+        }
     }
 
     ///
     /// Borrows a connection, executes `f`, and guarantees the connection is returned
-    /// (or evicted on exception) before returning.
+    /// (or evicted on `ConnectionFailed` / exception / `Throwable`) before returning.
     ///
     pub def withConnection(
         pool: ConnectionPool,
@@ -181,13 +235,19 @@ pub mod Weft.Db.ConnectionPool {
             case Ok(conn) =>
                 try {
                     let res = f(conn);
-                    release(pool, conn);
+                    match res {
+                        case Err((DbErrorKind.ConnectionFailed, _)) => evict(pool, conn)
+                        case _                                      => release(pool, conn)
+                    };
                     res
                 } catch {
                     case ex: Exception =>
                         evict(pool, conn);
                         let rawMsg = ex.getMessage();
                         Err((DbErrorKind.QueryFailed, if (Object.isNull(rawMsg)) "Database operation failed" else rawMsg))
+                    case ex: Throwable =>
+                        evict(pool, conn);
+                        throw ex
                 }
         }
 
@@ -217,32 +277,83 @@ pub mod Weft.Db.ConnectionPool {
 
     // --- Internal Helpers ---
 
-    def pollValidIdle(
+    enum IdlePoll {
+        case Found(Connection, Int64)
+        case Empty
+        case DeadlineExceeded
+    }
+
+    def isExpiredIdle(cfg: PoolConfig, nowMs: Int64, createdAtMs: Int64, lastUsedAtMs: Int64): Bool = {
+        let maxLife = PoolConfig.maxLifetimeMs(cfg);
+        let idleTimeout = PoolConfig.idleTimeoutMs(cfg);
+        let pastMaxLife = maxLife > 0i64 and (nowMs - createdAtMs) >= maxLife;
+        let pastIdle = idleTimeout > 0i64 and (nowMs - lastUsedAtMs) >= idleTimeout;
+        pastMaxLife or pastIdle
+    }
+
+    def evictExpiredTail(
         cfg: PoolConfig,
         nowMs: Int64,
         deque: LinkedBlockingDeque[PooledConn]
-    ): Option[(Connection, Int64)] \ IO = {
+    ): Unit \ IO = {
+        let tail = deque.peekLast();
+        if (Object.isNull(tail)) {
+            ()
+        } else {
+            let PooledConn.PooledConn(_, createdAtMs, lastUsedAtMs) = tail;
+            if (isExpiredIdle(cfg, nowMs, createdAtMs, lastUsedAtMs)) {
+                let removed = deque.pollLast();
+                if (not Object.isNull(removed)) {
+                    let PooledConn.PooledConn(conn, rCreated, rLastUsed) = removed;
+                    if (isExpiredIdle(cfg, nowMs, rCreated, rLastUsed)) {
+                        safeClose(conn);
+                        evictExpiredTail(cfg, nowMs, deque)
+                    } else {
+                        let offered = deque.offerLast(removed);
+                        if (not offered) safeClose(conn) else ()
+                    }
+                } else ()
+            } else ()
+        }
+    }
+
+    def pollValidIdle(
+        cfg: PoolConfig,
+        nowMs: Int64,
+        deadlineNanos: Int64,
+        deque: LinkedBlockingDeque[PooledConn]
+    ): IdlePoll \ IO = {
         let entry = deque.pollFirst();
         if (Object.isNull(entry))
-            None
+            IdlePoll.Empty
         else {
             let PooledConn.PooledConn(conn, createdAtMs, lastUsedAtMs) = entry;
-            let maxLife = PoolConfig.maxLifetimeMs(cfg);
-            let idleTimeout = PoolConfig.idleTimeoutMs(cfg);
-            let pastMaxLife = maxLife > 0i64 and (nowMs - createdAtMs) >= maxLife;
-            let pastIdle = idleTimeout > 0i64 and (nowMs - lastUsedAtMs) >= idleTimeout;
-            if (pastMaxLife or pastIdle) {
+            if (isExpiredIdle(cfg, nowMs, createdAtMs, lastUsedAtMs)) {
                 safeClose(conn);
-                pollValidIdle(cfg, nowMs, deque)
+                pollValidIdle(cfg, nowMs, deadlineNanos, deque)
             } else {
+                let remainingNanos = deadlineNanos - System.nanoTime();
                 let valSecs = PoolConfig.validationTimeoutSec(cfg);
                 let valInterval = PoolConfig.validationIntervalMs(cfg);
                 let needsValidation = valSecs > 0 and (valInterval <= 0i64 or (nowMs - lastUsedAtMs) >= valInterval);
-                if (isHealthy(if (needsValidation) valSecs else 0, conn))
-                    Some((conn, createdAtMs))
-                else {
-                    safeClose(conn);
-                    pollValidIdle(cfg, nowMs, deque)
+                if (needsValidation and remainingNanos <= 0i64) {
+                    let offered = deque.offerFirst(entry);
+                    if (not offered) safeClose(conn) else ();
+                    IdlePoll.DeadlineExceeded
+                } else {
+                    let effectiveValSecs = if (needsValidation) {
+                        let remSecs = Int64.clampToInt32(min = 1, max = valSecs, (remainingNanos + 999999999i64) / 1000000000i64);
+                        Int32.min(valSecs, remSecs)
+                    } else 0;
+                    if (isHealthy(effectiveValSecs, conn))
+                        IdlePoll.Found(conn, createdAtMs)
+                    else {
+                        safeClose(conn);
+                        if (System.nanoTime() >= deadlineNanos)
+                            IdlePoll.DeadlineExceeded
+                        else
+                            pollValidIdle(cfg, nowMs, deadlineNanos, deque)
+                    }
                 }
             }
         }
@@ -257,7 +368,7 @@ pub mod Weft.Db.ConnectionPool {
             else
                 true
         } catch {
-            case _: Exception => false
+            case _: Throwable => false
         }
 
     def drainAndClose(deque: LinkedBlockingDeque[PooledConn]): Unit \ IO = {
@@ -275,7 +386,7 @@ pub mod Weft.Db.ConnectionPool {
         try {
             if (not conn.isClosed()) conn.close() else ()
         } catch {
-            case _: Exception => ()
+            case _: Throwable => ()
         }
 
 }

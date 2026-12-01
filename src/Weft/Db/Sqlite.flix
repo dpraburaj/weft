@@ -67,6 +67,9 @@ pub mod Weft.Db.Sqlite {
             lock.unlock()
         } catch {
             case _: Exception => lock.unlock()
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
         }
     }
 
@@ -101,13 +104,19 @@ pub mod Weft.Db.Sqlite {
         match open(cfg) {
             case Err(msg) => Err(msg)
             case Ok(db) =>
-                let res = run {
-                    Ok(runWith(db, f))
-                } with handler DbError {
-                    def raise(kind, msg, _k) = {
-                        close(db);
-                        DbError.raise(kind, msg)
+                let res = try {
+                    run {
+                        Ok(runWith(db, f))
+                    } with handler DbError {
+                        def raise(kind, msg, _k) = {
+                            close(db);
+                            DbError.raise(kind, msg)
+                        }
                     }
+                } catch {
+                    case ex: Throwable =>
+                        close(db);
+                        throw ex
                 };
                 close(db);
                 res
@@ -132,7 +141,7 @@ pub mod Weft.Db.Sqlite {
             def unlockMany(n: Int32): Unit \ IO =
                 if (n <= 0) ()
                 else {
-                    try { lock.unlock() } catch { case _: Exception => () };
+                    try { lock.unlock() } catch { case _: Throwable => () };
                     unlockMany(n - 1)
                 };
 
@@ -144,7 +153,7 @@ pub mod Weft.Db.Sqlite {
                     try {
                         conn.rollback()
                     } catch {
-                        case _: Exception => ()
+                        case _: Throwable => ()
                     };
                     Jdbc.safeRestoreAutoCommit(conn);
                     Ref.put(0, txDepth);
@@ -195,6 +204,9 @@ pub mod Weft.Db.Sqlite {
                             case ex: SQLException =>
                                 lock.unlock();
                                 Err((DbErrorKind.TransactionFailed, "Failed to begin transaction: ${ex.getMessage()}"))
+                            case ex: Throwable =>
+                                lock.unlock();
+                                throw ex
                         };
                         k(beginRes)
                     }
@@ -224,6 +236,22 @@ pub mod Weft.Db.Sqlite {
                             } catch {
                                 case ex: SQLException =>
                                     if (depth <= 1) {
+                                        try { conn.rollback() } catch { case _: Throwable => () };
+                                        Jdbc.safeRestoreAutoCommit(conn);
+                                        Ref.put(0, txDepth);
+                                        Ref.put(false, inTx)
+                                    } else {
+                                        let spLevel = depth - 1;
+                                        try { Jdbc.execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
+                                        try { Jdbc.execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
+                                        Ref.put(spLevel, txDepth)
+                                    };
+                                    Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
+                                    lock.unlock();
+                                    Err((DbErrorKind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}"))
+                                case ex: Throwable =>
+                                    if (depth <= 1) {
+                                        try { conn.rollback() } catch { case _: Throwable => () };
                                         Jdbc.safeRestoreAutoCommit(conn);
                                         Ref.put(0, txDepth);
                                         Ref.put(false, inTx)
@@ -232,7 +260,7 @@ pub mod Weft.Db.Sqlite {
                                     };
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock();
-                                    Err((DbErrorKind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}"))
+                                    throw ex
                             };
                             k(commitRes)
                         }
@@ -260,7 +288,7 @@ pub mod Weft.Db.Sqlite {
                                     lock.unlock()
                                 }
                             } catch {
-                                case _: Exception =>
+                                case _: Throwable =>
                                     if (depth <= 1) {
                                         Jdbc.safeRestoreAutoCommit(conn);
                                         Ref.put(0, txDepth);
@@ -325,6 +353,10 @@ pub mod Weft.Db.Sqlite {
                         Jdbc.safeCloseStmt(stmt);
                         safeCloseConn(conn);
                         Err("Failed to configure SQLite PRAGMAs (${jdbcUrl}): ${ex.getMessage()}")
+                    case ex: Throwable =>
+                        Jdbc.safeCloseStmt(stmt);
+                        safeCloseConn(conn);
+                        throw ex
                 }
             }
         } catch {
@@ -335,7 +367,7 @@ pub mod Weft.Db.Sqlite {
         try {
             if (not conn.isClosed()) conn.close() else ()
         } catch {
-            case _: Exception => ()
+            case _: Throwable => ()
         }
 
     def execLocked(lock: ReentrantLock, action: Unit -> Result[(DbErrorKind, String), a] \ IO): Result[(DbErrorKind, String), a] \ IO = {
@@ -347,7 +379,11 @@ pub mod Weft.Db.Sqlite {
         } catch {
             case ex: Exception =>
                 lock.unlock();
-                Err((DbErrorKind.QueryFailed, ex.getMessage()))
+                let raw = ex.getMessage();
+                Err((DbErrorKind.QueryFailed, if (Object.isNull(raw)) "SQLite operation failed" else raw))
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
         }
     }
 

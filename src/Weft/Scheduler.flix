@@ -13,9 +13,11 @@ pub mod Weft.Scheduler {
     import java.lang.InterruptedException
     import java.lang.Runnable
     import java.lang.Thread
+    import java.lang.Throwable
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
+    import java.util.logging.{Logger => JulLogger}
 
     ///
     /// An immutable, effect-polymorphic recurring task scheduler (inspired by Laravel's
@@ -63,11 +65,11 @@ pub mod Weft.Scheduler {
         lockTtlMs: Int64,
         action: Unit -> Unit \ ef1,
         s: Scheduler[ef2]
-    ): Scheduler[ef1 + ef2 + {Cache, Clock}] = {
+    ): Scheduler[ef1 + ef2 + {Cache, Clock, Abort}] = {
         let lockKey = "_weft_sched_lock:${name}";
-        let guarded: Unit -> Unit \ ef1 + {Cache, Clock} = () -> {
+        let guarded: Unit -> Unit \ ef1 + {Cache, Clock, Abort} = () -> {
             let owner = "sched:${name}:${Clock.now()}";
-            let _ = Cache.withLockOwner(lockKey, owner, lockTtlMs, () -> action());
+            let _ = Cache.withLockOwnerAbort(lockKey, owner, lockTtlMs, () -> action());
             ()
         };
         task(name, sched, guarded, s)
@@ -130,12 +132,25 @@ pub mod Weft.Scheduler {
             let lastRun = ScheduleStore.getLastRun(tName);
             if (Schedule.isDue(ScheduledTask.schedule(t), lastRun, nowMs)) {
                 ScheduleStore.recordRun(tName, nowMs);
-                let res = Abort.runWithResult(() -> (ScheduledTask.action(t))());
+                let res = try {
+                    match Abort.runWithResult(() -> (ScheduledTask.action(t))()) {
+                        case Ok(())      => Ok(())
+                        case Err(reason) => Err("aborted: ${RichString.toString(reason)}")
+                    }
+                } catch {
+                    case ex: Exception =>
+                        let msg = unsafe IO {
+                            let raw = ex.getMessage();
+                            let cls = ex.getClass().getSimpleName();
+                            "threw ${cls}: ${if (Object.isNull(raw)) "no message" else raw}"
+                        };
+                        Err(msg)
+                };
                 match res {
                     case Ok(()) =>
                         Logger.info("Scheduled task '${tName}' completed")
                     case Err(reason) =>
-                        Logger.fatal("Scheduled task '${tName}' aborted: ${RichString.toString(reason)}")
+                        Logger.fatal("Scheduled task '${tName}' ${reason}")
                 };
                 tName :: ranAcc
             } else {
@@ -165,7 +180,18 @@ pub mod Weft.Scheduler {
             let _ = try {
                 runTick()
             } catch {
-                case _: Exception => Nil
+                case ex: Exception =>
+                    let raw = ex.getMessage();
+                    let cls = ex.getClass().getSimpleName();
+                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    JulLogger.getLogger("weft.scheduler").warning("Scheduler tick error: ${msg}");
+                    Nil
+                case ex: Throwable =>
+                    let raw = ex.getMessage();
+                    let cls = ex.getClass().getName();
+                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    JulLogger.getLogger("weft.scheduler").severe("Scheduler fatal error: ${msg}");
+                    throw ex
             };
             if (running.get()) {
                 try {
