@@ -17,12 +17,34 @@ Or add it directly to your `flix.toml`:
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.17.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.18.0", mount = "weft", security = "unrestricted" }
 ```
 
 > `security = "unrestricted"` is required by Flix because Weft uses Java interop (Undertow, virtual threads) and bundles `io.undertow:undertow-core`, `org.xerial:sqlite-jdbc`, and `org.postgresql:postgresql`.
 
 Requires **Flix 0.80.0+** and **JDK 21+**.
+
+## Project Scaffolder (`bin/weft`)
+
+Generate a new Weft application with your preferred organizing architecture, database backend, and UI style using the zero-dependency `bin/weft` CLI:
+
+```bash
+# Interactive prompts for architecture, database, and UI
+./bin/weft new my-app
+
+# Or pass flags directly (non-interactive)
+./bin/weft new billing-api --arch hexagonal --db postgres --ui api
+./bin/weft new notes-web   --arch vertical  --db sqlite   --ui ssr
+./bin/weft new tiny-svc    --arch minimal   --db none     --ui api
+```
+
+| Option | Values | Default |
+|---|---|---|
+| `--arch` | `vertical` (`Features/<Feature>/*` + `Shared/*`), `hexagonal` (`Domain/Ports` algebraic effects + `Adapters/{Inbound,Outbound}`), `minimal` (`Main.flix` + `App.flix`) | `vertical` |
+| `--db` | `sqlite` (WAL + migrations + `Weft.Sql.*`), `postgres` (`DATABASE_URL` + advisory-locked migrations), `none` (thread-safe in-memory store) | `sqlite` |
+| `--ui` | `api` (JSON REST + `422` validation + OpenAPI `/openapi.json` & `/docs`), `ssr` (`Weft.Html` pages + HTML forms + negotiated errors) | `api` |
+
+Every generated project includes the recommended production middleware ordering (`error` & `recoverAbort` inside `metrics`, `tracing`, and structured JSON request logging), `/healthz`, `/readyz`, `/metrics`, graceful shutdown (`Server.serveWithShutdown`), and pure zero-IO `TestClient` tests (plus in-memory SQLite integration tests when `--db sqlite`).
 
 ## Quick Start
 
@@ -233,6 +255,9 @@ flix doc
 
 # Build distributable .fpkg
 flix build-pkg
+
+# Verify all scaffolded project templates (requires flix build-pkg first)
+./tools/verify-scaffold.sh
 ```
 
 ## License

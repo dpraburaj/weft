@@ -1,0 +1,2754 @@
+#!/usr/bin/env python3
+"""Weft project scaffolder CLI (`weft new <name> [options]`).
+
+Zero-dependency Python 3 CLI for generating idiomatic, production-structured
+Flix web applications powered by Weft.
+
+Supports:
+  --arch  vertical (default) | hexagonal | minimal
+  --db    sqlite (default)   | postgres  | none
+  --ui    api (default)      | ssr
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+CLI_VERSION = "0.18.0"
+DEFAULT_FLIX_VERSION = "0.80.0"
+DEFAULT_WEFT_VERSION = "0.18.0"
+
+VALID_ARCHS = ("vertical", "hexagonal", "minimal")
+VALID_DBS = ("sqlite", "postgres", "none")
+VALID_UIS = ("api", "ssr")
+
+ARCH_DESCRIPTIONS = {
+    "vertical": "Vertical Slice (Features/<Feature>/* + Shared/*) [recommended]",
+    "hexagonal": "Hexagonal / Ports & Adapters (Domain/Ports effs + Inbound/Outbound Adapters)",
+    "minimal": "Minimal flat layout (Main.flix + App.flix) for small services",
+}
+
+DB_DESCRIPTIONS = {
+    "sqlite": "Embedded SQLite (WAL mode, migrations, Weft.Sql.*)",
+    "postgres": "Pooled PostgreSQL (DATABASE_URL, advisory-locked migrations, Weft.Sql.*)",
+    "none": "In-memory store only (no database dependency)",
+}
+
+UI_DESCRIPTIONS = {
+    "api": "JSON REST API + Validation (422) + OpenAPI 3.1 (/openapi.json, /docs)",
+    "ssr": "Server-rendered HTML via Weft.Html + forms + negotiated errors",
+}
+
+
+@dataclass(frozen=True)
+class ProjectSpec:
+    name: str
+    title: str
+    arch: str
+    db: str
+    ui: str
+    weft_version: str
+    flix_version: str
+
+
+def detect_repo_weft_version() -> str:
+    """If invoked from a Weft checkout, read the current version from flix.toml."""
+    script_dir = Path(__file__).resolve().parent
+    toml_path = script_dir.parent / "flix.toml"
+    if toml_path.is_file():
+        text = toml_path.read_text(encoding="utf-8")
+        m = re.search(r'^\s*version\s*=\s*"([^"]+)"', text, re.MULTILINE)
+        if m:
+            return m.group(1)
+    return DEFAULT_WEFT_VERSION
+
+
+def validate_project_name(raw: str) -> str:
+    name = raw.strip()
+    if not name or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", name):
+        raise ValueError(
+            f"Invalid project name '{raw}'. Use letters, digits, '-' or '_', starting with a letter."
+        )
+    return name
+
+
+def to_display_title(name: str) -> str:
+    parts = re.split(r"[-_]+", name)
+    return " ".join(p.capitalize() for p in parts if p)
+
+
+def prompt_choice(label: str, choices: tuple[str, ...], descriptions: Dict[str, str], default: str) -> str:
+    print(f"\n{label}:")
+    default_idx = choices.index(default) + 1
+    for i, c in enumerate(choices, start=1):
+        marker = " (default)" if c == default else ""
+        print(f"  {i}) {c:10s} - {descriptions[c]}{marker}")
+    while True:
+        raw = input(f"Choose [1-{len(choices)}] (default {default_idx}): ").strip().lower()
+        if not raw:
+            return default
+        if raw in choices:
+            return raw
+        if raw.isdigit():
+            idx = int(raw)
+            if 1 <= idx <= len(choices):
+                return choices[idx - 1]
+        print(f"  Please enter 1-{len(choices)} or one of {', '.join(choices)}.")
+
+
+# =============================================================================
+# Shared Project Files (flix.toml, .gitignore, .env.example, README.md)
+# =============================================================================
+
+
+def render_flix_toml(spec: ProjectSpec) -> str:
+    return f"""[package]
+version    = "0.1.0"
+repository = "github:your-org/{spec.name}"
+flix       = "{spec.flix_version}"
+
+[dependencies]
+"github:dpraburaj/weft" = {{ version = "{spec.weft_version}", mount = "weft", security = "unrestricted" }}
+"""
+
+
+def render_gitignore() -> str:
+    return """build/
+artifact/
+lib/
+packages.lock
+.env
+*.db
+*.db-wal
+*.db-shm
+"""
+
+
+def render_env_example(spec: ProjectSpec) -> str:
+    lines = [
+        "# Server configuration",
+        "HOST=127.0.0.1",
+        "PORT=8080",
+    ]
+    if spec.db == "sqlite":
+        lines += [
+            "",
+            "# Embedded SQLite database path",
+            f"DATABASE_PATH={spec.name}.db",
+        ]
+    elif spec.db == "postgres":
+        lines += [
+            "",
+            "# PostgreSQL connection string",
+            f"DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/{spec.name.replace('-', '_')}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def render_readme(spec: ProjectSpec) -> str:
+    endpoints = [
+        "- `GET /healthz` — Liveness probe (`200 OK`)",
+        "- `GET /readyz` — Readiness probe (checks database connectivity when enabled)",
+        "- `GET /metrics` — Prometheus / OpenMetrics endpoint",
+    ]
+    if spec.ui == "api":
+        endpoints += [
+            "- `GET /openapi.json` & `GET /docs` — OpenAPI 3.1 spec and Swagger UI",
+            "- `GET /api/notes` — List notes",
+            "- `POST /api/notes` — Create a note (`{\"title\": \"...\", \"body\": \"...\"}`)",
+            "- `GET /api/notes/:id` — Fetch a note by ID",
+            "- `DELETE /api/notes/:id` — Delete a note by ID",
+        ]
+    else:
+        endpoints += [
+            "- `GET /` — Server-rendered HTML notes page",
+            "- `POST /notes` — Create a note via HTML form",
+            "- `POST /notes/:id/delete` — Delete a note via HTML form",
+        ]
+
+    db_note = {
+        "sqlite": f"Uses embedded SQLite (`DATABASE_PATH`, default `{spec.name}.db`) with WAL mode and automatic startup migrations.",
+        "postgres": "Uses pooled PostgreSQL (`DATABASE_URL`) with advisory-locked startup migrations (`Migration.runAllPostgres`).",
+        "none": "Uses a thread-safe in-memory store (no external database required).",
+    }[spec.db]
+
+    arch_section = {
+        "vertical": """## Architecture: Vertical Slice
+
+```text
+src/
+├── Main.flix                   # IO composition root (Env, DB, Health, Server.serveWithShutdown)
+├── App.flix                    # Pure Router + production middleware ordering
+├── Shared/
+│   └── Config.flix             # Typed Env configuration
+└── Features/
+    ├── Health/
+    │   └── HealthRoutes.flix   # /healthz + /readyz probes
+    └── Notes/
+        ├── Note.flix           # Domain record + JSON codecs
+        ├── NoteStore.flix      # Algebraic effect + Pure / DB / InMemory handlers
+        └── NoteRoutes.flix     # HTTP handlers (plus NoteViews.flix when --ui ssr)
+```""",
+        "hexagonal": """## Architecture: Hexagonal (Ports & Adapters)
+
+Flix algebraic effects model **Ports** directly—`Domain/` never imports HTTP or SQL libraries:
+
+```text
+src/
+├── Main.flix                                   # Composition root wiring adapters to ports
+├── Domain/
+│   ├── Model/Note.flix                         # Pure domain model & validation
+│   ├── Ports/NoteRepository.flix               # Outbound port (`eff NoteRepository`)
+│   └── Services/NoteService.flix               # Pure effect-polymorphic use-cases
+└── Adapters/
+    ├── Inbound/Http/                           # HTTP Router, middleware & handlers
+    └── Outbound/
+        ├── Memory/InMemoryNoteRepository.flix  # Pure (tests) + thread-safe in-memory adapter
+        └── Db/                                 # SQLite/Postgres adapter + migrations (when enabled)
+```""",
+        "minimal": """## Architecture: Minimal
+
+```text
+src/
+├── Main.flix   # IO composition root + graceful shutdown
+└── App.flix    # Router, middleware stack, handlers, and store
+```""",
+    }[spec.arch]
+
+    ep_text = "\n".join(endpoints)
+    return f"""# {spec.title}
+
+Generated with `weft new {spec.name} --arch {spec.arch} --db {spec.db} --ui {spec.ui}`.
+
+{db_note}
+
+{arch_section}
+
+## Quick Start
+
+```bash
+# Typecheck
+flix check
+
+# Run pure + integration tests (no external services required)
+flix test
+
+# Start HTTP server (default http://127.0.0.1:8080)
+flix run
+```
+
+## Endpoints
+
+{ep_text}
+"""
+
+
+# =============================================================================
+# SQL Migration & Schema Snippets
+# =============================================================================
+
+
+def notes_migration_ddl(db: str) -> str:
+    if db == "postgres":
+        return (
+            '"CREATE TABLE IF NOT EXISTS notes (" +\n'
+            '            "  id BIGSERIAL PRIMARY KEY," +\n'
+            '            "  title TEXT NOT NULL," +\n'
+            '            "  body TEXT NOT NULL DEFAULT \'\'" +\n'
+            '            ")"'
+        )
+    return (
+        '"CREATE TABLE IF NOT EXISTS notes (" +\n'
+        '            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +\n'
+        '            "  title TEXT NOT NULL," +\n'
+        '            "  body TEXT NOT NULL DEFAULT \'\'" +\n'
+        '            ")"'
+    )
+
+
+def render_config_module(module_name: str, spec: ProjectSpec) -> str:
+    extra_fields = ""
+    extra_reads = ""
+    if spec.db == "sqlite":
+        extra_fields = ",\n        databasePath = String"
+        extra_reads = f',\n            databasePath = Env.getOrDefault("DATABASE_PATH", "{spec.name}.db")'
+    elif spec.db == "postgres":
+        extra_fields = ",\n        databaseUrl = String"
+        default_url = f"postgres://postgres:postgres@127.0.0.1:5432/{spec.name.replace('-', '_')}"
+        extra_reads = f',\n            databaseUrl = Env.getOrDefault("DATABASE_URL", "{default_url}")'
+
+    return f"""pub mod {module_name} {{
+    use weft::Weft.Env
+
+    pub type alias AppConfig = {{
+        host = String,
+        port = Int32{extra_fields}
+    }}
+
+    ///
+    /// Loads typed application configuration via the `Weft.Env` algebraic effect.
+    ///
+    pub def load(): AppConfig \\ Env = {{
+        host = Env.getOrDefault("HOST", "127.0.0.1"),
+        port = Env.getIntOrDefault("PORT", 8080){extra_reads}
+    }}
+}}
+"""
+
+
+# =============================================================================
+# 1. VERTICAL SLICE ARCHITECTURE
+# =============================================================================
+
+
+def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
+    files: Dict[str, str] = {}
+    files["src/Shared/Config.flix"] = render_config_module("Shared.Config", spec)
+
+    # Shared HTML layout for SSR
+    if spec.ui == "ssr":
+        files["src/Shared/Views.flix"] = f"""pub mod Shared.Views {{
+    use weft::Weft.Html
+    use weft::Weft.Html.{{a, div, h1Text, header, href, inlineStyle, main_, nav, text}}
+    use weft::Weft.HtmlDoc
+
+    pub def layout(pageTitle: String, bodyContent: Unit -> Unit \\ ef): HtmlDoc \\ (ef - Html) =
+        Html.pageWithHead(
+            "${{pageTitle}} · {spec.title}",
+            () -> inlineStyle(
+                "body{{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#111827}}" +
+                "header{{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #e5e7eb;padding-bottom:.75rem;margin-bottom:1.5rem}}" +
+                "nav a{{margin-left:1rem;color:#2563eb;text-decoration:none}}" +
+                ".card{{border:1px solid #e5e7eb;border-radius:10px;padding:1.25rem;margin-bottom:1rem}}" +
+                ".item{{display:flex;justify-content:space-between;align-items:center;padding:.6rem 0;border-bottom:1px solid #f3f4f6}}" +
+                ".muted{{color:#6b7280;font-size:.9rem}}" +
+                "input,textarea{{width:100%;padding:.5rem;margin:.25rem 0 .75rem;border:1px solid #d1d5db;border-radius:6px;box-sizing:border-box}}" +
+                "button{{background:#111827;color:#fff;border:none;border-radius:6px;padding:.5rem .9rem;cursor:pointer}}" +
+                "button.danger{{background:#dc2626}}"
+            ),
+            () -> {{
+                header(() -> {{
+                    h1Text("{spec.title}");
+                    nav(() -> {{
+                        a(() -> {{ href("/"); text("Notes") }});
+                        a(() -> {{ href("/healthz"); text("Health") }})
+                    }})
+                }});
+                main_(() -> div(bodyContent))
+            }}
+        )
+}}
+"""
+
+    # Health feature
+    files["src/Features/Health/HealthRoutes.flix"] = """pub mod Features.Health.HealthRoutes {
+    use Time.Clock
+    use weft::Weft.Health
+    use weft::Weft.Metrics
+    use weft::Weft.Router
+
+    ///
+    /// Mounts `/healthz` (liveness), `/readyz` (readiness), and `/metrics` (Prometheus).
+    ///
+    pub def routes(checks: Health[ef]): Router[(ef - Abort) + {Metrics, Clock}] =
+        Health.livenessRoute("/healthz")
+            |> Router.merge(Health.readinessRoute("/readyz", checks))
+            |> Router.merge(Metrics.routes("/metrics"))
+}
+"""
+
+    # Notes domain model
+    files["src/Features/Notes/Note.flix"] = """pub mod Features.Notes.Note {
+    use weft::Weft.Json
+    use weft::Weft.Validate
+
+    pub type alias Note = {
+        id    = Int64,
+        title = String,
+        body  = String
+    }
+
+    pub type alias CreateNoteInput = {
+        title = String,
+        body  = String
+    }
+
+    pub def validateCreate(titleOpt: Option[String], bodyOpt: Option[String]): CreateNoteInput \\ Validate = {
+        let title = Validate.requireNonEmpty("title", titleOpt)
+            |> Validate.maxLength("title", 120);
+        let body = Option.getWithDefault("", bodyOpt) |> String.trim;
+        { title = title, body = body }
+    }
+
+    pub def toJson(n: Note): Json =
+        Json.obj(
+            ("id",    Json.int64(n#id)) ::
+            ("title", Json.str(n#title)) ::
+            ("body",  Json.str(n#body)) ::
+            Nil
+        )
+}
+"""
+
+    # NoteStore algebraic effect + handlers
+    db_imports = ""
+    db_handlers = ""
+    if spec.db in ("sqlite", "postgres"):
+        db_imports = """    use weft::Weft.Db
+    use weft::Weft.DbError
+    use weft::Weft.Migration
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Delete
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Table
+"""
+        db_handlers = f"""
+    // --- SQL Migrations & Persistence Handler (`Weft.Db` + `Weft.Sql.*`) ---
+
+    pub def migrations(): List[Migration] =
+        Migration.make(
+            1,
+            "create_notes",
+            {notes_migration_ddl(spec.db)}
+        ) :: Nil
+
+    def colId(): Col[Int64]     = Col.int64("id")
+    def colTitle(): Col[String] = Col.text("title")
+    def colBody(): Col[String]  = Col.text("body")
+
+    def notesTable(): Table[Note] =
+        Table.make(
+            "notes",
+            "id" :: "title" :: "body" :: Nil,
+            row -> {{
+                id    = Col.read(colId(), row),
+                title = Col.read(colTitle(), row),
+                body  = Col.read(colBody(), row)
+            }}
+        )
+
+    pub def runWithDb(f: Unit -> a \\ ef): a \\ (ef - NoteStore) + {{Db, DbError}} =
+        run {{
+            f()
+        }} with handler NoteStore {{
+            def listNotes(k) = {{
+                let tbl = notesTable();
+                let notes = Table.read(tbl)
+                    |> Col.orderDesc(colId())
+                    |> Table.fetchAll(tbl);
+                k(notes)
+            }}
+            def findNote(id, k) =
+                k(Table.findBy(notesTable(), colId(), id))
+            def createNote(input, k) = {{
+                let newId = Insert.table("notes")
+                    |> Col.setInsert(colTitle(), input#title)
+                    |> Col.setInsert(colBody(), input#body)
+                    |> Insert.insertAndGetId;
+                k({{ id = newId, title = input#title, body = input#body }})
+            }}
+            def deleteNote(id, k) = {{
+                let affected = Delete.table("notes")
+                    |> Delete.filter(Col.eq(colId(), id))
+                    |> Delete.execute;
+                k(affected > 0)
+            }}
+        }}
+"""
+
+    files["src/Features/Notes/NoteStore.flix"] = f"""pub mod Features.Notes.NoteStore {{
+    use Features.Notes.Note.{{CreateNoteInput, Note}}
+    use Features.Notes.NoteStore
+{db_imports}
+    import java.lang.Throwable
+    import java.util.concurrent.locks.ReentrantLock
+
+    ///
+    /// Domain algebraic effect for note persistence.
+    /// Handlers depend only on `NoteStore`—never on SQLite, PostgreSQL, or `IO`.
+    ///
+    pub eff NoteStore {{
+        def listNotes(): List[Note]
+        def findNote(id: Int64): Option[Note]
+        def createNote(input: CreateNoteInput): Note
+        def deleteNote(id: Int64): Bool
+    }}
+
+    // --- 1. Pure Region-Scoped Handler (Zero-IO Unit Tests) ---
+
+    pub def runPure(seed: List[Note], f: Unit -> a \\ ef): a \\ (ef - NoteStore) =
+        region rc {{
+            let initialNext = List.foldLeft((m, n) -> Int64.max(m, n#id + 1i64), 1i64, seed);
+            let nextIdRef = Ref.fresh(rc, initialNext);
+            let notesRef = Ref.fresh(rc, seed);
+            run {{
+                f()
+            }} with handler NoteStore {{
+                def listNotes(k) =
+                    k(Ref.get(notesRef))
+                def findNote(id, k) =
+                    k(List.find(n -> n#id == id, Ref.get(notesRef)))
+                def createNote(input, k) = {{
+                    let id = Ref.get(nextIdRef);
+                    Ref.put(id + 1i64, nextIdRef);
+                    let note = {{ id = id, title = input#title, body = input#body }};
+                    Ref.transform(xs -> note :: xs, notesRef);
+                    k(note)
+                }}
+                def deleteNote(id, k) = {{
+                    let cur = Ref.get(notesRef);
+                    let next = List.filter(n -> n#id != id, cur);
+                    Ref.put(next, notesRef);
+                    k(List.length(next) < List.length(cur))
+                }}
+            }}
+        }}
+
+    // --- 2. Thread-Safe In-Memory Handler ---
+
+    pub enum InMemoryNoteStore {{
+        case InMemoryNoteStore(ReentrantLock, Ref[Int64, Static], Ref[List[Note], Static])
+    }}
+
+    pub def makeInMemory(seed: List[Note]): InMemoryNoteStore \\ IO = {{
+        let initialNext = List.foldLeft((m, n) -> Int64.max(m, n#id + 1i64), 1i64, seed);
+        InMemoryNoteStore.InMemoryNoteStore(new ReentrantLock(), Ref.fresh(Static, initialNext), Ref.fresh(Static, seed))
+    }}
+
+    def withLock(lock: ReentrantLock, action: Unit -> b \\ IO): b \\ IO = {{
+        lock.lock();
+        try {{
+            let r = action();
+            lock.unlock();
+            r
+        }} catch {{
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
+        }}
+    }}
+
+    pub def runInMemory(store: InMemoryNoteStore, f: Unit -> a \\ ef): a \\ (ef - NoteStore) + IO = {{
+        let InMemoryNoteStore.InMemoryNoteStore(lock, nextIdRef, notesRef) = store;
+        run {{
+            f()
+        }} with handler NoteStore {{
+            def listNotes(k) =
+                k(withLock(lock, () -> Ref.get(notesRef)))
+            def findNote(id, k) =
+                k(withLock(lock, () -> List.find(n -> n#id == id, Ref.get(notesRef))))
+            def createNote(input, k) = {{
+                let note = withLock(lock, () -> {{
+                    let id = Ref.get(nextIdRef);
+                    Ref.put(id + 1i64, nextIdRef);
+                    let n = {{ id = id, title = input#title, body = input#body }};
+                    Ref.transform(xs -> n :: xs, notesRef);
+                    n
+                }});
+                k(note)
+            }}
+            def deleteNote(id, k) = {{
+                let deleted = withLock(lock, () -> {{
+                    let cur = Ref.get(notesRef);
+                    let next = List.filter(n -> n#id != id, cur);
+                    Ref.put(next, notesRef);
+                    List.length(next) < List.length(cur)
+                }});
+                k(deleted)
+            }}
+        }}
+    }}
+{db_handlers}}}
+"""
+
+    # Notes routes (+ views for SSR)
+    if spec.ui == "api":
+        files["src/Features/Notes/NoteRoutes.flix"] = """pub mod Features.Notes.NoteRoutes {
+    use Features.Notes.Note
+    use Features.Notes.NoteStore
+    use weft::Weft.HttpError
+    use weft::Weft.Json
+    use weft::Weft.Req
+    use weft::Weft.Response
+    use weft::Weft.Router
+    use weft::Weft.Status
+    use weft::Weft.Validate
+    use weft::Weft.ValidationError
+    use weft::Weft.WithStatus
+
+    def listNotes(): Json \\ NoteStore = {
+        let notes = NoteStore.listNotes();
+        Json.obj(
+            ("count", Json.int(List.length(notes))) ::
+            ("notes", Json.arr(List.map(Note.toJson, notes))) ::
+            Nil
+        )
+    }
+
+    def getNote(): Json \\ {Req, HttpError, NoteStore} = {
+        let id = Req.requireInt64Param("id");
+        NoteStore.findNote(id)
+            |> HttpError.orNotFound("Note #${id} not found")
+            |> Note.toJson
+    }
+
+    def createNote(): WithStatus[Json] \\ {Req, HttpError, ValidationError, NoteStore} = {
+        let payload = Req.jsonBody();
+        let input = Validate.orFail(() ->
+            Note.validateCreate(
+                Option.flatMap(Json.asString, Json.getField("title", payload)),
+                Option.flatMap(Json.asString, Json.getField("body", payload))
+            )
+        );
+        let created = NoteStore.createNote(input);
+        WithStatus.WithStatus(Status.created(), Note.toJson(created))
+    }
+
+    def deleteNote(): Response \\ {Req, HttpError, NoteStore} = {
+        let id = Req.requireInt64Param("id");
+        if (NoteStore.deleteNote(id))
+            Response.noContent()
+        else
+            HttpError.notFound("Note #${id} not found")
+    }
+
+    pub def routes(): Router[{Req, HttpError, ValidationError, NoteStore}] =
+        Router.empty()
+            |> Router.get("/notes", listNotes)
+            |> Router.post("/notes", createNote)
+            |> Router.get("/notes/:id", getNote)
+            |> Router.delete("/notes/:id", deleteNote)
+}
+"""
+    else:
+        files["src/Features/Notes/NoteViews.flix"] = """pub mod Features.Notes.NoteViews {
+    use Features.Notes.Note.Note
+    use Shared.Views
+    use weft::Weft.Html.{
+        action, button, cls, div, each, form, h2Text, input, label, li, method,
+        name, p, placeholder, required, section, strong, text, textarea, type_, ul
+    }
+    use weft::Weft.HtmlDoc
+
+    pub def notesPage(notes: List[Note]): HtmlDoc =
+        Views.layout("Notes", () -> {
+            section(() -> {
+                cls("card");
+                h2Text("New Note");
+                form(() -> {
+                    action("/notes");
+                    method("post");
+                    label(() -> text("Title"));
+                    input(() -> { type_("text"); name("title"); placeholder("Write a title..."); required() });
+                    label(() -> text("Body"));
+                    textarea(() -> { name("body"); placeholder("Optional details...") });
+                    button(() -> { type_("submit"); text("Save Note") })
+                })
+            });
+            section(() -> {
+                cls("card");
+                h2Text("Notes (${List.length(notes)})");
+                if (List.isEmpty(notes))
+                    p(() -> { cls("muted"); text("No notes yet. Create your first note above.") })
+                else
+                    ul(() -> each(notes, note ->
+                        li(() -> {
+                            cls("item");
+                            div(() -> {
+                                strong(() -> text(note#title));
+                                if (not String.isEmpty(note#body))
+                                    p(() -> { cls("muted"); text(note#body) })
+                                else ()
+                            });
+                            form(() -> {
+                                action("/notes/${note#id}/delete");
+                                method("post");
+                                button(() -> { cls("danger"); type_("submit"); text("Delete") })
+                            })
+                        })
+                    ))
+            })
+        })
+}
+"""
+        files["src/Features/Notes/NoteRoutes.flix"] = """pub mod Features.Notes.NoteRoutes {
+    use Features.Notes.Note
+    use Features.Notes.NoteStore
+    use Features.Notes.NoteViews
+    use weft::Weft.HtmlDoc
+    use weft::Weft.HttpError
+    use weft::Weft.Req
+    use weft::Weft.Response
+    use weft::Weft.Router
+    use weft::Weft.Validate
+
+    def indexPage(): HtmlDoc \\ NoteStore =
+        NoteViews.notesPage(NoteStore.listNotes())
+
+    def createNote(): Response \\ {Req, HttpError, NoteStore} = {
+        let formMap = Req.formParams();
+        let input = Validate.orHttpError(() ->
+            Note.validateCreate(Map.get("title", formMap), Map.get("body", formMap))
+        );
+        let _ = NoteStore.createNote(input);
+        Response.seeOther("/")
+    }
+
+    def deleteNote(): Response \\ {Req, HttpError, NoteStore} = {
+        let id = Req.requireInt64Param("id");
+        let _ = NoteStore.deleteNote(id);
+        Response.seeOther("/")
+    }
+
+    pub def routes(): Router[{Req, HttpError, NoteStore}] =
+        Router.empty()
+            |> Router.get("/", indexPage)
+            |> Router.post("/notes", createNote)
+            |> Router.post("/notes/:id/delete", deleteNote)
+}
+"""
+
+    # App.flix
+    if spec.ui == "api":
+        files["src/App.flix"] = f"""pub mod App {{
+    use Features.Health.HealthRoutes
+    use Features.Notes.NoteRoutes
+    use Features.Notes.NoteStore
+    use Time.Clock
+    use weft::Weft.App
+    use weft::Weft.CorsConfig
+    use weft::Weft.Health
+    use weft::Weft.HttpError
+    use weft::Weft.Metrics
+    use weft::Weft.Middleware
+    use weft::Weft.OpenApi
+    use weft::Weft.Random
+    use weft::Weft.Req
+    use weft::Weft.Res
+    use weft::Weft.Router
+    use weft::Weft.Tracing
+    use weft::Weft.ValidationError
+
+    ///
+    /// Builds the full effect-polymorphic router including `/api/notes`,
+    /// `/healthz`, `/readyz`, `/metrics`, `/openapi.json`, and `/docs`.
+    ///
+    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, ValidationError, NoteStore, Metrics, Clock}}] = {{
+        let api = Router.empty()
+            |> Router.scope("/api", NoteRoutes.routes());
+        let spec = OpenApi.fromRouter("{spec.title}", "0.1.0", api);
+        api
+            |> Router.merge(HealthRoutes.routes(checks))
+            |> Router.merge(OpenApi.routes("/openapi.json", "/docs", spec))
+    }}
+
+    ///
+    /// Wraps an application with the recommended production middleware order:
+    /// error & abort recovery stay *inside* metrics, tracing, and structured logging
+    /// so gauges never leak and error spans are always recorded.
+    ///
+    pub def wrapHttpMiddleware(
+        app: App[ef]
+    ): App[(ef - ValidationError - HttpError - Abort) + {{Metrics, Tracing, Logger, Clock, Random}}] =
+        app
+            |> Middleware.validationErrorJson
+            |> Middleware.errorJson
+            |> Middleware.recoverAbortNegotiated
+            |> Middleware.cors(CorsConfig.permissive())
+            |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
+            |> Middleware.requestLoggerJson
+            |> Middleware.requestId
+
+    ///
+    /// Pure, effect-polymorphic HTTP application (testable with zero `IO` via `TestClient`).
+    ///
+    pub def buildApp(
+        checks: Health[ef]
+    ): App[(ef - Abort - Req - Res - ValidationError - HttpError) + {{NoteStore, Metrics, Tracing, Logger, Clock, Random}}] =
+        buildRouter(checks)
+            |> Router.toApp
+            |> wrapHttpMiddleware
+}}
+"""
+    else:
+        files["src/App.flix"] = """pub mod App {
+    use Features.Health.HealthRoutes
+    use Features.Notes.NoteRoutes
+    use Features.Notes.NoteStore
+    use Time.Clock
+    use weft::Weft.App
+    use weft::Weft.Health
+    use weft::Weft.HttpError
+    use weft::Weft.Metrics
+    use weft::Weft.Middleware
+    use weft::Weft.Random
+    use weft::Weft.Req
+    use weft::Weft.Res
+    use weft::Weft.Router
+    use weft::Weft.Tracing
+
+    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {Req, HttpError, NoteStore, Metrics, Clock}] =
+        NoteRoutes.routes()
+            |> Router.merge(HealthRoutes.routes(checks))
+
+    ///
+    /// Recommended production middleware order: error/abort recovery sits *inside*
+    /// metrics, tracing, and structured JSON request logging.
+    ///
+    pub def wrapHttpMiddleware(
+        app: App[ef]
+    ): App[(ef - HttpError - Abort) + {Metrics, Tracing, Logger, Clock, Random}] =
+        app
+            |> Middleware.errorNegotiated
+            |> Middleware.recoverAbortNegotiated
+            |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
+            |> Middleware.requestLoggerJson
+            |> Middleware.requestId
+
+    pub def buildApp(
+        checks: Health[ef]
+    ): App[(ef - Abort - Req - Res - HttpError) + {NoteStore, Metrics, Tracing, Logger, Clock, Random}] =
+        buildRouter(checks)
+            |> Router.toApp
+            |> wrapHttpMiddleware
+}
+"""
+
+    # Main.flix
+    files["src/Main.flix"] = render_vertical_main(spec)
+
+    # Tests
+    files["test/TestApp.flix"] = render_vertical_tests(spec)
+    return files
+
+
+def render_vertical_main(spec: ProjectSpec) -> str:
+    if spec.db == "sqlite":
+        return """use Features.Notes.NoteStore
+use Shared.Config
+use Time.Clock
+use weft::Weft.App
+use weft::Weft.Db.Sqlite
+use weft::Weft.Db.SqliteConfig
+use weft::Weft.DbError
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let cfg = Env.runWithSystem(Config.load);
+    match Sqlite.open(SqliteConfig.file(cfg#databasePath)) {
+        case Err(msg) =>
+            println("Failed to open SQLite database: ${msg}")
+        case Ok(db) =>
+            let migRes = run {
+                Migration.runAll(NoteStore.migrations())
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match migRes {
+                case Err((_, msg)) =>
+                    Sqlite.close(db);
+                    println("Migration failed: ${msg}")
+                case Ok(_) =>
+                    let metricsStore = Metrics.makeInMemory();
+                    let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
+                    let app = App.buildRouter(checks)
+                        |> Router.toApp
+                        |> (inner -> req ->
+                            run { inner(req) }
+                                with NoteStore.runWithDb
+                                with Sqlite.runWith(db)
+                        )
+                        |> Middleware.dbErrorToHttpSafe
+                        |> App.wrapHttpMiddleware;
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with Metrics.runInMemory(metricsStore)
+                            with Tracing.runLogging
+                            with Logger.runWithIO
+                            with Clock.runWithIO
+                            with Random.runWithSecureRandom;
+                    let srvCfg = ServerConfig.default()
+                        |> ServerConfig.withHost(cfg#host)
+                        |> ServerConfig.withPort(cfg#port);
+                    println("Listening on http://${cfg#host}:${cfg#port}");
+                    match Server.serveWithShutdown(srvCfg, (() -> Sqlite.close(db)) :: Nil, ioApp) {
+                        case Ok(())   => ()
+                        case Err(msg) => println("Server error: ${msg}")
+                    }
+            }
+    }
+}
+"""
+    if spec.db == "postgres":
+        return """use Features.Notes.NoteStore
+use Shared.Config
+use Time.Clock
+use weft::Weft.App
+use weft::Weft.Db.Postgres
+use weft::Weft.Db.PostgresConfig
+use weft::Weft.DbError
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let cfg = Env.runWithSystem(Config.load);
+    match PostgresConfig.fromDatabaseUrl(cfg#databaseUrl) {
+        case Err(msg) =>
+            println("Invalid DATABASE_URL: ${msg}")
+        case Ok(pgCfg) =>
+            match Postgres.open(pgCfg) {
+                case Err(msg) =>
+                    println("Failed to connect to PostgreSQL: ${msg}")
+                case Ok(db) =>
+                    let migRes = run {
+                        Migration.runAllPostgres(NoteStore.migrations())
+                    } with Postgres.runWith(db)
+                      with DbError.runToResult;
+                    match migRes {
+                        case Err((_, msg)) =>
+                            Postgres.close(db);
+                            println("Migration failed: ${msg}")
+                        case Ok(_) =>
+                            let metricsStore = Metrics.makeInMemory();
+                            let checks = Health.empty() |> Health.checkPostgres("postgres", db);
+                            let app = App.buildRouter(checks)
+                                |> Router.toApp
+                                |> (inner -> req ->
+                                    run { inner(req) }
+                                        with NoteStore.runWithDb
+                                        with Postgres.runWith(db)
+                                )
+                                |> Middleware.dbErrorToHttpSafe
+                                |> App.wrapHttpMiddleware;
+                            let ioApp: App[IO] = req ->
+                                run { app(req) }
+                                    with Metrics.runInMemory(metricsStore)
+                                    with Tracing.runLogging
+                                    with Logger.runWithIO
+                                    with Clock.runWithIO
+                                    with Random.runWithSecureRandom;
+                            let srvCfg = ServerConfig.default()
+                                |> ServerConfig.withHost(cfg#host)
+                                |> ServerConfig.withPort(cfg#port);
+                            println("Listening on http://${cfg#host}:${cfg#port}");
+                            match Server.serveWithShutdown(srvCfg, (() -> Postgres.close(db)) :: Nil, ioApp) {
+                                case Ok(())   => ()
+                                case Err(msg) => println("Server error: ${msg}")
+                            }
+                    }
+            }
+    }
+}
+"""
+    return """use Features.Notes.NoteStore
+use Shared.Config
+use Time.Clock
+use weft::Weft.App
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Random
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let cfg = Env.runWithSystem(Config.load);
+    let noteStore = NoteStore.makeInMemory(Nil);
+    let metricsStore = Metrics.makeInMemory();
+    let app = App.buildApp(Health.empty());
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with NoteStore.runInMemory(noteStore)
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Logger.runWithIO
+            with Clock.runWithIO
+            with Random.runWithSecureRandom;
+    let srvCfg = ServerConfig.default()
+        |> ServerConfig.withHost(cfg#host)
+        |> ServerConfig.withPort(cfg#port);
+    println("Listening on http://${cfg#host}:${cfg#port}");
+    match Server.serveWithShutdown(srvCfg, Nil, ioApp) {
+        case Ok(())   => ()
+        case Err(msg) => println("Server error: ${msg}")
+    }
+}
+"""
+
+
+def render_vertical_tests(spec: ProjectSpec) -> str:
+    sqlite_imports = ""
+    sqlite_test = ""
+    if spec.db == "sqlite":
+        sqlite_imports = """    use weft::Weft.Db.Sqlite
+    use weft::Weft.Db.SqliteConfig
+    use weft::Weft.DbError
+    use weft::Weft.Migration
+"""
+        sqlite_test = """
+    @Test
+    def testSqliteNoteStorePersistence(): Unit \\ {Assert, IO} = {
+        match Sqlite.open(SqliteConfig.inMemory()) {
+            case Err(msg) => Assert.fail("Failed to open in-memory SQLite: ${msg}")
+            case Ok(db) =>
+                let res = run {
+                    let _ = Migration.runAll(NoteStore.migrations());
+                    let created = NoteStore.createNote({ title = "Persisted", body = "Stored in SQLite" });
+                    let listed = NoteStore.listNotes();
+                    let found = NoteStore.findNote(created#id);
+                    let deleted = NoteStore.deleteNote(created#id);
+                    (created, listed, found, deleted)
+                } with NoteStore.runWithDb
+                  with Sqlite.runWith(db)
+                  with DbError.runToResult;
+                Sqlite.close(db);
+                match res {
+                    case Err((_, msg)) => Assert.fail("SQLite test failed: ${msg}")
+                    case Ok((created, listed, found, deleted)) =>
+                        assertEq(expected = 1, List.length(listed));
+                        assertTrue(Option.nonEmpty(found));
+                        assertEq(expected = "Persisted", created#title);
+                        assertTrue(deleted)
+                }
+        }
+    }
+"""
+
+    if spec.ui == "api":
+        body_test = """    @Test
+    def testPureHttpNotesCrudHealthAndValidation(): Unit \\ Assert = {
+        let app = App.buildApp(Health.empty());
+        let (((healthRes, createdRes, badRes, listRes, deleteRes), _spans), _logs) = run {
+            let rHealth = TestClient.get("/healthz", app);
+            let rCreate = TestClient.postJson(
+                "/api/notes",
+                Json.obj(("title", Json.str("Hello Weft")) :: ("body", Json.str("Pure algebraic effects!")) :: Nil),
+                app
+            );
+            let rBad = TestClient.postJson(
+                "/api/notes",
+                Json.obj(("title", Json.str("")) :: Nil),
+                app
+            );
+            let rList = TestClient.get("/api/notes", app);
+            let rDel = TestClient.delete("/api/notes/1", app);
+            (rHealth, rCreate, rBad, rList, rDel)
+        } with NoteStore.runPure(Nil)
+          with Metrics.runPure
+          with Tracing.runRecording
+          with TestEffects.runCollectingLogger
+          with TestEffects.runSteppingClock(1000i64, 5i64)
+          with Random.runDeterministic(42i64);
+
+        assertEq(expected = Status.ok(), Response.status(healthRes));
+        assertEq(expected = Status.created(), Response.status(createdRes));
+        assertEq(expected = Status.unprocessableEntity(), Response.status(badRes));
+        assertEq(expected = Status.ok(), Response.status(listRes));
+        assertTrue(String.contains({substr = "Hello Weft"}, Response.body(listRes)));
+        assertEq(expected = Status.noContent(), Response.status(deleteRes))
+    }"""
+    else:
+        body_test = """    @Test
+    def testPureSsrNotesFlowAndHealth(): Unit \\ Assert = {
+        let app = App.buildApp(Health.empty());
+        let (((healthRes, emptyPage, createRes, populatedPage, delRes), _spans), _logs) = run {
+            let rHealth = TestClient.get("/healthz", app);
+            let rEmpty = TestClient.get("/", app);
+            let rCreate = TestClient.postForm("/notes", ("title", "Hello SSR") :: ("body", "Zero-IO tested") :: Nil, app);
+            let rPop = TestClient.get("/", app);
+            let rDel = TestClient.postForm("/notes/1/delete", Nil, app);
+            (rHealth, rEmpty, rCreate, rPop, rDel)
+        } with NoteStore.runPure(Nil)
+          with Metrics.runPure
+          with Tracing.runRecording
+          with TestEffects.runCollectingLogger
+          with TestEffects.runSteppingClock(1000i64, 5i64)
+          with Random.runDeterministic(42i64);
+
+        assertEq(expected = Status.ok(), Response.status(healthRes));
+        assertEq(expected = Status.ok(), Response.status(emptyPage));
+        assertEq(expected = Status.seeOther(), Response.status(createRes));
+        assertTrue(String.contains({substr = "Hello SSR"}, Response.body(populatedPage)));
+        assertEq(expected = Status.seeOther(), Response.status(delRes))
+    }"""
+
+    return f"""mod TestApp {{
+    use Assert.assertEq
+    use Assert.assertTrue
+    use Features.Notes.NoteStore
+    use weft::Weft.Health
+    use weft::Weft.Json
+    use weft::Weft.Metrics
+    use weft::Weft.Random
+    use weft::Weft.Response
+    use weft::Weft.Status
+    use weft::Weft.TestClient
+    use weft::Weft.TestEffects
+    use weft::Weft.Tracing
+{sqlite_imports}
+{body_test}
+{sqlite_test}}}
+"""
+
+
+# =============================================================================
+# 2. HEXAGONAL (PORTS & ADAPTERS) ARCHITECTURE
+# =============================================================================
+
+
+def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
+    files: Dict[str, str] = {}
+    files["src/Config.flix"] = render_config_module("Config", spec)
+
+    # Domain layer (zero HTTP / SQL imports!)
+    files["src/Domain/Model/Note.flix"] = """pub mod Domain.Model.Note {
+    use weft::Weft.Validate
+
+    pub type alias Note = {
+        id    = Int64,
+        title = String,
+        body  = String
+    }
+
+    pub type alias NewNote = {
+        title = String,
+        body  = String
+    }
+
+    ///
+    /// Pure domain validation rule for creating a note.
+    ///
+    pub def validateNew(titleOpt: Option[String], bodyOpt: Option[String]): NewNote \\ Validate = {
+        let title = Validate.requireNonEmpty("title", titleOpt)
+            |> Validate.maxLength("title", 120);
+        let body = Option.getWithDefault("", bodyOpt) |> String.trim;
+        { title = title, body = body }
+    }
+}
+"""
+
+    files["src/Domain/Ports/NoteRepository.flix"] = """pub mod Domain.Ports.NoteRepository {
+    use Domain.Model.Note.{NewNote, Note}
+
+    ///
+    /// Outbound Port modeled directly as a Flix algebraic effect.
+    /// Domain services depend exclusively on this port; adapters in `Adapters.Outbound.*`
+    /// discharge it with SQLite, PostgreSQL, or pure in-memory storage.
+    ///
+    pub eff NoteRepository {
+        def findAll(): List[Note]
+        def findById(id: Int64): Option[Note]
+        def save(note: NewNote): Note
+        def remove(id: Int64): Bool
+    }
+}
+"""
+
+    files["src/Domain/Services/NoteService.flix"] = """pub mod Domain.Services.NoteService {
+    use Domain.Model.Note
+    use Domain.Model.Note.Note
+    use Domain.Ports.NoteRepository
+    use weft::Weft.Validate
+    use weft::Weft.ValidationErrors
+
+    ///
+    /// Pure domain use-cases—notice there are ZERO HTTP, SQL, or `IO` effects here!
+    /// Validation completes before touching `NoteRepository`, so invalid notes are never saved.
+    ///
+    pub def listAll(): List[Note] \\ NoteRepository =
+        NoteRepository.findAll()
+
+    pub def getById(id: Int64): Option[Note] \\ NoteRepository =
+        NoteRepository.findById(id)
+
+    pub def create(titleOpt: Option[String], bodyOpt: Option[String]): Result[ValidationErrors, Note] \\ NoteRepository =
+        match Validate.toResult(() -> Note.validateNew(titleOpt, bodyOpt)) {
+            case Err(errs) => Err(errs)
+            case Ok(valid) => Ok(NoteRepository.save(valid))
+        }
+
+    pub def delete(id: Int64): Bool \\ NoteRepository =
+        NoteRepository.remove(id)
+}
+"""
+
+    # Outbound memory adapter (always included for pure tests & --db none)
+    files["src/Adapters/Outbound/Memory/InMemoryNoteRepository.flix"] = """pub mod Adapters.Outbound.Memory.InMemoryNoteRepository {
+    use Adapters.Outbound.Memory.InMemoryNoteRepository.Store
+    use Domain.Model.Note.Note
+    use Domain.Ports.NoteRepository
+
+    import java.lang.Throwable
+    import java.util.concurrent.locks.ReentrantLock
+
+    pub enum Store {
+        case Store(ReentrantLock, Ref[Int64, Static], Ref[List[Note], Static])
+    }
+
+    pub def make(seed: List[Note]): Store \\ IO = {
+        let nextId = List.foldLeft((m, n) -> Int64.max(m, n#id + 1i64), 1i64, seed);
+        Store.Store(new ReentrantLock(), Ref.fresh(Static, nextId), Ref.fresh(Static, seed))
+    }
+
+    ///
+    /// 100% pure region-scoped adapter for deterministic unit tests (zero `IO`).
+    ///
+    pub def runPure(seed: List[Note], f: Unit -> a \\ ef): a \\ (ef - NoteRepository) =
+        region rc {
+            let nextId = List.foldLeft((m, n) -> Int64.max(m, n#id + 1i64), 1i64, seed);
+            let idRef = Ref.fresh(rc, nextId);
+            let rowsRef = Ref.fresh(rc, seed);
+            run {
+                f()
+            } with handler NoteRepository {
+                def findAll(k) =
+                    k(Ref.get(rowsRef))
+                def findById(id, k) =
+                    k(List.find(n -> n#id == id, Ref.get(rowsRef)))
+                def save(input, k) = {
+                    let id = Ref.get(idRef);
+                    Ref.put(id + 1i64, idRef);
+                    let note = { id = id, title = input#title, body = input#body };
+                    Ref.transform(xs -> note :: xs, rowsRef);
+                    k(note)
+                }
+                def remove(id, k) = {
+                    let cur = Ref.get(rowsRef);
+                    let next = List.filter(n -> n#id != id, cur);
+                    Ref.put(next, rowsRef);
+                    k(List.length(next) < List.length(cur))
+                }
+            }
+        }
+
+    def withLock(lock: ReentrantLock, action: Unit -> b \\ IO): b \\ IO = {
+        lock.lock();
+        try {
+            let r = action();
+            lock.unlock();
+            r
+        } catch {
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
+        }
+    }
+
+    ///
+    /// Thread-safe concurrent adapter backed by a `ReentrantLock`.
+    ///
+    pub def runInMemory(store: Store, f: Unit -> a \\ ef): a \\ (ef - NoteRepository) + IO = {
+        let Store.Store(lock, idRef, rowsRef) = store;
+        run {
+            f()
+        } with handler NoteRepository {
+            def findAll(k) =
+                k(withLock(lock, () -> Ref.get(rowsRef)))
+            def findById(id, k) =
+                k(withLock(lock, () -> List.find(n -> n#id == id, Ref.get(rowsRef))))
+            def save(input, k) = {
+                let note = withLock(lock, () -> {
+                    let id = Ref.get(idRef);
+                    Ref.put(id + 1i64, idRef);
+                    let n = { id = id, title = input#title, body = input#body };
+                    Ref.transform(xs -> n :: xs, rowsRef);
+                    n
+                });
+                k(note)
+            }
+            def remove(id, k) = {
+                let removed = withLock(lock, () -> {
+                    let cur = Ref.get(rowsRef);
+                    let next = List.filter(n -> n#id != id, cur);
+                    Ref.put(next, rowsRef);
+                    List.length(next) < List.length(cur)
+                });
+                k(removed)
+            }
+        }
+    }
+}
+"""
+
+    # Outbound SQL adapter (when db != none)
+    if spec.db in ("sqlite", "postgres"):
+        files["src/Adapters/Outbound/Db/Migrations.flix"] = f"""pub mod Adapters.Outbound.Db.Migrations {{
+    use weft::Weft.Migration
+
+    pub def all(): List[Migration] =
+        Migration.make(
+            1,
+            "create_notes",
+            {notes_migration_ddl(spec.db)}
+        ) :: Nil
+}}
+"""
+        files["src/Adapters/Outbound/Db/SqlNoteRepository.flix"] = """pub mod Adapters.Outbound.Db.SqlNoteRepository {
+    use Domain.Model.Note.Note
+    use Domain.Ports.NoteRepository
+    use weft::Weft.Db
+    use weft::Weft.DbError
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Delete
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Table
+
+    def colId(): Col[Int64]     = Col.int64("id")
+    def colTitle(): Col[String] = Col.text("title")
+    def colBody(): Col[String]  = Col.text("body")
+
+    def notesTable(): Table[Note] =
+        Table.make(
+            "notes",
+            "id" :: "title" :: "body" :: Nil,
+            row -> {
+                id    = Col.read(colId(), row),
+                title = Col.read(colTitle(), row),
+                body  = Col.read(colBody(), row)
+            }
+        )
+
+    ///
+    /// Outbound SQL adapter discharging `Domain.Ports.NoteRepository` via `Weft.Db` + `Weft.Sql.*`.
+    ///
+    pub def runWithDb(f: Unit -> a \\ ef): a \\ (ef - NoteRepository) + {Db, DbError} =
+        run {
+            f()
+        } with handler NoteRepository {
+            def findAll(k) = {
+                let tbl = notesTable();
+                let notes = Table.read(tbl)
+                    |> Col.orderDesc(colId())
+                    |> Table.fetchAll(tbl);
+                k(notes)
+            }
+            def findById(id, k) =
+                k(Table.findBy(notesTable(), colId(), id))
+            def save(input, k) = {
+                let id = Insert.table("notes")
+                    |> Col.setInsert(colTitle(), input#title)
+                    |> Col.setInsert(colBody(), input#body)
+                    |> Insert.insertAndGetId;
+                k({ id = id, title = input#title, body = input#body })
+            }
+            def remove(id, k) = {
+                let affected = Delete.table("notes")
+                    |> Delete.filter(Col.eq(colId(), id))
+                    |> Delete.execute;
+                k(affected > 0)
+            }
+        }
+}
+"""
+
+    # Inbound HTTP adapters
+    files["src/Adapters/Inbound/Http/HealthHandler.flix"] = """pub mod Adapters.Inbound.Http.HealthHandler {
+    use Time.Clock
+    use weft::Weft.Health
+    use weft::Weft.Metrics
+    use weft::Weft.Router
+
+    pub def routes(checks: Health[ef]): Router[(ef - Abort) + {Metrics, Clock}] =
+        Health.livenessRoute("/healthz")
+            |> Router.merge(Health.readinessRoute("/readyz", checks))
+            |> Router.merge(Metrics.routes("/metrics"))
+}
+"""
+
+    if spec.ui == "api":
+        files["src/Adapters/Inbound/Http/NoteHandler.flix"] = """pub mod Adapters.Inbound.Http.NoteHandler {
+    use Domain.Model.Note.Note
+    use Domain.Ports.NoteRepository
+    use Domain.Services.NoteService
+    use weft::Weft.HttpError
+    use weft::Weft.Json
+    use weft::Weft.Req
+    use weft::Weft.Response
+    use weft::Weft.Router
+    use weft::Weft.Status
+    use weft::Weft.ValidationError
+    use weft::Weft.WithStatus
+
+    def noteToJson(n: Note): Json =
+        Json.obj(
+            ("id",    Json.int64(n#id)) ::
+            ("title", Json.str(n#title)) ::
+            ("body",  Json.str(n#body)) ::
+            Nil
+        )
+
+    def handleList(): Json \\ NoteRepository = {
+        let notes = NoteService.listAll();
+        Json.obj(
+            ("count", Json.int(List.length(notes))) ::
+            ("notes", Json.arr(List.map(noteToJson, notes))) ::
+            Nil
+        )
+    }
+
+    def handleGet(): Json \\ {Req, HttpError, NoteRepository} = {
+        let id = Req.requireInt64Param("id");
+        NoteService.getById(id)
+            |> HttpError.orNotFound("Note #${id} not found")
+            |> noteToJson
+    }
+
+    def handleCreate(): WithStatus[Json] \\ {Req, HttpError, ValidationError, NoteRepository} = {
+        let payload = Req.jsonBody();
+        let res = NoteService.create(
+            Option.flatMap(Json.asString, Json.getField("title", payload)),
+            Option.flatMap(Json.asString, Json.getField("body", payload))
+        );
+        match res {
+            case Ok(created) => WithStatus.WithStatus(Status.created(), noteToJson(created))
+            case Err(errs)   => ValidationError.fail(errs)
+        }
+    }
+
+    def handleDelete(): Response \\ {Req, HttpError, NoteRepository} = {
+        let id = Req.requireInt64Param("id");
+        if (NoteService.delete(id))
+            Response.noContent()
+        else
+            HttpError.notFound("Note #${id} not found")
+    }
+
+    pub def routes(): Router[{Req, HttpError, ValidationError, NoteRepository}] =
+        Router.empty()
+            |> Router.get("/notes", handleList)
+            |> Router.post("/notes", handleCreate)
+            |> Router.get("/notes/:id", handleGet)
+            |> Router.delete("/notes/:id", handleDelete)
+}
+"""
+        files["src/Adapters/Inbound/Http/App.flix"] = f"""pub mod Adapters.Inbound.Http.App {{
+    use Adapters.Inbound.Http.HealthHandler
+    use Adapters.Inbound.Http.NoteHandler
+    use Domain.Ports.NoteRepository
+    use Time.Clock
+    use weft::Weft.App
+    use weft::Weft.CorsConfig
+    use weft::Weft.Health
+    use weft::Weft.HttpError
+    use weft::Weft.Metrics
+    use weft::Weft.Middleware
+    use weft::Weft.OpenApi
+    use weft::Weft.Random
+    use weft::Weft.Req
+    use weft::Weft.Res
+    use weft::Weft.Router
+    use weft::Weft.Tracing
+    use weft::Weft.ValidationError
+
+    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, ValidationError, NoteRepository, Metrics, Clock}}] = {{
+        let api = Router.empty()
+            |> Router.scope("/api", NoteHandler.routes());
+        let spec = OpenApi.fromRouter("{spec.title}", "0.1.0", api);
+        api
+            |> Router.merge(HealthHandler.routes(checks))
+            |> Router.merge(OpenApi.routes("/openapi.json", "/docs", spec))
+    }}
+
+    pub def wrapHttpMiddleware(
+        app: App[ef]
+    ): App[(ef - ValidationError - HttpError - Abort) + {{Metrics, Tracing, Logger, Clock, Random}}] =
+        app
+            |> Middleware.validationErrorJson
+            |> Middleware.errorJson
+            |> Middleware.recoverAbortNegotiated
+            |> Middleware.cors(CorsConfig.permissive())
+            |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
+            |> Middleware.requestLoggerJson
+            |> Middleware.requestId
+
+    pub def buildApp(
+        checks: Health[ef]
+    ): App[(ef - Abort - Req - Res - ValidationError - HttpError) + {{NoteRepository, Metrics, Tracing, Logger, Clock, Random}}] =
+        buildRouter(checks)
+            |> Router.toApp
+            |> wrapHttpMiddleware
+}}
+"""
+    else:
+        files["src/Adapters/Inbound/Http/NoteViews.flix"] = f"""pub mod Adapters.Inbound.Http.NoteViews {{
+    use Domain.Model.Note.Note
+    use weft::Weft.Html
+    use weft::Weft.Html.{{
+        a, action, button, cls, div, each, form, h1Text, h2Text, header, href,
+        inlineStyle, input, label, li, main_, method, name, nav, p, placeholder,
+        required, section, strong, text, textarea, type_, ul
+    }}
+    use weft::Weft.HtmlDoc
+
+    pub def notesPage(notes: List[Note]): HtmlDoc =
+        Html.pageWithHead(
+            "Notes · {spec.title}",
+            () -> inlineStyle(
+                "body{{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#111827}}" +
+                "header{{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #e5e7eb;padding-bottom:.75rem;margin-bottom:1.5rem}}" +
+                "nav a{{margin-left:1rem;color:#2563eb;text-decoration:none}}" +
+                ".card{{border:1px solid #e5e7eb;border-radius:10px;padding:1.25rem;margin-bottom:1rem}}" +
+                ".item{{display:flex;justify-content:space-between;align-items:center;padding:.6rem 0;border-bottom:1px solid #f3f4f6}}" +
+                ".muted{{color:#6b7280;font-size:.9rem}}" +
+                "input,textarea{{width:100%;padding:.5rem;margin:.25rem 0 .75rem;border:1px solid #d1d5db;border-radius:6px;box-sizing:border-box}}" +
+                "button{{background:#111827;color:#fff;border:none;border-radius:6px;padding:.5rem .9rem;cursor:pointer}}" +
+                "button.danger{{background:#dc2626}}"
+            ),
+            () -> {{
+                header(() -> {{
+                    h1Text("{spec.title}");
+                    nav(() -> {{
+                        a(() -> {{ href("/"); text("Notes") }});
+                        a(() -> {{ href("/healthz"); text("Health") }})
+                    }})
+                }});
+                main_(() -> {{
+                    section(() -> {{
+                        cls("card");
+                        h2Text("New Note");
+                        form(() -> {{
+                            action("/notes");
+                            method("post");
+                            label(() -> text("Title"));
+                            input(() -> {{ type_("text"); name("title"); placeholder("Write a title..."); required() }});
+                            label(() -> text("Body"));
+                            textarea(() -> {{ name("body"); placeholder("Optional details...") }});
+                            button(() -> {{ type_("submit"); text("Save Note") }})
+                        }})
+                    }});
+                    section(() -> {{
+                        cls("card");
+                        h2Text("Notes (${{List.length(notes)}})");
+                        if (List.isEmpty(notes))
+                            p(() -> {{ cls("muted"); text("No notes yet.") }})
+                        else
+                            ul(() -> each(notes, note ->
+                                li(() -> {{
+                                    cls("item");
+                                    div(() -> {{
+                                        strong(() -> text(note#title));
+                                        if (not String.isEmpty(note#body))
+                                            p(() -> {{ cls("muted"); text(note#body) }})
+                                        else ()
+                                    }});
+                                    form(() -> {{
+                                        action("/notes/${{note#id}}/delete");
+                                        method("post");
+                                        button(() -> {{ cls("danger"); type_("submit"); text("Delete") }})
+                                    }})
+                                }})
+                            ))
+                    }})
+                }})
+            }}
+        )
+}}
+"""
+        files["src/Adapters/Inbound/Http/NoteHandler.flix"] = """pub mod Adapters.Inbound.Http.NoteHandler {
+    use Adapters.Inbound.Http.NoteViews
+    use Domain.Ports.NoteRepository
+    use Domain.Services.NoteService
+    use weft::Weft.HtmlDoc
+    use weft::Weft.HttpError
+    use weft::Weft.Req
+    use weft::Weft.Response
+    use weft::Weft.Router
+    use weft::Weft.ValidationErrors
+
+    def handleIndex(): HtmlDoc \\ NoteRepository =
+        NoteViews.notesPage(NoteService.listAll())
+
+    def handleCreate(): Response \\ {Req, HttpError, NoteRepository} = {
+        let formMap = Req.formParams();
+        match NoteService.create(Map.get("title", formMap), Map.get("body", formMap)) {
+            case Ok(_)     => Response.seeOther("/")
+            case Err(errs) => HttpError.unprocessable(ValidationErrors.summary(errs))
+        }
+    }
+
+    def handleDelete(): Response \\ {Req, HttpError, NoteRepository} = {
+        let id = Req.requireInt64Param("id");
+        let _ = NoteService.delete(id);
+        Response.seeOther("/")
+    }
+
+    pub def routes(): Router[{Req, HttpError, NoteRepository}] =
+        Router.empty()
+            |> Router.get("/", handleIndex)
+            |> Router.post("/notes", handleCreate)
+            |> Router.post("/notes/:id/delete", handleDelete)
+}
+"""
+        files["src/Adapters/Inbound/Http/App.flix"] = """pub mod Adapters.Inbound.Http.App {
+    use Adapters.Inbound.Http.HealthHandler
+    use Adapters.Inbound.Http.NoteHandler
+    use Domain.Ports.NoteRepository
+    use Time.Clock
+    use weft::Weft.App
+    use weft::Weft.Health
+    use weft::Weft.HttpError
+    use weft::Weft.Metrics
+    use weft::Weft.Middleware
+    use weft::Weft.Random
+    use weft::Weft.Req
+    use weft::Weft.Res
+    use weft::Weft.Router
+    use weft::Weft.Tracing
+
+    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {Req, HttpError, NoteRepository, Metrics, Clock}] =
+        NoteHandler.routes()
+            |> Router.merge(HealthHandler.routes(checks))
+
+    pub def wrapHttpMiddleware(
+        app: App[ef]
+    ): App[(ef - HttpError - Abort) + {Metrics, Tracing, Logger, Clock, Random}] =
+        app
+            |> Middleware.errorNegotiated
+            |> Middleware.recoverAbortNegotiated
+            |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
+            |> Middleware.requestLoggerJson
+            |> Middleware.requestId
+
+    pub def buildApp(
+        checks: Health[ef]
+    ): App[(ef - Abort - Req - Res - HttpError) + {NoteRepository, Metrics, Tracing, Logger, Clock, Random}] =
+        buildRouter(checks)
+            |> Router.toApp
+            |> wrapHttpMiddleware
+}
+"""
+
+    files["src/Main.flix"] = render_hexagonal_main(spec)
+    files["test/TestDomainService.flix"] = """mod TestDomainService {
+    use Adapters.Outbound.Memory.InMemoryNoteRepository
+    use Assert.assertEq
+    use Assert.assertFalse
+    use Assert.assertTrue
+    use Domain.Services.NoteService
+
+    @Test
+    def testDomainNoteServicePure(): Unit \\ Assert = {
+        let (okRes, badRes, afterDelete) = run {
+            let r1 = NoteService.create(Some("Hexagonal"), Some("Ports are algebraic effects"));
+            let r2 = NoteService.create(Some("   "), None);
+            let deleted = NoteService.delete(1i64);
+            let remaining = NoteService.listAll();
+            (r1, r2, (deleted, remaining))
+        } with InMemoryNoteRepository.runPure(Nil);
+
+        match okRes {
+            case Ok(note) => assertEq(expected = "Hexagonal", note#title)
+            case Err(_)   => Assert.fail("Expected valid note creation")
+        };
+        assertTrue(Result.isErr(badRes));
+        let (deleted, remaining) = afterDelete;
+        assertTrue(deleted);
+        assertFalse(List.nonEmpty(remaining))
+    }
+}
+"""
+    files["test/TestHttpAdapter.flix"] = render_hexagonal_http_tests(spec)
+    return files
+
+
+def render_hexagonal_main(spec: ProjectSpec) -> str:
+    if spec.db == "sqlite":
+        return """use Adapters.Inbound.Http.{App => HttpApp}
+use Adapters.Outbound.Db.Migrations
+use Adapters.Outbound.Db.SqlNoteRepository
+use Time.Clock
+use weft::Weft.App
+use weft::Weft.Db.Sqlite
+use weft::Weft.Db.SqliteConfig
+use weft::Weft.DbError
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let cfg = Env.runWithSystem(Config.load);
+    match Sqlite.open(SqliteConfig.file(cfg#databasePath)) {
+        case Err(msg) =>
+            println("Failed to open SQLite database: ${msg}")
+        case Ok(db) =>
+            let migRes = run {
+                Migration.runAll(Migrations.all())
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match migRes {
+                case Err((_, msg)) =>
+                    Sqlite.close(db);
+                    println("Migration failed: ${msg}")
+                case Ok(_) =>
+                    let metricsStore = Metrics.makeInMemory();
+                    let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
+                    let app = HttpApp.buildRouter(checks)
+                        |> Router.toApp
+                        |> (inner -> req ->
+                            run { inner(req) }
+                                with SqlNoteRepository.runWithDb
+                                with Sqlite.runWith(db)
+                        )
+                        |> Middleware.dbErrorToHttpSafe
+                        |> HttpApp.wrapHttpMiddleware;
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with Metrics.runInMemory(metricsStore)
+                            with Tracing.runLogging
+                            with Logger.runWithIO
+                            with Clock.runWithIO
+                            with Random.runWithSecureRandom;
+                    let srvCfg = ServerConfig.default()
+                        |> ServerConfig.withHost(cfg#host)
+                        |> ServerConfig.withPort(cfg#port);
+                    println("Listening on http://${cfg#host}:${cfg#port}");
+                    match Server.serveWithShutdown(srvCfg, (() -> Sqlite.close(db)) :: Nil, ioApp) {
+                        case Ok(())   => ()
+                        case Err(msg) => println("Server error: ${msg}")
+                    }
+            }
+    }
+}
+"""
+    if spec.db == "postgres":
+        return """use Adapters.Inbound.Http.{App => HttpApp}
+use Adapters.Outbound.Db.Migrations
+use Adapters.Outbound.Db.SqlNoteRepository
+use Time.Clock
+use weft::Weft.App
+use weft::Weft.Db.Postgres
+use weft::Weft.Db.PostgresConfig
+use weft::Weft.DbError
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let cfg = Env.runWithSystem(Config.load);
+    match PostgresConfig.fromDatabaseUrl(cfg#databaseUrl) {
+        case Err(msg) =>
+            println("Invalid DATABASE_URL: ${msg}")
+        case Ok(pgCfg) =>
+            match Postgres.open(pgCfg) {
+                case Err(msg) =>
+                    println("Failed to connect to PostgreSQL: ${msg}")
+                case Ok(db) =>
+                    let migRes = run {
+                        Migration.runAllPostgres(Migrations.all())
+                    } with Postgres.runWith(db)
+                      with DbError.runToResult;
+                    match migRes {
+                        case Err((_, msg)) =>
+                            Postgres.close(db);
+                            println("Migration failed: ${msg}")
+                        case Ok(_) =>
+                            let metricsStore = Metrics.makeInMemory();
+                            let checks = Health.empty() |> Health.checkPostgres("postgres", db);
+                            let app = HttpApp.buildRouter(checks)
+                                |> Router.toApp
+                                |> (inner -> req ->
+                                    run { inner(req) }
+                                        with SqlNoteRepository.runWithDb
+                                        with Postgres.runWith(db)
+                                )
+                                |> Middleware.dbErrorToHttpSafe
+                                |> HttpApp.wrapHttpMiddleware;
+                            let ioApp: App[IO] = req ->
+                                run { app(req) }
+                                    with Metrics.runInMemory(metricsStore)
+                                    with Tracing.runLogging
+                                    with Logger.runWithIO
+                                    with Clock.runWithIO
+                                    with Random.runWithSecureRandom;
+                            let srvCfg = ServerConfig.default()
+                                |> ServerConfig.withHost(cfg#host)
+                                |> ServerConfig.withPort(cfg#port);
+                            println("Listening on http://${cfg#host}:${cfg#port}");
+                            match Server.serveWithShutdown(srvCfg, (() -> Postgres.close(db)) :: Nil, ioApp) {
+                                case Ok(())   => ()
+                                case Err(msg) => println("Server error: ${msg}")
+                            }
+                    }
+            }
+    }
+}
+"""
+    return """use Adapters.Inbound.Http.{App => HttpApp}
+use Adapters.Outbound.Memory.InMemoryNoteRepository
+use Time.Clock
+use weft::Weft.App
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Random
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let cfg = Env.runWithSystem(Config.load);
+    let store = InMemoryNoteRepository.make(Nil);
+    let metricsStore = Metrics.makeInMemory();
+    let app = HttpApp.buildApp(Health.empty());
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with InMemoryNoteRepository.runInMemory(store)
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Logger.runWithIO
+            with Clock.runWithIO
+            with Random.runWithSecureRandom;
+    let srvCfg = ServerConfig.default()
+        |> ServerConfig.withHost(cfg#host)
+        |> ServerConfig.withPort(cfg#port);
+    println("Listening on http://${cfg#host}:${cfg#port}");
+    match Server.serveWithShutdown(srvCfg, Nil, ioApp) {
+        case Ok(())   => ()
+        case Err(msg) => println("Server error: ${msg}")
+    }
+}
+"""
+
+
+def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
+    sqlite_imports = ""
+    sqlite_test = ""
+    if spec.db == "sqlite":
+        sqlite_imports = """    use Adapters.Outbound.Db.Migrations
+    use Adapters.Outbound.Db.SqlNoteRepository
+    use Domain.Ports.NoteRepository
+    use weft::Weft.Db.Sqlite
+    use weft::Weft.Db.SqliteConfig
+    use weft::Weft.DbError
+    use weft::Weft.Migration
+"""
+        sqlite_test = """
+    @Test
+    def testSqlNoteRepositoryAdapterWithSqlite(): Unit \\ {Assert, IO} = {
+        match Sqlite.open(SqliteConfig.inMemory()) {
+            case Err(msg) => Assert.fail("Failed to open SQLite: ${msg}")
+            case Ok(db) =>
+                let res = run {
+                    let _ = Migration.runAll(Migrations.all());
+                    let saved = NoteRepository.save({ title = "SQL Adapter", body = "Works!" });
+                    let loaded = NoteRepository.findById(saved#id);
+                    let removed = NoteRepository.remove(saved#id);
+                    (loaded, removed)
+                } with SqlNoteRepository.runWithDb
+                  with Sqlite.runWith(db)
+                  with DbError.runToResult;
+                Sqlite.close(db);
+                match res {
+                    case Err((_, msg))        => Assert.fail("SQL adapter test failed: ${msg}")
+                    case Ok((loaded, removed)) =>
+                        assertTrue(Option.nonEmpty(loaded));
+                        assertTrue(removed)
+                }
+        }
+    }
+"""
+
+    if spec.ui == "api":
+        http_test = """    @Test
+    def testInboundHttpAdapterPure(): Unit \\ Assert = {
+        let app = HttpApp.buildApp(Health.empty());
+        let (((healthRes, createRes, listRes, delRes), _spans), _logs) = run {
+            let rHealth = TestClient.get("/healthz", app);
+            let rCreate = TestClient.postJson(
+                "/api/notes",
+                Json.obj(("title", Json.str("From HTTP")) :: ("body", Json.str("Clean ports")) :: Nil),
+                app
+            );
+            let rList = TestClient.get("/api/notes", app);
+            let rDel = TestClient.delete("/api/notes/1", app);
+            (rHealth, rCreate, rList, rDel)
+        } with InMemoryNoteRepository.runPure(Nil)
+          with Metrics.runPure
+          with Tracing.runRecording
+          with TestEffects.runCollectingLogger
+          with TestEffects.runSteppingClock(1000i64, 5i64)
+          with Random.runDeterministic(7i64);
+
+        assertEq(expected = Status.ok(), Response.status(healthRes));
+        assertEq(expected = Status.created(), Response.status(createRes));
+        assertTrue(String.contains({substr = "From HTTP"}, Response.body(listRes)));
+        assertEq(expected = Status.noContent(), Response.status(delRes))
+    }"""
+    else:
+        http_test = """    @Test
+    def testInboundHttpSsrAdapterPure(): Unit \\ Assert = {
+        let app = HttpApp.buildApp(Health.empty());
+        let (((healthRes, createRes, pageRes), _spans), _logs) = run {
+            let rHealth = TestClient.get("/healthz", app);
+            let rCreate = TestClient.postForm("/notes", ("title", "From SSR") :: ("body", "Clean ports") :: Nil, app);
+            let rPage = TestClient.get("/", app);
+            (rHealth, rCreate, rPage)
+        } with InMemoryNoteRepository.runPure(Nil)
+          with Metrics.runPure
+          with Tracing.runRecording
+          with TestEffects.runCollectingLogger
+          with TestEffects.runSteppingClock(1000i64, 5i64)
+          with Random.runDeterministic(7i64);
+
+        assertEq(expected = Status.ok(), Response.status(healthRes));
+        assertEq(expected = Status.seeOther(), Response.status(createRes));
+        assertTrue(String.contains({substr = "From SSR"}, Response.body(pageRes)))
+    }"""
+
+    return f"""mod TestHttpAdapter {{
+    use Adapters.Inbound.Http.{{App => HttpApp}}
+    use Adapters.Outbound.Memory.InMemoryNoteRepository
+    use Assert.assertEq
+    use Assert.assertTrue
+    use weft::Weft.Health
+    use weft::Weft.Json
+    use weft::Weft.Metrics
+    use weft::Weft.Random
+    use weft::Weft.Response
+    use weft::Weft.Status
+    use weft::Weft.TestClient
+    use weft::Weft.TestEffects
+    use weft::Weft.Tracing
+{sqlite_imports}
+{http_test}
+{sqlite_test}}}
+"""
+
+
+# =============================================================================
+# 3. MINIMAL ARCHITECTURE
+# =============================================================================
+
+
+def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
+    files: Dict[str, str] = {}
+
+    db_imports = ""
+    db_helpers = ""
+    if spec.db in ("sqlite", "postgres"):
+        db_imports = """    use weft::Weft.Db
+    use weft::Weft.DbError
+    use weft::Weft.Migration
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Delete
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Table
+"""
+        db_helpers = f"""
+    pub def migrations(): List[Migration] =
+        Migration.make(
+            1,
+            "create_notes",
+            {notes_migration_ddl(spec.db)}
+        ) :: Nil
+
+    def colId(): Col[Int64]     = Col.int64("id")
+    def colTitle(): Col[String] = Col.text("title")
+    def colBody(): Col[String]  = Col.text("body")
+
+    def notesTable(): Table[Note] =
+        Table.make("notes", "id" :: "title" :: "body" :: Nil, row -> {{
+            id    = Col.read(colId(), row),
+            title = Col.read(colTitle(), row),
+            body  = Col.read(colBody(), row)
+        }})
+
+    pub def runNoteStoreWithDb(f: Unit -> a \\ ef): a \\ (ef - NoteStore) + {{Db, DbError}} =
+        run {{
+            f()
+        }} with handler NoteStore {{
+            def listNotes(k) =
+                k(Table.read(notesTable()) |> Col.orderDesc(colId()) |> Table.fetchAll(notesTable()))
+            def findNote(id, k) =
+                k(Table.findBy(notesTable(), colId(), id))
+            def createNote(title, body, k) = {{
+                let id = Insert.table("notes")
+                    |> Col.setInsert(colTitle(), title)
+                    |> Col.setInsert(colBody(), body)
+                    |> Insert.insertAndGetId;
+                k({{ id = id, title = title, body = body }})
+            }}
+            def deleteNote(id, k) =
+                k(Delete.table("notes") |> Delete.filter(Col.eq(colId(), id)) |> Delete.execute > 0)
+        }}
+"""
+
+    if spec.ui == "api":
+        ui_imports = """    use weft::Weft.CorsConfig
+    use weft::Weft.Json
+    use weft::Weft.OpenApi
+    use weft::Weft.Response
+    use weft::Weft.Status
+    use weft::Weft.Validate
+    use weft::Weft.ValidationError
+    use weft::Weft.WithStatus
+"""
+        routes_block = f"""    def noteToJson(n: Note): Json =
+        Json.obj(("id", Json.int64(n#id)) :: ("title", Json.str(n#title)) :: ("body", Json.str(n#body)) :: Nil)
+
+    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, ValidationError, NoteStore, Metrics, Clock}}] = {{
+        let api = Router.empty()
+            |> Router.get("/api/notes", () -> {{
+                let notes = NoteStore.listNotes();
+                Json.obj(("count", Json.int(List.length(notes))) :: ("notes", Json.arr(List.map(noteToJson, notes))) :: Nil)
+            }})
+            |> Router.post("/api/notes", () -> {{
+                let payload = Req.jsonBody();
+                let (title, body) = Validate.orFail(() -> {{
+                    let t = Validate.requireNonEmpty("title", Option.flatMap(Json.asString, Json.getField("title", payload)));
+                    let b = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("body", payload))) |> String.trim;
+                    (t, b)
+                }});
+                WithStatus.WithStatus(Status.created(), noteToJson(NoteStore.createNote(title, body)))
+            }})
+            |> Router.get("/api/notes/:id", () -> {{
+                let id = Req.requireInt64Param("id");
+                NoteStore.findNote(id) |> HttpError.orNotFound("Note #${{id}} not found") |> noteToJson
+            }})
+            |> Router.delete("/api/notes/:id", () -> {{
+                let id = Req.requireInt64Param("id");
+                if (NoteStore.deleteNote(id)) Response.noContent()
+                else HttpError.notFound("Note #${{id}} not found")
+            }});
+        let spec = OpenApi.fromRouter("{spec.title}", "0.1.0", api);
+        api
+            |> Router.merge(Health.livenessRoute("/healthz"))
+            |> Router.merge(Health.readinessRoute("/readyz", checks))
+            |> Router.merge(Metrics.routes("/metrics"))
+            |> Router.merge(OpenApi.routes("/openapi.json", "/docs", spec))
+    }}
+
+    pub def wrapHttpMiddleware(
+        app: App[ef]
+    ): App[(ef - ValidationError - HttpError - Abort) + {{Metrics, Tracing, Logger, Clock, Random}}] =
+        app
+            |> Middleware.validationErrorJson
+            |> Middleware.errorJson
+            |> Middleware.recoverAbortNegotiated
+            |> Middleware.cors(CorsConfig.permissive())
+            |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
+            |> Middleware.requestLoggerJson
+            |> Middleware.requestId
+
+    pub def buildApp(
+        checks: Health[ef]
+    ): App[(ef - Abort - Req - Res - ValidationError - HttpError) + {{NoteStore, Metrics, Tracing, Logger, Clock, Random}}] =
+        buildRouter(checks)
+            |> Router.toApp
+            |> wrapHttpMiddleware
+"""
+    else:
+        ui_imports = """    use weft::Weft.Html
+    use weft::Weft.Html.{
+        action, button, div, each, form, h1Text, inlineStyle, input, li, main_,
+        method, name, p, placeholder, required, strong, text, type_, ul
+    }
+    use weft::Weft.Response
+    use weft::Weft.Validate
+"""
+        routes_block = f"""    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, NoteStore, Metrics, Clock}}] =
+        Router.empty()
+            |> Router.get("/", () -> {{
+                let notes = NoteStore.listNotes();
+                Html.pageWithHead(
+                    "{spec.title}",
+                    () -> inlineStyle("body{{font-family:system-ui,sans-serif;max-width:680px;margin:2rem auto;padding:0 1rem}}"),
+                    () -> main_(() -> {{
+                        h1Text("{spec.title}");
+                        form(() -> {{
+                            action("/notes");
+                            method("post");
+                            input(() -> {{ type_("text"); name("title"); placeholder("New note..."); required() }});
+                            button(() -> {{ type_("submit"); text("Add") }})
+                        }});
+                        if (List.isEmpty(notes))
+                            p(() -> text("No notes yet."))
+                        else
+                            ul(() -> each(notes, n ->
+                                li(() -> div(() -> {{
+                                    strong(() -> text(n#title));
+                                    form(() -> {{
+                                        action("/notes/${{n#id}}/delete");
+                                        method("post");
+                                        button(() -> {{ type_("submit"); text("Delete") }})
+                                    }})
+                                }}))
+                            ))
+                    }})
+                )
+            }})
+            |> Router.post("/notes", () -> {{
+                let formMap = Req.formParams();
+                let title = Validate.orHttpError(() -> Validate.requireNonEmpty("title", Map.get("title", formMap)));
+                let _ = NoteStore.createNote(title, "");
+                Response.seeOther("/")
+            }})
+            |> Router.post("/notes/:id/delete", () -> {{
+                let id = Req.requireInt64Param("id");
+                let _ = NoteStore.deleteNote(id);
+                Response.seeOther("/")
+            }})
+            |> Router.merge(Health.livenessRoute("/healthz"))
+            |> Router.merge(Health.readinessRoute("/readyz", checks))
+            |> Router.merge(Metrics.routes("/metrics"))
+
+    pub def wrapHttpMiddleware(
+        app: App[ef]
+    ): App[(ef - HttpError - Abort) + {{Metrics, Tracing, Logger, Clock, Random}}] =
+        app
+            |> Middleware.errorNegotiated
+            |> Middleware.recoverAbortNegotiated
+            |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
+            |> Middleware.requestLoggerJson
+            |> Middleware.requestId
+
+    pub def buildApp(
+        checks: Health[ef]
+    ): App[(ef - Abort - Req - Res - HttpError) + {{NoteStore, Metrics, Tracing, Logger, Clock, Random}}] =
+        buildRouter(checks)
+            |> Router.toApp
+            |> wrapHttpMiddleware
+"""
+
+    files["src/App.flix"] = f"""pub mod App {{
+    use App.InMemoryStore
+    use App.NoteStore
+    use Time.Clock
+    use weft::Weft.App
+    use weft::Weft.Health
+    use weft::Weft.HttpError
+    use weft::Weft.Metrics
+    use weft::Weft.Middleware
+    use weft::Weft.Random
+    use weft::Weft.Req
+    use weft::Weft.Res
+    use weft::Weft.Router
+    use weft::Weft.Tracing
+{ui_imports}{db_imports}
+    import java.lang.Throwable
+    import java.util.concurrent.locks.ReentrantLock
+
+    pub type alias Note = {{
+        id    = Int64,
+        title = String,
+        body  = String
+    }}
+
+    pub eff NoteStore {{
+        def listNotes(): List[Note]
+        def findNote(id: Int64): Option[Note]
+        def createNote(title: String, body: String): Note
+        def deleteNote(id: Int64): Bool
+    }}
+
+    pub def runNoteStorePure(seed: List[Note], f: Unit -> a \\ ef): a \\ (ef - NoteStore) =
+        region rc {{
+            let nextId = List.foldLeft((m, n) -> Int64.max(m, n#id + 1i64), 1i64, seed);
+            let idRef = Ref.fresh(rc, nextId);
+            let notesRef = Ref.fresh(rc, seed);
+            run {{
+                f()
+            }} with handler NoteStore {{
+                def listNotes(k) = k(Ref.get(notesRef))
+                def findNote(id, k) = k(List.find(n -> n#id == id, Ref.get(notesRef)))
+                def createNote(title, body, k) = {{
+                    let id = Ref.get(idRef);
+                    Ref.put(id + 1i64, idRef);
+                    let n = {{ id = id, title = title, body = body }};
+                    Ref.transform(xs -> n :: xs, notesRef);
+                    k(n)
+                }}
+                def deleteNote(id, k) = {{
+                    let cur = Ref.get(notesRef);
+                    let next = List.filter(n -> n#id != id, cur);
+                    Ref.put(next, notesRef);
+                    k(List.length(next) < List.length(cur))
+                }}
+            }}
+        }}
+
+    pub enum InMemoryStore {{
+        case InMemoryStore(ReentrantLock, Ref[Int64, Static], Ref[List[Note], Static])
+    }}
+
+    pub def makeInMemoryStore(): InMemoryStore \\ IO =
+        InMemoryStore.InMemoryStore(new ReentrantLock(), Ref.fresh(Static, 1i64), Ref.fresh(Static, Nil))
+
+    def withLock(lock: ReentrantLock, action: Unit -> b \\ IO): b \\ IO = {{
+        lock.lock();
+        try {{
+            let r = action();
+            lock.unlock();
+            r
+        }} catch {{
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
+        }}
+    }}
+
+    pub def runNoteStoreInMemory(store: InMemoryStore, f: Unit -> a \\ ef): a \\ (ef - NoteStore) + IO = {{
+        let InMemoryStore.InMemoryStore(lock, idRef, notesRef) = store;
+        run {{
+            f()
+        }} with handler NoteStore {{
+            def listNotes(k) = k(withLock(lock, () -> Ref.get(notesRef)))
+            def findNote(id, k) = k(withLock(lock, () -> List.find(n -> n#id == id, Ref.get(notesRef))))
+            def createNote(title, body, k) =
+                k(withLock(lock, () -> {{
+                    let id = Ref.get(idRef);
+                    Ref.put(id + 1i64, idRef);
+                    let n = {{ id = id, title = title, body = body }};
+                    Ref.transform(xs -> n :: xs, notesRef);
+                    n
+                }}))
+            def deleteNote(id, k) =
+                k(withLock(lock, () -> {{
+                    let cur = Ref.get(notesRef);
+                    let next = List.filter(n -> n#id != id, cur);
+                    Ref.put(next, notesRef);
+                    List.length(next) < List.length(cur)
+                }}))
+        }}
+    }}
+{db_helpers}
+{routes_block}}}
+"""
+
+    files["src/Main.flix"] = render_minimal_main(spec)
+    files["test/TestApp.flix"] = render_minimal_tests(spec)
+    return files
+
+
+def render_minimal_main(spec: ProjectSpec) -> str:
+    if spec.db == "sqlite":
+        return f"""use Time.Clock
+use weft::Weft.App
+use weft::Weft.Db.Sqlite
+use weft::Weft.Db.SqliteConfig
+use weft::Weft.DbError
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {{
+    let (host, port, dbPath) = Env.runWithSystem(() -> (
+        Env.getOrDefault("HOST", "127.0.0.1"),
+        Env.getIntOrDefault("PORT", 8080),
+        Env.getOrDefault("DATABASE_PATH", "{spec.name}.db")
+    ));
+    match Sqlite.open(SqliteConfig.file(dbPath)) {{
+        case Err(msg) => println("SQLite open failed: ${{msg}}")
+        case Ok(db) =>
+            let migRes = run {{
+                Migration.runAll(App.migrations())
+            }} with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match migRes {{
+                case Err((_, msg)) =>
+                    Sqlite.close(db);
+                    println("Migration failed: ${{msg}}")
+                case Ok(_) =>
+                    let metricsStore = Metrics.makeInMemory();
+                    let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
+                    let app = App.buildRouter(checks)
+                        |> Router.toApp
+                        |> (inner -> req ->
+                            run {{ inner(req) }}
+                                with App.runNoteStoreWithDb
+                                with Sqlite.runWith(db)
+                        )
+                        |> Middleware.dbErrorToHttpSafe
+                        |> App.wrapHttpMiddleware;
+                    let ioApp: App[IO] = req ->
+                        run {{ app(req) }}
+                            with Metrics.runInMemory(metricsStore)
+                            with Tracing.runLogging
+                            with Logger.runWithIO
+                            with Clock.runWithIO
+                            with Random.runWithSecureRandom;
+                    let srvCfg = ServerConfig.default()
+                        |> ServerConfig.withHost(host)
+                        |> ServerConfig.withPort(port);
+                    println("Listening on http://${{host}}:${{port}}");
+                    match Server.serveWithShutdown(srvCfg, (() -> Sqlite.close(db)) :: Nil, ioApp) {{
+                        case Ok(())   => ()
+                        case Err(msg) => println("Server error: ${{msg}}")
+                    }}
+            }}
+    }}
+}}
+"""
+    if spec.db == "postgres":
+        default_url = f"postgres://postgres:postgres@127.0.0.1:5432/{spec.name.replace('-', '_')}"
+        return f"""use Time.Clock
+use weft::Weft.App
+use weft::Weft.Db.Postgres
+use weft::Weft.Db.PostgresConfig
+use weft::Weft.DbError
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {{
+    let (host, port, dbUrl) = Env.runWithSystem(() -> (
+        Env.getOrDefault("HOST", "127.0.0.1"),
+        Env.getIntOrDefault("PORT", 8080),
+        Env.getOrDefault("DATABASE_URL", "{default_url}")
+    ));
+    match PostgresConfig.fromDatabaseUrl(dbUrl) {{
+        case Err(msg) => println("Invalid DATABASE_URL: ${{msg}}")
+        case Ok(pgCfg) =>
+            match Postgres.open(pgCfg) {{
+                case Err(msg) => println("PostgreSQL open failed: ${{msg}}")
+                case Ok(db) =>
+                    let migRes = run {{
+                        Migration.runAllPostgres(App.migrations())
+                    }} with Postgres.runWith(db)
+                      with DbError.runToResult;
+                    match migRes {{
+                        case Err((_, msg)) =>
+                            Postgres.close(db);
+                            println("Migration failed: ${{msg}}")
+                        case Ok(_) =>
+                            let metricsStore = Metrics.makeInMemory();
+                            let checks = Health.empty() |> Health.checkPostgres("postgres", db);
+                            let app = App.buildRouter(checks)
+                                |> Router.toApp
+                                |> (inner -> req ->
+                                    run {{ inner(req) }}
+                                        with App.runNoteStoreWithDb
+                                        with Postgres.runWith(db)
+                                )
+                                |> Middleware.dbErrorToHttpSafe
+                                |> App.wrapHttpMiddleware;
+                            let ioApp: App[IO] = req ->
+                                run {{ app(req) }}
+                                    with Metrics.runInMemory(metricsStore)
+                                    with Tracing.runLogging
+                                    with Logger.runWithIO
+                                    with Clock.runWithIO
+                                    with Random.runWithSecureRandom;
+                            let srvCfg = ServerConfig.default()
+                                |> ServerConfig.withHost(host)
+                                |> ServerConfig.withPort(port);
+                            println("Listening on http://${{host}}:${{port}}");
+                            match Server.serveWithShutdown(srvCfg, (() -> Postgres.close(db)) :: Nil, ioApp) {{
+                                case Ok(())   => ()
+                                case Err(msg) => println("Server error: ${{msg}}")
+                            }}
+                    }}
+            }}
+    }}
+}}
+"""
+    return """use Time.Clock
+use weft::Weft.App
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.Metrics
+use weft::Weft.Random
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Tracing
+
+def main(): Unit \\ IO = {
+    let (host, port) = Env.runWithSystem(() -> (
+        Env.getOrDefault("HOST", "127.0.0.1"),
+        Env.getIntOrDefault("PORT", 8080)
+    ));
+    let store = App.makeInMemoryStore();
+    let metricsStore = Metrics.makeInMemory();
+    let app = App.buildApp(Health.empty());
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with App.runNoteStoreInMemory(store)
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Logger.runWithIO
+            with Clock.runWithIO
+            with Random.runWithSecureRandom;
+    let srvCfg = ServerConfig.default()
+        |> ServerConfig.withHost(host)
+        |> ServerConfig.withPort(port);
+    println("Listening on http://${host}:${port}");
+    match Server.serveWithShutdown(srvCfg, Nil, ioApp) {
+        case Ok(())   => ()
+        case Err(msg) => println("Server error: ${msg}")
+    }
+}
+"""
+
+
+def render_minimal_tests(spec: ProjectSpec) -> str:
+    sqlite_imports = ""
+    sqlite_test = ""
+    if spec.db == "sqlite":
+        sqlite_imports = """    use App.NoteStore
+    use weft::Weft.Db.Sqlite
+    use weft::Weft.Db.SqliteConfig
+    use weft::Weft.DbError
+    use weft::Weft.Migration
+"""
+        sqlite_test = """
+    @Test
+    def testSqlitePersistence(): Unit \\ {Assert, IO} = {
+        match Sqlite.open(SqliteConfig.inMemory()) {
+            case Err(msg) => Assert.fail("SQLite failed: ${msg}")
+            case Ok(db) =>
+                let res = run {
+                    let _ = Migration.runAll(App.migrations());
+                    let n = NoteStore.createNote("Minimal SQLite", "Works");
+                    (n, NoteStore.listNotes())
+                } with App.runNoteStoreWithDb
+                  with Sqlite.runWith(db)
+                  with DbError.runToResult;
+                Sqlite.close(db);
+                match res {
+                    case Err((_, msg)) => Assert.fail("SQLite query failed: ${msg}")
+                    case Ok((n, all))  =>
+                        assertEq(expected = "Minimal SQLite", n#title);
+                        assertEq(expected = 1, List.length(all))
+                }
+        }
+    }
+"""
+
+    if spec.ui == "api":
+        http_test = """    @Test
+    def testMinimalApiPure(): Unit \\ Assert = {
+        let app = App.buildApp(Health.empty());
+        let (((healthRes, createRes, listRes), _spans), _logs) = run {
+            let rHealth = TestClient.get("/healthz", app);
+            let rCreate = TestClient.postJson("/api/notes", Json.obj(("title", Json.str("Minimal")) :: Nil), app);
+            let rList = TestClient.get("/api/notes", app);
+            (rHealth, rCreate, rList)
+        } with App.runNoteStorePure(Nil)
+          with Metrics.runPure
+          with Tracing.runRecording
+          with TestEffects.runCollectingLogger
+          with TestEffects.runSteppingClock(1000i64, 5i64)
+          with Random.runDeterministic(1i64);
+
+        assertEq(expected = Status.ok(), Response.status(healthRes));
+        assertEq(expected = Status.created(), Response.status(createRes));
+        assertTrue(String.contains({substr = "Minimal"}, Response.body(listRes)))
+    }"""
+    else:
+        http_test = """    @Test
+    def testMinimalSsrPure(): Unit \\ Assert = {
+        let app = App.buildApp(Health.empty());
+        let (((healthRes, createRes, homeRes), _spans), _logs) = run {
+            let rHealth = TestClient.get("/healthz", app);
+            let rCreate = TestClient.postForm("/notes", ("title", "Minimal SSR") :: Nil, app);
+            let rHome = TestClient.get("/", app);
+            (rHealth, rCreate, rHome)
+        } with App.runNoteStorePure(Nil)
+          with Metrics.runPure
+          with Tracing.runRecording
+          with TestEffects.runCollectingLogger
+          with TestEffects.runSteppingClock(1000i64, 5i64)
+          with Random.runDeterministic(1i64);
+
+        assertEq(expected = Status.ok(), Response.status(healthRes));
+        assertEq(expected = Status.seeOther(), Response.status(createRes));
+        assertTrue(String.contains({substr = "Minimal SSR"}, Response.body(homeRes)))
+    }"""
+
+    return f"""mod TestApp {{
+    use Assert.assertEq
+    use Assert.assertTrue
+    use weft::Weft.Health
+    use weft::Weft.Json
+    use weft::Weft.Metrics
+    use weft::Weft.Random
+    use weft::Weft.Response
+    use weft::Weft.Status
+    use weft::Weft.TestClient
+    use weft::Weft.TestEffects
+    use weft::Weft.Tracing
+{sqlite_imports}
+{http_test}
+{sqlite_test}}}
+"""
+
+
+# =============================================================================
+# File Generation & Local Package Vendoring
+# =============================================================================
+
+
+def ensure_parent_modules(files: Dict[str, str]) -> None:
+    """Flix requires every nested module `A.B.C` to have its parent modules `A` and `A.B` declared."""
+    parents: Dict[str, str] = {}
+    for rel_path, content in files.items():
+        if not rel_path.startswith("src/") or not rel_path.endswith(".flix"):
+            continue
+        m = re.search(r"^\s*pub\s+mod\s+([A-Za-z0-9_.]+)\s*\{", content, re.MULTILINE)
+        if not m:
+            continue
+        parts = m.group(1).split(".")
+        for depth in range(1, len(parts)):
+            mod_name = ".".join(parts[:depth])
+            mod_file = "src/" + "/".join(parts[:depth]) + ".flix"
+            if mod_file not in files and mod_file not in parents:
+                parents[mod_file] = f"pub mod {mod_name} {{\n}}\n"
+    files.update(parents)
+
+
+def build_project_files(spec: ProjectSpec) -> Dict[str, str]:
+    files: Dict[str, str] = {
+        "flix.toml": render_flix_toml(spec),
+        ".gitignore": render_gitignore(),
+        ".env.example": render_env_example(spec),
+        "README.md": render_readme(spec),
+    }
+    if spec.arch == "vertical":
+        files.update(generate_vertical(spec))
+    elif spec.arch == "hexagonal":
+        files.update(generate_hexagonal(spec))
+    elif spec.arch == "minimal":
+        files.update(generate_minimal(spec))
+    else:
+        raise ValueError(f"Unknown architecture: {spec.arch}")
+    ensure_parent_modules(files)
+    return files
+
+
+def vendor_local_weft(local_weft_dir: Path, target_dir: Path, version: str) -> None:
+    """Copy a local `flix build-pkg` artifact (and Maven jar cache if present) into target `lib/`."""
+    fpkg = local_weft_dir / "artifact" / "package.fpkg"
+    toml = local_weft_dir / "artifact" / "flix.toml"
+    if not fpkg.is_file() or not toml.is_file():
+        raise FileNotFoundError(
+            f"Local Weft package not found at {fpkg}. Run `flix build-pkg` in {local_weft_dir} first."
+        )
+    pkg_dir = target_dir / "lib" / "github" / "dpraburaj" / "weft" / version
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(fpkg, pkg_dir / f"weft-{version}.fpkg")
+    shutil.copy2(toml, pkg_dir / f"weft-{version}.toml")
+
+    src_cache = local_weft_dir / "lib" / "cache"
+    dst_cache = target_dir / "lib" / "cache"
+    if src_cache.is_dir() and not dst_cache.exists():
+        shutil.copytree(src_cache, dst_cache)
+
+
+def write_project(target_dir: Path, files: Dict[str, str], force: bool) -> List[str]:
+    if target_dir.exists() and any(target_dir.iterdir()):
+        if not force:
+            raise FileExistsError(
+                f"Target directory '{target_dir}' already exists and is not empty (use --force to overwrite)."
+            )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    written: List[str] = []
+    for rel_path in sorted(files.keys()):
+        dest = target_dir / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(files[rel_path], encoding="utf-8")
+        written.append(rel_path)
+    return written
+
+
+# =============================================================================
+# CLI Entrypoint
+# =============================================================================
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="weft",
+        description="Weft CLI — scaffold idiomatic Flix web applications.",
+    )
+    parser.add_argument("--version", action="version", version=f"weft {CLI_VERSION}")
+    sub = parser.add_subparsers(dest="command")
+
+    p_new = sub.add_parser(
+        "new",
+        help="Generate a new Weft project with your chosen architecture, database, and UI.",
+    )
+    p_new.add_argument("name", help="Project name (e.g. my-app, billing_api)")
+    p_new.add_argument(
+        "--arch",
+        choices=VALID_ARCHS,
+        default=None,
+        help="Organizing architecture: vertical (default), hexagonal, or minimal",
+    )
+    p_new.add_argument(
+        "--db",
+        choices=VALID_DBS,
+        default=None,
+        help="Database backend: sqlite (default), postgres, or none",
+    )
+    p_new.add_argument(
+        "--ui",
+        choices=VALID_UIS,
+        default=None,
+        help="Interface style: api (default) or ssr",
+    )
+    p_new.add_argument(
+        "--dir",
+        default=None,
+        help="Target output directory (defaults to ./<name>)",
+    )
+    p_new.add_argument(
+        "--weft-version",
+        default=None,
+        help=f"Weft dependency version in flix.toml (default: {detect_repo_weft_version()})",
+    )
+    p_new.add_argument(
+        "--local-weft",
+        default=None,
+        help="Path to a local Weft checkout (after `flix build-pkg`) to vendor into lib/ for offline/CI testing",
+    )
+    p_new.add_argument(
+        "-y",
+        "--no-interactive",
+        action="store_true",
+        help="Skip interactive prompts and use defaults for unspecified options",
+    )
+    p_new.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow writing into an existing non-empty directory",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command != "new":
+        parser.print_help()
+        return 0
+
+    try:
+        name = validate_project_name(args.name)
+    except ValueError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 2
+
+    interactive = (
+        not args.no_interactive
+        and sys.stdin.isatty()
+        and args.arch is None
+        and args.db is None
+        and args.ui is None
+    )
+
+    arch = args.arch or (
+        prompt_choice("Architecture", VALID_ARCHS, ARCH_DESCRIPTIONS, "vertical")
+        if interactive
+        else "vertical"
+    )
+    db = args.db or (
+        prompt_choice("Database", VALID_DBS, DB_DESCRIPTIONS, "sqlite")
+        if interactive
+        else "sqlite"
+    )
+    ui = args.ui or (
+        prompt_choice("Interface", VALID_UIS, UI_DESCRIPTIONS, "api")
+        if interactive
+        else "api"
+    )
+
+    weft_ver = args.weft_version or detect_repo_weft_version()
+    spec = ProjectSpec(
+        name=name,
+        title=to_display_title(name),
+        arch=arch,
+        db=db,
+        ui=ui,
+        weft_version=weft_ver,
+        flix_version=DEFAULT_FLIX_VERSION,
+    )
+
+    target_dir = Path(args.dir) if args.dir else Path.cwd() / name
+    files = build_project_files(spec)
+
+    try:
+        written = write_project(target_dir, files, force=args.force)
+        if args.local_weft:
+            vendor_local_weft(Path(args.local_weft).resolve(), target_dir, weft_ver)
+    except (FileExistsError, FileNotFoundError, OSError) as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 1
+
+    print(f"\nCreated Weft project '{spec.name}' ({spec.arch} / {spec.db} / {spec.ui}) in {target_dir}:")
+    for rel in written:
+        print(f"  + {rel}")
+
+    print("\nNext steps:")
+    print(f"  cd {target_dir}")
+    print("  flix test")
+    print("  flix run")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -80,3 +80,6 @@ jobs:
 
       - name: Build distributable package (flix build-pkg)
         run: flix build-pkg
+
+      - name: Verify project scaffolder templates
+        run: ./tools/verify-scaffold.sh
