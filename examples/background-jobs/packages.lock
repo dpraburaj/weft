@@ -1,6 +1,6 @@
 [lock]
 version = 1
 
-[packages."github:dpraburaj/weft"."0.11.0"]
-toml    = "sha256:f2b6082b16063c74a7689e1f723a4d1d06770aea8cae0df497474d8fe468d720"
-fpkg    = "sha256:49ce10f769e976cb2625f9209752a1ac9c6f1d21d23d35c54dbc5a387115a39c"
+[packages."github:dpraburaj/weft"."0.20.0"]
+toml    = "sha256:1d0b7f5b51dfb7f5bdbd9f317e9bea2ef99eac06c5f31ae641eb3b960ec97aa8"
+fpkg    = "sha256:c07bb5a77cd12e578adeda73757eda7eee0ebc8ceec3e4db5d3feffbf9b84bd9"

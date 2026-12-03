@@ -1,80 +1,70 @@
 mod Features.TestAuth {
-    use Assert.assertEq
     use Assert.assertNeq
     use Assert.assertTrue
-    use weft::Weft.Request
-    use weft::Weft.Response
-    use weft::Weft.Status
+    use weft::Weft.TestAssert
     use weft::Weft.TestSession
-    use weft::Weft.Url
 
     @Test
     pub def testRegistrationValidationAndGuestCartMerge(): Unit \ {IO, Assert} =
         TestHarness.withTestEnv((_, app) -> region rc {
             let browser = TestSession.make(rc);
-            let homeRes = TestSession.get("/", app, browser);
-            let csrf = TestHarness.extractCsrfOrFail(homeRes);
+            let _ = TestSession.get("/", app, browser);
 
             // Guest adds 2 units of product #1 before registering
-            let addRes = TestHarness.htmxPostForm(
+            let addRes = TestSession.hxPostWithCsrf(
                 "/cart/items",
-                csrf,
                 ("product_id", "1") :: ("quantity", "2") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 200, Status.code(Response.status(addRes)));
+            TestAssert.ok(addRes);
 
             // 1. Invalid registration returns 422 with inline field errors
-            let regPage = TestSession.get("/register", app, browser);
-            let regCsrf = TestHarness.extractCsrfOrFail(regPage);
-            let badReg = TestSession.postForm(
+            let _ = TestSession.get("/register", app, browser);
+            let badReg = TestSession.postFormWithCsrf(
                 "/register",
-                ("_csrf", regCsrf) :: ("name", "A") :: ("email", "not-an-email") :: ("password", "123") :: Nil,
+                ("name", "A") :: ("email", "not-an-email") :: ("password", "123") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 422, Status.code(Response.status(badReg)));
-            assertTrue(String.contains({substr = "field-error"}, Response.body(badReg)));
+            TestAssert.unprocessable(badReg);
+            TestAssert.bodyContains("field-error", badReg);
 
             // 2. Duplicate seeded email rejected with 422
-            let dupReg = TestSession.postForm(
+            let dupReg = TestSession.postFormWithCsrf(
                 "/register",
-                ("_csrf", regCsrf) :: ("name", "Ada Clone") :: ("email", "ada@example.com") :: ("password", "secret123") :: Nil,
+                ("name", "Ada Clone") :: ("email", "ada@example.com") :: ("password", "secret123") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 422, Status.code(Response.status(dupReg)));
-            assertTrue(String.contains({substr = "already exists"}, Response.body(dupReg)));
+            TestAssert.unprocessable(dupReg);
+            TestAssert.bodyContains("already exists", dupReg);
 
             // 3. Valid registration succeeds (303 -> /), logs user in, and merges guest cart
-            let okReg = TestSession.postForm(
+            let okReg = TestSession.postFormWithCsrf(
                 "/register",
-                ("_csrf", regCsrf) :: ("name", "Grace Hopper") :: ("email", "grace@example.com") :: ("password", "compiler42") :: Nil,
+                ("name", "Grace Hopper") :: ("email", "grace@example.com") :: ("password", "compiler42") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 303, Status.code(Response.status(okReg)));
+            TestAssert.redirectsTo("/", okReg);
 
             let cartRes = TestSession.get("/cart", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(cartRes)));
-            let cartBody = Response.body(cartRes);
-            assertTrue(String.contains({substr = "Hi, Grace Hopper"}, cartBody));
-            assertTrue(String.contains({substr = "Ethiopia Yirgacheffe Washed"}, cartBody));
-            assertTrue(String.contains({substr = "$44.00"}, cartBody))
+            TestAssert.ok(cartRes);
+            TestAssert.bodyContains("Hi, Grace Hopper", cartRes);
+            TestAssert.bodyContains("Ethiopia Yirgacheffe Washed", cartRes);
+            TestAssert.bodyContains("$44.00", cartRes)
         })
 
     @Test
     pub def testLoginSessionRotationGuestCartMergeAndLogout(): Unit \ {IO, Assert} =
         TestHarness.withTestEnv((_, app) -> region rc {
             let browser = TestSession.make(rc);
-            let homeRes = TestSession.get("/", app, browser);
-            let csrf = TestHarness.extractCsrfOrFail(homeRes);
+            let _ = TestSession.get("/", app, browser);
 
             // Guest adds product #1
-            let _ = TestHarness.htmxPostForm(
+            let _ = TestSession.hxPostWithCsrf(
                 "/cart/items",
-                csrf,
                 ("product_id", "1") :: ("quantity", "1") :: Nil,
                 app,
                 browser
@@ -84,60 +74,61 @@ mod Features.TestAuth {
 
             // 1. Bad password returns 422
             let badLogin = TestHarness.loginAs("ada@example.com", "wrong-password", app, browser);
-            assertEq(expected = 422, Status.code(Response.status(badLogin)));
-            assertTrue(String.contains({substr = "Invalid email or password"}, Response.body(badLogin)));
+            TestAssert.unprocessable(badLogin);
+            TestAssert.bodyContains("Invalid email or password", badLogin);
 
             // 2. Valid login rotates session cookie (anti-fixation) and merges guest cart
             let okLogin = TestHarness.loginAs("ada@example.com", "coffee123", app, browser);
-            assertEq(expected = 303, Status.code(Response.status(okLogin)));
+            TestAssert.status(303, okLogin);
             let postLoginCookie = TestSession.cookie("weft_shop_session", browser);
             assertTrue(Option.nonEmpty(postLoginCookie));
             assertNeq(unexpected = preLoginCookie, postLoginCookie);
 
             let cartRes = TestSession.get("/cart", app, browser);
-            assertTrue(String.contains({substr = "Hi, Ada Lovelace"}, Response.body(cartRes)));
-            assertTrue(String.contains({substr = "Ethiopia Yirgacheffe Washed"}, Response.body(cartRes)));
+            TestAssert.bodyContains("Hi, Ada Lovelace", cartRes);
+            TestAssert.bodyContains("Ethiopia Yirgacheffe Washed", cartRes);
 
             // 3. Logout destroys session and returns to guest state
-            let logoutCsrf = TestHarness.extractCsrfOrFail(cartRes);
-            let logoutRes = TestSession.postForm("/logout", ("_csrf", logoutCsrf) :: Nil, app, browser);
-            assertEq(expected = 303, Status.code(Response.status(logoutRes)));
+            let logoutRes = TestSession.postFormWithCsrf("/logout", Nil, app, browser);
+            TestAssert.status(303, logoutRes);
 
             let afterLogout = TestSession.get("/checkout", app, browser);
-            assertEq(expected = 303, Status.code(Response.status(afterLogout)));
-            assertEq(expected = Some("/login"), Response.header("Location", afterLogout))
+            TestAssert.redirectsTo("/login", afterLogout)
         })
 
     @Test
     pub def testLoginRateLimitedAfterTooManyAttempts(): Unit \ {IO, Assert} =
         TestHarness.withTestEnv((_, app) -> region rc {
-            let browser = TestSession.make(rc);
-            let loginGet = TestSession.get("/login", app, browser);
-            let csrf = TestHarness.extractCsrfOrFail(loginGet);
+            let browser = TestSession.make(rc)
+                |> TestSession.withHeader("X-Forwarded-For", "203.0.113.42");
+            let _ = TestSession.get("/login", app, browser);
 
             // 10 failed login attempts from the same IP hit the per-minute auth limit
             def attemptFailed(n: Int32): Unit \ {IO, Assert, rc} = {
                 if (n <= 0) ()
                 else {
-                    let req = Request.post("/login")
-                        |> Request.withHeader("X-Forwarded-For", "203.0.113.42")
-                        |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
-                        |> Request.withBody(Url.encodeQuery(("_csrf", csrf) :: ("email", "ada@example.com") :: ("password", "wrong") :: Nil));
-                    let r = TestSession.send(req, app, browser);
-                    assertEq(expected = 422, Status.code(Response.status(r)));
+                    let r = TestSession.postFormWithCsrf(
+                        "/login",
+                        ("email", "ada@example.com") :: ("password", "wrong") :: Nil,
+                        app,
+                        browser
+                    );
+                    TestAssert.unprocessable(r);
                     attemptFailed(n - 1)
                 }
             };
             attemptFailed(10);
 
             // 11th attempt is throttled with 429 Too Many Requests + Retry-After
-            let blockedReq = Request.post("/login")
-                |> Request.withHeader("X-Forwarded-For", "203.0.113.42")
-                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
-                |> Request.withBody(Url.encodeQuery(("_csrf", csrf) :: ("email", "ada@example.com") :: ("password", "wrong") :: Nil));
-            let blockedRes = TestSession.send(blockedReq, app, browser);
-            assertEq(expected = 429, Status.code(Response.status(blockedRes)));
-            assertTrue(Option.nonEmpty(Response.header("Retry-After", blockedRes)))
+            let blockedRes = TestSession.postFormWithCsrf(
+                "/login",
+                ("email", "ada@example.com") :: ("password", "wrong") :: Nil,
+                app,
+                browser
+            );
+            TestAssert.tooManyRequests(blockedRes);
+            let _ = TestAssert.headerPresent("Retry-After", blockedRes);
+            ()
         })
 
 }

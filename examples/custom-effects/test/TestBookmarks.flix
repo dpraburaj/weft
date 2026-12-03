@@ -1,12 +1,9 @@
 mod TestBookmarks {
     use Assert.assertEq
-    use Assert.assertTrue
     use weft::Weft.Json
-    use weft::Weft.Request
-    use weft::Weft.Response
-    use weft::Weft.Status
-    use weft::Weft.TestClient
+    use weft::Weft.TestAssert
     use weft::Weft.TestEffects
+    use weft::Weft.TestSession
 
     ///
     /// Notice the effect signature: `Unit \ Assert` — ZERO `IO`!
@@ -19,38 +16,38 @@ mod TestBookmarks {
         let seed = { id = 1, title = "Flix", url = "https://flix.dev", createdBy = "seed" } :: Nil;
 
         let ((rList, rCreate, rGet, rDelete), events) = run {
-            let l = TestClient.get("/bookmarks", app);
-
-            let createReq = Request.post("/bookmarks")
-                |> Request.withBearer("editor-token")
-                |> Request.withHeader("Content-Type", "application/json")
-                |> Request.withBody(Json.encode(Json.obj(
-                    ("title", Json.str("Weft Docs")) ::
-                    ("url", Json.str("https://github.com/dpraburaj/weft")) ::
-                    Nil
-                )));
-            let c = TestClient.send(createReq, app);
-            let g = TestClient.get("/bookmarks/2", app);
-
-            let delReq = Request.delete("/bookmarks/2")
-                |> Request.withBearer("editor-token");
-            let d = TestClient.send(delReq, app);
-            (l, c, g, d)
+            region rc {
+                let editor = TestSession.make(rc) |> TestSession.withBearer("editor-token");
+                let l = TestSession.getJson("/bookmarks", app, editor);
+                let c = TestSession.postJson(
+                    "/bookmarks",
+                    Json.obj(
+                        ("title", Json.str("Weft Docs")) ::
+                        ("url", Json.str("https://github.com/dpraburaj/weft")) ::
+                        Nil
+                    ),
+                    app,
+                    editor
+                );
+                let g = TestSession.getJson("/bookmarks/2", app, editor);
+                let d = TestSession.deleteJson("/bookmarks/2", app, editor);
+                (l, c, g, d)
+            }
         } with BookmarkDomain.runStorePure(seed)
           with BookmarkDomain.runNotifierCollecting
           with TestEffects.runSilentLogger
           with TestEffects.runFixedClock(1000i64);
 
-        assertEq(expected = Status.ok(), Response.status(rList));
-        assertTrue(String.contains({substr = "\"count\":1"}, Response.body(rList)));
+        TestAssert.ok(rList);
+        TestAssert.jsonField("count", Json.int(1), rList);
 
-        assertEq(expected = Status.created(), Response.status(rCreate));
-        assertTrue(String.contains({substr = "\"createdBy\":\"ada\""}, Response.body(rCreate)));
+        TestAssert.created(rCreate);
+        TestAssert.jsonField("createdBy", Json.str("ada"), rCreate);
 
-        assertEq(expected = Status.ok(), Response.status(rGet));
-        assertTrue(String.contains({substr = "\"title\":\"Weft Docs\""}, Response.body(rGet)));
+        TestAssert.ok(rGet);
+        TestAssert.jsonField("title", Json.str("Weft Docs"), rGet);
 
-        assertEq(expected = Status.noContent(), Response.status(rDelete));
+        TestAssert.noContent(rDelete);
         assertEq(
             expected =
                 ("bookmark.created", "ada added 'Weft Docs'") ::
@@ -63,25 +60,23 @@ mod TestBookmarks {
     @Test
     def testAuthAndRoleEnforcement(): Unit \ Assert = {
         let app = BookmarkApp.buildApp();
-        let payload = Json.encode(Json.obj(("title", Json.str("Test")) :: ("url", Json.str("https://example.com")) :: Nil));
+        let payload = Json.obj(("title", Json.str("Test")) :: ("url", Json.str("https://example.com")) :: Nil);
 
         let ((rNoAuth, rViewer), events) = run {
-            let noAuth = TestClient.postJson("/bookmarks", Json.obj(("title", Json.str("T")) :: ("url", Json.str("https://x.com")) :: Nil), app);
-            let viewer = TestClient.send(
-                Request.post("/bookmarks")
-                    |> Request.withBearer("viewer-token")
-                    |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withBody(payload),
-                app
-            );
-            (noAuth, viewer)
+            region rc {
+                let anon = TestSession.make(rc);
+                let viewer = TestSession.make(rc) |> TestSession.withBearer("viewer-token");
+                let noAuth = TestSession.postJson("/bookmarks", payload, app, anon);
+                let viewerRes = TestSession.postJson("/bookmarks", payload, app, viewer);
+                (noAuth, viewerRes)
+            }
         } with BookmarkDomain.runStorePure(Nil)
           with BookmarkDomain.runNotifierCollecting
           with TestEffects.runSilentLogger
           with TestEffects.runFixedClock(0i64);
 
-        assertEq(expected = Status.unauthorized(), Response.status(rNoAuth));
-        assertEq(expected = Status.forbidden(), Response.status(rViewer));
+        TestAssert.unauthorized(rNoAuth);
+        TestAssert.forbidden(rViewer);
         assertEq(expected = Nil, events)
     }
 

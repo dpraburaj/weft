@@ -2,8 +2,7 @@ mod Features.TestCheckout {
     use Assert.assertEq
     use Assert.assertTrue
     use weft::Weft.Email
-    use weft::Weft.Response
-    use weft::Weft.Status
+    use weft::Weft.TestAssert
     use weft::Weft.TestSession
 
     @Test
@@ -13,53 +12,48 @@ mod Features.TestCheckout {
 
             // 1. Unauthenticated /checkout redirects to /login
             let unauthRes = TestSession.get("/checkout", app, browser);
-            assertEq(expected = 303, Status.code(Response.status(unauthRes)));
-            assertEq(expected = Some("/login"), Response.header("Location", unauthRes));
+            TestAssert.redirectsTo("/login", unauthRes);
 
             // 2. Sign in as Ada and add 2× Ethiopia Yirgacheffe (initial stock 24) + WELCOME10
             let _ = TestHarness.loginAs("ada@example.com", "coffee123", app, browser);
-            let homeRes = TestSession.get("/", app, browser);
-            let csrf = TestHarness.extractCsrfOrFail(homeRes);
-            let _ = TestHarness.htmxPostForm("/cart/items", csrf, ("product_id", "1") :: ("quantity", "2") :: Nil, app, browser);
-            let _ = TestHarness.htmxPostForm("/cart/promo", csrf, ("code", "WELCOME10") :: Nil, app, browser);
+            let _ = TestSession.get("/", app, browser);
+            let _ = TestSession.hxPostWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "2") :: Nil, app, browser);
+            let _ = TestSession.hxPostWithCsrf("/cart/promo", ("code", "WELCOME10") :: Nil, app, browser);
 
             // 3. Invalid checkout form returns 422 with inline field errors
             let checkoutGet = TestSession.get("/checkout", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(checkoutGet)));
-            let ckCsrf = TestHarness.extractCsrfOrFail(checkoutGet);
+            TestAssert.ok(checkoutGet);
 
-            let badCk = TestSession.postForm(
+            let badCk = TestSession.postFormWithCsrf(
                 "/checkout",
-                ("_csrf", ckCsrf) :: ("shipping_name", "") :: ("address", "1") ::
+                ("shipping_name", "") :: ("address", "1") ::
                 ("city", "") :: ("postal_code", "") :: ("country", "") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 422, Status.code(Response.status(badCk)));
-            assertTrue(String.contains({substr = "field-error"}, Response.body(badCk)));
+            TestAssert.unprocessable(badCk);
+            TestAssert.bodyContains("field-error", badCk);
             assertEq(expected = 0i64, TestHarness.orderCount(db));
 
             // 4. Valid checkout places order atomically, decrements stock 24 -> 22, clears cart
-            let okCk = TestSession.postForm(
+            let okCk = TestSession.postFormWithCsrf(
                 "/checkout",
-                ("_csrf", ckCsrf) :: ("shipping_name", "Ada Lovelace") ::
+                ("shipping_name", "Ada Lovelace") ::
                 ("address", "12 Analytical Engine Way") :: ("city", "London") ::
                 ("postal_code", "SW1A 1AA") :: ("country", "United Kingdom") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 303, Status.code(Response.status(okCk)));
-            let receiptLoc = Response.header("Location", okCk) |> Option.getWithDefault("");
-            assertTrue(String.startsWith({prefix = "/orders/"}, receiptLoc));
+            let receiptLoc = TestAssert.redirectsPrefix("/orders/", okCk);
             assertEq(expected = 22, TestHarness.productStock(db, 1i64));
             assertEq(expected = 1i64, TestHarness.orderCount(db));
 
-            // 5. Receipt page shows order number & flash confirmation
-            let receiptRes = TestSession.get(receiptLoc, app, browser);
-            assertEq(expected = 200, Status.code(Response.status(receiptRes)));
-            let receiptBody = Response.body(receiptRes);
-            assertTrue(String.contains({substr = "WR-"}, receiptBody));
-            assertTrue(String.contains({substr = "Ethiopia Yirgacheffe Washed"}, receiptBody));
+            // 5. Follow PRG redirect to receipt page -> shows order number & confirmation
+            let receiptRes = TestSession.follow(okCk, app, browser);
+            TestAssert.ok(receiptRes);
+            assertEq(expected = Some(receiptLoc), TestSession.lastUrl(browser));
+            TestAssert.bodyContains("WR-", receiptRes);
+            TestAssert.bodyContains("Ethiopia Yirgacheffe Washed", receiptRes);
 
             // 6. Transactional outbox job sends rich HTML + text confirmation email via Weft.Mailer
             let emails = TestHarness.drainJobs(db);
@@ -69,7 +63,7 @@ mod Features.TestCheckout {
                     assertEq(expected = "ada@example.com" :: Nil, Email.to(msg));
                     assertTrue(String.contains({substr = "Confirmed"}, Email.subject(msg)));
                     assertTrue(Option.nonEmpty(Email.htmlBody(msg)))
-                case _ => assertTrue(false)
+                case _ => Assert.fail("Expected exactly 1 confirmation email")
             }
         })
 
@@ -78,33 +72,30 @@ mod Features.TestCheckout {
         TestHarness.withTestEnv((db, app) -> region rc {
             let browser = TestSession.make(rc);
             let _ = TestHarness.loginAs("ada@example.com", "coffee123", app, browser);
-            let homeRes = TestSession.get("/", app, browser);
-            let csrf = TestHarness.extractCsrfOrFail(homeRes);
+            let _ = TestSession.get("/", app, browser);
 
             // Add 2 units of product #1 while stock is 24
-            let _ = TestHarness.htmxPostForm("/cart/items", csrf, ("product_id", "1") :: ("quantity", "2") :: Nil, app, browser);
+            let _ = TestSession.hxPostWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "2") :: Nil, app, browser);
 
             // Simulate concurrent buyer exhausting inventory down to 1 before checkout
             TestHarness.forceProductStock(db, 1i64, 1);
 
-            let ckGet = TestSession.get("/checkout", app, browser);
-            let ckCsrf = TestHarness.extractCsrfOrFail(ckGet);
-            let conflictRes = TestSession.postForm(
+            let _ = TestSession.get("/checkout", app, browser);
+            let conflictRes = TestSession.postFormWithCsrf(
                 "/checkout",
-                ("_csrf", ckCsrf) :: ("shipping_name", "Ada Lovelace") ::
+                ("shipping_name", "Ada Lovelace") ::
                 ("address", "12 Analytical Engine Way") :: ("city", "London") ::
                 ("postal_code", "SW1A 1AA") :: ("country", "UK") :: Nil,
                 app,
                 browser
             );
-            assertEq(expected = 409, Status.code(Response.status(conflictRes)));
-            assertTrue(String.contains({substr = "Insufficient stock"}, Response.body(conflictRes)));
+            TestAssert.conflict(conflictRes);
+            TestAssert.bodyContains("Insufficient stock", conflictRes);
 
             // Verify complete rollback: stock remains 1, 0 orders created, 0 emails queued
             assertEq(expected = 1, TestHarness.productStock(db, 1i64));
             assertEq(expected = 0i64, TestHarness.orderCount(db));
-            let emails = TestHarness.drainJobs(db);
-            assertEq(expected = 0, List.length(emails))
+            assertEq(expected = 0, List.length(TestHarness.drainJobs(db)))
         })
 
     @Test
@@ -113,34 +104,36 @@ mod Features.TestCheckout {
             // 1. Ada places an order
             let ada = TestSession.make(rc);
             let _ = TestHarness.loginAs("ada@example.com", "coffee123", app, ada);
-            let adaHome = TestSession.get("/", app, ada);
-            let adaCsrf = TestHarness.extractCsrfOrFail(adaHome);
-            let _ = TestHarness.htmxPostForm("/cart/items", adaCsrf, ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
-            let ckGet = TestSession.get("/checkout", app, ada);
-            let ckCsrf = TestHarness.extractCsrfOrFail(ckGet);
-            let okCk = TestSession.postForm(
+            let _ = TestSession.get("/", app, ada);
+            let _ = TestSession.hxPostWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
+            let _ = TestSession.get("/checkout", app, ada);
+            let _ = TestSession.postFormWithCsrf(
                 "/checkout",
-                ("_csrf", ckCsrf) :: ("shipping_name", "Ada Lovelace") ::
+                ("shipping_name", "Ada Lovelace") ::
                 ("address", "12 Analytical Engine Way") :: ("city", "London") ::
                 ("postal_code", "SW1A 1AA") :: ("country", "UK") :: Nil,
                 app,
                 ada
             );
-            assertEq(expected = 303, Status.code(Response.status(okCk)));
             let orderId = TestHarness.latestOrderId(db);
 
-            // 2. Register a second customer ("bob") and attempt to view Ada's order -> 403 Forbidden
+            // 2. A second registered customer cannot view Ada's order receipt (403 Forbidden)
             let bob = TestSession.make(rc);
-            let regGet = TestSession.get("/register", app, bob);
-            let regCsrf = TestHarness.extractCsrfOrFail(regGet);
-            let _ = TestSession.postForm(
+            let _ = TestSession.get("/register", app, bob);
+            let _ = TestSession.postFormWithCsrf(
                 "/register",
-                ("_csrf", regCsrf) :: ("name", "Bob Buyer") :: ("email", "bob@example.com") :: ("password", "password123") :: Nil,
+                ("name", "Bob") :: ("email", "bob@example.com") :: ("password", "password123") :: Nil,
                 app,
                 bob
             );
-            let snoopRes = TestSession.get("/orders/${orderId}", app, bob);
-            assertEq(expected = 403, Status.code(Response.status(snoopRes)))
+            let forbiddenRes = TestSession.get("/orders/${orderId}", app, bob);
+            TestAssert.forbidden(forbiddenRes);
+
+            // 3. Admin CAN view any order receipt
+            let admin = TestSession.make(rc);
+            let _ = TestHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
+            let adminOrderRes = TestSession.get("/orders/${orderId}", app, admin);
+            TestAssert.ok(adminOrderRes)
         })
 
 }

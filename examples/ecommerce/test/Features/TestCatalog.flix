@@ -1,6 +1,5 @@
 mod Features.TestCatalog {
     use Assert.assertEq
-    use Assert.assertFalse
     use Assert.assertTrue
     use Features.Catalog.CatalogFeature
     use Features.Catalog.CatalogStore
@@ -22,7 +21,7 @@ mod Features.TestCatalog {
     use weft::Weft.Scheduler
     use weft::Weft.ScheduleStore
     use weft::Weft.SessionStore
-    use weft::Weft.Status
+    use weft::Weft.TestAssert
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
 
@@ -46,20 +45,20 @@ mod Features.TestCatalog {
         let apiApp = CatalogFeature.apiRoutes() |> Router.toApp |> Middleware.errorJson;
         run {
             let okRes = apiApp(Request.get("/products/pure-geisha"));
-            assertEq(expected = 200, Status.code(Response.status(okRes)));
-            assertTrue(String.contains({substr = "COF-PURE-01"}, Response.body(okRes)));
-            assertTrue(String.contains({substr = "$42.00"}, Response.body(okRes)));
+            TestAssert.ok(okRes);
+            TestAssert.bodyContains("COF-PURE-01", okRes);
+            TestAssert.bodyContains("$42.00", okRes);
 
             // SSE catalog snapshot endpoint runs 100% purely too
             let sseRes = apiApp(Request.get("/events/catalog"));
-            assertEq(expected = 200, Status.code(Response.status(sseRes)));
-            assertEq(expected = Some("text/event-stream; charset=utf-8"), Response.header("Content-Type", sseRes));
-            assertTrue(String.contains({substr = "event: catalog.summary"}, Response.body(sseRes)));
-            assertTrue(String.contains({substr = "COF-PURE-01"}, Response.body(sseRes)));
+            TestAssert.ok(sseRes);
+            TestAssert.header("Content-Type", "text/event-stream; charset=utf-8", sseRes);
+            TestAssert.bodyContains("event: catalog.summary", sseRes);
+            TestAssert.bodyContains("COF-PURE-01", sseRes);
 
             let missRes = apiApp(Request.get("/products/missing"));
-            assertEq(expected = 404, Status.code(Response.status(missRes)));
-            assertTrue(Option.exists(ct -> String.contains({substr = "application/json"}, ct), Response.header("Content-Type", missRes)))
+            TestAssert.notFound(missRes);
+            TestAssert.contentTypeContains("application/json", missRes)
         } with CatalogStore.runPureReadOnly(sample :: Nil)
           with Cache.runPure
           with TestEffects.runFixedClock(1000i64)
@@ -72,10 +71,10 @@ mod Features.TestCatalog {
 
             // Static CSS & SVG served with MIME + ETag + Accept-Ranges: bytes
             let cssRes = TestSession.get("/static/styles.css", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(cssRes)));
-            assertTrue(Option.exists(ct -> String.contains({substr = "text/css"}, ct), Response.header("Content-Type", cssRes)));
-            assertTrue(Option.nonEmpty(Response.header("ETag", cssRes)));
-            assertEq(expected = Some("bytes"), Response.header("Accept-Ranges", cssRes));
+            TestAssert.ok(cssRes);
+            TestAssert.contentTypeContains("text/css", cssRes);
+            let _ = TestAssert.headerPresent("ETag", cssRes);
+            TestAssert.header("Accept-Ranges", "bytes", cssRes);
 
             // HTTP Range request on static asset -> 206 Partial Content
             let rangeRes = TestSession.send(
@@ -83,21 +82,21 @@ mod Features.TestCatalog {
                 app,
                 browser
             );
-            assertEq(expected = 206, Status.code(Response.status(rangeRes)));
-            assertEq(expected = "body", Response.body(rangeRes));
+            TestAssert.status(206, rangeRes);
+            TestAssert.bodyEq("body", rangeRes);
 
             let svgRes = TestSession.get("/static/brand-mark.svg", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(svgRes)));
-            assertTrue(Option.exists(ct -> String.contains({substr = "image/svg+xml"}, ct), Response.header("Content-Type", svgRes)));
+            TestAssert.ok(svgRes);
+            TestAssert.contentTypeContains("image/svg+xml", svgRes);
 
             // Home storefront renders SSR page with seeded catalog, HTMX, and CSRF meta tag
             let homeRes = TestSession.get("/", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(homeRes)));
-            let homeBody = Response.body(homeRes);
-            assertTrue(String.contains({substr = "Weft Roasters"}, homeBody));
-            assertTrue(String.contains({substr = "Ethiopia Yirgacheffe Washed"}, homeBody));
-            assertTrue(String.contains({substr = "Showing 6 of 10 products"}, homeBody));
-            assertTrue(Option.nonEmpty(TestSession.extractCsrfToken(homeRes)))
+            TestAssert.ok(homeRes);
+            TestAssert.bodyContains("Weft Roasters", homeRes);
+            TestAssert.bodyContains("Ethiopia Yirgacheffe Washed", homeRes);
+            TestAssert.bodyContains("Showing 6 of 10 products", homeRes);
+            let _ = TestAssert.csrfToken(homeRes);
+            ()
         })
 
     @Test
@@ -106,24 +105,28 @@ mod Features.TestCatalog {
             let browser = TestSession.make(rc);
 
             // Category filter partial
-            let grindersRes = TestSession.get("/products/grid?category=grinders&sort=price_asc", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(grindersRes)));
-            let grindersBody = Response.body(grindersRes);
-            assertFalse(String.contains({substr = "<!DOCTYPE html>"}, grindersBody));
-            assertTrue(String.contains({substr = "Field Stainless Hand Grinder"}, grindersBody));
-            assertTrue(String.contains({substr = "Precision 64mm Flat Burr Grinder"}, grindersBody));
-            assertFalse(String.contains({substr = "Ethiopia Yirgacheffe Washed"}, grindersBody));
+            let grindersRes = TestSession.hxGetQuery(
+                "/products/grid",
+                ("category", "grinders") :: ("sort", "price_asc") :: Nil,
+                app,
+                browser
+            );
+            TestAssert.ok(grindersRes);
+            TestAssert.bodyNotContains("<!DOCTYPE html>", grindersRes);
+            TestAssert.bodyContains("Field Stainless Hand Grinder", grindersRes);
+            TestAssert.bodyContains("Precision 64mm Flat Burr Grinder", grindersRes);
+            TestAssert.bodyNotContains("Ethiopia Yirgacheffe Washed", grindersRes);
 
             // Search query partial
-            let searchRes = TestSession.get("/products/grid?q=Decaf", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(searchRes)));
-            assertTrue(String.contains({substr = "Colombia Sugarcane Decaf"}, Response.body(searchRes)));
-            assertTrue(String.contains({substr = "Showing 1 of 1 products"}, Response.body(searchRes)));
+            let searchRes = TestSession.hxGetQuery("/products/grid", ("q", "Decaf") :: Nil, app, browser);
+            TestAssert.ok(searchRes);
+            TestAssert.bodyContains("Colombia Sugarcane Decaf", searchRes);
+            TestAssert.bodyContains("Showing 1 of 1 products", searchRes);
 
             // Page 2 pagination (10 products, 6 per page -> 4 on page 2)
-            let page2Res = TestSession.get("/products/grid?page=2", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(page2Res)));
-            assertTrue(String.contains({substr = "Showing 4 of 10 products"}, Response.body(page2Res)))
+            let page2Res = TestSession.hxGetQuery("/products/grid", ("page", "2") :: Nil, app, browser);
+            TestAssert.ok(page2Res);
+            TestAssert.bodyContains("Showing 4 of 10 products", page2Res)
         })
 
     @Test
@@ -133,22 +136,22 @@ mod Features.TestCatalog {
 
             // Product detail SSR page + 404
             let detailRes = TestSession.get("/products/ethiopia-yirgacheffe", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(detailRes)));
-            assertTrue(String.contains({substr = "COF-ETH-01"}, Response.body(detailRes)));
+            TestAssert.ok(detailRes);
+            TestAssert.bodyContains("COF-ETH-01", detailRes);
 
-            let missHtml = TestSession.get("/products/nonexistent-slug", app, browser);
-            assertEq(expected = 404, Status.code(Response.status(missHtml)));
+            TestAssert.notFound(TestSession.get("/products/nonexistent-slug", app, browser));
 
             // JSON catalog list API
-            let apiListRes = TestSession.get("/api/products?category=coffee&per_page=2", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(apiListRes)));
-            assertTrue(Option.exists(ct -> String.contains({substr = "application/json"}, ct), Response.header("Content-Type", apiListRes)));
-            match Json.parse(Response.body(apiListRes)) {
-                case Ok(j) =>
-                    assertEq(expected = Some(4i64), Json.getField("totalItems", j) |> Option.flatMap(Json.asInt64));
-                    assertEq(expected = Some(2), Json.getField("totalPages", j) |> Option.flatMap(Json.asInt))
-                case Err(_) => assertTrue(false)
-            };
+            let apiListRes = TestSession.getQuery(
+                "/api/products",
+                ("category", "coffee") :: ("per_page", "2") :: Nil,
+                app,
+                browser
+            );
+            TestAssert.ok(apiListRes);
+            TestAssert.contentTypeContains("application/json", apiListRes);
+            TestAssert.jsonField("totalItems", Json.int64(4i64), apiListRes);
+            TestAssert.jsonField("totalPages", Json.int(2), apiListRes);
 
             // Gzip compression on /api/products when Accept-Encoding: gzip is sent
             let gzRes = TestSession.send(
@@ -156,19 +159,19 @@ mod Features.TestCatalog {
                 app,
                 browser
             );
-            assertEq(expected = 200, Status.code(Response.status(gzRes)));
-            assertEq(expected = Some("gzip"), Response.header("Content-Encoding", gzRes));
-            assertEq(expected = Some("Accept-Encoding"), Response.header("Vary", gzRes));
+            TestAssert.ok(gzRes);
+            TestAssert.header("Content-Encoding", "gzip", gzRes);
+            TestAssert.header("Vary", "Accept-Encoding", gzRes);
             match Compression.gunzip(Response.bodyBytes(gzRes)) {
                 case Ok(plain) => assertTrue(String.contains({substr = "Ethiopia Yirgacheffe"}, Body.utf8String(plain)))
-                case Err(_)    => assertTrue(false)
+                case Err(e)    => Assert.fail("Expected valid gzip payload: ${e}")
             };
 
             // JSON catalog 404 uses routeErrorJson
-            let apiMissRes = TestSession.get("/api/products/does-not-exist", app, browser);
-            assertEq(expected = 404, Status.code(Response.status(apiMissRes)));
-            assertTrue(Option.exists(ct -> String.contains({substr = "application/json"}, ct), Response.header("Content-Type", apiMissRes)));
-            assertTrue(String.contains({substr = "not found"}, Response.body(apiMissRes)))
+            let apiMissRes = TestSession.getJson("/api/products/does-not-exist", app, browser);
+            TestAssert.notFound(apiMissRes);
+            TestAssert.contentTypeContains("application/json", apiMissRes);
+            TestAssert.bodyContains("not found", apiMissRes)
         })
 
     @Test
@@ -179,25 +182,24 @@ mod Features.TestCatalog {
             // 1. WAL reader pool is active and exposed via GET /health
             match Sqlite.readerPoolStats(db) {
                 case Some(st) => assertEq(expected = 4, PoolStats.maxConnections(st))
-                case None     => assertTrue(false)
+                case None     => Assert.fail("Expected WAL reader pool stats")
             };
-            let healthRes = TestSession.get("/health", app, browser);
-            assertEq(expected = 200, Status.code(Response.status(healthRes)));
-            assertTrue(String.contains({substr = "\"status\":\"ok\""}, Response.body(healthRes)));
-            assertTrue(String.contains({substr = "\"maxConnections\":4"}, Response.body(healthRes)));
+            let healthRes = TestSession.getJson("/health", app, browser);
+            TestAssert.ok(healthRes);
+            TestAssert.jsonField("status", Json.str("ok"), healthRes);
+            TestAssert.bodyContains("\"maxConnections\":4", healthRes);
 
             // 2. First GET /api/products populates Cache; admin stock update invalidates it!
-            let api1 = TestSession.get("/api/products?category=coffee&per_page=10", app, browser);
-            assertTrue(String.contains({substr = "\"stock\":24"}, Response.body(api1)));
+            let api1 = TestSession.getQuery("/api/products", ("category", "coffee") :: ("per_page", "10") :: Nil, app, browser);
+            TestAssert.bodyContains("\"stock\":24", api1);
 
             let admin = TestSession.make(rc);
             let _ = TestHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
-            let dashRes = TestSession.get("/admin", app, admin);
-            let csrf = TestHarness.extractCsrfOrFail(dashRes);
-            let _ = TestHarness.htmxPostForm("/admin/products/1/stock", csrf, ("stock", "77") :: Nil, app, admin);
+            let _ = TestSession.get("/admin", app, admin);
+            let _ = TestSession.hxPostWithCsrf("/admin/products/1/stock", ("stock", "77") :: Nil, app, admin);
 
-            let api2 = TestSession.get("/api/products?category=coffee&per_page=10", app, browser);
-            assertTrue(String.contains({substr = "\"stock\":77"}, Response.body(api2)));
+            let api2 = TestSession.getQuery("/api/products", ("category", "coffee") :: ("per_page", "10") :: Nil, app, browser);
+            TestAssert.bodyContains("\"stock\":77", api2);
 
             // 3. Maintenance scheduler executes all 4 periodic tasks cleanly against SQLite
             let sched = ShopApp.maintenanceScheduler();
@@ -214,7 +216,7 @@ mod Features.TestCatalog {
               with TestEffects.runSilentLogger;
             match tickRes {
                 case Ok(ran) => assertEq(expected = 4, List.length(ran))
-                case Err(_)  => assertTrue(false)
+                case Err(_)  => Assert.fail("Expected maintenance scheduler tick to succeed")
             }
         })
 

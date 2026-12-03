@@ -1,10 +1,8 @@
 mod TestHello {
     use Assert.assertEq
-    use Assert.assertTrue
     use Logger.Severity
     use weft::Weft.Json
-    use weft::Weft.Response
-    use weft::Weft.Status
+    use weft::Weft.TestAssert
     use weft::Weft.TestClient
     use weft::Weft.TestEffects
 
@@ -18,11 +16,11 @@ mod TestHello {
         } with TestEffects.runCollectingLogger
           with TestEffects.runSteppingClock(1000i64, 5i64);
 
-        assertEq(expected = Status.ok(), Response.status(res));
-        assertEq(expected = Some("5ms"), Response.header("X-Response-Time", res));
+        TestAssert.ok(res);
+        TestAssert.header("X-Response-Time", "5ms", res);
         assertEq(
-            expected = Ok(Json.obj(("message", Json.str("HELLO, FLIX!")) :: ("loud", Json.bool(true)) :: Nil)),
-            Json.parse(Response.body(res))
+            expected = Json.obj(("message", Json.str("HELLO, FLIX!")) :: ("loud", Json.bool(true)) :: Nil),
+            TestAssert.json(res)
         );
         assertEq(expected = (Severity.Info, "GET /hello/Flix -> 200 OK (15ms)") :: Nil, logs)
     }
@@ -31,24 +29,21 @@ mod TestHello {
     def testEchoAndValidationErrors(): Unit \ Assert = {
         let app = HelloApp.buildApp();
 
-        let okRes = run {
-            TestClient.postJson("/echo", Json.obj(("text", Json.str("algebraic effects")) :: Nil), app)
+        let (okRes, badRes) = run {
+            let ok = TestClient.postJson("/echo", Json.obj(("text", Json.str("algebraic effects")) :: Nil), app);
+            let bad = TestClient.postJson("/echo", Json.obj(("text", Json.str("   ")) :: Nil), app);
+            (ok, bad)
         } with TestEffects.runSilentLogger
           with TestEffects.runFixedClock(0i64);
 
-        assertEq(expected = Status.created(), Response.status(okRes));
+        TestAssert.created(okRes);
         assertEq(
-            expected = Ok(Json.obj(("echo", Json.str("algebraic effects")) :: ("length", Json.int(17)) :: Nil)),
-            Json.parse(Response.body(okRes))
+            expected = Json.obj(("echo", Json.str("algebraic effects")) :: ("length", Json.int(17)) :: Nil),
+            TestAssert.json(okRes)
         );
 
-        let badRes = run {
-            TestClient.postJson("/echo", Json.obj(("text", Json.str("   ")) :: Nil), app)
-        } with TestEffects.runSilentLogger
-          with TestEffects.runFixedClock(0i64);
-
-        assertEq(expected = Status.badRequest(), Response.status(badRes));
-        assertTrue(String.contains({substr = "must not be empty"}, Response.body(badRes)))
+        TestAssert.badRequest(badRes);
+        TestAssert.bodyContains("must not be empty", badRes)
     }
 
     @Test
@@ -60,9 +55,10 @@ mod TestHello {
         } with TestEffects.runSilentLogger
           with TestEffects.runFixedClock(0i64);
 
-        assertEq(expected = Status.ok(), Response.status(res));
-        assertEq(expected = Some("dark"), Response.header("X-Theme", res));
-        assertTrue(Option.nonEmpty(Response.header("Set-Cookie", res)))
+        TestAssert.ok(res);
+        TestAssert.header("X-Theme", "dark", res);
+        let _ = TestAssert.headerPresent("Set-Cookie", res);
+        ()
     }
 
 }

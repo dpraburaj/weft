@@ -3,7 +3,7 @@ mod Features.TestAdmin {
     use Assert.assertTrue
     use weft::Weft.Email
     use weft::Weft.Response
-    use weft::Weft.Status
+    use weft::Weft.TestAssert
     use weft::Weft.TestSession
     use weft::Weft.UploadedFile
 
@@ -13,8 +13,7 @@ mod Features.TestAdmin {
             let customer = TestSession.make(rc);
             let _ = TestHarness.loginAs("ada@example.com", "coffee123", app, customer);
 
-            let forbiddenRes = TestSession.get("/admin", app, customer);
-            assertEq(expected = 403, Status.code(Response.status(forbiddenRes)))
+            TestAssert.forbidden(TestSession.get("/admin", app, customer))
         })
 
     @Test
@@ -23,16 +22,13 @@ mod Features.TestAdmin {
             let admin = TestSession.make(rc);
             let _ = TestHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
 
-            let dashRes = TestSession.get("/admin", app, admin);
-            assertEq(expected = 200, Status.code(Response.status(dashRes)));
-            let csrf = TestHarness.extractCsrfOrFail(dashRes);
+            TestAssert.ok(TestSession.get("/admin", app, admin));
 
             // 1. Multipart product creation with binary PNG header bytes
             let pngBytes: Vector[Int8] = Vector#{-119i8, 80i8, 78i8, 71i8, 13i8, 10i8, 26i8, 10i8, 0i8, 1i8, 2i8, 3i8};
             let imgFile = UploadedFile.make("image", "kenya.png", "image/png", pngBytes);
-            let createRes = TestSession.postMultipart(
+            let createRes = TestSession.postMultipartWithCsrf(
                 "/admin/products",
-                ("_csrf", csrf) ::
                 ("sku", "COF-KEN-05") ::
                 ("name", "Kenya AA Nyeri") ::
                 ("category", "coffee") ::
@@ -44,25 +40,24 @@ mod Features.TestAdmin {
                 app,
                 admin
             );
-            assertEq(expected = 303, Status.code(Response.status(createRes)));
+            TestAssert.status(303, createRes);
 
             // 2. Binary media endpoint returns exact PNG bytes stored in SQLite BLOB
             let newPid = TestHarness.latestProductId(db);
             let mediaRes = TestSession.get("/media/products/${newPid}", app, admin);
-            assertEq(expected = 200, Status.code(Response.status(mediaRes)));
-            assertEq(expected = Some("image/png"), Response.header("Content-Type", mediaRes));
+            TestAssert.ok(mediaRes);
+            TestAssert.header("Content-Type", "image/png", mediaRes);
             assertEq(expected = pngBytes, Response.bodyBytes(mediaRes));
 
             // 3. HTMX inline stock update updates DB and returns refreshed stock form partial
-            let stockRes = TestHarness.htmxPostForm(
+            let stockRes = TestSession.hxPostWithCsrf(
                 "/admin/products/${newPid}/stock",
-                csrf,
                 ("stock", "42") :: Nil,
                 app,
                 admin
             );
-            assertEq(expected = 200, Status.code(Response.status(stockRes)));
-            assertTrue(String.contains({substr = "value=\"42\""}, Response.body(stockRes)));
+            TestAssert.ok(stockRes);
+            TestAssert.inputValue("stock", "42", stockRes);
             assertEq(expected = 42, TestHarness.productStock(db, newPid))
         })
 
@@ -72,14 +67,12 @@ mod Features.TestAdmin {
             // 1. Customer places an order
             let cust = TestSession.make(rc);
             let _ = TestHarness.loginAs("ada@example.com", "coffee123", app, cust);
-            let homeRes = TestSession.get("/", app, cust);
-            let custCsrf = TestHarness.extractCsrfOrFail(homeRes);
-            let _ = TestHarness.htmxPostForm("/cart/items", custCsrf, ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust);
-            let ckGet = TestSession.get("/checkout", app, cust);
-            let ckCsrf = TestHarness.extractCsrfOrFail(ckGet);
-            let _ = TestSession.postForm(
+            let _ = TestSession.get("/", app, cust);
+            let _ = TestSession.hxPostWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust);
+            let _ = TestSession.get("/checkout", app, cust);
+            let _ = TestSession.postFormWithCsrf(
                 "/checkout",
-                ("_csrf", ckCsrf) :: ("shipping_name", "Ada Lovelace") ::
+                ("shipping_name", "Ada Lovelace") ::
                 ("address", "12 Analytical Engine Way") :: ("city", "London") ::
                 ("postal_code", "SW1A 1AA") :: ("country", "UK") :: Nil,
                 app,
@@ -92,18 +85,16 @@ mod Features.TestAdmin {
             // 2. Admin transitions order status paid -> shipped via HTMX
             let admin = TestSession.make(rc);
             let _ = TestHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
-            let dashRes = TestSession.get("/admin", app, admin);
-            let adminCsrf = TestHarness.extractCsrfOrFail(dashRes);
+            let _ = TestSession.get("/admin", app, admin);
 
-            let statusRes = TestHarness.htmxPostForm(
+            let statusRes = TestSession.hxPostWithCsrf(
                 "/admin/orders/${orderId}/status",
-                adminCsrf,
                 ("status", "shipped") :: Nil,
                 app,
                 admin
             );
-            assertEq(expected = 200, Status.code(Response.status(statusRes)));
-            assertTrue(String.contains({substr = "status-shipped"}, Response.body(statusRes)));
+            TestAssert.ok(statusRes);
+            TestAssert.bodyContains("status-shipped", statusRes);
 
             // 3. AdminJobs handler sends rich HTML + text status update email via Weft.Mailer
             let emails = TestHarness.drainJobs(db);
@@ -113,21 +104,21 @@ mod Features.TestAdmin {
                     assertEq(expected = "ada@example.com" :: Nil, Email.to(msg));
                     assertTrue(String.contains({substr = "shipped"}, Email.subject(msg)));
                     assertTrue(Option.nonEmpty(Email.htmlBody(msg)))
-                case _ => assertTrue(false)
+                case _ => Assert.fail("Expected exactly 1 status email")
             };
 
             // 4. Dedicated admin pages render cleanly with active filtering
-            let ordersFiltered = TestSession.get("/admin/orders?status=shipped", app, admin);
-            assertEq(expected = 200, Status.code(Response.status(ordersFiltered)));
-            assertTrue(String.contains({substr = "WR-"}, Response.body(ordersFiltered)));
+            let ordersFiltered = TestSession.getQuery("/admin/orders", ("status", "shipped") :: Nil, app, admin);
+            TestAssert.ok(ordersFiltered);
+            TestAssert.bodyContains("WR-", ordersFiltered);
 
-            let lowStockPage = TestSession.get("/admin/products?stock=low", app, admin);
-            assertEq(expected = 200, Status.code(Response.status(lowStockPage)));
-            assertTrue(String.contains({substr = "Stoneware Tasting Cups"}, Response.body(lowStockPage)));
+            let lowStockPage = TestSession.getQuery("/admin/products", ("stock", "low") :: Nil, app, admin);
+            TestAssert.ok(lowStockPage);
+            TestAssert.bodyContains("Stoneware Tasting Cups", lowStockPage);
 
             let newProdPage = TestSession.get("/admin/products/new", app, admin);
-            assertEq(expected = 200, Status.code(Response.status(newProdPage)));
-            assertTrue(String.contains({substr = "Create Product"}, Response.body(newProdPage)))
+            TestAssert.ok(newProdPage);
+            TestAssert.bodyContains("Create Product", newProdPage)
         })
 
 }

@@ -30,7 +30,6 @@ mod TestHarness {
     use weft::Weft.StaticStore
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
-    use weft::Weft.Url
     use weft::Weft.WorkerConfig
 
     import java.io.{File => JFile}
@@ -41,27 +40,23 @@ mod TestHarness {
     /// and a fully wired `App[IO]` (zero sockets, fast 1000-iteration PBKDF2).
     ///
     pub def withTestEnv(f: (SqliteDb, App[IO]) -> Unit \ {IO, Assert}): Unit \ {IO, Assert} =
-        match Sqlite.open(SqliteConfig.inMemory()) {
-            case Err(msg) =>
-                assertTrue(false);
-                println("Failed to open in-memory SQLite: ${msg}")
-            case Ok(db) =>
-                let initRes = run {
-                    Schema.initAndSeed(1000)
-                } with Sqlite.runWith(db)
-                  with DbError.runToResult
-                  with Random.runWithSecureRandom;
-                match initRes {
-                    case Err((k, msg)) =>
-                        Sqlite.close(db);
-                        assertTrue(false);
-                        println("Init failed (${k}): ${msg}")
-                    case Ok(()) =>
-                        let app = ShopApp.build("test-session-secret-0123456789", 1000);
-                        let wired = wireTestApp(db, defaultStaticAssets(), app);
-                        f(db, wired);
-                        Sqlite.close(db)
-                }
+        match Sqlite.withInMemory(db -> {
+            let initRes = run {
+                Schema.initAndSeed(1000)
+            } with Sqlite.runWith(db)
+              with DbError.runToResult
+              with Random.runWithSecureRandom;
+            match initRes {
+                case Err((k, msg)) =>
+                    Assert.fail("Init failed (${k}): ${msg}")
+                case Ok(()) =>
+                    let app = ShopApp.build("test-session-secret-0123456789", 1000);
+                    let wired = wireTestApp(db, defaultStaticAssets(), app);
+                    f(db, wired)
+            }
+        }) {
+            case Ok(())   => ()
+            case Err(msg) => Assert.fail("Failed to open in-memory SQLite: ${msg}")
         }
 
     ///
@@ -242,54 +237,18 @@ mod TestHarness {
         }
     }
 
-    // --- HTTP / HTMX / Auth Helpers ---
-
-    pub def extractCsrfOrFail(res: Response): String \ Assert =
-        match TestSession.extractCsrfToken(res) {
-            case Some(tok) => tok
-            case None =>
-                assertTrue(false);
-                ""
-        }
-
-    pub def htmxPostForm(
-        path: String,
-        csrf: String,
-        fields: List[(String, String)],
-        app: App[IO],
-        browser: TestSession[r]
-    ): Response \ {IO, r} = {
-        let req = Request.post(path)
-            |> Request.withHeader("HX-Request", "true")
-            |> Request.withHeader("X-CSRF-Token", csrf)
-            |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
-            |> Request.withBody(Url.encodeQuery(fields));
-        TestSession.send(req, app, browser)
-    }
-
-    pub def htmxDelete(
-        path: String,
-        csrf: String,
-        app: App[IO],
-        browser: TestSession[r]
-    ): Response \ {IO, r} = {
-        let req = Request.delete(path)
-            |> Request.withHeader("HX-Request", "true")
-            |> Request.withHeader("X-CSRF-Token", csrf);
-        TestSession.send(req, app, browser)
-    }
+    // --- Auth Helper ---
 
     pub def loginAs(
         email: String,
         password: String,
         app: App[IO],
         browser: TestSession[r]
-    ): Response \ {IO, Assert, r} = {
-        let loginGet = TestSession.get("/login", app, browser);
-        let csrf = extractCsrfOrFail(loginGet);
-        TestSession.postForm(
+    ): Response \ {IO, r} = {
+        let _ = TestSession.get("/login", app, browser);
+        TestSession.postFormWithCsrf(
             "/login",
-            ("_csrf", csrf) :: ("email", email) :: ("password", password) :: Nil,
+            ("email", email) :: ("password", password) :: Nil,
             app,
             browser
         )
