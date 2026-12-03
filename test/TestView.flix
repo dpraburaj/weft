@@ -1,8 +1,13 @@
 mod TestView {
     use Assert.assertEq
     use Assert.assertTrue
+    use Weft.Auth
+    use Weft.Csrf
+    use Weft.CsrfConfig
     use Weft.HtmlDoc
     use Weft.Middleware
+    use Weft.Principal
+    use Weft.Req
     use Weft.Request
     use Weft.Response
     use Weft.Router
@@ -14,8 +19,9 @@ mod TestView {
         a, action, attr, boolAttr, br, button, checked, cls, clsIf, data,
         disabled, div, each, form, frag, h1Text, hr, hxGet, hxSwap, hxTarget,
         img, input, li, link, main_, method, name, pText, raw, required,
-        spanText, stylesheet, text, type_, ul, when, whenSome
+        span, spanText, stylesheet, text, type_, ul, when, whenSome
     }
+    use Weft.WithStatus
 
     @Test
     def testPureViewEscapingClassMergingAndVoidElements(): Unit \ Assert = {
@@ -101,19 +107,78 @@ mod TestView {
         let errs = ValidationErrors.empty() |> ValidationErrors.add("email", "Invalid email");
         assertEq(
             expected = "<p class=\"field-error\" role=\"alert\">Invalid email</p>",
+            View.renderString(ValidationErrors.fieldError("email", errs))
+        );
+        assertEq(expected = "", View.renderString(ValidationErrors.fieldError("name", errs)));
+        assertEq(
+            expected = "<p class=\"field-error\" role=\"alert\">Invalid email</p>",
             View.renderString(ValidationErrors.fieldErrorView("email", errs))
         );
-        assertEq(expected = "", View.renderString(ValidationErrors.fieldErrorView("name", errs)));
 
-        // Direct `IntoResponse[View]` support in routes
+        // Pure CSRF token helpers & escapeHtml
+        assertEq(
+            expected = "<input type=\"hidden\" name=\"_csrf\" value=\"tok&lt;1&gt;\">",
+            View.renderString(Csrf.hiddenInputForToken("tok<1>"))
+        );
+        assertEq(
+            expected = "<meta name=\"csrf-token\" content=\"tok&quot;2&quot;\">",
+            View.renderString(Csrf.metaTagForToken("tok\"2\""))
+        );
+        let customCsrf = CsrfConfig.default() |> CsrfConfig.withFieldName("_token");
+        assertEq(
+            expected = "<input type=\"hidden\" name=\"_token\" value=\"abc\">",
+            View.renderString(Csrf.hiddenInputForTokenWith(customCsrf, "abc"))
+        );
+        assertEq(expected = "a &amp; &lt;b&gt; &quot;c&quot; &#39;d&#39;", View.escapeHtml("a & <b> \"c\" 'd'"));
+        assertEq(expected = "plain text", View.escapeHtml("plain text"));
+
+        // Direct `IntoResponse[View]`, `WithStatus[HtmlDoc]`, `View.page`, and `Middleware.errorHtml`
+        def userBadge(userName: String): View =
+            span(Vector#{
+                cls("user-badge"),
+                text("Signed in as ${userName}")
+            });
+
+        let verify = tok -> if (tok == "tok") Some(Principal.make("1", "Ada <Lovelace>", Nil)) else None;
+
+        let protectedRoutes = Router.empty()
+            |> Router.get("/profile/:tab", () -> {
+                let tab = Req.requireParam("tab");
+                View.page("Profile", frag(Vector#{
+                    userBadge(Auth.userName()),
+                    pText("Tab: ${tab}")
+                }))
+            })
+            |> Router.withMiddleware(Middleware.bearerAuth(verify));
+
         let app = Router.empty()
             |> Router.get("/hello", () -> div(Vector#{ cls("hi"), spanText("Pure View!") }))
+            |> Router.get("/created", () -> WithStatus.WithStatus(Status.created(), View.render(spanText("created"))))
+            |> Router.merge(protectedRoutes)
             |> Router.toApp
             |> Middleware.errorHtml;
+
         let res = TestClient.get("/hello", app);
         assertEq(expected = Status.ok(), Response.status(res));
         assertEq(expected = Some("text/html; charset=utf-8"), Response.header("Content-Type", res));
-        assertTrue(Response.body(res) == "<div class=\"hi\"><span>Pure View!</span></div>")
+        assertTrue(Response.body(res) == "<div class=\"hi\"><span>Pure View!</span></div>");
+
+        let okRes = TestClient.send(Request.get("/profile/settings") |> Request.withBearer("tok"), app);
+        assertEq(expected = Status.ok(), Response.status(okRes));
+        assertEq(expected = Some("text/html; charset=utf-8"), Response.header("Content-Type", okRes));
+        assertTrue(String.contains({substr = "Signed in as Ada &lt;Lovelace&gt;"}, Response.body(okRes)));
+        assertTrue(String.contains({substr = "<p>Tab: settings</p>"}, Response.body(okRes)));
+
+        let createdRes = TestClient.get("/created", app);
+        assertEq(expected = Status.created(), Response.status(createdRes));
+        assertEq(expected = "<span>created</span>", Response.body(createdRes));
+
+        // 404 renders as escaped HTML via Middleware.errorHtml
+        let r404 = TestClient.get("/missing/<bad>", app);
+        assertEq(expected = Status.notFound(), Response.status(r404));
+        assertEq(expected = Some("text/html; charset=utf-8"), Response.header("Content-Type", r404));
+        assertTrue(String.contains({substr = "<h1>404 Not Found</h1>"}, Response.body(r404)));
+        assertTrue(String.contains({substr = "&lt;bad&gt;"}, Response.body(r404)))
     }
 
 }

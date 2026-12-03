@@ -12,7 +12,6 @@ mod TestInfraEffects {
     use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Email
-    use Weft.Html
     use Weft.HttpClient
     use Weft.HttpError
     use Weft.Job
@@ -33,6 +32,7 @@ mod TestInfraEffects {
     use Weft.Req
     use Weft.Request
     use Weft.Response
+    use Weft.View
     use Weft.Router
     use Weft.Schedule
     use Weft.Scheduler
@@ -567,7 +567,7 @@ mod TestInfraEffects {
 
     @Test
     def testMailerRecordingLoggingResendAndQueuedJobs(): Unit \ Assert = {
-        let htmlDoc = Html.render(() -> Html.pText("Welcome aboard!"));
+        let htmlDoc = View.render(View.pText("Welcome aboard!"));
         let welcome = Email.make("no-reply@weft.dev", "alice@example.com", "Welcome!")
             |> Email.addTo("bob@example.com")
             |> Email.withCc("team@weft.dev" :: Nil)

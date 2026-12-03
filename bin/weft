@@ -21,9 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
 
-CLI_VERSION = "0.18.0"
+CLI_VERSION = "0.19.0"
 DEFAULT_FLIX_VERSION = "0.80.0"
-DEFAULT_WEFT_VERSION = "0.18.0"
+DEFAULT_WEFT_VERSION = "0.19.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -43,7 +43,7 @@ DB_DESCRIPTIONS = {
 
 UI_DESCRIPTIONS = {
     "api": "JSON REST API + Validation (422) + OpenAPI 3.1 (/openapi.json, /docs)",
-    "ssr": "Server-rendered HTML via Weft.Html + forms + negotiated errors",
+    "ssr": "Server-rendered HTML via Weft.View + forms + negotiated errors",
 }
 
 
@@ -315,14 +315,14 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     # Shared HTML layout for SSR
     if spec.ui == "ssr":
         files["src/Shared/Views.flix"] = f"""pub mod Shared.Views {{
-    use weft::Weft.Html
-    use weft::Weft.Html.{{a, div, h1Text, header, href, inlineStyle, main_, nav, text}}
     use weft::Weft.HtmlDoc
+    use weft::Weft.View
+    use weft::Weft.View.{{a, div, frag, h1Text, header, href, inlineStyle, main_, nav, text}}
 
-    pub def layout(pageTitle: String, bodyContent: Unit -> Unit \\ ef): HtmlDoc \\ (ef - Html) =
-        Html.pageWithHead(
+    pub def layout(pageTitle: String, bodyContent: View): HtmlDoc =
+        View.pageWithHead(
             "${{pageTitle}} · {spec.title}",
-            () -> inlineStyle(
+            inlineStyle(
                 "body{{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#111827}}" +
                 "header{{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #e5e7eb;padding-bottom:.75rem;margin-bottom:1.5rem}}" +
                 "nav a{{margin-left:1rem;color:#2563eb;text-decoration:none}}" +
@@ -333,16 +333,16 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
                 "button{{background:#111827;color:#fff;border:none;border-radius:6px;padding:.5rem .9rem;cursor:pointer}}" +
                 "button.danger{{background:#dc2626}}"
             ),
-            () -> {{
-                header(() -> {{
-                    h1Text("{spec.title}");
-                    nav(() -> {{
-                        a(() -> {{ href("/"); text("Notes") }});
-                        a(() -> {{ href("/healthz"); text("Health") }})
+            frag(Vector#{{
+                header(Vector#{{
+                    h1Text("{spec.title}"),
+                    nav(Vector#{{
+                        a(Vector#{{ href("/"), text("Notes") }}),
+                        a(Vector#{{ href("/healthz"), text("Health") }})
                     }})
-                }});
-                main_(() -> div(bodyContent))
-            }}
+                }}),
+                main_(Vector#{{ div(Vector#{{ bodyContent }}) }})
+            }})
         )
 }}
 """
@@ -631,51 +631,51 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
         files["src/Features/Notes/NoteViews.flix"] = """pub mod Features.Notes.NoteViews {
     use Features.Notes.Note.Note
     use Shared.Views
-    use weft::Weft.Html.{
-        action, button, cls, div, each, form, h2Text, input, label, li, method,
-        name, p, placeholder, required, section, strong, text, textarea, type_, ul
-    }
     use weft::Weft.HtmlDoc
+    use weft::Weft.View.{
+        action, button, cls, div, each, form, frag, h2Text, input, label, li, method,
+        name, p, placeholder, required, section, strong, text, textarea, type_, ul, when
+    }
 
     pub def notesPage(notes: List[Note]): HtmlDoc =
-        Views.layout("Notes", () -> {
-            section(() -> {
-                cls("card");
-                h2Text("New Note");
-                form(() -> {
-                    action("/notes");
-                    method("post");
-                    label(() -> text("Title"));
-                    input(() -> { type_("text"); name("title"); placeholder("Write a title..."); required() });
-                    label(() -> text("Body"));
-                    textarea(() -> { name("body"); placeholder("Optional details...") });
-                    button(() -> { type_("submit"); text("Save Note") })
+        Views.layout("Notes", frag(Vector#{
+            section(Vector#{
+                cls("card"),
+                h2Text("New Note"),
+                form(Vector#{
+                    action("/notes"),
+                    method("post"),
+                    label(Vector#{ text("Title") }),
+                    input(Vector#{ type_("text"), name("title"), placeholder("Write a title..."), required() }),
+                    label(Vector#{ text("Body") }),
+                    textarea(Vector#{ name("body"), placeholder("Optional details...") }),
+                    button(Vector#{ type_("submit"), text("Save Note") })
                 })
-            });
-            section(() -> {
-                cls("card");
-                h2Text("Notes (${List.length(notes)})");
+            }),
+            section(Vector#{
+                cls("card"),
+                h2Text("Notes (${List.length(notes)})"),
                 if (List.isEmpty(notes))
-                    p(() -> { cls("muted"); text("No notes yet. Create your first note above.") })
+                    p(Vector#{ cls("muted"), text("No notes yet. Create your first note above.") })
                 else
-                    ul(() -> each(notes, note ->
-                        li(() -> {
-                            cls("item");
-                            div(() -> {
-                                strong(() -> text(note#title));
-                                if (not String.isEmpty(note#body))
-                                    p(() -> { cls("muted"); text(note#body) })
-                                else ()
-                            });
-                            form(() -> {
-                                action("/notes/${note#id}/delete");
-                                method("post");
-                                button(() -> { cls("danger"); type_("submit"); text("Delete") })
+                    ul(Vector#{ each(notes, note ->
+                        li(Vector#{
+                            cls("item"),
+                            div(Vector#{
+                                strong(Vector#{ text(note#title) }),
+                                when(not String.isEmpty(note#body),
+                                    p(Vector#{ cls("muted"), text(note#body) })
+                                )
+                            }),
+                            form(Vector#{
+                                action("/notes/${note#id}/delete"),
+                                method("post"),
+                                button(Vector#{ cls("danger"), type_("submit"), text("Delete") })
                             })
                         })
-                    ))
+                    ) })
             })
-        })
+        }))
 }
 """
         files["src/Features/Notes/NoteRoutes.flix"] = """pub mod Features.Notes.NoteRoutes {
@@ -1502,18 +1502,18 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     else:
         files["src/Adapters/Inbound/Http/NoteViews.flix"] = f"""pub mod Adapters.Inbound.Http.NoteViews {{
     use Domain.Model.Note.Note
-    use weft::Weft.Html
-    use weft::Weft.Html.{{
-        a, action, button, cls, div, each, form, h1Text, h2Text, header, href,
-        inlineStyle, input, label, li, main_, method, name, nav, p, placeholder,
-        required, section, strong, text, textarea, type_, ul
-    }}
     use weft::Weft.HtmlDoc
+    use weft::Weft.View
+    use weft::Weft.View.{{
+        a, action, button, cls, div, each, form, frag, h1Text, h2Text, header, href,
+        inlineStyle, input, label, li, main_, method, name, nav, p, placeholder,
+        required, section, strong, text, textarea, type_, ul, when
+    }}
 
     pub def notesPage(notes: List[Note]): HtmlDoc =
-        Html.pageWithHead(
+        View.pageWithHead(
             "Notes · {spec.title}",
-            () -> inlineStyle(
+            inlineStyle(
                 "body{{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#111827}}" +
                 "header{{display:flex;align-items:baseline;justify-content:space-between;border-bottom:1px solid #e5e7eb;padding-bottom:.75rem;margin-bottom:1.5rem}}" +
                 "nav a{{margin-left:1rem;color:#2563eb;text-decoration:none}}" +
@@ -1524,53 +1524,53 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
                 "button{{background:#111827;color:#fff;border:none;border-radius:6px;padding:.5rem .9rem;cursor:pointer}}" +
                 "button.danger{{background:#dc2626}}"
             ),
-            () -> {{
-                header(() -> {{
-                    h1Text("{spec.title}");
-                    nav(() -> {{
-                        a(() -> {{ href("/"); text("Notes") }});
-                        a(() -> {{ href("/healthz"); text("Health") }})
+            frag(Vector#{{
+                header(Vector#{{
+                    h1Text("{spec.title}"),
+                    nav(Vector#{{
+                        a(Vector#{{ href("/"), text("Notes") }}),
+                        a(Vector#{{ href("/healthz"), text("Health") }})
                     }})
-                }});
-                main_(() -> {{
-                    section(() -> {{
-                        cls("card");
-                        h2Text("New Note");
-                        form(() -> {{
-                            action("/notes");
-                            method("post");
-                            label(() -> text("Title"));
-                            input(() -> {{ type_("text"); name("title"); placeholder("Write a title..."); required() }});
-                            label(() -> text("Body"));
-                            textarea(() -> {{ name("body"); placeholder("Optional details...") }});
-                            button(() -> {{ type_("submit"); text("Save Note") }})
+                }}),
+                main_(Vector#{{
+                    section(Vector#{{
+                        cls("card"),
+                        h2Text("New Note"),
+                        form(Vector#{{
+                            action("/notes"),
+                            method("post"),
+                            label(Vector#{{ text("Title") }}),
+                            input(Vector#{{ type_("text"), name("title"), placeholder("Write a title..."), required() }}),
+                            label(Vector#{{ text("Body") }}),
+                            textarea(Vector#{{ name("body"), placeholder("Optional details...") }}),
+                            button(Vector#{{ type_("submit"), text("Save Note") }})
                         }})
-                    }});
-                    section(() -> {{
-                        cls("card");
-                        h2Text("Notes (${{List.length(notes)}})");
+                    }}),
+                    section(Vector#{{
+                        cls("card"),
+                        h2Text("Notes (${{List.length(notes)}})"),
                         if (List.isEmpty(notes))
-                            p(() -> {{ cls("muted"); text("No notes yet.") }})
+                            p(Vector#{{ cls("muted"), text("No notes yet.") }})
                         else
-                            ul(() -> each(notes, note ->
-                                li(() -> {{
-                                    cls("item");
-                                    div(() -> {{
-                                        strong(() -> text(note#title));
-                                        if (not String.isEmpty(note#body))
-                                            p(() -> {{ cls("muted"); text(note#body) }})
-                                        else ()
-                                    }});
-                                    form(() -> {{
-                                        action("/notes/${{note#id}}/delete");
-                                        method("post");
-                                        button(() -> {{ cls("danger"); type_("submit"); text("Delete") }})
+                            ul(Vector#{{ each(notes, note ->
+                                li(Vector#{{
+                                    cls("item"),
+                                    div(Vector#{{
+                                        strong(Vector#{{ text(note#title) }}),
+                                        when(not String.isEmpty(note#body),
+                                            p(Vector#{{ cls("muted"), text(note#body) }})
+                                        )
+                                    }}),
+                                    form(Vector#{{
+                                        action("/notes/${{note#id}}/delete"),
+                                        method("post"),
+                                        button(Vector#{{ cls("danger"), type_("submit"), text("Delete") }})
                                     }})
                                 }})
-                            ))
+                            ) }})
                     }})
                 }})
-            }}
+            }})
         )
 }}
 """
@@ -2086,42 +2086,42 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
             |> wrapHttpMiddleware
 """
     else:
-        ui_imports = """    use weft::Weft.Html
-    use weft::Weft.Html.{
+        ui_imports = """    use weft::Weft.Response
+    use weft::Weft.Validate
+    use weft::Weft.View
+    use weft::Weft.View.{
         action, button, div, each, form, h1Text, inlineStyle, input, li, main_,
         method, name, p, placeholder, required, strong, text, type_, ul
     }
-    use weft::Weft.Response
-    use weft::Weft.Validate
 """
         routes_block = f"""    pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, NoteStore, Metrics, Clock}}] =
         Router.empty()
             |> Router.get("/", () -> {{
                 let notes = NoteStore.listNotes();
-                Html.pageWithHead(
+                View.pageWithHead(
                     "{spec.title}",
-                    () -> inlineStyle("body{{font-family:system-ui,sans-serif;max-width:680px;margin:2rem auto;padding:0 1rem}}"),
-                    () -> main_(() -> {{
-                        h1Text("{spec.title}");
-                        form(() -> {{
-                            action("/notes");
-                            method("post");
-                            input(() -> {{ type_("text"); name("title"); placeholder("New note..."); required() }});
-                            button(() -> {{ type_("submit"); text("Add") }})
-                        }});
+                    inlineStyle("body{{font-family:system-ui,sans-serif;max-width:680px;margin:2rem auto;padding:0 1rem}}"),
+                    main_(Vector#{{
+                        h1Text("{spec.title}"),
+                        form(Vector#{{
+                            action("/notes"),
+                            method("post"),
+                            input(Vector#{{ type_("text"), name("title"), placeholder("New note..."), required() }}),
+                            button(Vector#{{ type_("submit"), text("Add") }})
+                        }}),
                         if (List.isEmpty(notes))
-                            p(() -> text("No notes yet."))
+                            p(Vector#{{ text("No notes yet.") }})
                         else
-                            ul(() -> each(notes, n ->
-                                li(() -> div(() -> {{
-                                    strong(() -> text(n#title));
-                                    form(() -> {{
-                                        action("/notes/${{n#id}}/delete");
-                                        method("post");
-                                        button(() -> {{ type_("submit"); text("Delete") }})
+                            ul(Vector#{{ each(notes, n ->
+                                li(Vector#{{ div(Vector#{{
+                                    strong(Vector#{{ text(n#title) }}),
+                                    form(Vector#{{
+                                        action("/notes/${{n#id}}/delete"),
+                                        method("post"),
+                                        button(Vector#{{ type_("submit"), text("Delete") }})
                                     }})
-                                }}))
-                            ))
+                                }}) }})
+                            ) }})
                     }})
                 )
             }})

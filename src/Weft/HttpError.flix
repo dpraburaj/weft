@@ -1,10 +1,10 @@
 pub mod Weft.HttpError {
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.HttpError
     use Weft.Json
     use Weft.Response
     use Weft.Status
+    use Weft.View
 
     ///
     /// Zero-shot algebraic effect for short-circuiting HTTP error responses.
@@ -108,12 +108,13 @@ pub mod Weft.HttpError {
     pub def runAsHtml(f: Unit -> Response \ ef): Response \ (ef - HttpError) =
         runWith((st, msg) -> {
             let titleStr = "${Status.code(st)} ${Status.reason(st)}";
-            let doc = Html.page(titleStr, () -> {
-                Html.main_(() -> {
-                    Html.h1Text(titleStr);
-                    Html.pText(msg)
+            let doc = View.page(
+                titleStr,
+                View.main_(Vector#{
+                    View.h1Text(titleStr),
+                    View.pText(msg)
                 })
-            });
+            );
             HtmlDoc.toResponseWithStatus(st, doc)
         }, f)
 

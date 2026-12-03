@@ -1,5 +1,4 @@
 pub mod Weft.ValidationErrors {
-    use Weft.Html
     use Weft.Json
     use Weft.Response
     use Weft.Status
@@ -101,23 +100,10 @@ pub mod Weft.ValidationErrors {
     }
 
     ///
-    /// Renders the first error for `field` inside a `Weft.Html` form as
-    /// `<p class="field-error" role="alert">...</p>` when present.
-    ///
-    pub def renderFieldError(field: String, e: ValidationErrors): Unit \ Html =
-        Html.whenSome(firstForField(field, e), msg ->
-            Html.p(() -> {
-                Html.cls("field-error");
-                Html.role("alert");
-                Html.text(msg)
-            })
-        )
-
-    ///
     /// Returns a pure `Weft.View` node for the first error on `field`
     /// (`<p class="field-error" role="alert">...</p>`) or `View.Empty` when absent.
     ///
-    pub def fieldErrorView(field: String, e: ValidationErrors): View =
+    pub def fieldError(field: String, e: ValidationErrors): View =
         View.whenSome(firstForField(field, e), msg ->
             View.p(Vector#{
                 View.cls("field-error"),
@@ -125,5 +111,11 @@ pub mod Weft.ValidationErrors {
                 View.text(msg)
             })
         )
+
+    ///
+    /// Alias for `fieldError`.
+    ///
+    pub def fieldErrorView(field: String, e: ValidationErrors): View =
+        fieldError(field, e)
 
 }

@@ -1,5 +1,6 @@
 pub mod Shared.Layout {
     use Shared.Artwork
+    use weft::Weft.Csrf
     use weft::Weft.HtmlDoc
     use weft::Weft.Principal
     use weft::Weft.ValidationErrors
@@ -12,18 +13,14 @@ pub mod Shared.Layout {
     }
 
     pub def csrfInput(tok: String): View =
-        input(Vector#{
-            type_("hidden"),
-            name("_csrf"),
-            value(tok)
-        })
+        Csrf.hiddenInputForToken(tok)
 
     def sharedHead(csrfTok: String): View =
         frag(Vector#{
             raw("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"),
             stylesheet("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"),
             stylesheet("/static/styles.css"),
-            meta("csrf-token", csrfTok),
+            Csrf.metaTagForToken(csrfTok),
             scriptSrc("https://unpkg.com/htmx.org@2.0.4"),
             script(Vector#{ raw(
                 "document.addEventListener('htmx:configRequest',function(e){" +
@@ -298,7 +295,7 @@ pub mod Shared.Layout {
             cls("form-group"),
             label(Vector#{ for_(fieldName), text(labelText) }),
             input(Vector#{ id(fieldName), type_("text"), name(fieldName), value(fieldVal) }),
-            ValidationErrors.fieldErrorView(fieldName, errs)
+            ValidationErrors.fieldError(fieldName, errs)
         })
 
     pub def statusChip(st: String): View =

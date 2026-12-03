@@ -5,7 +5,7 @@ pub mod Weft.HtmlDoc {
     use Weft.Status
 
     ///
-    /// A rendered HTML document or fragment produced by `Weft.Html`.
+    /// A rendered HTML document or fragment produced by `Weft.View`.
     ///
     /// Implements `IntoResponse`, so route handlers can return `HtmlDoc` directly
     /// (with `Content-Type: text/html; charset=utf-8`), or wrap it in `WithStatus`

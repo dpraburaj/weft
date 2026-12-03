@@ -11,7 +11,6 @@ mod TestSecurityAndSessions {
     use Weft.Db.Sqlite
     use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.Json
     use Weft.Middleware
@@ -31,6 +30,7 @@ mod TestSecurityAndSessions {
     use Weft.TestClient
     use Weft.TestEffects
     use Weft.UploadedFile
+    use Weft.View
 
     def extractSessionCookieValue(res: Response): Option[String] =
         Response.header("Set-Cookie", res) |> Option.flatMap(hdr -> {
@@ -348,14 +348,14 @@ mod TestSecurityAndSessions {
         let webRoutes = Router.empty()
             |> Router.get("/form", () -> {
                 let _ = Csrf.token();
-                Html.pageWithHead(
+                View.pageWithHead(
                     "Checkout",
-                    () -> Csrf.metaTag(),
-                    () -> Html.form(() -> {
-                        Html.method("post");
-                        Html.action("/form");
-                        Csrf.hiddenInput();
-                        Html.button(() -> Html.text("Pay"))
+                    Csrf.metaTag(),
+                    View.form(Vector#{
+                        View.method("post"),
+                        View.action("/form"),
+                        Csrf.hiddenInput(),
+                        View.button(Vector#{ View.text("Pay") })
                     })
                 )
             })

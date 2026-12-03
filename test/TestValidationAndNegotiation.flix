@@ -9,7 +9,6 @@ mod TestValidationAndNegotiation {
     use Weft.Db.Sqlite
     use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.HttpError
     use Weft.Json
@@ -25,6 +24,7 @@ mod TestValidationAndNegotiation {
     use Weft.TestEffects
     use Weft.Validate
     use Weft.ValidationErrors
+    use Weft.View
     use Weft.WithStatus
 
     @Test
@@ -57,11 +57,11 @@ mod TestValidationAndNegotiation {
                 assertTrue(ValidationErrors.hasField("price_cents", errs));
                 assertTrue(ValidationErrors.hasField("shipping", errs));
 
-                // SSR HTML helper renders inline field error
-                let html = Html.renderString(() -> {
-                    ValidationErrors.renderFieldError("email", errs);
-                    ValidationErrors.renderFieldError("missing_field", errs)
-                });
+                // SSR View helper renders inline field error
+                let html = View.renderString(View.frag(Vector#{
+                    ValidationErrors.fieldError("email", errs),
+                    ValidationErrors.fieldError("missing_field", errs)
+                }));
                 assertTrue(String.contains({substr = "class=\"field-error\""}, html));
                 assertTrue(String.contains({substr = "Must be a valid email address"}, html))
         };

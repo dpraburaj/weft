@@ -94,13 +94,13 @@ mod Features.Auth.AuthViews {
                     cls("form-group"),
                     label(Vector#{ for_("email"), text("Email") }),
                     input(Vector#{ id("email"), type_("email"), name("email"), value(emailVal) }),
-                    ValidationErrors.fieldErrorView("email", errs)
+                    ValidationErrors.fieldError("email", errs)
                 }),
                 div(Vector#{
                     cls("form-group"),
                     label(Vector#{ for_("password"), text("Password (min 6 characters)") }),
                     input(Vector#{ id("password"), type_("password"), name("password") }),
-                    ValidationErrors.fieldErrorView("password", errs)
+                    ValidationErrors.fieldError("password", errs)
                 }),
                 button(Vector#{ type_("submit"), attr("style", "width:100%"), text("Create Account") })
             }),

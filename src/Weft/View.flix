@@ -1,18 +1,19 @@
 pub mod Weft.View {
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.IntoResponse
     use Weft.Response
     use Weft.View
 
     ///
-    /// Pure, immutable HTML representation uniting attributes and child nodes into a single
-    /// algebraic data type (`Vector#{ ... }`) for zero-effect, single-pass HTML rendering.
+    /// Pure, immutable, XSS-safe HTML representation uniting attributes and child nodes
+    /// into a single algebraic data type (`Vector#{ ... }`) for zero-effect, single-pass
+    /// HTML rendering.
     ///
-    /// Unlike `Weft.Html` (which uses an algebraic effect per tag/attribute), `Weft.View`
-    /// builds plain Flix values with zero effect continuations, zero per-tag closures, and
-    /// zero region parameters in view signatures — rendering an entire document in one pass
-    /// into a single `StringBuilder`.
+    /// `Weft.View` builds plain Flix values with zero effect continuations, zero per-tag
+    /// closures, and zero region parameters in view signatures — rendering an entire document
+    /// in one pass into a single `StringBuilder`. All text and attribute values are
+    /// HTML-escaped by default (`raw(...)` is explicit opt-in), and multiple `cls(...)`
+    /// calls automatically merge into a single `class="..."` attribute.
     ///
     /// Example:
     /// ```flix
@@ -113,7 +114,7 @@ pub mod Weft.View {
     pub def voidEl(tag: String, items: Vector[View]): View = View.VoidElem(tag, items)
 
     pub def elText(tag: String, content: String): View =
-        View.Raw("<" + tag + ">" + Html.escapeHtml(content) + "</" + tag + ">")
+        View.Raw("<" + tag + ">" + escapeHtml(content) + "</" + tag + ">")
 
     ///
     /// Maps `xs` to `View` nodes without allocating an intermediate `Vector`.
@@ -297,6 +298,7 @@ pub mod Weft.View {
     pub def h1Text(s: String): View      = elText("h1", s)
     pub def h2Text(s: String): View      = elText("h2", s)
     pub def h3Text(s: String): View      = elText("h3", s)
+    pub def h4Text(s: String): View      = elText("h4", s)
     pub def pText(s: String): View       = elText("p", s)
     pub def spanText(s: String): View    = elText("span", s)
     pub def liText(s: String): View      = elText("li", s)
@@ -307,28 +309,42 @@ pub mod Weft.View {
     pub def emText(s: String): View      = elText("em", s)
 
     pub def link(url: String, labelText: String): View =
-        View.Raw("<a href=\"" + Html.escapeHtml(url) + "\">" + Html.escapeHtml(labelText) + "</a>")
+        View.Raw("<a href=\"" + escapeHtml(url) + "\">" + escapeHtml(labelText) + "</a>")
 
     pub def img(imgSrc: String, imgAlt: String): View =
-        View.Raw("<img src=\"" + Html.escapeHtml(imgSrc) + "\" alt=\"" + Html.escapeHtml(imgAlt) + "\">")
+        View.Raw("<img src=\"" + escapeHtml(imgSrc) + "\" alt=\"" + escapeHtml(imgAlt) + "\">")
 
     pub def metaCharset(charset: String): View =
-        View.Raw("<meta charset=\"" + Html.escapeHtml(charset) + "\">")
+        View.Raw("<meta charset=\"" + escapeHtml(charset) + "\">")
 
     pub def metaViewport(): View =
         View.Raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
 
     pub def meta(metaName: String, content: String): View =
-        View.Raw("<meta name=\"" + Html.escapeHtml(metaName) + "\" content=\"" + Html.escapeHtml(content) + "\">")
+        View.Raw("<meta name=\"" + escapeHtml(metaName) + "\" content=\"" + escapeHtml(content) + "\">")
 
     pub def stylesheet(url: String): View =
-        View.Raw("<link rel=\"stylesheet\" href=\"" + Html.escapeHtml(url) + "\">")
+        View.Raw("<link rel=\"stylesheet\" href=\"" + escapeHtml(url) + "\">")
 
     pub def scriptSrc(url: String): View =
-        View.Raw("<script src=\"" + Html.escapeHtml(url) + "\" defer></script>")
+        View.Raw("<script src=\"" + escapeHtml(url) + "\" defer></script>")
 
     pub def inlineStyle(css: String): View =
         View.Raw("<style>" + css + "</style>")
+
+    ///
+    /// Escapes `&`, `<`, `>`, `"`, and `'` for safe HTML text and attribute rendering.
+    /// Zero-allocation fast path when no special characters are present.
+    ///
+    pub def escapeHtml(s: String): String =
+        if (not needsEscape(s))
+            s
+        else
+            region rc {
+                let sb = StringBuilder.empty(rc);
+                appendEscapedSlow(s, sb);
+                StringBuilder.toString(sb)
+            }
 
     // --- Single-Pass Streaming Renderer (Zero Effect Overhead) ---
 
@@ -452,33 +468,40 @@ pub mod Weft.View {
         case _                  => ()
     }
 
-    def appendEscaped(s: String, sb: StringBuilder[r]): Unit \ r = {
+    def needsEscape(s: String): Bool = {
         let len = String.length(s);
-        def needsEsc(i) =
+        def loop(i) =
             if (i >= len) false
             else {
                 let c = String.charAt(i, s);
                 if (c == '&' or c == '<' or c == '>' or c == '"' or c == '\'') true
-                else needsEsc(i + 1)
+                else loop(i + 1)
             };
-        if (not needsEsc(0))
+        loop(0)
+    }
+
+    def appendEscaped(s: String, sb: StringBuilder[r]): Unit \ r =
+        if (not needsEscape(s))
             StringBuilder.appendString(s, sb)
-        else {
-            def loop(i) =
-                if (i >= len) ()
-                else {
-                    match String.charAt(i, s) {
-                        case '&'  => StringBuilder.appendString("&amp;", sb)
-                        case '<'  => StringBuilder.appendString("&lt;", sb)
-                        case '>'  => StringBuilder.appendString("&gt;", sb)
-                        case '"'  => StringBuilder.appendString("&quot;", sb)
-                        case '\'' => StringBuilder.appendString("&#39;", sb)
-                        case c    => StringBuilder.append(c, sb)
-                    };
-                    loop(i + 1)
+        else
+            appendEscapedSlow(s, sb)
+
+    def appendEscapedSlow(s: String, sb: StringBuilder[r]): Unit \ r = {
+        let len = String.length(s);
+        def loop(i) =
+            if (i >= len) ()
+            else {
+                match String.charAt(i, s) {
+                    case '&'  => StringBuilder.appendString("&amp;", sb)
+                    case '<'  => StringBuilder.appendString("&lt;", sb)
+                    case '>'  => StringBuilder.appendString("&gt;", sb)
+                    case '"'  => StringBuilder.appendString("&quot;", sb)
+                    case '\'' => StringBuilder.appendString("&#39;", sb)
+                    case c    => StringBuilder.append(c, sb)
                 };
-            loop(0)
-        }
+                loop(i + 1)
+            };
+        loop(0)
     }
 
 }

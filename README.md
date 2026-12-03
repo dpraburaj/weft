@@ -17,7 +17,7 @@ Or add it directly to your `flix.toml`:
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.18.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.19.0", mount = "weft", security = "unrestricted" }
 ```
 
 > `security = "unrestricted"` is required by Flix because Weft uses Java interop (Undertow, virtual threads) and bundles `io.undertow:undertow-core`, `org.xerial:sqlite-jdbc`, and `org.postgresql:postgresql`.
@@ -42,7 +42,7 @@ Generate a new Weft application with your preferred organizing architecture, dat
 |---|---|---|
 | `--arch` | `vertical` (`Features/<Feature>/*` + `Shared/*`), `hexagonal` (`Domain/Ports` algebraic effects + `Adapters/{Inbound,Outbound}`), `minimal` (`Main.flix` + `App.flix`) | `vertical` |
 | `--db` | `sqlite` (WAL + migrations + `Weft.Sql.*`), `postgres` (`DATABASE_URL` + advisory-locked migrations), `none` (thread-safe in-memory store) | `sqlite` |
-| `--ui` | `api` (JSON REST + `422` validation + OpenAPI `/openapi.json` & `/docs`), `ssr` (`Weft.Html` pages + HTML forms + negotiated errors) | `api` |
+| `--ui` | `api` (JSON REST + `422` validation + OpenAPI `/openapi.json` & `/docs`), `ssr` (`Weft.View` pages + HTML forms + negotiated errors) | `api` |
 
 Every generated project includes the recommended production middleware ordering (`error` & `recoverAbort` inside `metrics`, `tracing`, and structured JSON request logging), `/healthz`, `/readyz`, `/metrics`, graceful shutdown (`Server.serveWithShutdown`), and pure zero-IO `TestClient` tests (plus in-memory SQLite integration tests when `--db sqlite`).
 
@@ -93,7 +93,7 @@ Instead of threading a mutable `Context` god-object or nesting monad-transformer
 |---|---|---|
 | `Weft.Req` | Ambient read access to the current HTTP request (path params, query params, headers, cookies, body) | Handled automatically by `Router.toApp` |
 | `Weft.Res` | Ambient response headers, cookies, and status overrides from anywhere in the call stack | Handled purely via local `region` by `Router.toApp` |
-| `Weft.Html` | Ergonomic, XSS-safe, effect-polymorphic HTML builder (`Html.page`, `Html.render`, automatic `cls` merging, `each`/`when`/`whenSome`) | Handled purely via local `region` by `Html.render` / `Html.page`, producing `HtmlDoc` (`IntoResponse`) |
+| `Weft.View` | Pure, XSS-safe, single-pass HTML builder (`View.page`, `View.pageWithHead`, `View.render`, automatic `cls` merging, `each`/`when`/`whenSome`) | Pure immutable ADT implementing `IntoResponse`, or rendered via `View.render` / `View.page` to `HtmlDoc` |
 | `Weft.HttpError` & `ValidationError` | Zero-shot HTTP errors (`400`–`500`) and structured multi-field `422` validation errors (`Weft.Validate` accumulating effect) | Discharged by `Middleware.errorJson`, `errorHtml`, `errorNegotiated`, `routeErrorJson`/`Html`, and `validationErrorJson` |
 | `Weft.Auth` & `Weft.OptionalAuth` | Capability effects representing a required or optional authenticated `Principal` (`Auth.userName()`, `Auth.requireRole(...)`, `OptionalAuth.isAuthenticated()`) | Discharged per-route or per-subrouter via `Middleware.bearerAuth`, `Middleware.sessionAuth`, `Middleware.sessionAuthOrRedirect`, `Middleware.optionalSessionAuth`, or `Middleware.optionalBearerAuth` |
 | `Weft.Session`, `SessionStore` & `Random` | Signed cookie-backed sessions with flash messages, anti-fixation ID rotation, CSRF tokens, and deterministic/CSPRNG randomness | Handled purely via `SessionStore.runPure` + `Random.runDeterministic` in tests, or `SessionStore.runInMemory` / `SessionStore.runWithDb` + `Random.runWithSecureRandom` in production |
@@ -104,7 +104,7 @@ Instead of threading a mutable `Context` god-object or nesting monad-transformer
 | `Weft.Cache` | Key-value caching with TTLs (`remember`, `rememberJson`, `pull`) and atomic locks (`tryLock`, `withLock`) | Handled purely via `Cache.runPure` in tests, or `Cache.runInMemory` / `Cache.runWithDb` in production |
 | `Weft.Scheduler` & `ScheduleStore` | Effect-polymorphic recurring task scheduler (fixed intervals & 5-field UTC cron, `taskWithoutOverlapping`, `dispatchJob`, virtual-thread loop) | Handled purely via `ScheduleStore.runPure` + `Scheduler.tick` in tests, or `ScheduleStore.runInMemory` / `runWithDb` + `Scheduler.startBackground` in production |
 | `Weft.Storage` & `StorageError` | Writable object/file storage (`put`, `putUploaded`, `get`, `delete`, `list`, `Storage.runStaticStore` bridge) with traversal protection | Handled purely via `Storage.runPure` / `runPureRecording` in tests, or `Storage.runInMemory` / `Storage.runLocalDir` in production |
-| `Weft.Mailer` & `MailError` | Transactional email effect with `Weft.Html` templates, queued delivery (`Mailer.queue` + `registerJobHandler`), and HTTP API drivers | Handled purely via `Mailer.runRecording` / `runPure` in tests, `Mailer.runLogging` in dev, or `Mailer.runWithResend` / `runWithHttpApi` (`HttpClient`) in production |
+| `Weft.Mailer` & `MailError` | Transactional email effect with `Weft.View` templates, queued delivery (`Mailer.queue` + `registerJobHandler`), and HTTP API drivers | Handled purely via `Mailer.runRecording` / `runPure` in tests, `Mailer.runLogging` in dev, or `Mailer.runWithResend` / `runWithHttpApi` (`HttpClient`) in production |
 | `Weft.HttpClient` & `Env` | Outbound HTTP client effect (Stripe, email, webhooks) and typed environment/config effect (`.env` parsing + `Validate` startup checks) | Handled purely via `HttpClient.runMock`/`runRecording` & `Env.runWithMap` in tests, or `HttpClient.runWithJdk` & `Env.runWithSystem` in production |
 | `Weft.Metrics` & `Tracing` | Prometheus/OpenMetrics telemetry (`Metrics.routes("/metrics")`, `Middleware.metrics`, `recordPoolStats`) and W3C `traceparent` distributed tracing (`Middleware.tracing`, `Tracing.inSpan`, `injectClientRequest`) | Handled purely via `Metrics.runPure` / `Tracing.runRecording` in tests, or lock-free `Metrics.runInMemory` / `Tracing.runLogging` / `runWithExporter` in production |
 | `Weft.Health` & `RequestStream` | Composable `/healthz` & `/readyz` readiness probes with graceful-shutdown `DrainState`, plus zero-heap-buffering streaming request bodies (`Server.startStreaming`, `RequestStream.copyToLocalFile`) | Handled purely via `Health.evaluate` & `RequestStream.runFromBytes` in tests, or live `Health.readinessRouteWithDrain` & `RequestStream.runFromInputStream` in production |
@@ -203,9 +203,9 @@ let handle = JobWorker.startBackground(WorkerConfig.default(), () -> ...);
 - `Weft.{Multipart,MultipartForm,UploadedFile}` — Pure binary RFC 7578 `multipart/form-data` parser & encoder preserving raw uploaded file bytes
 - `Weft.{Mime,ByteRange,StaticFile,StaticConfig,StaticStore,StaticFiles}` — Effect-polymorphic static file serving (`StaticFiles.routes`) plus zero-heap-buffering `FileChannel` streaming (`StaticFiles.routesFromDir`) with MIME detection, `ETag`/`304 Not Modified`, seek-based HTTP `Range` (`206 Partial Content` / `416`), `Cache-Control`, and path-traversal/dotfile protection
 - `Weft.{Accept,Compression,CompressionConfig}` — RFC 9110 `Accept` content negotiation (`negotiate`, `prefersHtml`, `prefersJson`) and `gzip`/`deflate` compression (`Middleware.compress` / `compressWith`)
-- `Weft.{Validate,ValidationErrors,ValidationError}` — Accumulating multi-field form & JSON validation effect with `422` JSON rendering and inline `Weft.Html` field error helpers
+- `Weft.{Validate,ValidationErrors,ValidationError}` — Accumulating multi-field form & JSON validation effect with `422` JSON rendering and inline `Weft.View` field error helpers (`ValidationErrors.fieldError`)
 - `Weft.{Json,ToJson,FromJson,OpenApi}` — Pure Flix RFC 8259 JSON AST/encoder/parser, typed `ToJson`/`FromJson` codecs (`Req.requireTypedJson`, `ToJson.toResponse`), and OpenAPI 3.1.0 + Swagger UI generation (`OpenApi.fromRouter`, `OpenApi.routes("/openapi.json", "/docs", spec)`)
-- `Weft.{Html,HtmlDoc}` — Ergonomic, XSS-safe algebraic-effect HTML builder (`IntoResponse`, class merging, control-flow & HTMX helpers)
+- `Weft.{View,HtmlDoc}` — Pure, XSS-safe, single-pass HTML ADT (`IntoResponse`, class merging, control-flow & HTMX helpers, `View.render`, `View.page`, `View.pageWithHead`, `View.escapeHtml`)
 - `Weft.{HttpError,Req,Res,Principal,Auth,OptionalAuth}` — Core HTTP & auth algebraic effects (JSON, URL-encoded form, signed cookie, and multipart extractors; Bearer + session auth)
 - `Weft.{Random,Crypto,CsrfConfig,Csrf}` — CSPRNG/deterministic `Random` effect, SHA-256, HMAC-SHA256 webhook & cookie signing, PBKDF2-HMAC-SHA256 password hashing, constant-time comparisons, and CSRF protection (`Csrf.hiddenInput`, `Csrf.metaTag`, `Middleware.csrf`)
 - `Weft.{Session,SessionConfig,SessionData,SessionStore,InMemorySessionStore}` — Signed cookie sessions with flash messages, zero-downtime key rotation (`withPreviousSecret`), sliding expiration (`withSlidingRefreshSeconds`), session rotation (`Auth.loginSession`), and Pure / InMemory / SQLite / Postgres storage backends
@@ -232,7 +232,7 @@ Complete, runnable Flix projects live in [`examples/`](examples/README.md):
 - [`examples/custom-effects`](examples/custom-effects/) — Custom domain effects (`BookmarkStore`, `Notifier`), Bearer auth + RBAC, and zero-IO pure HTTP tests
 - [`examples/sqlite-notes`](examples/sqlite-notes/) — Persistent SQLite REST API, migrations, `Db.transactionHttp` atomic batch rollback, and `409 Conflict` mapping
 - [`examples/background-jobs`](examples/background-jobs/) — HTTP API + Java 21 virtual-thread `JobWorker`, delayed jobs, exponential backoff retries, and deterministic clock-driven tests
-- [`examples/html-ssr`](examples/html-ssr/) — Server-rendered HTML with the `Weft.Html` algebraic-effect builder, form handling, `Middleware.errorHtml`, and pure SSR tests
+- [`examples/html-ssr`](examples/html-ssr/) — Server-rendered HTML with the pure `Weft.View` builder, form handling, `Middleware.errorHtml`, and pure SSR tests
 - [`examples/ecommerce`](examples/ecommerce/) — Full real-world **Weft Roasters** e-commerce store: SSR HTML + HTMX live catalog/cart/admin, SQLite sessions/CSRF/PBKDF2 auth + guest cart merge, multipart binary image uploads, atomic checkout outbox `JobWorker`, static assets, JSON API, and `TestSession` E2E tests
 
 ```bash

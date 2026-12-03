@@ -1,13 +1,6 @@
 mod HtmlSsrApp {
     use Time.Clock
     use weft::Weft.App
-    use weft::Weft.Html
-    use weft::Weft.Html.{
-        a, action, body, button, cls, clsIf, div, each, form, h1Text, header,
-        href, id, inlineStyle, input, li, link, main_, method, name, nav, p,
-        pText, placeholder, required, section, span, spanText, text, type_,
-        ul, when, whenSome
-    }
     use weft::Weft.HtmlDoc
     use weft::Weft.HttpError
     use weft::Weft.Middleware
@@ -16,6 +9,13 @@ mod HtmlSsrApp {
     use weft::Weft.Router
     use weft::Weft.Status
     use weft::Weft.Url
+    use weft::Weft.View
+    use weft::Weft.View.{
+        action, button, cls, clsIf, div, each, form, frag, h1Text, header,
+        id, inlineStyle, input, li, link, main_, method, name, nav, p,
+        pText, placeholder, required, section, span, text, type_,
+        ul, whenSome
+    }
 
     pub type alias Task = {
         id = Int32,
@@ -30,13 +30,12 @@ mod HtmlSsrApp {
     }
 
     ///
-    /// Shared page layout component — notice how `bodyContent` is effect-polymorphic,
-    /// so pages can call `TaskStore`, `Req`, etc. directly inside the layout!
+    /// Shared page layout component — pure `Weft.View` composition with zero effects.
     ///
-    def layout(pageTitle: String, bodyContent: Unit -> Unit \ ef): HtmlDoc \ (ef - Html) =
-        Html.pageWithHead(
+    def layout(pageTitle: String, bodyContent: View): HtmlDoc =
+        View.pageWithHead(
             pageTitle,
-            () -> inlineStyle(
+            inlineStyle(
                 "body{font-family:system-ui,sans-serif;max-width:680px;margin:2rem auto;padding:0 1rem;color:#1f2937}" +
                 ".card{border:1px solid #e5e7eb;border-radius:10px;padding:1.25rem;margin-top:1rem}" +
                 ".done{text-decoration:line-through;color:#6b7280}" +
@@ -44,28 +43,28 @@ mod HtmlSsrApp {
                 "form.add{display:flex;gap:.5rem;margin-top:1rem} input{flex:1;padding:.5rem}" +
                 ".alert{background:#ecfdf5;border:1px solid #10b981;padding:.5rem .75rem;border-radius:6px;margin-top:1rem}"
             ),
-            () -> {
-                header(() -> {
-                    h1Text("Weft HTML Builder");
-                    nav(() -> link("/", "Tasks"))
-                });
-                main_(bodyContent)
-            }
+            frag(Vector#{
+                header(Vector#{
+                    h1Text("Weft HTML Builder"),
+                    nav(Vector#{ link("/", "Tasks") })
+                }),
+                main_(Vector#{ bodyContent })
+            })
         )
 
-    def taskRow(task: Task): Unit \ Html =
-        li(() -> {
-            cls("row");
-            id("task-${task#id}");
-            span(() -> {
-                clsIf(task#done, "done");
+    def taskRow(task: Task): View =
+        li(Vector#{
+            cls("row"),
+            id("task-${task#id}"),
+            span(Vector#{
+                clsIf(task#done, "done"),
                 text(task#title)
-            });
-            form(() -> {
-                action("/tasks/${task#id}/toggle");
-                method("post");
-                button(() -> {
-                    type_("submit");
+            }),
+            form(Vector#{
+                action("/tasks/${task#id}/toggle"),
+                method("post"),
+                button(Vector#{
+                    type_("submit"),
                     text(if (task#done) "Undo" else "Done")
                 })
             })
@@ -79,35 +78,35 @@ mod HtmlSsrApp {
         let flash = Req.queryParam("flash");
         let remaining = List.count(t -> not t#done, tasks);
 
-        layout("Tasks · Weft", () -> {
+        layout("Tasks · Weft", frag(Vector#{
             whenSome(flash, msg ->
-                div(() -> { cls("alert"); text(msg) })
-            );
-            section(() -> {
-                cls("card");
-                pText("${remaining} remaining of ${List.length(tasks)} tasks");
+                div(Vector#{ cls("alert"), text(msg) })
+            ),
+            section(Vector#{
+                cls("card"),
+                pText("${remaining} remaining of ${List.length(tasks)} tasks"),
                 if (List.isEmpty(tasks))
-                    p(() -> text("No tasks yet — add one below!"))
+                    p(Vector#{ text("No tasks yet — add one below!") })
                 else
-                    ul(() -> each(tasks, taskRow));
+                    ul(Vector#{ each(tasks, taskRow) }),
 
-                form(() -> {
-                    cls("add");
-                    action("/tasks");
-                    method("post");
-                    input(() -> {
-                        type_("text");
-                        name("title");
-                        placeholder("Add a new task...");
+                form(Vector#{
+                    cls("add"),
+                    action("/tasks"),
+                    method("post"),
+                    input(Vector#{
+                        type_("text"),
+                        name("title"),
+                        placeholder("Add a new task..."),
                         required()
-                    });
-                    button(() -> {
-                        type_("submit");
+                    }),
+                    button(Vector#{
+                        type_("submit"),
                         text("Add")
                     })
                 })
             })
-        })
+        }))
     }
 
     ///
@@ -189,7 +188,7 @@ mod LiveTaskStore {
     pub def init(): State \ IO = {
         let seed =
             { id = 1, title = "Explore Weft algebraic effects", done = true } ::
-            { id = 2, title = "Build an HTML page with Weft.Html", done = false } ::
+            { id = 2, title = "Build an HTML page with Weft.View", done = false } ::
             Nil;
         State.State(new ReentrantLock(), Ref.fresh(Static, seed), Ref.fresh(Static, 3))
     }

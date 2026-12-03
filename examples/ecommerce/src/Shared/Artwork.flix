@@ -1,6 +1,5 @@
 pub mod Shared.Artwork {
     use Shared.Domain.Product
-    use weft::Weft.Html
     use weft::Weft.View
     use weft::Weft.View.raw
 
@@ -44,7 +43,7 @@ pub mod Shared.Artwork {
             "<img class=\"art-svg\" src=\"" +
             staticArtworkUrl(prod) +
             "\" alt=\"" +
-            Html.escapeHtml(prod#name) +
+            View.escapeHtml(prod#name) +
             "\" loading=\"lazy\">"
         )
 

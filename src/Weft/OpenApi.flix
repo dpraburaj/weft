@@ -1,5 +1,4 @@
 pub mod Weft.OpenApi {
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.Json
     use Weft.OpenApi
@@ -8,6 +7,7 @@ pub mod Weft.OpenApi {
     use Weft.OpenApi.Schema
     use Weft.Response
     use Weft.Router
+    use Weft.View
 
     ///
     /// OpenAPI 3.1.0 specification builder with automatic route scaffolding from `Weft.Router`
@@ -272,18 +272,18 @@ pub mod Weft.OpenApi {
     /// Renders an interactive Swagger UI HTML document pointing at `specUrl`.
     ///
     pub def swaggerUiHtml(title: String, specUrl: String): HtmlDoc =
-        Html.pageWithHead(
+        View.pageWithHead(
             "${title} — API Docs",
-            () -> {
-                Html.stylesheet("https://unpkg.com/swagger-ui-dist@5/swagger-ui.css");
-                Html.scriptSrc("https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js")
-            },
-            () -> {
-                Html.div(() -> Html.id("swagger-ui"));
-                Html.raw(
+            View.frag(Vector#{
+                View.stylesheet("https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"),
+                View.scriptSrc("https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js")
+            }),
+            View.frag(Vector#{
+                View.div(Vector#{ View.id("swagger-ui") }),
+                View.raw(
                     "<script>window.onload=function(){SwaggerUIBundle({url:${Json.encode(Json.str(specUrl))},dom_id:'#swagger-ui'});};</script>"
                 )
-            }
+            })
         )
 
     ///

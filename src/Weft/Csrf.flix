@@ -1,7 +1,6 @@
 pub mod Weft.Csrf {
     use Weft.Crypto
     use Weft.CsrfConfig
-    use Weft.Html
     use Weft.HttpError
     use Weft.Method
     use Weft.Multipart
@@ -10,6 +9,7 @@ pub mod Weft.Csrf {
     use Weft.Req
     use Weft.Request
     use Weft.Session
+    use Weft.View
 
     ///
     /// Returns the active session's CSRF token using the default `CsrfConfig`,
@@ -33,36 +33,52 @@ pub mod Weft.Csrf {
     }
 
     ///
-    /// Emits `<input type="hidden" name="_csrf" value="...">` inside a `Weft.Html.form`.
+    /// Returns `<input type="hidden" name="_csrf" value="...">` for use inside a `Weft.View.form`,
+    /// reading (or generating) the active session's CSRF token.
     ///
-    pub def hiddenInput(): Unit \ {Html, Session, Random} =
+    pub def hiddenInput(): View \ {Session, Random} =
         hiddenInputWith(CsrfConfig.default())
 
     ///
     /// Like `hiddenInput`, using a custom `CsrfConfig`.
     ///
-    pub def hiddenInputWith(cfg: CsrfConfig): Unit \ {Html, Session, Random} = {
-        let tok = tokenWith(cfg);
-        Html.input(() -> {
-            Html.type_("hidden");
-            Html.name(CsrfConfig.fieldName(cfg));
-            Html.value(tok)
-        })
-    }
+    pub def hiddenInputWith(cfg: CsrfConfig): View \ {Session, Random} =
+        hiddenInputForTokenWith(cfg, tokenWith(cfg))
 
     ///
-    /// Emits `<meta name="csrf-token" content="...">` inside `<head>` (ideal for HTMX/JS).
+    /// Pure variant of `hiddenInput` taking an already-fetched CSRF token string.
     ///
-    pub def metaTag(): Unit \ {Html, Session, Random} =
+    pub def hiddenInputForToken(tok: String): View =
+        hiddenInputForTokenWith(CsrfConfig.default(), tok)
+
+    ///
+    /// Pure variant of `hiddenInputWith` taking an explicit `CsrfConfig` and CSRF token string.
+    ///
+    pub def hiddenInputForTokenWith(cfg: CsrfConfig, tok: String): View =
+        View.input(Vector#{
+            View.type_("hidden"),
+            View.name(CsrfConfig.fieldName(cfg)),
+            View.value(tok)
+        })
+
+    ///
+    /// Returns `<meta name="csrf-token" content="...">` for `<head>` (ideal for HTMX/JS),
+    /// reading (or generating) the active session's CSRF token.
+    ///
+    pub def metaTag(): View \ {Session, Random} =
         metaTagWith(CsrfConfig.default())
 
     ///
     /// Like `metaTag`, using a custom `CsrfConfig`.
     ///
-    pub def metaTagWith(cfg: CsrfConfig): Unit \ {Html, Session, Random} = {
-        let tok = tokenWith(cfg);
-        Html.meta("csrf-token", tok)
-    }
+    pub def metaTagWith(cfg: CsrfConfig): View \ {Session, Random} =
+        metaTagForToken(tokenWith(cfg))
+
+    ///
+    /// Pure variant of `metaTag` taking an already-fetched CSRF token string.
+    ///
+    pub def metaTagForToken(tok: String): View =
+        View.meta("csrf-token", tok)
 
     ///
     /// Validates CSRF token for the current `Req` against `Session`.

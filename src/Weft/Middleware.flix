@@ -11,7 +11,6 @@ pub mod Weft.Middleware {
     use Weft.CsrfConfig
     use Weft.DbError
     use Weft.Handler
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.HttpClient
     use Weft.HttpError
@@ -41,6 +40,7 @@ pub mod Weft.Middleware {
     use Weft.Tracing
     use Weft.ValidationError
     use Weft.ValidationErrors
+    use Weft.View
     use Time.Clock
 
     import java.lang.Throwable
@@ -216,10 +216,11 @@ pub mod Weft.Middleware {
             case Err(msg) =>
                 Logger.fatal("Request aborted on ${Request.method(req)} ${Request.path(req)}: ${RichString.toString(msg)}");
                 if (Accept.prefersHtml(req)) {
-                    let doc = Html.page("500 Internal Server Error", () ->
-                        Html.main_(() -> {
-                            Html.h1Text("500 Internal Server Error");
-                            Html.pText("An unexpected error occurred.")
+                    let doc = View.page(
+                        "500 Internal Server Error",
+                        View.main_(Vector#{
+                            View.h1Text("500 Internal Server Error"),
+                            View.pText("An unexpected error occurred.")
                         })
                     );
                     HtmlDoc.toResponseWithStatus(Status.internalServerError(), doc)
@@ -982,10 +983,11 @@ pub mod Weft.Middleware {
         let secs = RateLimitDecision.retryAfterSeconds(decision);
         let msg = "Too many requests. Please retry after ${secs}s.";
         let base = if (Accept.prefersHtml(req)) {
-            let doc = Html.page("429 Too Many Requests", () ->
-                Html.main_(() -> {
-                    Html.h1Text("429 Too Many Requests");
-                    Html.pText(msg)
+            let doc = View.page(
+                "429 Too Many Requests",
+                View.main_(Vector#{
+                    View.h1Text("429 Too Many Requests"),
+                    View.pText(msg)
                 })
             );
             HtmlDoc.toResponseWithStatus(Status.tooManyRequests(), doc)

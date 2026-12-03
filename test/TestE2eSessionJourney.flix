@@ -15,7 +15,6 @@ mod TestE2eSessionJourney {
     use Weft.Db.Sqlite
     use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.Html
     use Weft.HtmlDoc
     use Weft.HttpClient
     use Weft.HttpError
@@ -46,6 +45,7 @@ mod TestE2eSessionJourney {
     use Weft.TestSession
     use Weft.Validate
     use Weft.ValidationErrors
+    use Weft.View
     use Weft.WorkerConfig
 
     def loadUser(uid: String): Option[Principal] = match uid {
@@ -60,23 +60,29 @@ mod TestE2eSessionJourney {
         let products = Db.queryMap("SELECT sku, price_cents FROM products ORDER BY sku", Nil, r ->
             (Row.requireString("sku", r), Row.requireInt64("price_cents", r))
         );
-        Html.pageWithHead(
+        let csrfMeta = Csrf.metaTag();
+        let csrfInput = Csrf.hiddenInput();
+        View.pageWithHead(
             "Weft Shop",
-            () -> Csrf.metaTag(),
-            () -> {
-                Html.pText("Welcome, ${who}");
-                Html.whenSome(flash, msg -> Html.div(() -> { Html.cls("flash"); Html.text(msg) }));
-                Html.whenSome(cartSku, sku -> Html.pText("Cart: ${sku}"));
-                Html.ul(() -> Html.each(products, match (sku, cents) ->
-                    Html.li(() -> Html.form(() -> {
-                        Html.method("post");
-                        Html.action("/cart/add");
-                        Csrf.hiddenInput();
-                        Html.input(() -> { Html.type_("hidden"); Html.name("sku"); Html.value(sku) });
-                        Html.button(() -> Html.text("Add ${sku} (${cents})"))
-                    }))
-                ))
-            }
+            csrfMeta,
+            View.frag(Vector#{
+                View.pText("Welcome, ${who}"),
+                View.whenSome(flash, msg -> View.div(Vector#{ View.cls("flash"), View.text(msg) })),
+                View.whenSome(cartSku, sku -> View.pText("Cart: ${sku}")),
+                View.ul(Vector#{
+                    View.each(products, match (sku, cents) ->
+                        View.li(Vector#{
+                            View.form(Vector#{
+                                View.method("post"),
+                                View.action("/cart/add"),
+                                csrfInput,
+                                View.input(Vector#{ View.type_("hidden"), View.name("sku"), View.value(sku) }),
+                                View.button(Vector#{ View.text("Add ${sku} (${cents})") })
+                            })
+                        })
+                    )
+                })
+            })
         )
     }
 
@@ -102,14 +108,14 @@ mod TestE2eSessionJourney {
     def checkoutGetHandler(): HtmlDoc \ {Auth, Session, Random} = {
         let sku = Session.getOrDefault("cart_sku", "empty");
         let flash = Option.getWithDefault("", Session.takeFlash("notice"));
-        Html.pageWithHead(
+        View.pageWithHead(
             "Checkout",
-            () -> Csrf.metaTag(),
-            () -> {
-                Html.h1Text("Checkout for ${Auth.userName()}");
-                Html.pText("Flash: ${flash}");
-                Html.pText("Item: ${sku}")
-            }
+            Csrf.metaTag(),
+            View.frag(Vector#{
+                View.h1Text("Checkout for ${Auth.userName()}"),
+                View.pText("Flash: ${flash}"),
+                View.pText("Item: ${sku}")
+            })
         )
     }
 
@@ -120,9 +126,7 @@ mod TestE2eSessionJourney {
                 |> Validate.minLength("address", 5)
         ) {
             case Err(errs) =>
-                let doc = Html.page("Checkout Error", () ->
-                    ValidationErrors.renderFieldError("address", errs)
-                );
+                let doc = View.page("Checkout Error", ValidationErrors.fieldError("address", errs));
                 HtmlDoc.toResponseWithStatus(Status.unprocessableEntity(), doc)
             case Ok(shippingAddr) =>
                 let sku = Session.get("cart_sku") |> HttpError.orBadRequest("Cart is empty");
