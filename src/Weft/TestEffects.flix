@@ -2,6 +2,7 @@ pub mod Weft.TestEffects {
     use Logger.Severity
     use Time.Clock
     use Time.TimeUnit
+    use Weft.Random
 
     ///
     /// Pure handler for Flix's `Logger` effect that discards all log messages.
@@ -62,7 +63,8 @@ pub mod Weft.TestEffects {
 
     ///
     /// Pure handler for Flix's `Clock` effect backed by a mutable region `Ref[Int64, r]`
-    /// (in epoch milliseconds), allowing tests to advance time arbitrarily via `Ref.put`!
+    /// (in epoch milliseconds), allowing tests to advance time arbitrarily via `advanceMs` /
+    /// `advanceSeconds` / `advanceMinutes` or `Ref.put`.
     ///
     pub def runManualClock(nowMsRef: Ref[Int64, r], f: Unit -> a \ ef): a \ (ef - Clock) + r =
         run {
@@ -70,6 +72,36 @@ pub mod Weft.TestEffects {
         } with handler Clock {
             def currentTime(unit, k) = k(convertFromMillis(Ref.get(nowMsRef), unit))
         }
+
+    ///
+    /// Advances a manual clock `Ref[Int64, r]` by `deltaMs` milliseconds.
+    ///
+    pub def advanceMs(deltaMs: Int64, nowMsRef: Ref[Int64, r]): Unit \ r =
+        Ref.transform(t -> t + deltaMs, nowMsRef)
+
+    ///
+    /// Advances a manual clock `Ref[Int64, r]` by `seconds` seconds.
+    ///
+    pub def advanceSeconds(seconds: Int64, nowMsRef: Ref[Int64, r]): Unit \ r =
+        advanceMs(seconds * 1000i64, nowMsRef)
+
+    ///
+    /// Advances a manual clock `Ref[Int64, r]` by `minutes` minutes.
+    ///
+    pub def advanceMinutes(minutes: Int64, nowMsRef: Ref[Int64, r]): Unit \ r =
+        advanceMs(minutes * 60000i64, nowMsRef)
+
+    ///
+    /// Convenience runner discharging `Logger` (silent), `Clock` (fixed at `nowMs`),
+    /// and `Random` (deterministic with `seed`) in one call — trimming boilerplate in
+    /// pure HTTP and service tests.
+    ///
+    pub def runStandard(nowMs: Int64, seed: Int64, f: Unit -> a \ ef): a \ (ef - Logger - Clock - Random) =
+        run {
+            f()
+        } with runSilentLogger
+          with runFixedClock(nowMs)
+          with Random.runDeterministic(seed)
 
     def convertFromMillis(ms: Int64, unit: TimeUnit): Int64 = match unit {
         case TimeUnit.Nanoseconds  => ms * 1000000i64

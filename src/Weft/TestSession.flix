@@ -1,5 +1,6 @@
 pub mod Weft.TestSession {
     use Weft.App
+    use Weft.Body
     use Weft.Headers
     use Weft.Json
     use Weft.Method
@@ -17,15 +18,23 @@ pub mod Weft.TestSession {
     /// (zero sockets, zero `IO`).
     ///
     /// Automatically persists `Set-Cookie` headers across requests (including
-    /// `Max-Age=0` deletions and intermediate redirect hops), supports optional
-    /// redirect following (`301`/`302`/`303`/`307`/`308`), and attaches default headers.
+    /// `Max-Age=0` deletions and intermediate redirect hops), caches the latest
+    /// CSRF token seen in HTML responses (`<meta name="csrf-token">` or `_csrf` input)
+    /// for opt-in `*WithCsrf` helpers, supports explicit (`follow`, `followOnce`,
+    /// `getFollowing`) and automatic (`withFollowRedirects`) redirect following,
+    /// first-class HTMX requests (`hxGet`, `hxPostForm`, `hxPostWithCsrf`, `hxDelete`, ...),
+    /// and JSON helpers.
     ///
     pub enum TestSession[r: Region] {
         case TestSession({
             cookies         = Ref[Map[String, String], r],
             defaultHeaders  = Ref[Headers, r],
             followRedirects = Ref[Bool, r],
-            maxRedirects    = Ref[Int32, r]
+            maxRedirects    = Ref[Int32, r],
+            csrfToken       = Ref[Option[String], r],
+            remoteAddr      = Ref[Option[String], r],
+            lastUrl         = Ref[Option[String], r],
+            lastResponse    = Ref[Option[Response], r]
         })
     }
 
@@ -38,7 +47,11 @@ pub mod Weft.TestSession {
             cookies         = Ref.fresh(rc, Map.empty()),
             defaultHeaders  = Ref.fresh(rc, Headers.empty()),
             followRedirects = Ref.fresh(rc, false),
-            maxRedirects    = Ref.fresh(rc, 10)
+            maxRedirects    = Ref.fresh(rc, 10),
+            csrfToken       = Ref.fresh(rc, None),
+            remoteAddr      = Ref.fresh(rc, None),
+            lastUrl         = Ref.fresh(rc, None),
+            lastResponse    = Ref.fresh(rc, None)
         })
 
     // --- Configuration (Chainable) ---
@@ -77,11 +90,44 @@ pub mod Weft.TestSession {
         withHeader("Authorization", "Bearer ${token}", s)
 
     ///
+    /// Removes a single default header (case-insensitive) from the session.
+    ///
+    pub def withoutHeader(name: String, s: TestSession[r]): TestSession[r] \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.transform(h -> Headers.remove(name, h), st#defaultHeaders);
+        s
+    }
+
+    ///
+    /// Sets a simulated client peer IP (`Request.remoteAddr`) attached to every request
+    /// unless overridden per-request (useful for rate-limiter and proxy tests).
+    ///
+    pub def withRemoteAddr(ip: String, s: TestSession[r]): TestSession[r] \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.put(Some(ip), st#remoteAddr);
+        s
+    }
+
+    ///
     /// Removes all default headers from the session.
     ///
     pub def clearHeaders(s: TestSession[r]): Unit \ r = {
         let TestSession.TestSession(st) = s;
         Ref.put(Headers.empty(), st#defaultHeaders)
+    }
+
+    ///
+    /// Resets cookies, cached CSRF token, default headers, remoteAddr, and last URL/response
+    /// (simulates opening a fresh browser session).
+    ///
+    pub def reset(s: TestSession[r]): Unit \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.put(Map.empty(), st#cookies);
+        Ref.put(Headers.empty(), st#defaultHeaders);
+        Ref.put(None, st#csrfToken);
+        Ref.put(None, st#remoteAddr);
+        Ref.put(None, st#lastUrl);
+        Ref.put(None, st#lastResponse)
     }
 
     // --- Cookie Jar Inspection & Manipulation ---
@@ -109,6 +155,52 @@ pub mod Weft.TestSession {
         Ref.put(Map.empty(), st#cookies)
     }
 
+    // --- Cached CSRF Token Inspection & Manipulation ---
+
+    ///
+    /// Returns the most recent CSRF token automatically extracted from an HTML
+    /// response (`<meta name="csrf-token" content="...">` or `<input name="_csrf" value="...">`).
+    ///
+    pub def csrfToken(s: TestSession[r]): Option[String] \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.get(st#csrfToken)
+    }
+
+    ///
+    /// Explicitly sets the cached CSRF token used by `*WithCsrf` helpers.
+    ///
+    pub def setCsrfToken(token: String, s: TestSession[r]): Unit \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.put(Some(token), st#csrfToken)
+    }
+
+    ///
+    /// Clears the cached CSRF token.
+    ///
+    pub def clearCsrfToken(s: TestSession[r]): Unit \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.put(None, st#csrfToken)
+    }
+
+    // --- Navigation History Inspection ---
+
+    ///
+    /// Returns the URL (path + optional `?query`) of the most recently executed request
+    /// (including the final target of any followed redirects).
+    ///
+    pub def lastUrl(s: TestSession[r]): Option[String] \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.get(st#lastUrl)
+    }
+
+    ///
+    /// Returns the most recently received `Response`, if any request has been sent.
+    ///
+    pub def lastResponse(s: TestSession[r]): Option[Response] \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.get(st#lastResponse)
+    }
+
     // --- Sending Requests ---
 
     ///
@@ -124,18 +216,23 @@ pub mod Weft.TestSession {
     }
 
     ///
-    /// Sends `req` through `app` without following redirects (still updates the cookie jar).
+    /// Sends `req` through `app` without following redirects (still updates cookies and cached CSRF token).
     ///
     pub def sendNoRedirect(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + r = {
+        let TestSession.TestSession(st) = s;
         let prepared = attachSessionState(req, s);
+        let reqUrl = formatRequestUrl(prepared);
         let res = app(prepared);
         absorbCookies(res, s);
+        absorbCsrfToken(res, s);
+        Ref.put(Some(reqUrl), st#lastUrl);
+        Ref.put(Some(res), st#lastResponse);
         res
     }
 
     ///
     /// Sends `req` through `app` and follows redirects (`301`/`302`/`303`/`307`/`308`)
-    /// up to `maxRedirects`, persisting cookies set on every hop.
+    /// up to `maxRedirects`, persisting cookies and CSRF tokens seen on every hop.
     ///
     pub def sendFollowing(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + r = {
         let TestSession.TestSession(st) = s;
@@ -143,8 +240,7 @@ pub mod Weft.TestSession {
         def loop(curReq: Request, hopsRemaining: Int32): Response \ ef + r = {
             let res = sendNoRedirect(curReq, app, s);
             let code = Status.code(Response.status(res));
-            let isRedirect = code == 301 or code == 302 or code == 303 or code == 307 or code == 308;
-            if (isRedirect and hopsRemaining > 0) {
+            if (isRedirectCode(code) and hopsRemaining > 0) {
                 match Response.header("Location", res) {
                     case None => res
                     case Some(loc) =>
@@ -164,16 +260,64 @@ pub mod Weft.TestSession {
         loop(req, maxHops)
     }
 
+    ///
+    /// Follows a redirect response returned by an earlier request — ideal for asserting a
+    /// `303 See Other` + `Location` (or HTMX `HX-Redirect`) before loading the target page.
+    ///
+    /// Follows standard HTTP redirects (`301`/`302`/`303`/`307`/`308` via `Location`) as well as
+    /// HTMX `HX-Redirect` headers, continuing through any subsequent redirect chain up to
+    /// `maxRedirects`. Returns `res` unchanged if it is not a redirect.
+    ///
+    pub def follow(res: Response, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        match redirectLocation(res) {
+            case Some(loc) => sendFollowing(Request.get(loc), app, s)
+            case None      => res
+        }
+
+    ///
+    /// Follows at most one redirect hop from `res` (`Location` on 3xx, or `HX-Redirect`),
+    /// returning `res` unchanged if it is not a redirect.
+    ///
+    pub def followOnce(res: Response, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        match redirectLocation(res) {
+            case Some(loc) => sendNoRedirect(Request.get(loc), app, s)
+            case None      => res
+        }
+
+    ///
+    /// Sends `GET path` and follows any redirect chain regardless of the session's
+    /// `followRedirects` setting.
+    ///
+    pub def getFollowing(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        sendFollowing(Request.get(path), app, s)
+
     // --- Ergonomic HTTP Verb Helpers ---
 
     pub def get(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
         send(Request.get(path), app, s)
+
+    ///
+    /// Sends `GET` to `path` with URL-encoded query parameters `params`.
+    ///
+    pub def getQuery(
+        path: String,
+        params: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(Request.get(appendQuery(path, params)), app, s)
 
     pub def head(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
         send(Request.head(path), app, s)
 
     pub def delete(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
         send(Request.delete(path), app, s)
+
+    ///
+    /// Sends `DELETE path` attaching the cached CSRF token in `X-CSRF-Token` when present.
+    ///
+    pub def deleteWithCsrf(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(attachCsrfHeader(Request.delete(path), s), app, s)
 
     pub def postText(path: String, body: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
         send(
@@ -213,6 +357,18 @@ pub mod Weft.TestSession {
             s
         )
 
+    ///
+    /// Like `postForm`, automatically injecting the session's last cached CSRF token as
+    /// `_csrf` (unless `fields` already includes `"_csrf"`).
+    ///
+    pub def postFormWithCsrf(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        postForm(path, injectCsrfField(fields, s), app, s)
+
     pub def postMultipart(
         path: String,
         fields: List[(String, String)],
@@ -231,11 +387,53 @@ pub mod Weft.TestSession {
         )
     }
 
+    ///
+    /// Like `postMultipart`, automatically injecting the session's last cached CSRF token as
+    /// `_csrf` (unless `fields` already includes `"_csrf"`).
+    ///
+    pub def postMultipartWithCsrf(
+        path: String,
+        fields: List[(String, String)],
+        files: List[UploadedFile],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        postMultipart(path, injectCsrfField(fields, s), files, app, s)
+
+    // --- JSON Helpers ---
+
+    ///
+    /// Sends `GET path` with `Accept: application/json`.
+    ///
+    pub def getJson(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(Request.get(path) |> Request.withHeader("Accept", "application/json"), app, s)
+
+    ///
+    /// Sends `DELETE path` with `Accept: application/json`.
+    ///
+    pub def deleteJson(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(Request.delete(path) |> Request.withHeader("Accept", "application/json"), app, s)
+
     pub def postJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
                 |> Request.withBody(Json.encode(payload)),
+            app,
+            s
+        )
+
+    ///
+    /// Like `postJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
+    ///
+    pub def postJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.post(path)
+                |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
+                |> Request.withBody(Json.encode(payload))
+                |> (req -> attachCsrfHeader(req, s)),
             app,
             s
         )
@@ -244,7 +442,22 @@ pub mod Weft.TestSession {
         send(
             Request.put(path)
                 |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
                 |> Request.withBody(Json.encode(payload)),
+            app,
+            s
+        )
+
+    ///
+    /// Like `putJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
+    ///
+    pub def putJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.put(path)
+                |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
+                |> Request.withBody(Json.encode(payload))
+                |> (req -> attachCsrfHeader(req, s)),
             app,
             s
         )
@@ -253,7 +466,184 @@ pub mod Weft.TestSession {
         send(
             Request.patch(path)
                 |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
                 |> Request.withBody(Json.encode(payload)),
+            app,
+            s
+        )
+
+    ///
+    /// Like `patchJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
+    ///
+    pub def patchJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.patch(path)
+                |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
+                |> Request.withBody(Json.encode(payload))
+                |> (req -> attachCsrfHeader(req, s)),
+            app,
+            s
+        )
+
+    // --- HTMX Helpers ---
+
+    ///
+    /// Sends an HTMX `GET path` request (`HX-Request: true`).
+    ///
+    pub def hxGet(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(Request.get(path) |> Request.withHeader("HX-Request", "true"), app, s)
+
+    ///
+    /// Sends an HTMX `GET` request (`HX-Request: true`) to `path` with URL-encoded `params`.
+    ///
+    pub def hxGetQuery(
+        path: String,
+        params: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(Request.get(appendQuery(path, params)) |> Request.withHeader("HX-Request", "true"), app, s)
+
+    ///
+    /// Sends an HTMX `POST path` URL-encoded form request (`HX-Request: true`) without
+    /// auto-attaching a CSRF token (useful for testing CSRF rejection).
+    ///
+    pub def hxPostForm(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(
+            Request.post(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                |> Request.withBody(Url.encodeQuery(fields)),
+            app,
+            s
+        )
+
+    ///
+    /// Sends an HTMX `POST path` URL-encoded form request (`HX-Request: true`) and
+    /// automatically attaches the cached CSRF token in `X-CSRF-Token` when present.
+    ///
+    pub def hxPostFormWithCsrf(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(
+            Request.post(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                |> Request.withBody(Url.encodeQuery(fields))
+                |> (req -> attachCsrfHeader(req, s)),
+            app,
+            s
+        )
+
+    ///
+    /// Alias for `hxPostFormWithCsrf`.
+    ///
+    pub def hxPostWithCsrf(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        hxPostFormWithCsrf(path, fields, app, s)
+
+    ///
+    /// Sends an HTMX `PUT path` URL-encoded form request (`HX-Request: true`) without auto-CSRF.
+    ///
+    pub def hxPutForm(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(
+            Request.put(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                |> Request.withBody(Url.encodeQuery(fields)),
+            app,
+            s
+        )
+
+    ///
+    /// Like `hxPutForm`, automatically attaching the cached CSRF token in `X-CSRF-Token`.
+    ///
+    pub def hxPutFormWithCsrf(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(
+            Request.put(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                |> Request.withBody(Url.encodeQuery(fields))
+                |> (req -> attachCsrfHeader(req, s)),
+            app,
+            s
+        )
+
+    ///
+    /// Sends an HTMX `PATCH path` URL-encoded form request (`HX-Request: true`) without auto-CSRF.
+    ///
+    pub def hxPatchForm(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(
+            Request.patch(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                |> Request.withBody(Url.encodeQuery(fields)),
+            app,
+            s
+        )
+
+    ///
+    /// Like `hxPatchForm`, automatically attaching the cached CSRF token in `X-CSRF-Token`.
+    ///
+    pub def hxPatchFormWithCsrf(
+        path: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r =
+        send(
+            Request.patch(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                |> Request.withBody(Url.encodeQuery(fields))
+                |> (req -> attachCsrfHeader(req, s)),
+            app,
+            s
+        )
+
+    ///
+    /// Sends an HTMX `DELETE path` request (`HX-Request: true`) without auto-CSRF.
+    ///
+    pub def hxDelete(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(Request.delete(path) |> Request.withHeader("HX-Request", "true"), app, s)
+
+    ///
+    /// Sends an HTMX `DELETE path` request (`HX-Request: true`) and automatically attaches
+    /// the cached CSRF token in `X-CSRF-Token` when present.
+    ///
+    pub def hxDeleteWithCsrf(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.delete(path)
+                |> Request.withHeader("HX-Request", "true")
+                |> (req -> attachCsrfHeader(req, s)),
             app,
             s
         )
@@ -265,19 +655,89 @@ pub mod Weft.TestSession {
     pub def extractCsrfToken(res: Response): Option[String] =
         TestClient.extractCsrfToken(res)
 
-    // --- Internal Cookie Jar & Header Helpers ---
+    ///
+    /// Extracts the `value="..."` attribute from an `<input ... name="<fieldName>" ...>` tag
+    /// in an HTML response body.
+    ///
+    pub def extractInputValue(fieldName: String, res: Response): Option[String] =
+        TestClient.extractInputValue(fieldName, res)
+
+    // --- Internal Cookie Jar, CSRF, Redirect & Header Helpers ---
+
+    def isRedirectCode(code: Int32): Bool =
+        code == 301 or code == 302 or code == 303 or code == 307 or code == 308
+
+    def redirectLocation(res: Response): Option[String] = {
+        let code = Status.code(Response.status(res));
+        if (isRedirectCode(code))
+            Response.header("Location", res)
+        else
+            match Response.header("HX-Redirect", res) {
+                case Some(loc) if not String.isEmpty(String.trim(loc)) => Some(String.trim(loc))
+                case _                                                  => None
+            }
+    }
+
+    def injectCsrfField(fields: List[(String, String)], s: TestSession[r]): List[(String, String)] \ r =
+        if (List.exists(match (k, _) -> k == "_csrf", fields))
+            fields
+        else
+            match csrfToken(s) {
+                case Some(tok) => ("_csrf", tok) :: fields
+                case None      => fields
+            }
+
+    def attachCsrfHeader(req: Request, s: TestSession[r]): Request \ r =
+        if (Option.nonEmpty(Request.header("X-CSRF-Token", req)))
+            req
+        else
+            match csrfToken(s) {
+                case Some(tok) => Request.withHeader("X-CSRF-Token", tok, req)
+                case None      => req
+            }
+
+    def absorbCsrfToken(res: Response, s: TestSession[r]): Unit \ r =
+        match Response.bodyValue(res) {
+            case Body.Text(_) =>
+                match TestClient.extractCsrfToken(res) {
+                    case Some(tok) if not String.isEmpty(tok) =>
+                        let TestSession.TestSession(st) = s;
+                        Ref.put(Some(tok), st#csrfToken)
+                    case _ => ()
+                }
+            case _ => ()
+        }
+
+    def appendQuery(path: String, params: List[(String, String)]): String =
+        if (List.isEmpty(params)) path
+        else {
+            let encoded = Url.encodeQuery(params);
+            let sep = if (String.contains({substr = "?"}, path)) "&" else "?";
+            "${path}${sep}${encoded}"
+        }
+
+    def formatRequestUrl(req: Request): String = {
+        let p = Request.path(req);
+        let q = Request.rawQuery(req);
+        if (String.isEmpty(q)) p else "${p}?${q}"
+    }
 
     def attachSessionState(req: Request, s: TestSession[r]): Request \ r = {
         let TestSession.TestSession(st) = s;
         // Merge default headers under explicit request headers (request wins)
         let mergedHeaders = Headers.merge(Ref.get(st#defaultHeaders), Request.headers(req));
         let r1 = Request.withHeaders(mergedHeaders, req);
+        // Apply default remoteAddr if request does not already specify one
+        let r2 = match (Request.remoteAddr(r1), Ref.get(st#remoteAddr)) {
+            case (None, Some(ip)) => Request.withRemoteAddr(ip, r1)
+            case _                => r1
+        };
         // Merge session cookies under explicit request cookies (request wins)
         let jar = Ref.get(st#cookies);
         Map.foldLeftWithKey((acc, name, value) ->
             if (Option.nonEmpty(Request.cookie(name, acc))) acc
             else Request.withCookie(name, value, acc)
-        , r1, jar)
+        , r2, jar)
     }
 
     def absorbCookies(res: Response, s: TestSession[r]): Unit \ r = {

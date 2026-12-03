@@ -17,7 +17,7 @@ Or add it directly to your `flix.toml`:
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.19.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.20.0", mount = "weft", security = "unrestricted" }
 ```
 
 > `security = "unrestricted"` is required by Flix because Weft uses Java interop (Undertow, virtual threads) and bundles `io.undertow:undertow-core`, `org.xerial:sqlite-jdbc`, and `org.postgresql:postgresql`.
@@ -222,7 +222,7 @@ let handle = JobWorker.startBackground(WorkerConfig.default(), () -> ...);
 - `Weft.{Mailer,Email,MailError}` — Transactional email effect with `HtmlDoc` bodies, `Mailer.runRecording` (`Mail::fake()`), `runLogging`, `runWithResend`/`runWithHttpApi`, and `JobQueue` async delivery
 - `Weft.{HttpClient,ClientRequest,ClientResponse,Env}` — Outbound pooled JDK 21 `HttpClient` effect (`makeJdk` / `runWithJdkClient` / `runWithJdk`, plus pure `runMock`/`runRecording`) and typed `Env` / `.env` config effect
 - `Weft.{Server,ServerConfig,ServerHandle,TlsConfig}` — Embedded Undertow multi-event-loop HTTP/1.1 + HTTP/2 + HTTPS server backed by Java 21 virtual threads, with configurable `ioThreads`, PKCS12/JKS/PEM TLS (`TlsConfig.pem`) + zero-downtime certificate hot reloading (`TlsConfig.withAutoReload`), idle/header/read/handler timeouts (`408`/`504`), peer `remoteAddr`, chunked streaming & SSE, configurable `maxBodyBytes` (`413`), and coordinated graceful shutdown (`serveWithShutdown`)
-- `Weft.{TestClient,TestSession,TestEffects}` — Stateless `TestClient` (`get`, `postJson`, `postForm`, `postBytes`, `postMultipart`, `extractCsrfToken`), pure stateful `TestSession` (cookie jar + automatic redirect following for multi-step journeys), and deterministic pure `TestEffects` (`Logger`, `Time.Clock`)
+- `Weft.{TestClient,TestSession,TestAssert,TestEffects}` — Stateless `TestClient`, pure stateful `TestSession` (cookie jar, automatic CSRF token caching + opt-in `*WithCsrf` helpers, first-class HTMX `hxGet`/`hxGetQuery`/`hxPostForm`/`hxPostWithCsrf`/`hxDeleteWithCsrf`, `follow`/`followOnce`/`getFollowing` redirect helpers, `lastUrl`/`lastResponse`/`withRemoteAddr`/`getQuery`/`reset`, JSON helpers + `Response.json`), diagnostic `TestAssert` response assertions (`ok`, `redirectsTo`, `bodyContains`, `json`, `csrfToken`, ...), deterministic `TestEffects` (`runStandard`, `runManualClock` + `advanceSeconds`/`advanceMinutes`), and bracketed `Sqlite.withInMemory`
 
 ## Examples
 

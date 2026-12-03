@@ -51,6 +51,32 @@ pub mod Weft.Db.Sqlite {
     }
 
     ///
+    /// Opens a SQLite database with `cfg`, passes it to `f`, and guarantees `close(db)`
+    /// even if `f` throws a JVM `Throwable` (such as an `AssertionError`).
+    ///
+    pub def withOpen(cfg: SqliteConfig, f: SqliteDb -> a \ ef): Result[String, a] \ (ef + IO) =
+        match open(cfg) {
+            case Err(msg) => Err(msg)
+            case Ok(db) =>
+                let res = try {
+                    f(db)
+                } catch {
+                    case ex: Throwable =>
+                        close(db);
+                        throw ex
+                };
+                close(db);
+                Ok(res)
+        }
+
+    ///
+    /// Opens a fresh in-memory SQLite database (`SqliteConfig.inMemory()`), passes it to `f`,
+    /// and guarantees `close(db)` on exit or error. Ideal for integration tests.
+    ///
+    pub def withInMemory(f: SqliteDb -> a \ ef): Result[String, a] \ (ef + IO) =
+        withOpen(SqliteConfig.inMemory(), f)
+
+    ///
     /// Closes the SQLite writer connection and any WAL reader connection pool.
     ///
     pub def close(db: SqliteDb): Unit \ IO = {

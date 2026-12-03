@@ -1,7 +1,9 @@
 pub mod Weft.Response {
     use Weft.Body
     use Weft.Cookie
+    use Weft.FromJson
     use Weft.Headers
+    use Weft.Json
     use Weft.Response
     use Weft.SseEvent
     use Weft.Status
@@ -25,6 +27,11 @@ pub mod Weft.Response {
             x#status == y#status and
             x#headers == y#headers and
             x#body == y#body
+    }
+
+    instance ToString[Response] {
+        pub def toString(res: Response): String =
+            "Response(status=${Weft.Response.status(res)}, bytes=${Weft.Response.bodyLength(res)})"
     }
 
     ///
@@ -137,7 +144,9 @@ pub mod Weft.Response {
         makeBody(Status.movedPermanently(), Headers.singleton("Location", location), Body.empty())
 
     pub def status(res: Response): Status       = let Response.Response(r) = res; r#status
+    pub def statusCode(res: Response): Int32    = Status.code(status(res))
     pub def headers(res: Response): Headers     = let Response.Response(r) = res; r#headers
+    pub def location(res: Response): Option[String] = header("Location", res)
     pub def bodyValue(res: Response): Body      = let Response.Response(r) = res; r#body
     pub def body(res: Response): String         = Body.asText(bodyValue(res))
     pub def bodyBytes(res: Response): Vector[Int8] = Body.asBytes(bodyValue(res))
@@ -148,6 +157,24 @@ pub mod Weft.Response {
 
     pub def header(name: String, res: Response): Option[String] =
         Headers.get(name, headers(res))
+
+    ///
+    /// Parses the response text body as RFC 8259 JSON.
+    ///
+    pub def json(res: Response): Result[String, Json] =
+        Json.parse(body(res))
+
+    ///
+    /// Alias for `Response.json` (mirrors `ClientResponse.parseJson`).
+    ///
+    pub def parseJson(res: Response): Result[String, Json] =
+        json(res)
+
+    ///
+    /// Parses and decodes the response body into a typed value `a` using `FromJson`.
+    ///
+    pub def decodeJson(res: Response): Result[String, a] with FromJson[a] =
+        Result.flatMap(FromJson.fromJson, json(res))
 
     pub def withStatus(st: Status, res: Response): Response =
         let Response.Response(r) = res;

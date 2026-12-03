@@ -423,4 +423,193 @@ mod TestE2eSessionJourney {
         }
     }
 
+    def buildSessionErgonomicsApp(): App[{SessionStore, Random, Clock}] = {
+        let sessionCfg = SessionConfig.default("test-session-ergonomics-secret");
+        let csrfCfg = CsrfConfig.default();
+
+        let webRoutes = Router.empty()
+            |> Router.get("/page", () ->
+                View.pageWithHead(
+                    "Home",
+                    Csrf.metaTag(),
+                    View.pText("saved=" + Session.getOrDefault("saved", "none"))
+                )
+            )
+            |> Router.post("/save", () -> {
+                let item = Req.requireNonEmptyFormField("item");
+                Session.put("saved", item);
+                Response.seeOther("/hop")
+            })
+            |> Router.get("/hop", () -> Response.redirect("/page"))
+            |> Router.get("/hx/panel", () -> {
+                let isHx = Option.getWithDefault("false", Req.header("HX-Request"));
+                Response.html("<span>hx=${isHx};saved=${Session.getOrDefault("saved", "none")}</span>")
+            })
+            |> Router.post("/hx/update", () -> {
+                let isHx = Option.getWithDefault("false", Req.header("HX-Request"));
+                let item = Req.requireNonEmptyFormField("item");
+                Session.put("saved", item);
+                Response.html("<span>updated:${item}:hx=${isHx}</span>")
+            })
+            |> Router.post("/hx/redirect", () ->
+                Response.ok("ok") |> Response.withHeader("HX-Redirect", "/page")
+            )
+            |> Router.put("/hx/put", () -> {
+                let v = Req.requireNonEmptyFormField("v");
+                Response.text("put:${v}:${Option.getWithDefault("no", Req.header("HX-Request"))}")
+            })
+            |> Router.patch("/hx/patch", () -> {
+                let v = Req.requireNonEmptyFormField("v");
+                Response.text("patch:${v}:${Option.getWithDefault("no", Req.header("HX-Request"))}")
+            })
+            |> Router.delete("/hx/item", () -> {
+                Session.remove("saved");
+                Response.text("deleted:${Option.getWithDefault("no", Req.header("HX-Request"))}")
+            })
+            |> Router.post("/session-json", () -> {
+                let j = Req.jsonBody();
+                let name = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("name", j)));
+                Json.obj(("echo", Json.str(name)) :: ("count", Json.int(42)) :: Nil)
+            })
+            |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+
+        let apiRoutes = Router.empty()
+            |> Router.get("/api/info", () ->
+                Json.obj(
+                    ("ok", Json.bool(true)) ::
+                    ("accept", Json.str(Option.getWithDefault("", Req.header("Accept")))) ::
+                    Nil
+                )
+            )
+            |> Router.delete("/api/item", () ->
+                Json.obj(("deleted", Json.bool(true)) :: Nil)
+            );
+
+        Router.empty()
+            |> Router.merge(webRoutes)
+            |> Router.merge(apiRoutes)
+            |> Router.toApp
+            |> Middleware.errorNegotiated
+            |> Middleware.session(sessionCfg)
+    }
+
+    @Test
+    def testTestSessionAutoCsrfAndFollowRedirects(): Unit \ Assert = {
+        let app = buildSessionErgonomicsApp();
+        run {
+            region rc {
+                let browser = TestSession.make(rc)
+                    |> TestSession.withHeader("Accept", "text/html");
+
+                // 1. Visiting HTML page caches CSRF token automatically
+                assertEq(expected = None, TestSession.csrfToken(browser));
+                let rPage = TestSession.get("/page", app, browser);
+                assertEq(expected = Status.ok(), Response.status(rPage));
+                let cachedOpt = TestSession.csrfToken(browser);
+                assertTrue(Option.nonEmpty(cachedOpt));
+                assertEq(expected = TestSession.extractCsrfToken(rPage), cachedOpt);
+
+                // 2. Raw postForm still fails with 403 (lets tests verify CSRF protection)
+                let rRawFail = TestSession.postForm("/save", ("item", "forged") :: Nil, app, browser);
+                assertEq(expected = Status.forbidden(), Response.status(rRawFail));
+
+                // 3. postFormWithCsrf injects cached _csrf automatically -> 303 PRG flow
+                let rSave = TestSession.postFormWithCsrf("/save", ("item", "espresso") :: Nil, app, browser);
+                assertEq(expected = Status.seeOther(), Response.status(rSave));
+                assertEq(expected = Some("/hop"), Response.header("Location", rSave));
+
+                // 4. followOnce steps 1 hop (/hop -> 302 /page); follow resolves full chain -> /page
+                let rHop = TestSession.followOnce(rSave, app, browser);
+                assertEq(expected = Status.found(), Response.status(rHop));
+                assertEq(expected = Some("/page"), Response.header("Location", rHop));
+
+                let rFinal = TestSession.follow(rSave, app, browser);
+                assertEq(expected = Status.ok(), Response.status(rFinal));
+                assertTrue(String.contains({substr = "saved=espresso"}, Response.body(rFinal)));
+                assertTrue(rFinal == TestSession.follow(rFinal, app, browser));
+
+                // 5. getFollowing follows redirects even when session followRedirects=false
+                let rGetFollow = TestSession.getFollowing("/hop", app, browser);
+                assertEq(expected = Status.ok(), Response.status(rGetFollow));
+                assertTrue(String.contains({substr = "saved=espresso"}, Response.body(rGetFollow)));
+
+                // 6. Manual CSRF token override & clearing
+                TestSession.setCsrfToken("bogus-token", browser);
+                assertEq(expected = Some("bogus-token"), TestSession.csrfToken(browser));
+                let rBogus = TestSession.postFormWithCsrf("/save", ("item", "nope") :: Nil, app, browser);
+                assertEq(expected = Status.forbidden(), Response.status(rBogus));
+                TestSession.clearCsrfToken(browser);
+                assertEq(expected = None, TestSession.csrfToken(browser))
+            }
+        } with SessionStore.runPure
+          with Random.runDeterministic(99i64)
+          with TestEffects.runFixedClock(100000i64)
+    }
+
+    @Test
+    def testTestSessionHtmxAndJsonHelpers(): Unit \ Assert = {
+        let app = buildSessionErgonomicsApp();
+        run {
+            region rc {
+                let browser = TestSession.make(rc)
+                    |> TestSession.withHeader("Accept", "text/html");
+
+                let _ = TestSession.get("/page", app, browser);
+
+                // HTMX helpers: hxGet, raw hxPostForm (403), hxPostWithCsrf, hxPut/Patch/DeleteWithCsrf, HX-Redirect follow
+                let rHxRawFail = TestSession.hxPostForm("/hx/update", ("item", "bad") :: Nil, app, browser);
+                assertEq(expected = Status.forbidden(), Response.status(rHxRawFail));
+
+                let rHxPost = TestSession.hxPostWithCsrf("/hx/update", ("item", "latte") :: Nil, app, browser);
+                assertEq(expected = Status.ok(), Response.status(rHxPost));
+                assertEq(expected = "<span>updated:latte:hx=true</span>", Response.body(rHxPost));
+
+                let rHxGet = TestSession.hxGet("/hx/panel", app, browser);
+                assertEq(expected = "<span>hx=true;saved=latte</span>", Response.body(rHxGet));
+
+                let rHxRedir = TestSession.hxPostFormWithCsrf("/hx/redirect", Nil, app, browser);
+                assertEq(expected = Some("/page"), Response.header("HX-Redirect", rHxRedir));
+                let rHxFollowed = TestSession.follow(rHxRedir, app, browser);
+                assertEq(expected = Status.ok(), Response.status(rHxFollowed));
+                assertTrue(String.contains({substr = "saved=latte"}, Response.body(rHxFollowed)));
+
+                let rHxPut = TestSession.hxPutFormWithCsrf("/hx/put", ("v", "1") :: Nil, app, browser);
+                assertEq(expected = "put:1:true", Response.body(rHxPut));
+                let rHxPatch = TestSession.hxPatchFormWithCsrf("/hx/patch", ("v", "2") :: Nil, app, browser);
+                assertEq(expected = "patch:2:true", Response.body(rHxPatch));
+
+                let rHxDelFail = TestSession.hxDelete("/hx/item", app, browser);
+                assertEq(expected = Status.forbidden(), Response.status(rHxDelFail));
+                let rHxDelOk = TestSession.hxDeleteWithCsrf("/hx/item", app, browser);
+                assertEq(expected = "deleted:true", Response.body(rHxDelOk));
+
+                // JSON helpers & Response.json / Response.parseJson / Response.decodeJson
+                let rApiGet = TestSession.getJson("/api/info", app, browser);
+                assertEq(expected = Status.ok(), Response.status(rApiGet));
+                match Response.json(rApiGet) {
+                    case Ok(j) =>
+                        assertEq(expected = Some(true), Option.flatMap(Json.asBool, Json.getField("ok", j)));
+                        assertEq(expected = Some("application/json"), Option.flatMap(Json.asString, Json.getField("accept", j)))
+                    case Err(e) => Assert.fail("Expected valid JSON: ${e}")
+                };
+
+                let rSessJson = TestSession.postJsonWithCsrf("/session-json", Json.obj(("name", Json.str("ada")) :: Nil), app, browser);
+                assertEq(expected = Status.ok(), Response.status(rSessJson));
+                match Response.parseJson(rSessJson) {
+                    case Ok(j) =>
+                        assertEq(expected = Some("ada"), Option.flatMap(Json.asString, Json.getField("echo", j)));
+                        assertEq(expected = Some(42i64), Option.flatMap(Json.asInt64, Json.getField("count", j)))
+                    case Err(e) => Assert.fail("Expected valid JSON: ${e}")
+                };
+
+                let rApiDel = TestSession.deleteJson("/api/item", app, browser);
+                assertEq(expected = Ok(Json.obj(("deleted", Json.bool(true)) :: Nil)), Response.json(rApiDel));
+                let decoded: Result[String, List[String]] = Response.decodeJson(Response.jsonString("[\"a\",\"b\"]"));
+                assertEq(expected = Ok("a" :: "b" :: Nil), decoded)
+            }
+        } with SessionStore.runPure
+          with Random.runDeterministic(100i64)
+          with TestEffects.runFixedClock(100000i64)
+    }
+
 }
