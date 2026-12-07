@@ -3,7 +3,9 @@ pub mod Weft.Sql.Col {
     use Weft.Row
     use Weft.Sql.Col
     use Weft.Sql.Expr
+    use Weft.Sql.Func
     use Weft.Sql.Insert
+    use Weft.Sql.NullsOrder
     use Weft.Sql.Query
     use Weft.Sql.SortDir
     use Weft.Sql.Update
@@ -13,8 +15,9 @@ pub mod Weft.Sql.Col {
     /// Typed SQL column descriptor pairing a column name with its Flix type `t`,
     /// row decoder (`Row -> t \ DbError`), and bind-parameter encoder (`t -> SqlValue`).
     ///
-    /// Gives Drizzle/jOOQ-style compile-time type safety on `WHERE`, `INSERT`, `UPDATE`,
-    /// `JOIN`, `ORDER BY`, and `Row` decoding — with zero macros or ORM magic.
+    /// Gives SQLAlchemy/Drizzle/jOOQ-style compile-time type safety on `SELECT`, `WHERE`,
+    /// `INSERT`, `UPDATE`, `JOIN`, `ORDER BY`, aggregates, arithmetic, and `Row` decoding —
+    /// with zero macros or ORM magic.
     ///
     pub enum Col[t] {
         case Col({
@@ -78,43 +81,71 @@ pub mod Weft.Sql.Col {
     ///
     /// Qualifies `col` with a table name or alias (e.g. `Col.of("o", id)` -> `"o.id"`).
     ///
-    pub def of(tableOrAlias: String, col: Col[t]): Col[t] =
+    pub def of(tableOrAlias: String, col: Col[t]): Col[t] = {
         let Col.Col(r) = col;
         Col.Col({ table = Some(tableOrAlias) | r })
+    }
 
     // --- Metadata & Row Codec ---
 
-    ///
-    /// Returns the unqualified column name (e.g. `"price_cents"`).
-    ///
     pub def name(col: Col[t]): String =
         let Col.Col(r) = col;
         r#name
 
-    ///
-    /// Returns the qualified SQL reference if a table/alias is set (`"o.id"`),
-    /// otherwise the bare column name (`"id"`).
-    ///
-    pub def sqlRef(col: Col[t]): String =
+    pub def sqlRef(col: Col[t]): String = {
         let Col.Col(r) = col;
         match r#table {
             case Some(t) => "${t}.${r#name}"
             case None    => r#name
         }
+    }
 
-    ///
-    /// Decodes this column's typed value from `row`.
-    ///
-    pub def read(col: Col[t], row: Row): t \ DbError =
+    pub def read(col: Col[t], row: Row): t \ DbError = {
         let Col.Col(r) = col;
         (r#read)(row)
+    }
 
-    ///
-    /// Encodes a typed value into `SqlValue` using this column's encoder.
-    ///
-    pub def write(col: Col[t], v: t): SqlValue =
+    pub def write(col: Col[t], v: t): SqlValue = {
         let Col.Col(r) = col;
         (r#write)(v)
+    }
+
+    // --- Expression Lifting & Projections ---
+
+    ///
+    /// Lifts `col` into a composable `Weft.Sql.Expr` (`<table.col>` or `<col>`).
+    ///
+    pub def expr(col: Col[t]): Expr =
+        Expr.col(sqlRef(col))
+
+    ///
+    /// Lifts `col` into a labeled `SELECT` projection (`<col> AS <alias>`).
+    ///
+    pub def as_(asName: String, col: Col[t]): Expr =
+        Expr.as_(asName, expr(col))
+
+    // --- Typed Aggregates ---
+
+    pub def count(col: Col[t]): Expr         = Func.count(expr(col))
+    pub def countDistinct(col: Col[t]): Expr = Func.countDistinct(expr(col))
+    pub def sum(col: Col[t]): Expr           = Func.sum(expr(col))
+    pub def avg(col: Col[t]): Expr           = Func.avg(expr(col))
+    pub def min(col: Col[t]): Expr           = Func.min(expr(col))
+    pub def max(col: Col[t]): Expr           = Func.max(expr(col))
+
+    // --- Typed Arithmetic ---
+
+    pub def add(col: Col[t], v: t): Expr =
+        Expr.add(expr(col), Expr.raw("?", write(col, v) :: Nil))
+
+    pub def sub(col: Col[t], v: t): Expr =
+        Expr.sub(expr(col), Expr.raw("?", write(col, v) :: Nil))
+
+    pub def mul(col: Col[t], v: t): Expr =
+        Expr.mul(expr(col), Expr.raw("?", write(col, v) :: Nil))
+
+    pub def div(col: Col[t], v: t): Expr =
+        Expr.div(expr(col), Expr.raw("?", write(col, v) :: Nil))
 
     // --- Compile-Time Type-Checked Predicates (`Expr`) ---
 
@@ -139,6 +170,9 @@ pub mod Weft.Sql.Col {
     pub def between(col: Col[t], low: t, high: t): Expr =
         Expr.raw("${sqlRef(col)} BETWEEN ? AND ?", write(col, low) :: write(col, high) :: Nil)
 
+    pub def notBetween(col: Col[t], low: t, high: t): Expr =
+        Expr.raw("${sqlRef(col)} NOT BETWEEN ? AND ?", write(col, low) :: write(col, high) :: Nil)
+
     pub def isIn(col: Col[t], vals: List[t]): Expr =
         if (List.isEmpty(vals))
             Expr.raw("1 = 0", Nil)
@@ -155,11 +189,41 @@ pub mod Weft.Sql.Col {
             Expr.raw("${sqlRef(col)} NOT IN (${placeholders})", List.map(write(col), vals))
         }
 
+    pub def inSubquery(col: Col[t], subq: Query): Expr =
+        Expr.inSubquery(sqlRef(col), subq)
+
+    pub def notInSubquery(col: Col[t], subq: Query): Expr =
+        Expr.notInSubquery(sqlRef(col), subq)
+
     pub def like(col: Col[String], pattern: String): Expr =
         Expr.like(sqlRef(col), pattern)
 
+    pub def notLike(col: Col[String], pattern: String): Expr =
+        Expr.notLike(sqlRef(col), pattern)
+
     pub def ilike(col: Col[String], pattern: String): Expr =
         Expr.ilike(sqlRef(col), pattern)
+
+    pub def notIlike(col: Col[String], pattern: String): Expr =
+        Expr.notIlike(sqlRef(col), pattern)
+
+    pub def startsWith(col: Col[String], prefix: String): Expr =
+        Expr.startsWith(sqlRef(col), prefix)
+
+    pub def endsWith(col: Col[String], suffix: String): Expr =
+        Expr.endsWith(sqlRef(col), suffix)
+
+    pub def contains(col: Col[String], substr: String): Expr =
+        Expr.contains(sqlRef(col), substr)
+
+    pub def istartsWith(col: Col[String], prefix: String): Expr =
+        Expr.istartsWith(sqlRef(col), prefix)
+
+    pub def iendsWith(col: Col[String], suffix: String): Expr =
+        Expr.iendsWith(sqlRef(col), suffix)
+
+    pub def icontains(col: Col[String], substr: String): Expr =
+        Expr.icontains(sqlRef(col), substr)
 
     pub def isNull(col: Col[t]): Expr =
         Expr.isNull(sqlRef(col))
@@ -167,30 +231,36 @@ pub mod Weft.Sql.Col {
     pub def isNotNull(col: Col[t]): Expr =
         Expr.isNotNull(sqlRef(col))
 
+    // --- Compile-Time Type-Checked Column-to-Column Comparisons ---
+
     ///
-    /// Type-checked join equality expression (`leftCol = rightCol`) ensuring both sides
-    /// share the exact same Flix type `t`!
+    /// Type-checked join equality string (`leftCol = rightCol`) ensuring both sides
+    /// share the exact same Flix type `t`.
     ///
     pub def joinEq(left: Col[t], right: Col[t]): String =
         "${sqlRef(left)} = ${sqlRef(right)}"
 
+    pub def eqCol(left: Col[t], right: Col[t]): Expr  = Expr.colEq(sqlRef(left), sqlRef(right))
+    pub def neqCol(left: Col[t], right: Col[t]): Expr = Expr.colNeq(sqlRef(left), sqlRef(right))
+    pub def ltCol(left: Col[t], right: Col[t]): Expr  = Expr.colLt(sqlRef(left), sqlRef(right))
+    pub def lteCol(left: Col[t], right: Col[t]): Expr = Expr.colLte(sqlRef(left), sqlRef(right))
+    pub def gtCol(left: Col[t], right: Col[t]): Expr  = Expr.colGt(sqlRef(left), sqlRef(right))
+    pub def gteCol(left: Col[t], right: Col[t]): Expr = Expr.colGte(sqlRef(left), sqlRef(right))
+
     // --- Typed Builder Adapters ---
 
-    ///
-    /// Type-checked `Insert.set` using `col`'s name and encoder.
-    ///
     pub def setInsert(col: Col[t], v: t, ins: Insert): Insert =
         Insert.set(name(col), write(col, v), ins)
 
-    ///
-    /// Type-checked `Update.set` using `col`'s name and encoder.
-    ///
+    pub def setInsertExpr(col: Col[t], e: Expr, ins: Insert): Insert =
+        Insert.setExpr(name(col), e, ins)
+
     pub def setUpdate(col: Col[t], v: t, u: Update): Update =
         Update.set(name(col), write(col, v), u)
 
-    ///
-    /// Type-checked `Query.orderBy` using `col`'s SQL reference.
-    ///
+    pub def setUpdateExpr(col: Col[t], e: Expr, u: Update): Update =
+        Update.setValExpr(name(col), e, u)
+
     pub def orderBy(col: Col[t], dir: SortDir, q: Query): Query =
         Query.orderBy(sqlRef(col), dir, q)
 
@@ -199,5 +269,11 @@ pub mod Weft.Sql.Col {
 
     pub def orderDesc(col: Col[t], q: Query): Query =
         Query.orderByDesc(sqlRef(col), q)
+
+    pub def orderAscNulls(col: Col[t], nulls: NullsOrder, q: Query): Query =
+        Query.orderByAscNulls(sqlRef(col), nulls, q)
+
+    pub def orderDescNulls(col: Col[t], nulls: NullsOrder, q: Query): Query =
+        Query.orderByDescNulls(sqlRef(col), nulls, q)
 
 }

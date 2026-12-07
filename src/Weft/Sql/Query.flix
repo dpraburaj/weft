@@ -1,38 +1,101 @@
 pub mod Weft.Sql.Query {
     use Weft.Db
     use Weft.DbError
+    use Weft.DbErrorKind
     use Weft.FromRow
     use Weft.Page
     use Weft.Row
+    use Weft.Sql.Cte
+    use Weft.Sql.Dialect
     use Weft.Sql.Expr
+    use Weft.Sql.KeysetPage
+    use Weft.Sql.NullsOrder
     use Weft.Sql.Query
     use Weft.Sql.SortDir
+    use Weft.Sql.Window
+    use Weft.Sql.Window.WindowSpec
     use Weft.SqlValue
     use Weft.ToSql
 
     ///
-    /// Immutable, clause-aware parameterized `SELECT` query builder.
+    /// Immutable, SQLAlchemy-Core-grade `SELECT` query builder.
     ///
-    /// Composes cleanly with `|>`, compiles purely to `(String, List[SqlValue])` via `toSql`
-    /// for zero-IO testing, and executes directly against Weft's `Db` effect (`fetchAll`,
-    /// `fetchOne`, `count`, `exists`, `paginate`).
+    /// Supports CTEs (`WITH` / `WITH RECURSIVE`), expression projections, `DISTINCT ON`,
+    /// derived tables & subquery/LATERAL joins, parameterized `JOIN ... ON <Expr>`,
+    /// composable `WHERE`/`HAVING` predicates, `GROUP BY` expressions/`ROLLUP`/`CUBE`,
+    /// named `WINDOW` clauses, set operations (`UNION`/`INTERSECT`/`EXCEPT`),
+    /// `ORDER BY` expressions with `NULLS FIRST`/`LAST`, row locking, offset & keyset
+    /// pagination, scalar fetch helpers, dialect compilation, and debug literal rendering.
     ///
     pub enum Query {
         case Query({
-            fromTable  = String,
-            fromAlias  = Option[String],
-            columns    = List[String],
+            ctes       = List[Cte],
+            fromSource = FromSource,
+            columns    = List[Expr],
             isDistinct = Bool,
-            joins      = List[(String, String, String)],
+            distinctOn = List[String],
+            joins      = List[JoinClause],
             wheres     = List[Expr],
-            groupBys   = List[String],
+            groupBys   = List[Expr],
             havings    = List[Expr],
-            orderBys   = List[(String, SortDir)],
+            windows    = List[(String, WindowSpec)],
+            compounds  = List[(SetOp, String, List[SqlValue])],
+            orderBys   = List[(Expr, SortDir, Option[NullsOrder])],
             limitOpt   = Option[Int32],
             offsetOpt  = Option[Int32],
             lockClause = Option[String]
         })
     }
+
+    enum FromSource {
+        case Table(String, Option[String])
+        case Subquery(String, List[SqlValue], String)
+        case NoFrom
+    }
+
+    enum JoinClause {
+        case OnJoin(String, String, Expr)
+        case SubqueryJoin(String, Bool, String, List[SqlValue], String, Option[Expr])
+        case UsingJoin(String, String, List[String])
+        case BareJoin(String, String)
+    }
+
+    enum SetOp {
+        case Union
+        case UnionAll
+        case Intersect
+        case IntersectAll
+        case Except
+        case ExceptAll
+    }
+
+    def renderSetOp(op: SetOp): String = match op {
+        case SetOp.Union        => "UNION"
+        case SetOp.UnionAll     => "UNION ALL"
+        case SetOp.Intersect    => "INTERSECT"
+        case SetOp.IntersectAll => "INTERSECT ALL"
+        case SetOp.Except       => "EXCEPT"
+        case SetOp.ExceptAll    => "EXCEPT ALL"
+    }
+
+    def emptyWithSource(src: FromSource): Query =
+        Query.Query({
+            ctes       = Nil,
+            fromSource = src,
+            columns    = Nil,
+            isDistinct = false,
+            distinctOn = Nil,
+            joins      = Nil,
+            wheres     = Nil,
+            groupBys   = Nil,
+            havings    = Nil,
+            windows    = Nil,
+            compounds  = Nil,
+            orderBys   = Nil,
+            limitOpt   = None,
+            offsetOpt  = None,
+            lockClause = None
+        })
 
     // --- Constructors ---
 
@@ -40,83 +103,223 @@ pub mod Weft.Sql.Query {
     /// Starts a `SELECT` query targeting `tableName` (defaults to `SELECT *`).
     ///
     pub def table(tableName: String): Query =
-        Query.Query({
-            fromTable  = tableName,
-            fromAlias  = None,
-            columns    = Nil,
-            isDistinct = false,
-            joins      = Nil,
-            wheres     = Nil,
-            groupBys   = Nil,
-            havings    = Nil,
-            orderBys   = Nil,
-            limitOpt   = None,
-            offsetOpt  = None,
-            lockClause = None
-        })
+        emptyWithSource(FromSource.Table(tableName, None))
 
     ///
     /// Starts a `SELECT` query targeting `tableName` with SQL alias `asName` (e.g. `FROM orders o`).
     ///
     pub def tableAs(tableName: String, asName: String): Query =
-        let Query.Query(r) = table(tableName);
-        Query.Query({ fromAlias = Some(asName) | r })
+        emptyWithSource(FromSource.Table(tableName, Some(asName)))
+
+    ///
+    /// Starts a `SELECT` query reading from a derived-table subquery:
+    /// `SELECT ... FROM (<subquery>) AS <alias>`.
+    ///
+    pub def fromSubquery(subq: Query, asName: String): Query = {
+        let (sql, params) = toSql(subq);
+        emptyWithSource(FromSource.Subquery(sql, params, asName))
+    }
+
+    ///
+    /// Starts a tableless `SELECT <expr1>, <expr2>, ...` query (e.g. `SELECT 1`, `SELECT CURRENT_TIMESTAMP`,
+    /// or anchor rows inside a `WITH RECURSIVE` CTE).
+    ///
+    pub def selectExprs(exprs: List[Expr]): Query =
+        emptyWithSource(FromSource.NoFrom) |> selectCols(exprs)
+
+    // --- CTEs (`WITH` / `WITH RECURSIVE`) ---
+
+    ///
+    /// Attaches a `Cte` definition to the query's `WITH` clause (preserving insertion order).
+    ///
+    pub def withCteDef(cte: Cte, q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ ctes = cte :: r#ctes | r })
+    }
+
+    ///
+    /// Attaches a non-recursive CTE (`WITH <name> AS (<subq>)`).
+    ///
+    pub def withCte(name: String, subq: Query, q: Query): Query =
+        withCteDef(Cte.make(name, subq), q)
+
+    ///
+    /// Attaches a non-recursive CTE with explicit output columns (`WITH <name> (<cols>) AS (<subq>)`).
+    ///
+    pub def withCteCols(name: String, cols: List[String], subq: Query, q: Query): Query =
+        withCteDef(Cte.withColumns(name, cols, subq), q)
+
+    ///
+    /// Attaches a `WITH RECURSIVE` CTE (`baseQuery UNION ALL recursiveQuery`).
+    ///
+    pub def withRecursiveCte(
+        name: String,
+        cols: List[String],
+        baseQuery: Query,
+        recursiveQuery: Query,
+        q: Query
+    ): Query =
+        withCteDef(Cte.recursive(name, cols, baseQuery, recursiveQuery), q)
 
     // --- Projection & Distinct ---
 
     ///
-    /// Replaces the `SELECT` column list with `cols` (e.g. `"id" :: "name" :: Nil`).
+    /// Replaces the `SELECT` projection list with string column expressions (e.g. `"id" :: "name" :: Nil`).
     ///
     pub def columns(cols: List[String], q: Query): Query =
-        let Query.Query(r) = q;
-        Query.Query({ columns = List.reverse(cols) | r })
+        selectCols(List.map(Expr.col, cols), q)
 
     ///
-    /// Appends a single column or SQL projection expression (e.g. `"u.email AS customer_email"`).
+    /// Appends a single string column or SQL projection expression (e.g. `"u.email AS customer_email"`).
     ///
     pub def addColumn(col: String, q: Query): Query =
+        addSelect(Expr.col(col), q)
+
+    ///
+    /// Replaces the `SELECT` projection list with composable `Expr`s (aggregates, `CASE`,
+    /// window functions, scalar subqueries, labeled columns, etc.).
+    ///
+    pub def selectCols(exprs: List[Expr], q: Query): Query = {
         let Query.Query(r) = q;
-        Query.Query({ columns = col :: r#columns | r })
+        Query.Query({ columns = List.reverse(exprs) | r })
+    }
+
+    ///
+    /// Appends a single composable `Expr` to the `SELECT` projection list.
+    ///
+    pub def addSelect(expr: Expr, q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ columns = expr :: r#columns | r })
+    }
 
     ///
     /// Enables `SELECT DISTINCT`.
     ///
-    pub def distinct(q: Query): Query =
+    pub def distinct(q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ isDistinct = true | r })
-
-    // --- Joins ---
-
-    ///
-    /// Appends an `INNER JOIN <table> ON <onExpr>` clause.
-    ///
-    pub def innerJoin(tableName: String, onExpr: String, q: Query): Query =
-        addJoin("INNER JOIN", tableName, onExpr, q)
+    }
 
     ///
-    /// Appends a `LEFT JOIN <table> ON <onExpr>` clause.
+    /// Enables PostgreSQL `SELECT DISTINCT ON (<cols>)`.
     ///
-    pub def leftJoin(tableName: String, onExpr: String, q: Query): Query =
-        addJoin("LEFT JOIN", tableName, onExpr, q)
-
-    ///
-    /// Appends a `RIGHT JOIN <table> ON <onExpr>` clause.
-    ///
-    pub def rightJoin(tableName: String, onExpr: String, q: Query): Query =
-        addJoin("RIGHT JOIN", tableName, onExpr, q)
-
-    def addJoin(kind: String, tableName: String, onExpr: String, q: Query): Query =
+    pub def distinctOn(cols: List[String], q: Query): Query = {
         let Query.Query(r) = q;
-        Query.Query({ joins = (kind, tableName, onExpr) :: r#joins | r })
+        Query.Query({ distinctOn = cols, isDistinct = false | r })
+    }
+
+    // --- Joins (Raw ON, Parameterized Expr ON, USING, CROSS, NATURAL, Subquery & LATERAL) ---
+
+    pub def innerJoin(tableName: String, onExpr: String, q: Query): Query =
+        innerJoinOn(tableName, Expr.raw(onExpr, Nil), q)
+
+    pub def leftJoin(tableName: String, onExpr: String, q: Query): Query =
+        leftJoinOn(tableName, Expr.raw(onExpr, Nil), q)
+
+    pub def rightJoin(tableName: String, onExpr: String, q: Query): Query =
+        rightJoinOn(tableName, Expr.raw(onExpr, Nil), q)
+
+    pub def fullJoin(tableName: String, onExpr: String, q: Query): Query =
+        fullJoinOn(tableName, Expr.raw(onExpr, Nil), q)
+
+    ///
+    /// Appends `INNER JOIN <tableName> ON <expr>` with full parameter binding inside `ON`.
+    ///
+    pub def innerJoinOn(tableName: String, onExpr: Expr, q: Query): Query =
+        addJoin(JoinClause.OnJoin("INNER JOIN", tableName, onExpr), q)
+
+    ///
+    /// Appends `LEFT JOIN <tableName> ON <expr>` with full parameter binding inside `ON`.
+    ///
+    pub def leftJoinOn(tableName: String, onExpr: Expr, q: Query): Query =
+        addJoin(JoinClause.OnJoin("LEFT JOIN", tableName, onExpr), q)
+
+    ///
+    /// Appends `RIGHT JOIN <tableName> ON <expr>` with full parameter binding inside `ON`.
+    ///
+    pub def rightJoinOn(tableName: String, onExpr: Expr, q: Query): Query =
+        addJoin(JoinClause.OnJoin("RIGHT JOIN", tableName, onExpr), q)
+
+    ///
+    /// Appends `FULL OUTER JOIN <tableName> ON <expr>` with full parameter binding inside `ON`.
+    ///
+    pub def fullJoinOn(tableName: String, onExpr: Expr, q: Query): Query =
+        addJoin(JoinClause.OnJoin("FULL OUTER JOIN", tableName, onExpr), q)
+
+    pub def crossJoin(tableName: String, q: Query): Query =
+        addJoin(JoinClause.BareJoin("CROSS JOIN", tableName), q)
+
+    pub def naturalJoin(tableName: String, q: Query): Query =
+        addJoin(JoinClause.BareJoin("NATURAL JOIN", tableName), q)
+
+    pub def innerJoinUsing(tableName: String, cols: List[String], q: Query): Query =
+        addJoin(JoinClause.UsingJoin("INNER JOIN", tableName, cols), q)
+
+    pub def leftJoinUsing(tableName: String, cols: List[String], q: Query): Query =
+        addJoin(JoinClause.UsingJoin("LEFT JOIN", tableName, cols), q)
+
+    ///
+    /// Joins a derived-table subquery: `INNER JOIN (<subq>) AS <alias> ON <onExpr>`.
+    ///
+    pub def innerJoinSubquery(subq: Query, asName: String, onExpr: Expr, q: Query): Query = {
+        let (sql, params) = toSql(subq);
+        addJoin(JoinClause.SubqueryJoin("INNER JOIN", false, sql, params, asName, Some(onExpr)), q)
+    }
+
+    ///
+    /// Joins a derived-table subquery: `LEFT JOIN (<subq>) AS <asName> ON <onExpr>`.
+    ///
+    pub def leftJoinSubquery(subq: Query, asName: String, onExpr: Expr, q: Query): Query = {
+        let (sql, params) = toSql(subq);
+        addJoin(JoinClause.SubqueryJoin("LEFT JOIN", false, sql, params, asName, Some(onExpr)), q)
+    }
+
+    ///
+    /// Joins a derived-table subquery: `RIGHT JOIN (<subq>) AS <asName> ON <onExpr>`.
+    ///
+    pub def rightJoinSubquery(subq: Query, asName: String, onExpr: Expr, q: Query): Query = {
+        let (sql, params) = toSql(subq);
+        addJoin(JoinClause.SubqueryJoin("RIGHT JOIN", false, sql, params, asName, Some(onExpr)), q)
+    }
+
+    ///
+    /// Cross-joins a derived-table subquery: `CROSS JOIN (<subq>) AS <asName>`.
+    ///
+    pub def crossJoinSubquery(subq: Query, asName: String, q: Query): Query = {
+        let (sql, params) = toSql(subq);
+        addJoin(JoinClause.SubqueryJoin("CROSS JOIN", false, sql, params, asName, None), q)
+    }
+
+    ///
+    /// PostgreSQL `INNER JOIN LATERAL (<subq>) AS <asName> ON <onExpr>`.
+    ///
+    pub def lateralInnerJoinSubquery(subq: Query, asName: String, onExpr: Expr, q: Query): Query = {
+        let (sql, params) = toSql(subq);
+        addJoin(JoinClause.SubqueryJoin("INNER JOIN", true, sql, params, asName, Some(onExpr)), q)
+    }
+
+    ///
+    /// PostgreSQL `LEFT JOIN LATERAL (<subq>) AS <asName> ON <onExpr>`.
+    ///
+    pub def lateralLeftJoinSubquery(subq: Query, asName: String, onExpr: Expr, q: Query): Query = {
+        let (sql, params) = toSql(subq);
+        addJoin(JoinClause.SubqueryJoin("LEFT JOIN", true, sql, params, asName, Some(onExpr)), q)
+    }
+
+    def addJoin(jc: JoinClause, q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ joins = jc :: r#joins | r })
+    }
 
     // --- WHERE Predicates ---
 
     ///
     /// Appends a `WHERE` predicate expression (combined with `AND`).
     ///
-    pub def filter(expr: Expr, q: Query): Query =
+    pub def filter(expr: Expr, q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ wheres = expr :: r#wheres | r })
+    }
 
     pub def whereEq(col: String, v: a, q: Query): Query with ToSql[a] =
         filter(Expr.eq(col, v), q)
@@ -139,17 +342,50 @@ pub mod Weft.Sql.Query {
     pub def whereLike(col: String, pattern: String, q: Query): Query =
         filter(Expr.like(col, pattern), q)
 
+    pub def whereNotLike(col: String, pattern: String, q: Query): Query =
+        filter(Expr.notLike(col, pattern), q)
+
     pub def whereIlike(col: String, pattern: String, q: Query): Query =
         filter(Expr.ilike(col, pattern), q)
 
+    pub def whereNotIlike(col: String, pattern: String, q: Query): Query =
+        filter(Expr.notIlike(col, pattern), q)
+
+    pub def whereStartsWith(col: String, prefix: String, q: Query): Query =
+        filter(Expr.startsWith(col, prefix), q)
+
+    pub def whereEndsWith(col: String, suffix: String, q: Query): Query =
+        filter(Expr.endsWith(col, suffix), q)
+
+    pub def whereContains(col: String, substr: String, q: Query): Query =
+        filter(Expr.contains(col, substr), q)
+
+    pub def whereIcontains(col: String, substr: String, q: Query): Query =
+        filter(Expr.icontains(col, substr), q)
+
     pub def whereBetween(col: String, low: a, high: a, q: Query): Query with ToSql[a] =
         filter(Expr.between(col, low, high), q)
+
+    pub def whereNotBetween(col: String, low: a, high: a, q: Query): Query with ToSql[a] =
+        filter(Expr.notBetween(col, low, high), q)
 
     pub def whereIn(col: String, vals: List[a], q: Query): Query with ToSql[a] =
         filter(Expr.isIn(col, vals), q)
 
     pub def whereNotIn(col: String, vals: List[a], q: Query): Query with ToSql[a] =
         filter(Expr.notIn(col, vals), q)
+
+    pub def whereInSubquery(col: String, subq: Query, q: Query): Query =
+        filter(Expr.inSubquery(col, subq), q)
+
+    pub def whereNotInSubquery(col: String, subq: Query, q: Query): Query =
+        filter(Expr.notInSubquery(col, subq), q)
+
+    pub def whereExists(subq: Query, q: Query): Query =
+        filter(Expr.exists(subq), q)
+
+    pub def whereNotExists(subq: Query, q: Query): Query =
+        filter(Expr.notExists(subq), q)
 
     pub def whereNull(col: String, q: Query): Query =
         filter(Expr.isNull(col), q)
@@ -162,25 +398,15 @@ pub mod Weft.Sql.Query {
 
     // --- Conditional Pipe Combinators ---
 
-    ///
-    /// Applies transformation `f` to `q` only when `cond` is `true`.
-    ///
     pub def when(cond: Bool, f: Query -> Query \ ef, q: Query): Query \ ef =
         if (cond) f(q) else q
 
-    ///
-    /// Applies transformation `f(v, q)` when `opt` is `Some(v)`, leaving `q` unchanged on `None`.
-    ///
     pub def whenSome(opt: Option[a], f: (a, Query) -> Query \ ef, q: Query): Query \ ef =
         match opt {
             case Some(v) => f(v, q)
             case None    => q
         }
 
-    ///
-    /// Trims `opt` and applies `f(trimmed, q)` only when it is non-empty (ideal for optional
-    /// HTTP search/category query params).
-    ///
     pub def whenNonBlank(opt: Option[String], f: (String, Query) -> Query \ ef, q: Query): Query \ ef =
         match opt {
             case Some(raw) =>
@@ -189,25 +415,86 @@ pub mod Weft.Sql.Query {
             case None => q
         }
 
-    // --- GROUP BY, HAVING, ORDER BY, LIMIT/OFFSET, Locking ---
+    // --- GROUP BY, HAVING, Named WINDOW ---
 
-    pub def groupBy(cols: List[String], q: Query): Query =
+    pub def groupBy(cols: List[String], q: Query): Query = {
         let Query.Query(r) = q;
-        Query.Query({ groupBys = List.append(List.reverse(cols), r#groupBys) | r })
+        let exprs = List.map(Expr.col, cols);
+        Query.Query({ groupBys = List.append(List.reverse(exprs), r#groupBys) | r })
+    }
 
-    pub def having(expr: Expr, q: Query): Query =
+    pub def groupByExpr(e: Expr, q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ groupBys = e :: r#groupBys | r })
+    }
+
+    ///
+    /// PostgreSQL `GROUP BY ROLLUP (col1, col2, ...)`.
+    ///
+    pub def groupByRollup(cols: List[String], q: Query): Query =
+        groupByExpr(Expr.raw("ROLLUP (${String.intercalate(", ", cols)})", Nil), q)
+
+    ///
+    /// PostgreSQL `GROUP BY CUBE (col1, col2, ...)`.
+    ///
+    pub def groupByCube(cols: List[String], q: Query): Query =
+        groupByExpr(Expr.raw("CUBE (${String.intercalate(", ", cols)})", Nil), q)
+
+    pub def having(expr: Expr, q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ havings = expr :: r#havings | r })
+    }
+
+    ///
+    /// Registers a named `WINDOW <name> AS (<spec>)` clause referenced via `Window.overNamed`.
+    ///
+    pub def window(name: String, spec: WindowSpec, q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ windows = (name, spec) :: r#windows | r })
+    }
+
+    // --- Compound Set Operations (`UNION`, `INTERSECT`, `EXCEPT`) ---
+
+    def addCompound(op: SetOp, other: Query, q: Query): Query = {
+        let (otherSql, otherParams) = toSql(other);
+        let Query.Query(r) = q;
+        Query.Query({ compounds = (op, otherSql, otherParams) :: r#compounds | r })
+    }
+
+    pub def union(other: Query, q: Query): Query        = addCompound(SetOp.Union, other, q)
+    pub def unionAll(other: Query, q: Query): Query     = addCompound(SetOp.UnionAll, other, q)
+    pub def intersect(other: Query, q: Query): Query    = addCompound(SetOp.Intersect, other, q)
+    pub def intersectAll(other: Query, q: Query): Query = addCompound(SetOp.IntersectAll, other, q)
+    pub def except_(other: Query, q: Query): Query      = addCompound(SetOp.Except, other, q)
+    pub def exceptAll(other: Query, q: Query): Query    = addCompound(SetOp.ExceptAll, other, q)
+
+    // --- ORDER BY, LIMIT/OFFSET, Row Locking ---
 
     pub def orderBy(col: String, dir: SortDir, q: Query): Query =
-        let Query.Query(r) = q;
-        Query.Query({ orderBys = (col, dir) :: r#orderBys | r })
+        orderByExprNulls(Expr.col(col), dir, None, q)
 
     pub def orderByAsc(col: String, q: Query): Query =
         orderBy(col, SortDir.Asc, q)
 
     pub def orderByDesc(col: String, q: Query): Query =
         orderBy(col, SortDir.Desc, q)
+
+    pub def orderByNulls(col: String, dir: SortDir, nulls: NullsOrder, q: Query): Query =
+        orderByExprNulls(Expr.col(col), dir, Some(nulls), q)
+
+    pub def orderByAscNulls(col: String, nulls: NullsOrder, q: Query): Query =
+        orderByNulls(col, SortDir.Asc, nulls, q)
+
+    pub def orderByDescNulls(col: String, nulls: NullsOrder, q: Query): Query =
+        orderByNulls(col, SortDir.Desc, nulls, q)
+
+    pub def orderByExpr(e: Expr, dir: SortDir, q: Query): Query =
+        orderByExprNulls(e, dir, None, q)
+
+    pub def orderByExprNulls(e: Expr, dir: SortDir, nullsOpt: Option[NullsOrder], q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ orderBys = (e, dir, nullsOpt) :: r#orderBys | r })
+    }
 
     ///
     /// Safe dynamic `ORDER BY` against an explicit `(userKey, sqlColumn)` whitelist,
@@ -227,44 +514,81 @@ pub mod Weft.Sql.Query {
         orderBy(resolved, dir, q)
     }
 
-    pub def clearOrderBy(q: Query): Query =
+    pub def clearOrderBy(q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ orderBys = Nil | r })
+    }
 
-    pub def limit(n: Int32, q: Query): Query =
+    pub def limit(n: Int32, q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ limitOpt = Some(Int32.max(0, n)) | r })
+    }
 
-    pub def offset(n: Int32, q: Query): Query =
+    pub def offset(n: Int32, q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ offsetOpt = Some(Int32.max(0, n)) | r })
+    }
 
-    pub def forUpdate(q: Query): Query =
+    pub def forUpdate(q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ lockClause = Some("FOR UPDATE") | r })
+    }
 
-    pub def forUpdateSkipLocked(q: Query): Query =
+    pub def forUpdateNowait(q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ lockClause = Some("FOR UPDATE NOWAIT") | r })
+    }
+
+    pub def forUpdateSkipLocked(q: Query): Query = {
         let Query.Query(r) = q;
         Query.Query({ lockClause = Some("FOR UPDATE SKIP LOCKED") | r })
+    }
+
+    pub def forShare(q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ lockClause = Some("FOR SHARE") | r })
+    }
+
+    pub def forNoKeyUpdate(q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ lockClause = Some("FOR NO KEY UPDATE") | r })
+    }
+
+    pub def forKeyShare(q: Query): Query = {
+        let Query.Query(r) = q;
+        Query.Query({ lockClause = Some("FOR KEY SHARE") | r })
+    }
 
     // --- Pure SQL Compilation ---
 
     ///
-    /// Compiles `q` into `(sqlString, orderedParams)` ready for `Db.queryRows` / `Db.queryMap`.
+    /// Compiles `q` into `(sqlString, orderedParams)` using positional `?` placeholders.
     ///
     pub def toSql(q: Query): (String, List[SqlValue]) = {
         let Query.Query(r) = q;
-        let distinctKw = if (r#isDistinct) "DISTINCT " else "";
-        let colsStr = match List.reverse(r#columns) {
-            case Nil  => "*"
-            case cols => String.intercalate(", ", cols)
+        let (withSql, withParams) = Cte.renderWithClause(List.reverse(r#ctes));
+        let (coreSql, coreParams) = compileCoreSelect(r);
+        let (compSql, compParams) = match List.reverse(r#compounds) {
+            case Nil => ("", Nil)
+            case cs =>
+                let sql = cs
+                    |> List.map(match (op, s, _) -> " ${renderSetOp(op)} ${s}")
+                    |> String.intercalate("");
+                let ps = List.flatMap(match (_, _, p) -> p, cs);
+                (sql, ps)
         };
-        let (bodySql, bodyParams) = buildFromJoinWhereGroupHaving(r);
-        let orderSql = match List.reverse(r#orderBys) {
-            case Nil => ""
+        let (orderSql, orderParams) = match List.reverse(r#orderBys) {
+            case Nil => ("", Nil)
             case os =>
-                let parts = List.map(match (c, d) -> "${c} ${d}", os);
-                " ORDER BY " + String.intercalate(", ", parts)
+                let parts = List.map(match (e, d, nullsOpt) -> {
+                    let (es, _) = Expr.toSql(e);
+                    match nullsOpt {
+                        case Some(n) => "${es} ${d} ${n}"
+                        case None    => "${es} ${d}"
+                    }
+                }, os);
+                let ps = List.flatMap(match (e, _, _) -> snd(Expr.toSql(e)), os);
+                (" ORDER BY " + String.intercalate(", ", parts), ps)
         };
         let (limitSql, limitParams) = match r#limitOpt {
             case Some(n) => (" LIMIT ?", SqlValue.int(n) :: Nil)
@@ -278,20 +602,45 @@ pub mod Weft.Sql.Query {
             case Some(lc) => " ${lc}"
             case None     => ""
         };
-        let fullSql = "SELECT ${distinctKw}${colsStr}${bodySql}${orderSql}${limitSql}${offsetSql}${lockSql}";
-        let fullParams = List.append(bodyParams, List.append(limitParams, offsetParams));
+        let fullSql = "${withSql}${coreSql}${compSql}${orderSql}${limitSql}${offsetSql}${lockSql}";
+        let fullParams = List.flatten(
+            withParams :: coreParams :: compParams :: orderParams :: limitParams :: offsetParams :: Nil
+        );
         (fullSql, fullParams)
     }
 
     ///
+    /// Compiles `q` formatted for `dialect` (e.g. `$1, $2, ...` for `Dialect.Postgres`).
+    ///
+    pub def toSqlWith(dialect: Dialect, q: Query): (String, List[SqlValue]) = {
+        let (sql, params) = toSql(q);
+        (Dialect.formatPlaceholders(dialect, sql), params)
+    }
+
+    ///
+    /// Renders a human-readable SQL string with literal values inlined for logging/debugging only.
+    ///
+    pub def toDebugSql(q: Query): String = {
+        let (sql, params) = toSql(q);
+        Dialect.toDebugSql(sql, params)
+    }
+
+    ///
     /// Compiles a matching `COUNT(*)` query from `q` (stripping `ORDER BY`, `LIMIT`, `OFFSET`,
-    /// and row locks). Automatically wraps `DISTINCT` or `GROUP BY` queries in a subquery so
-    /// row counts remain exact.
+    /// and row locks). Automatically wraps `DISTINCT`, `DISTINCT ON`, `GROUP BY`, or compound
+    /// queries in a subquery so row counts remain exact, lifting any `WITH` CTEs to the outer query.
     ///
     pub def toCountSql(q: Query): (String, List[SqlValue]) = {
         let Query.Query(r) = q;
-        if (r#isDistinct or not List.isEmpty(r#groupBys)) {
+        let (withSql, withParams) = Cte.renderWithClause(List.reverse(r#ctes));
+        let needsWrap =
+            r#isDistinct or
+            not List.isEmpty(r#distinctOn) or
+            not List.isEmpty(r#groupBys) or
+            not List.isEmpty(r#compounds);
+        if (needsWrap) {
             let stripped = Query.Query({
+                ctes       = Nil,
                 orderBys   = Nil,
                 limitOpt   = None,
                 offsetOpt  = None,
@@ -299,10 +648,10 @@ pub mod Weft.Sql.Query {
                 | r
             });
             let (innerSql, innerParams) = toSql(stripped);
-            ("SELECT COUNT(*) AS _weft_cnt FROM (${innerSql}) AS _weft_sub", innerParams)
+            ("${withSql}SELECT COUNT(*) AS _weft_cnt FROM (${innerSql}) AS _weft_sub", List.append(withParams, innerParams))
         } else {
-            let (bodySql, bodyParams) = buildFromJoinWhereGroupHaving(r);
-            ("SELECT COUNT(*) AS _weft_cnt${bodySql}", bodyParams)
+            let (bodySql, bodyParams) = buildFromJoinWhereGroupHavingWindow(r);
+            ("${withSql}SELECT COUNT(*) AS _weft_cnt${bodySql}", List.append(withParams, bodyParams))
         }
     }
 
@@ -311,50 +660,114 @@ pub mod Weft.Sql.Query {
     ///
     pub def toExistsSql(q: Query): (String, List[SqlValue]) = {
         let Query.Query(r) = q;
-        let probe = Query.Query({
-            columns    = "1" :: Nil,
-            isDistinct = false,
-            orderBys   = Nil,
-            limitOpt   = Some(1),
-            offsetOpt  = None,
-            lockClause = None
-            | r
-        });
-        toSql(probe)
+        if (not List.isEmpty(r#compounds)) {
+            let (withSql, withParams) = Cte.renderWithClause(List.reverse(r#ctes));
+            let stripped = Query.Query({
+                ctes       = Nil,
+                orderBys   = Nil,
+                limitOpt   = None,
+                offsetOpt  = None,
+                lockClause = None
+                | r
+            });
+            let (innerSql, innerParams) = toSql(stripped);
+            (
+                "${withSql}SELECT 1 FROM (${innerSql}) AS _weft_exists LIMIT ?",
+                List.append(withParams, List.append(innerParams, SqlValue.int(1) :: Nil))
+            )
+        } else {
+            let probe = Query.Query({
+                columns    = Expr.raw("1", Nil) :: Nil,
+                isDistinct = false,
+                distinctOn = Nil,
+                orderBys   = Nil,
+                limitOpt   = Some(1),
+                offsetOpt  = None,
+                lockClause = None
+                | r
+            });
+            toSql(probe)
+        }
     }
 
-    def buildFromJoinWhereGroupHaving(
+    def compileCoreSelect(
         r: {
-            fromTable  = String,
-            fromAlias  = Option[String],
-            columns    = List[String],
+            ctes       = List[Cte],
+            fromSource = FromSource,
+            columns    = List[Expr],
             isDistinct = Bool,
-            joins      = List[(String, String, String)],
+            distinctOn = List[String],
+            joins      = List[JoinClause],
             wheres     = List[Expr],
-            groupBys   = List[String],
+            groupBys   = List[Expr],
             havings    = List[Expr],
-            orderBys   = List[(String, SortDir)],
+            windows    = List[(String, WindowSpec)],
+            compounds  = List[(SetOp, String, List[SqlValue])],
+            orderBys   = List[(Expr, SortDir, Option[NullsOrder])],
             limitOpt   = Option[Int32],
             offsetOpt  = Option[Int32],
             lockClause = Option[String]
         }
     ): (String, List[SqlValue]) = {
-        let fromSql = match r#fromAlias {
-            case Some(a) => " FROM ${r#fromTable} ${a}"
-            case None    => " FROM ${r#fromTable}"
+        let distinctKw = if (not List.isEmpty(r#distinctOn))
+            "DISTINCT ON (" + String.intercalate(", ", r#distinctOn) + ") "
+        else if (r#isDistinct)
+            "DISTINCT "
+        else
+            "";
+        let (colsStr, colParams) = match List.reverse(r#columns) {
+            case Nil => ("*", Nil)
+            case exprs =>
+                let s = exprs |> List.map(e -> fst(Expr.toSql(e))) |> String.intercalate(", ");
+                let ps = List.flatMap(e -> snd(Expr.toSql(e)), exprs);
+                (s, ps)
         };
-        let joinsSql = List.reverse(r#joins)
-            |> List.map(match (kind, tbl, onExpr) -> " ${kind} ${tbl} ON ${onExpr}")
-            |> String.intercalate("");
+        let (bodySql, bodyParams) = buildFromJoinWhereGroupHavingWindow(r);
+        ("SELECT ${distinctKw}${colsStr}${bodySql}", List.append(colParams, bodyParams))
+    }
+
+    def buildFromJoinWhereGroupHavingWindow(
+        r: {
+            ctes       = List[Cte],
+            fromSource = FromSource,
+            columns    = List[Expr],
+            isDistinct = Bool,
+            distinctOn = List[String],
+            joins      = List[JoinClause],
+            wheres     = List[Expr],
+            groupBys   = List[Expr],
+            havings    = List[Expr],
+            windows    = List[(String, WindowSpec)],
+            compounds  = List[(SetOp, String, List[SqlValue])],
+            orderBys   = List[(Expr, SortDir, Option[NullsOrder])],
+            limitOpt   = Option[Int32],
+            offsetOpt  = Option[Int32],
+            lockClause = Option[String]
+        }
+    ): (String, List[SqlValue]) = {
+        let (fromSql, fromParams) = match r#fromSource {
+            case FromSource.Table(tbl, Some(a))       => (" FROM ${tbl} ${a}", Nil)
+            case FromSource.Table(tbl, None)          => (" FROM ${tbl}", Nil)
+            case FromSource.Subquery(s, ps, asName)   => (" FROM (${s}) AS ${asName}", ps)
+            case FromSource.NoFrom                    => ("", Nil)
+        };
+        let orderedJoins = List.reverse(r#joins);
+        let compiledJoins = List.map(compileJoin, orderedJoins);
+        let joinsSql = compiledJoins |> List.map(fst) |> String.intercalate("");
+        let joinsParams = List.flatMap(snd, compiledJoins);
+
         let (whereSql, whereParams) = match List.reverse(r#wheres) {
             case Nil => ("", Nil)
             case ws  =>
                 let (s, ps) = Expr.toSql(Expr.allOf(ws));
                 (" WHERE ${s}", ps)
         };
-        let groupSql = match List.reverse(r#groupBys) {
-            case Nil => ""
-            case gs  => " GROUP BY " + String.intercalate(", ", gs)
+        let (groupSql, groupParams) = match List.reverse(r#groupBys) {
+            case Nil => ("", Nil)
+            case gs  =>
+                let s = gs |> List.map(e -> fst(Expr.toSql(e))) |> String.intercalate(", ");
+                let ps = List.flatMap(e -> snd(Expr.toSql(e)), gs);
+                (" GROUP BY ${s}", ps)
         };
         let (havingSql, havingParams) = match List.reverse(r#havings) {
             case Nil => ("", Nil)
@@ -362,10 +775,40 @@ pub mod Weft.Sql.Query {
                 let (s, ps) = Expr.toSql(Expr.allOf(hs));
                 (" HAVING ${s}", ps)
         };
+        let (winSql, winParams) = match List.reverse(r#windows) {
+            case Nil => ("", Nil)
+            case ws  =>
+                let compiled = List.map(match (name, spec) -> {
+                    let (ss, sp) = Window.toSpecSql(spec);
+                    ("${name} AS (${ss})", sp)
+                }, ws);
+                let s = compiled |> List.map(fst) |> String.intercalate(", ");
+                let ps = List.flatMap(snd, compiled);
+                (" WINDOW ${s}", ps)
+        };
         (
-            "${fromSql}${joinsSql}${whereSql}${groupSql}${havingSql}",
-            List.append(whereParams, havingParams)
+            "${fromSql}${joinsSql}${whereSql}${groupSql}${havingSql}${winSql}",
+            List.flatten(fromParams :: joinsParams :: whereParams :: groupParams :: havingParams :: winParams :: Nil)
         )
+    }
+
+    def compileJoin(jc: JoinClause): (String, List[SqlValue]) = match jc {
+        case JoinClause.OnJoin(kind, tbl, onExpr) =>
+            let (onSql, onParams) = Expr.toSql(onExpr);
+            (" ${kind} ${tbl} ON ${onSql}", onParams)
+        case JoinClause.SubqueryJoin(kind, isLat, subSql, subParams, asName, onOpt) =>
+            let latKw = if (isLat) " LATERAL" else "";
+            match onOpt {
+                case Some(onExpr) =>
+                    let (onSql, onParams) = Expr.toSql(onExpr);
+                    (" ${kind}${latKw} (${subSql}) AS ${asName} ON ${onSql}", List.append(subParams, onParams))
+                case None =>
+                    (" ${kind}${latKw} (${subSql}) AS ${asName}", subParams)
+            }
+        case JoinClause.UsingJoin(kind, tbl, cols) =>
+            (" ${kind} ${tbl} USING (${String.intercalate(", ", cols)})", Nil)
+        case JoinClause.BareJoin(kind, tbl) =>
+            (" ${kind} ${tbl}", Nil)
     }
 
     // --- Execution Helpers (`Weft.Db`) ---
@@ -390,11 +833,46 @@ pub mod Weft.Sql.Query {
         Db.queryOneMap(sql, params, decode)
     }
 
+    pub def fetchOneOrFail(decode: Row -> a \ ef, notFoundMsg: String, q: Query): a \ {Db, DbError} + ef =
+        match fetchOneWith(decode, q) {
+            case Some(v) => v
+            case None    => DbError.raise(DbErrorKind.QueryFailed, notFoundMsg)
+        }
+
     pub def fetchAll(q: Query): List[a] \ {Db, DbError} with FromRow[a] =
         fetchAllWith(FromRow.fromRow, q)
 
     pub def fetchOne(q: Query): Option[a] \ {Db, DbError} with FromRow[a] =
         fetchOneWith(FromRow.fromRow, q)
+
+    // --- Scalar / Single-Column Fetch Shortcuts (SQLAlchemy `scalar` / `scalars`) ---
+
+    ///
+    /// Executes `q` (limiting to 1 row) and decodes column `colName` from the first row.
+    ///
+    pub def fetchScalarWith(decode: Row -> a \ ef, q: Query): Option[a] \ {Db, DbError} + ef =
+        fetchOneWith(decode, q)
+
+    ///
+    /// Executes `q` and decodes a single scalar value per row.
+    ///
+    pub def fetchScalarsWith(decode: Row -> a \ ef, q: Query): List[a] \ {Db, DbError} + ef =
+        fetchAllWith(decode, q)
+
+    pub def fetchScalarInt(colName: String, q: Query): Option[Int32] \ {Db, DbError} =
+        fetchOneWith(Row.requireInt(colName), q)
+
+    pub def fetchScalarInt64(colName: String, q: Query): Option[Int64] \ {Db, DbError} =
+        fetchOneWith(Row.requireInt64(colName), q)
+
+    pub def fetchScalarFloat(colName: String, q: Query): Option[Float64] \ {Db, DbError} =
+        fetchOneWith(Row.requireFloat(colName), q)
+
+    pub def fetchScalarString(colName: String, q: Query): Option[String] \ {Db, DbError} =
+        fetchOneWith(Row.requireString(colName), q)
+
+    pub def fetchScalarBool(colName: String, q: Query): Option[Bool] \ {Db, DbError} =
+        fetchOneWith(Row.requireBool(colName), q)
 
     pub def count(q: Query): Int64 \ {Db, DbError} = {
         let (sql, params) = toCountSql(q);
@@ -429,5 +907,41 @@ pub mod Weft.Sql.Query {
 
     pub def paginate(page: Int32, perPage: Int32, q: Query): Page[a] \ {Db, DbError} with FromRow[a] =
         paginateWith(page, perPage, FromRow.fromRow, q)
+
+    ///
+    /// Executes O(1) cursor / keyset pagination over `orderCol` (fetches `perPage + 1` rows
+    /// to detect `hasMore` without a separate `COUNT(*)` query!).
+    ///
+    /// - When `afterCursor` is `Some(cursorVal)`, filters `orderCol > cursorVal` for `SortDir.Asc`
+    ///   or `orderCol < cursorVal` for `SortDir.Desc`.
+    /// - `cursorOf` extracts the opaque cursor string from the last item on the page.
+    ///
+    pub def keysetPaginateWith(
+        orderCol: String,
+        dir: SortDir,
+        perPage: Int32,
+        afterCursor: Option[c],
+        cursorOf: a -> String \ ef1,
+        decode: Row -> a \ ef2,
+        q: Query
+    ): KeysetPage[a] \ {Db, DbError} + ef1 + ef2 with ToSql[c] = {
+        let pp = Int32.max(1, perPage);
+        let filtered = match afterCursor {
+            case None => q
+            case Some(cVal) => match dir {
+                case SortDir.Asc  => whereGt(orderCol, cVal, q)
+                case SortDir.Desc => whereLt(orderCol, cVal, q)
+            }
+        };
+        let fetched = filtered
+            |> clearOrderBy
+            |> orderBy(orderCol, dir)
+            |> limit(pp + 1)
+            |> fetchAllWith(decode);
+        let hasMore = List.length(fetched) > pp;
+        let pageItems = if (hasMore) List.take(pp, fetched) else fetched;
+        let nextCur = if (hasMore) Option.map(cursorOf, List.last(pageItems)) else None;
+        KeysetPage.make(pageItems, pp, hasMore, nextCur)
+    }
 
 }

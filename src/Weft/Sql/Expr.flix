@@ -1,11 +1,19 @@
 pub mod Weft.Sql.Expr {
+    use Weft.Sql.Dialect
+    use Weft.Sql.Dialect.SqlType
     use Weft.Sql.Expr
+    use Weft.Sql.Query
     use Weft.SqlValue
     use Weft.ToSql
 
     ///
-    /// Immutable, composable parameterized SQL boolean expression (`WHERE` / `HAVING` / `ON` predicate).
-    /// Always pairs its SQL fragment with its exact ordered bind parameters so SQL and params never drift.
+    /// Immutable, composable parameterized SQL expression — covering scalar values, column
+    /// references, arithmetic, string ops, `CAST`, JSON operators, subqueries, `EXISTS`,
+    /// tuple comparisons, `CASE`, aggregates, window expressions, and boolean predicates.
+    ///
+    /// Always pairs its SQL fragment with its exact ordered bind parameters so SQL and params
+    /// can never drift, whether used in `SELECT`, `JOIN ON`, `WHERE`, `GROUP BY`, `HAVING`,
+    /// `ORDER BY`, `SET`, `ON CONFLICT`, or `RETURNING`.
     ///
     pub enum Expr with Eq {
         case Expr(String, List[SqlValue])
@@ -19,84 +27,454 @@ pub mod Weft.Sql.Expr {
         (sql, params)
 
     ///
-    /// Raw SQL expression escape hatch with explicit bind parameters.
+    /// Returns the rendered `(sqlFragment, orderedBindParams)` formatted for `dialect`.
     ///
+    pub def toSqlWith(dialect: Dialect, e: Expr): (String, List[SqlValue]) = {
+        let (sql, params) = toSql(e);
+        (Dialect.formatPlaceholders(dialect, sql), params)
+    }
+
+    ///
+    /// Returns a human-readable debug SQL string with literal values inlined (for logging/tests only).
+    ///
+    pub def toDebugSql(e: Expr): String = {
+        let (sql, params) = toSql(e);
+        Dialect.toDebugSql(sql, params)
+    }
+
+    // --- Raw Escape Hatches ---
+
     pub def raw(sql: String, params: List[SqlValue]): Expr =
         Expr.Expr(sql, params)
 
-    ///
-    /// Raw SQL expression with a single `ToSql` bind parameter.
-    ///
     pub def raw1(sql: String, v: a): Expr with ToSql[a] =
         Expr.Expr(sql, ToSql.toSql(v) :: Nil)
 
-    // --- Comparison Predicates ---
+    pub def raw2(sql: String, v1: a, v2: b): Expr with ToSql[a], ToSql[b] =
+        Expr.Expr(sql, ToSql.toSql(v1) :: ToSql.toSql(v2) :: Nil)
 
-    pub def eq(col: String, v: a): Expr with ToSql[a] =
-        Expr.Expr("${col} = ?", ToSql.toSql(v) :: Nil)
+    pub def raw3(sql: String, v1: a, v2: b, v3: c): Expr with ToSql[a], ToSql[b], ToSql[c] =
+        Expr.Expr(sql, ToSql.toSql(v1) :: ToSql.toSql(v2) :: ToSql.toSql(v3) :: Nil)
 
-    pub def neq(col: String, v: a): Expr with ToSql[a] =
-        Expr.Expr("${col} <> ?", ToSql.toSql(v) :: Nil)
+    // --- Scalar / Column / Reference Constructors ---
 
-    pub def lt(col: String, v: a): Expr with ToSql[a] =
-        Expr.Expr("${col} < ?", ToSql.toSql(v) :: Nil)
+    ///
+    /// Bound literal parameter (`?` paired with `ToSql.toSql(v)`).
+    ///
+    pub def lit(v: a): Expr with ToSql[a] =
+        Expr.Expr("?", ToSql.toSql(v) :: Nil)
 
-    pub def lte(col: String, v: a): Expr with ToSql[a] =
-        Expr.Expr("${col} <= ?", ToSql.toSql(v) :: Nil)
+    ///
+    /// Column or qualified identifier reference (e.g. `Expr.col("u.email")`).
+    ///
+    pub def col(name: String): Expr =
+        Expr.Expr(name, Nil)
 
-    pub def gt(col: String, v: a): Expr with ToSql[a] =
-        Expr.Expr("${col} > ?", ToSql.toSql(v) :: Nil)
+    ///
+    /// Quoted identifier reference (`"u"."email"`), safe for reserved keywords or mixed-case names.
+    ///
+    pub def quotedCol(name: String): Expr =
+        Expr.Expr(Dialect.quoteIdent(name), Nil)
 
-    pub def gte(col: String, v: a): Expr with ToSql[a] =
-        Expr.Expr("${col} >= ?", ToSql.toSql(v) :: Nil)
+    ///
+    /// References `excluded.<colName>` inside `ON CONFLICT ... DO UPDATE SET ...`.
+    ///
+    pub def excluded(colName: String): Expr =
+        Expr.Expr("excluded.${colName}", Nil)
 
-    pub def like(col: String, pattern: String): Expr =
-        Expr.Expr("${col} LIKE ?", SqlValue.text(pattern) :: Nil)
+    pub def null_(): Expr  = Expr.Expr("NULL", Nil)
+    pub def true_(): Expr  = Expr.Expr("TRUE", Nil)
+    pub def false_(): Expr = Expr.Expr("FALSE", Nil)
+
+    ///
+    /// Wraps an expression in parentheses: `(<expr>)`.
+    ///
+    pub def paren(e: Expr): Expr = {
+        let Expr.Expr(s, ps) = e;
+        Expr.Expr("(${s})", ps)
+    }
+
+    ///
+    /// Labels / aliases an expression for `SELECT` / `RETURNING` projections: `<expr> AS <alias>`.
+    ///
+    pub def as_(asName: String, e: Expr): Expr = {
+        let Expr.Expr(s, ps) = e;
+        Expr.Expr("${s} AS ${asName}", ps)
+    }
+
+    ///
+    /// Alias for `as_` (matching SQLAlchemy's `.label("...")`).
+    ///
+    pub def label(asName: String, e: Expr): Expr =
+        as_(asName, e)
+
+    ///
+    /// Renders `CAST(<expr> AS <typeName>)`.
+    ///
+    pub def cast(typeName: String, e: Expr): Expr = {
+        let Expr.Expr(s, ps) = e;
+        Expr.Expr("CAST(${s} AS ${typeName})", ps)
+    }
+
+    ///
+    /// Renders dialect-aware `CAST(<expr> AS <SqlType>)`.
+    ///
+    pub def castAs(dialect: Dialect, sqlType: SqlType, e: Expr): Expr =
+        cast(Dialect.renderType(dialect, sqlType), e)
+
+    // --- Arithmetic, String & Bitwise Operators ---
+
+    def binOp(op: String, a: Expr, b: Expr): Expr = {
+        let Expr.Expr(s1, p1) = a;
+        let Expr.Expr(s2, p2) = b;
+        Expr.Expr("(${s1} ${op} ${s2})", List.append(p1, p2))
+    }
+
+    pub def add(a: Expr, b: Expr): Expr        = binOp("+", a, b)
+    pub def sub(a: Expr, b: Expr): Expr        = binOp("-", a, b)
+    pub def mul(a: Expr, b: Expr): Expr        = binOp("*", a, b)
+    pub def div(a: Expr, b: Expr): Expr        = binOp("/", a, b)
+    pub def modulo(a: Expr, b: Expr): Expr     = binOp("%", a, b)
+    pub def concat(a: Expr, b: Expr): Expr     = binOp("||", a, b)
+    pub def bitwiseAnd(a: Expr, b: Expr): Expr = binOp("&", a, b)
+    pub def bitwiseOr(a: Expr, b: Expr): Expr  = binOp("|", a, b)
+
+    pub def neg(e: Expr): Expr = {
+        let Expr.Expr(s, ps) = e;
+        Expr.Expr("(-(${s}))", ps)
+    }
+
+    // --- Column vs Value Comparison Predicates ---
+
+    pub def eq(colName: String, v: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} = ?", ToSql.toSql(v) :: Nil)
+
+    pub def neq(colName: String, v: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} <> ?", ToSql.toSql(v) :: Nil)
+
+    pub def lt(colName: String, v: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} < ?", ToSql.toSql(v) :: Nil)
+
+    pub def lte(colName: String, v: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} <= ?", ToSql.toSql(v) :: Nil)
+
+    pub def gt(colName: String, v: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} > ?", ToSql.toSql(v) :: Nil)
+
+    pub def gte(colName: String, v: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} >= ?", ToSql.toSql(v) :: Nil)
+
+    // --- Expression vs Expression Comparison Predicates ---
+
+    def cmpExpr(op: String, a: Expr, b: Expr): Expr = {
+        let Expr.Expr(s1, p1) = a;
+        let Expr.Expr(s2, p2) = b;
+        Expr.Expr("${s1} ${op} ${s2}", List.append(p1, p2))
+    }
+
+    pub def eqExpr(a: Expr, b: Expr): Expr            = cmpExpr("=", a, b)
+    pub def neqExpr(a: Expr, b: Expr): Expr           = cmpExpr("<>", a, b)
+    pub def ltExpr(a: Expr, b: Expr): Expr            = cmpExpr("<", a, b)
+    pub def lteExpr(a: Expr, b: Expr): Expr           = cmpExpr("<=", a, b)
+    pub def gtExpr(a: Expr, b: Expr): Expr            = cmpExpr(">", a, b)
+    pub def gteExpr(a: Expr, b: Expr): Expr           = cmpExpr(">=", a, b)
+    pub def isDistinctFrom(a: Expr, b: Expr): Expr    = cmpExpr("IS DISTINCT FROM", a, b)
+    pub def isNotDistinctFrom(a: Expr, b: Expr): Expr = cmpExpr("IS NOT DISTINCT FROM", a, b)
+
+    // --- Pattern Matching (`LIKE`, `ILIKE`, Safe Escaped Helpers) ---
+
+    ///
+    /// Escapes SQL `LIKE` wildcards (`\`, `%`, `_`) using `\` as the escape character.
+    ///
+    pub def escapeLike(rawText: String): String =
+        rawText
+            |> String.replace({src = "\\"}, {dst = "\\\\"})
+            |> String.replace({src = "%"}, {dst = "\\%"})
+            |> String.replace({src = "_"}, {dst = "\\_"})
+
+    pub def like(colName: String, pattern: String): Expr =
+        Expr.Expr("${colName} LIKE ?", SqlValue.text(pattern) :: Nil)
+
+    pub def notLike(colName: String, pattern: String): Expr =
+        Expr.Expr("${colName} NOT LIKE ?", SqlValue.text(pattern) :: Nil)
+
+    pub def likeEscape(colName: String, pattern: String, escChar: String): Expr =
+        Expr.Expr("${colName} LIKE ? ESCAPE ?", SqlValue.text(pattern) :: SqlValue.text(escChar) :: Nil)
 
     ///
     /// Portable case-insensitive `LIKE` (`LOWER(col) LIKE LOWER(?)`) working identically
     /// across SQLite and PostgreSQL.
     ///
-    pub def ilike(col: String, pattern: String): Expr =
-        Expr.Expr("LOWER(${col}) LIKE LOWER(?)", SqlValue.text(pattern) :: Nil)
+    pub def ilike(colName: String, pattern: String): Expr =
+        Expr.Expr("LOWER(${colName}) LIKE LOWER(?)", SqlValue.text(pattern) :: Nil)
 
-    pub def between(col: String, low: a, high: a): Expr with ToSql[a] =
-        Expr.Expr("${col} BETWEEN ? AND ?", ToSql.toSql(low) :: ToSql.toSql(high) :: Nil)
+    pub def notIlike(colName: String, pattern: String): Expr =
+        Expr.Expr("LOWER(${colName}) NOT LIKE LOWER(?)", SqlValue.text(pattern) :: Nil)
+
+    ///
+    /// Safe escaped prefix match (`col LIKE '<escaped>%' ESCAPE '\'`).
+    ///
+    pub def startsWith(colName: String, prefix: String): Expr =
+        likeEscape(colName, "${escapeLike(prefix)}%", "\\")
+
+    ///
+    /// Safe escaped suffix match (`col LIKE '%<escaped>' ESCAPE '\'`).
+    ///
+    pub def endsWith(colName: String, suffix: String): Expr =
+        likeEscape(colName, "%${escapeLike(suffix)}", "\\")
+
+    ///
+    /// Safe escaped substring match (`col LIKE '%<escaped>%' ESCAPE '\'`).
+    ///
+    pub def contains(colName: String, substr: String): Expr =
+        likeEscape(colName, "%${escapeLike(substr)}%", "\\")
+
+    ///
+    /// Case-insensitive safe escaped prefix match.
+    ///
+    pub def istartsWith(colName: String, prefix: String): Expr =
+        Expr.Expr(
+            "LOWER(${colName}) LIKE LOWER(?) ESCAPE ?",
+            SqlValue.text("${escapeLike(prefix)}%") :: SqlValue.text("\\") :: Nil
+        )
+
+    ///
+    /// Case-insensitive safe escaped suffix match.
+    ///
+    pub def iendsWith(colName: String, suffix: String): Expr =
+        Expr.Expr(
+            "LOWER(${colName}) LIKE LOWER(?) ESCAPE ?",
+            SqlValue.text("%${escapeLike(suffix)}") :: SqlValue.text("\\") :: Nil
+        )
+
+    ///
+    /// Case-insensitive safe escaped substring match.
+    ///
+    pub def icontains(colName: String, substr: String): Expr =
+        Expr.Expr(
+            "LOWER(${colName}) LIKE LOWER(?) ESCAPE ?",
+            SqlValue.text("%${escapeLike(substr)}%") :: SqlValue.text("\\") :: Nil
+        )
+
+    // --- Ranges & Membership (`BETWEEN`, `IN`, Tuple `IN`) ---
+
+    pub def between(colName: String, low: a, high: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} BETWEEN ? AND ?", ToSql.toSql(low) :: ToSql.toSql(high) :: Nil)
+
+    pub def notBetween(colName: String, low: a, high: a): Expr with ToSql[a] =
+        Expr.Expr("${colName} NOT BETWEEN ? AND ?", ToSql.toSql(low) :: ToSql.toSql(high) :: Nil)
+
+    pub def betweenExpr(target: Expr, low: Expr, high: Expr): Expr = {
+        let Expr.Expr(ts, tp) = target;
+        let Expr.Expr(ls, lp) = low;
+        let Expr.Expr(hs, hp) = high;
+        Expr.Expr("${ts} BETWEEN ${ls} AND ${hs}", List.append(tp, List.append(lp, hp)))
+    }
+
+    pub def notBetweenExpr(target: Expr, low: Expr, high: Expr): Expr = {
+        let Expr.Expr(ts, tp) = target;
+        let Expr.Expr(ls, lp) = low;
+        let Expr.Expr(hs, hp) = high;
+        Expr.Expr("${ts} NOT BETWEEN ${ls} AND ${hs}", List.append(tp, List.append(lp, hp)))
+    }
 
     ///
     /// Builds `col IN (?, ?, ...)` for non-empty `vals`, or `1 = 0` when `vals` is empty
     /// (preventing invalid SQL `IN ()`).
     ///
-    pub def isIn(col: String, vals: List[a]): Expr with ToSql[a] =
+    pub def isIn(colName: String, vals: List[a]): Expr with ToSql[a] =
         if (List.isEmpty(vals))
             Expr.Expr("1 = 0", Nil)
         else {
             let placeholders = List.repeat(List.length(vals), "?") |> String.intercalate(", ");
-            Expr.Expr("${col} IN (${placeholders})", List.map(ToSql.toSql, vals))
+            Expr.Expr("${colName} IN (${placeholders})", List.map(ToSql.toSql, vals))
         }
 
     ///
     /// Builds `col NOT IN (?, ?, ...)` for non-empty `vals`, or `1 = 1` when `vals` is empty.
     ///
-    pub def notIn(col: String, vals: List[a]): Expr with ToSql[a] =
+    pub def notIn(colName: String, vals: List[a]): Expr with ToSql[a] =
         if (List.isEmpty(vals))
             Expr.Expr("1 = 1", Nil)
         else {
             let placeholders = List.repeat(List.length(vals), "?") |> String.intercalate(", ");
-            Expr.Expr("${col} NOT IN (${placeholders})", List.map(ToSql.toSql, vals))
+            Expr.Expr("${colName} NOT IN (${placeholders})", List.map(ToSql.toSql, vals))
         }
 
-    pub def isNull(col: String): Expr =
-        Expr.Expr("${col} IS NULL", Nil)
+    pub def inExpr(target: Expr, vals: List[a]): Expr with ToSql[a] =
+        if (List.isEmpty(vals))
+            Expr.Expr("1 = 0", Nil)
+        else {
+            let Expr.Expr(ts, tp) = target;
+            let placeholders = List.repeat(List.length(vals), "?") |> String.intercalate(", ");
+            Expr.Expr("${ts} IN (${placeholders})", List.append(tp, List.map(ToSql.toSql, vals)))
+        }
 
-    pub def isNotNull(col: String): Expr =
-        Expr.Expr("${col} IS NOT NULL", Nil)
+    pub def notInExpr(target: Expr, vals: List[a]): Expr with ToSql[a] =
+        if (List.isEmpty(vals))
+            Expr.Expr("1 = 1", Nil)
+        else {
+            let Expr.Expr(ts, tp) = target;
+            let placeholders = List.repeat(List.length(vals), "?") |> String.intercalate(", ");
+            Expr.Expr("${ts} NOT IN (${placeholders})", List.append(tp, List.map(ToSql.toSql, vals)))
+        }
 
     ///
-    /// Column-to-column equality predicate (`leftCol = rightCol`).
+    /// SQL row-value tuple `IN` predicate (SQLAlchemy's `tuple_(a, b).in_([...])`):
+    /// `(c1, c2) IN ((?, ?), (?, ?))` (supported by SQLite 3.15+ and PostgreSQL).
+    /// Returns `1 = 0` safely when `rows` or `cols` is empty.
     ///
-    pub def colEq(leftCol: String, rightCol: String): Expr =
-        Expr.Expr("${leftCol} = ${rightCol}", Nil)
+    pub def tupleIn(cols: List[String], rows: List[List[SqlValue]]): Expr =
+        if (List.isEmpty(cols) or List.isEmpty(rows))
+            Expr.Expr("1 = 0", Nil)
+        else {
+            let lhs = "(" + String.intercalate(", ", cols) + ")";
+            let rowPh = "(" + (List.repeat(List.length(cols), "?") |> String.intercalate(", ")) + ")";
+            let rhs = List.repeat(List.length(rows), rowPh) |> String.intercalate(", ");
+            Expr.Expr("${lhs} IN (${rhs})", List.flatten(rows))
+        }
+
+    ///
+    /// SQL row-value tuple `NOT IN` predicate. Returns `1 = 1` safely when `rows` or `cols` is empty.
+    ///
+    pub def tupleNotIn(cols: List[String], rows: List[List[SqlValue]]): Expr =
+        if (List.isEmpty(cols) or List.isEmpty(rows))
+            Expr.Expr("1 = 1", Nil)
+        else {
+            let lhs = "(" + String.intercalate(", ", cols) + ")";
+            let rowPh = "(" + (List.repeat(List.length(cols), "?") |> String.intercalate(", ")) + ")";
+            let rhs = List.repeat(List.length(rows), rowPh) |> String.intercalate(", ");
+            Expr.Expr("${lhs} NOT IN (${rhs})", List.flatten(rows))
+        }
+
+    // --- NULL Checks ---
+
+    pub def isNull(colName: String): Expr =
+        Expr.Expr("${colName} IS NULL", Nil)
+
+    pub def isNotNull(colName: String): Expr =
+        Expr.Expr("${colName} IS NOT NULL", Nil)
+
+    pub def isNullExpr(e: Expr): Expr = {
+        let Expr.Expr(s, ps) = e;
+        Expr.Expr("${s} IS NULL", ps)
+    }
+
+    pub def isNotNullExpr(e: Expr): Expr = {
+        let Expr.Expr(s, ps) = e;
+        Expr.Expr("${s} IS NOT NULL", ps)
+    }
+
+    // --- Column-to-Column Predicates ---
+
+    pub def colEq(leftCol: String, rightCol: String): Expr  = Expr.Expr("${leftCol} = ${rightCol}", Nil)
+    pub def colNeq(leftCol: String, rightCol: String): Expr = Expr.Expr("${leftCol} <> ${rightCol}", Nil)
+    pub def colLt(leftCol: String, rightCol: String): Expr  = Expr.Expr("${leftCol} < ${rightCol}", Nil)
+    pub def colLte(leftCol: String, rightCol: String): Expr = Expr.Expr("${leftCol} <= ${rightCol}", Nil)
+    pub def colGt(leftCol: String, rightCol: String): Expr  = Expr.Expr("${leftCol} > ${rightCol}", Nil)
+    pub def colGte(leftCol: String, rightCol: String): Expr = Expr.Expr("${leftCol} >= ${rightCol}", Nil)
+
+    // --- JSON Expressions ---
+
+    ///
+    /// SQLite JSON1 `json_extract(col, ?)`.
+    ///
+    pub def jsonExtract(colName: String, path: String): Expr =
+        Expr.Expr("json_extract(${colName}, ?)", SqlValue.text(path) :: Nil)
+
+    ///
+    /// JSON object/array navigation returning JSON (`col -> ?`, supported by Postgres & SQLite 3.38+).
+    ///
+    pub def jsonGet(colName: String, key: String): Expr =
+        Expr.Expr("(${colName} -> ?)", SqlValue.text(key) :: Nil)
+
+    ///
+    /// JSON object/array navigation returning text (`col ->> ?`, supported by Postgres & SQLite 3.38+).
+    ///
+    pub def jsonGetText(colName: String, key: String): Expr =
+        Expr.Expr("(${colName} ->> ?)", SqlValue.text(key) :: Nil)
+
+    ///
+    /// PostgreSQL JSONB containment predicate (`col @> CAST(? AS jsonb)`).
+    ///
+    pub def jsonContains(colName: String, jsonLiteral: String): Expr =
+        Expr.Expr("${colName} @> CAST(? AS jsonb)", SqlValue.text(jsonLiteral) :: Nil)
+
+    ///
+    /// PostgreSQL JSONB key-existence predicate (`jsonb_exists(col, ?)` — safe with JDBC `?` placeholders).
+    ///
+    pub def jsonHasKey(colName: String, key: String): Expr =
+        Expr.Expr("jsonb_exists(${colName}, ?)", SqlValue.text(key) :: Nil)
+
+    // --- Subquery Expressions (SQLAlchemy `scalar_subquery`, `exists`, `in_(subq)`, `any_`, `all_`) ---
+
+    ///
+    /// Wraps a `Query` as a parenthesized scalar subquery expression `(SELECT ...)`.
+    ///
+    pub def scalarSubquery(q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("(${sql})", params)
+    }
+
+    ///
+    /// `EXISTS (SELECT ...)` predicate preserving all inner query bind parameters.
+    ///
+    pub def exists(q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("EXISTS (${sql})", params)
+    }
+
+    ///
+    /// `NOT EXISTS (SELECT ...)` predicate preserving all inner query bind parameters.
+    ///
+    pub def notExists(q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("NOT EXISTS (${sql})", params)
+    }
+
+    ///
+    /// `col IN (SELECT ...)` subquery membership predicate.
+    ///
+    pub def inSubquery(colName: String, q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("${colName} IN (${sql})", params)
+    }
+
+    ///
+    /// `col NOT IN (SELECT ...)` subquery exclusion predicate.
+    ///
+    pub def notInSubquery(colName: String, q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("${colName} NOT IN (${sql})", params)
+    }
+
+    pub def inSubqueryExpr(target: Expr, q: Query): Expr = {
+        let Expr.Expr(ts, tp) = target;
+        let (sql, qParams) = Query.toSql(q);
+        Expr.Expr("${ts} IN (${sql})", List.append(tp, qParams))
+    }
+
+    pub def notInSubqueryExpr(target: Expr, q: Query): Expr = {
+        let Expr.Expr(ts, tp) = target;
+        let (sql, qParams) = Query.toSql(q);
+        Expr.Expr("${ts} NOT IN (${sql})", List.append(tp, qParams))
+    }
+
+    ///
+    /// Quantified subquery comparison (`col <op> ANY (SELECT ...)` — PostgreSQL).
+    ///
+    pub def anySubquery(colName: String, op: String, q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("${colName} ${op} ANY (${sql})", params)
+    }
+
+    ///
+    /// Quantified subquery comparison (`col <op> ALL (SELECT ...)` — PostgreSQL).
+    ///
+    pub def allSubquery(colName: String, op: String, q: Query): Expr = {
+        let (sql, params) = Query.toSql(q);
+        Expr.Expr("${colName} ${op} ALL (${sql})", params)
+    }
 
     // --- Logical Combinators ---
 
@@ -152,5 +530,17 @@ pub mod Weft.Sql.Expr {
             });
             Expr.Expr(sql, params)
     }
+
+    ///
+    /// Conjunction of all `Some(expr)` elements in `opts` (`1 = 1` if none are present).
+    ///
+    pub def whenAll(opts: List[Option[Expr]]): Expr =
+        allOf(List.filterMap(identity, opts))
+
+    ///
+    /// Disjunction of all `Some(expr)` elements in `opts` (`1 = 0` if none are present).
+    ///
+    pub def whenAny(opts: List[Option[Expr]]): Expr =
+        anyOf(List.filterMap(identity, opts))
 
 }
