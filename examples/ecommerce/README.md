@@ -1,6 +1,6 @@
 # Weft Roasters — Real-World E-Commerce Example
 
-A complete server-rendered **Flix + Weft + SQLite (WAL pooled) + HTMX** e-commerce storefront, customer portal, admin dashboard, JSON/SSE catalog API, and scheduled maintenance worker demonstrating Weft `v0.11.0`, structured using **Vertical Slice Architecture** (Jimmy Bogard) + **Algebraic-Effect Persistence Stores** (Repository Pattern).
+A complete server-rendered **Flix + Weft + SQLite (WAL pooled) + HTMX** e-commerce storefront, customer portal, admin dashboard, JSON/SSE catalog API, and scheduled maintenance worker demonstrating Weft `v0.20.0`, structured using **Vertical Slice Architecture** (Jimmy Bogard) + **Algebraic-Effect Persistence Stores** (Repository Pattern).
 
 ## Architecture (Vertical Slices + Algebraic-Effect Stores)
 
@@ -51,7 +51,7 @@ examples/ecommerce/
 │           ├── AdminJobs.flix    # `order.status_email` job handler (`Weft.Mailer`)
 │           └── AdminFeature.flix
 ├── test/                         # Feature-aligned E2E & pure store-handler test suites
-│   ├── TestHarness.flix          # Shared in-memory SQLite, static fixtures, TestSession & job-drain helpers
+│   ├── TestHarness.flix          # Shared `Sqlite.withInMemory`, static fixtures, `TestSession` & job-drain helpers
 │   └── Features/
 │       ├── TestCatalog.flix      # Pure zero-DB store test, static assets, SSR, HTMX grid, JSON API
 │       ├── TestCart.flix         # CSRF enforcement, HTMX add/qty/delete, OOB badge, promo codes
@@ -67,10 +67,10 @@ examples/ecommerce/
 ## Features Demonstrated
 
 * **High-Level Algebraic-Effect Stores (`CatalogStore`, `CartStore`, `UserStore`, `OrderStore`):**
-  * Handlers express only domain persistence capabilities in their Flix effect rows (e.g., `{Req, HttpError, CatalogStore}`), completely hiding SQL, `SqlBuilder`, `Row` decoding, and `DbError` behind slice-owned repository handlers.
-  * Pure in-memory handlers (`CatalogStore.runPureReadOnly`, `CartStore.runPureEmpty`) enable instant, zero-SQLite, zero-`IO` unit tests of HTTP handlers alongside full SQLite-backed `TestSession` E2E tests.
+  * Handlers express only domain persistence capabilities in their Flix effect rows (e.g., `{Req, HttpError, CatalogStore}`), completely hiding SQL, `Weft.Sql.*`, `Row` decoding, and `DbError` behind slice-owned repository handlers.
+  * Pure in-memory handlers (`CatalogStore.runPureReadOnly`, `CartStore.runPureEmpty`) enable instant, zero-SQLite, zero-`IO` unit tests of HTTP handlers alongside full SQLite-backed `TestSession` + `TestAssert` E2E tests.
 * **Catalog Slice (`src/Features/Catalog/`):**
-  * Live HTMX search, category filtering, sorting, and pagination (`/products/grid`, powered by `Weft.SqlBuilder` + `Weft.Page`).
+  * Live HTMX search, category filtering, sorting, and pagination (`/products/grid`, powered by `Weft.Sql.*` + `Weft.Page`).
   * Binary product image serving at `/media/products/:id` (`Response.bytes` + `Cache-Control`).
   * `/api/products` cached with `Weft.Cache` (`Cache.rememberJson`, invalidated on admin product/stock mutations), `/api/products/:slug`, and `/api/events/catalog` Server-Sent Events (`Response.sseEvents` + `SseEvent.namedJson`).
   * Static assets at `/static/*` with `ETag`/`304`, `Accept-Ranges: bytes`, and `206 Partial Content` Range support.
@@ -80,7 +80,7 @@ examples/ecommerce/
 * **Auth Slice (`src/Features/Auth/`):**
   * Signed cookie sessions backed by SQLite (`SessionStore.runWithDb`), flash messages, PBKDF2-HMAC-SHA256 password hashing (`Crypto.hashPassword`), anti-fixation session rotation (`Auth.loginSession`), brute-force rate limiting (`Weft.RateLimiter` + `Middleware.throttleRoute`, `10 req/min` -> `429`), and transactional guest-to-customer cart merging on login/registration.
 * **Checkout & Admin Slices (`src/Features/Checkout/`, `src/Features/Admin/`):**
-  * Multi-field checkout validation (`Weft.Validate` + `ValidationErrors.renderFieldError`, `422 Unprocessable Entity` with preserved inputs).
+  * Multi-field checkout validation (`Weft.Validate` + `ValidationErrors.fieldError`, `422 Unprocessable Entity` with preserved inputs).
   * `OrderStore.placeOrderAtomic` atomically verifies and decrements inventory (`stock >= qty`), creates `orders` + `order_items`, clears the cart, and enqueues a deduplicated confirmation email job (`JobQueue.dispatchUnique` + `JobQueue.runWithDb`), returning typed `PlaceOrderError` on rollback.
   * Rich HTML + plain-text order emails delivered via Weft's built-in `Weft.Mailer` + `Weft.Email` (`Mailer.runLogging` in dev, `Mailer.runWithResend` when `RESEND_API_KEY` is set, `Mailer.runRecording` in tests).
   * RBAC-protected (`Middleware.requireRole("admin")`) dashboard with `multipart/form-data` binary image uploads stored as SQLite `BLOB`s (`SqlValue.blob`) and live HTMX stock/status updates.
