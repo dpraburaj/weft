@@ -1,6 +1,6 @@
 # Weft Examples
 
-Each directory below is a standalone Flix project demonstrating a different slice of **Weft**. Every example includes a runnable virtual-thread HTTP server (`flix run`), a test suite (`flix test`), executable **`Weft.Spec`** behavioral specifications with 100% route coverage, and the editorial **`Weft.SpecUi`** portal mounted at `http://127.0.0.1:8080/_specs` (plus Swagger UI at `/_specs/swagger`).
+Each directory below is a standalone Flix project demonstrating a different slice of **Weft**. Every example includes a runnable virtual-thread HTTP server (`flix run`) and a test suite (`flix test`) whose real E2E journeys double as living **`Weft.Spec`** specifications with 100% route coverage and **`Weft.SpecUi`** Editorial Monograph HTML rendering.
 
 ## Index
 
@@ -11,7 +11,7 @@ Each directory below is a standalone Flix project demonstrating a different slic
 | [`sqlite-notes`](sqlite-notes/) | Persistent REST API backed by embedded SQLite and typed `Weft.Sql.*` (`Col`/`Table`/`Query`/`Insert`/`Update`), `Migration.runAll`, `Db.transactionHttp` atomic batch rollback on `HttpError`/`DbError`, `Middleware.dbErrorToHttp` (`409 Conflict`), CORS, security headers, RBAC, and `Sqlite.withInMemory` + `TestAssert` tests. |
 | [`background-jobs`](background-jobs/) | HTTP API dispatching immediate & delayed jobs via `JobQueue`, Java 21 virtual-thread `JobWorker` pool, exponential backoff retries via `JobError`, and deterministic zero-sleep pure worker tests with `JobStore.runPure` & `TestEffects.runManualClock`. |
 | [`html-ssr`](html-ssr/) | Ergonomic server-rendered HTML with the pure `Weft.View` builder (`View.pageWithHead`, `clsIf`, `each`, `whenSome`), form handling, `Middleware.errorHtml`, and pure zero-IO SSR tests. |
-| [`spec-driven`](spec-driven/) | Specifications in code: bidirectional `Codec`, typed `Endpoint` + `ContractRouter`, executable `Spec` + `SpecTrace` algebraic effect assertions, 100% endpoint coverage, and live `/_specs` `SpecUi` dev portal. |
+| [`spec-driven`](spec-driven/) | Specifications in code: bidirectional `Codec`, typed `Endpoint` + `ContractRouter`, real E2E `TestSession` + `Spec` journeys verifying `TicketStore` and `JobStore` outcomes, 100% route coverage, Swagger UI at `/docs`, and `build/spec-report.html` monograph export. |
 | [`ecommerce`](ecommerce/) | Full real-world **Weft Roasters** e-commerce store: SSR HTML + HTMX live catalog search/filter/pagination (`Weft.Sql.*`/`Page`), HTMX cart + promo codes, SQLite sessions/CSRF/PBKDF2 auth + guest cart merge, `Validate` checkout, atomic stock decrement + transactional outbox `JobWorker`, admin RBAC + multipart binary image uploads, static assets, JSON/SSE API, and `TestSession` + `TestAssert` E2E tests. |
 
 ## Running Any Example

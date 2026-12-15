@@ -12,11 +12,7 @@ mod HelloApp {
     use weft::Weft.Req
     use weft::Weft.Res
     use weft::Weft.Router
-    use weft::Weft.Spec
-    use weft::Weft.Spec.SpecReport
-    use weft::Weft.SpecUi
     use weft::Weft.Status
-    use weft::Weft.TestEffects
     use weft::Weft.WithStatus
 
     ///
@@ -65,8 +61,9 @@ mod HelloApp {
         Json.obj(("theme", Json.str(mode)) :: Nil)
     }
 
-    // --- Endpoint Contracts & Living Specification (`Weft.Endpoint`, `Weft.Spec`, `Weft.SpecUi`) ---
-
+    ///
+    /// Optional OpenAPI / route-coverage metadata for this service.
+    ///
     pub def endpointSpecs(): List[EndpointMeta] = {
         let echoReqCodec = Codec.obj("EchoRequest", text -> text)
             |> Codec.reqFieldDoc("text", "Non-empty text to echo", s -> s, Codec.nonEmptyString())
@@ -101,56 +98,10 @@ mod HelloApp {
         Endpoint.meta(healthEp) :: Endpoint.meta(greetEp) :: Endpoint.meta(echoEp) :: Endpoint.meta(themeEp) :: Nil
     }
 
-    pub def buildSpec(): Spec =
-        Spec.suite("Hello World API",
-            Spec.featureDesc(
-                "Core Endpoints",
-                "Greeting, text echoing, health checks, and ambient cookie preferences",
-                Spec.rule("Callers can check service health and request personalized greetings",
-                    Spec.scenario("Health endpoint reports ok", () -> {
-                        let _ = Spec.whenGet("/health");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("status", Json.str("ok"))
-                    }) ::
-                    Spec.scenario("Loud greeting uppercases the message", () -> {
-                        let _ = Spec.whenGet("/hello/Flix?loud=true");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("message", Json.str("HELLO, FLIX!"));
-                        Spec.thenJsonField("loud", Json.bool(true))
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Echo validates input and returns text length",
-                    Spec.scenario("Non-empty payload returns 201 with length", () -> {
-                        let _ = Spec.whenPostJson("/echo", Json.obj(("text", Json.str("algebraic effects")) :: Nil));
-                        Spec.thenStatus(201);
-                        Spec.thenJsonField("echo", Json.str("algebraic effects"));
-                        Spec.thenJsonField("length", Json.int(17))
-                    }) ::
-                    Spec.scenario("Whitespace-only text is rejected", () -> {
-                        let _ = Spec.whenPostJson("/echo", Json.obj(("text", Json.str("   ")) :: Nil));
-                        Spec.thenStatus(400);
-                        Spec.thenBodyContains("must not be empty")
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Theme endpoint sets ambient response headers and cookies",
-                    Spec.scenario("Selecting dark theme sets X-Theme header", () -> {
-                        let _ = Spec.whenGet("/theme/dark");
-                        Spec.thenStatus(200);
-                        Spec.thenHeader("X-Theme", "dark");
-                        Spec.thenJsonField("theme", Json.str("dark"))
-                    }) ::
-                    Nil
-                ) ::
-                Nil
-            ) :: Nil
-        )
-            |> Spec.withVersion("1.0.0")
-            |> Spec.withDescription("Living specification for the Weft Hello World starter service.")
-            |> Spec.withEndpoints(endpointSpecs())
-
-    def coreApp(): App[{Logger, Clock}] =
+    ///
+    /// Builds the HTTP application with effect row `{Logger, Clock}` (no `IO`!).
+    ///
+    pub def buildApp(): App[{Logger, Clock}] =
         Router.empty()
             |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
             |> Router.get("/hello/:name", greet)
@@ -160,40 +111,6 @@ mod HelloApp {
             |> Middleware.errorJson
             |> Middleware.timingHeader
             |> Middleware.requestLogger
-
-    pub def runLiveSpecsPure(): SpecReport = {
-        let app = coreApp();
-        Spec.executeIsolated(
-            execOne ->
-                run { execOne() }
-                    with TestEffects.runSilentLogger
-                    with TestEffects.runFixedClock(1000i64),
-            app,
-            buildSpec()
-        )
-    }
-
-    ///
-    /// Builds the HTTP application with effect row `{Logger, Clock}` (no `IO`!),
-    /// including the live editorial Spec UI at `/_specs`.
-    ///
-    pub def buildApp(): App[{Logger, Clock}] = {
-        let portal = SpecUi.make("Hello World API", "1.0.0")
-            |> SpecUi.withDescription("Executable specification & OpenAPI reference for Hello World")
-            |> SpecUi.withEndpoints(endpointSpecs())
-            |> SpecUi.withLiveRunner(runLiveSpecsPure);
-
-        Router.empty()
-            |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
-            |> Router.get("/hello/:name", greet)
-            |> Router.post("/echo", echo)
-            |> Router.get("/theme/:mode", setTheme)
-            |> Router.merge(SpecUi.mountAt("/_specs", portal))
-            |> Router.toApp
-            |> Middleware.errorJson
-            |> Middleware.timingHeader
-            |> Middleware.requestLogger
-    }
 
 }
 
@@ -211,8 +128,6 @@ def main(): Unit \ IO = {
           with Clock.runWithIO;
 
     println("Starting Weft Hello World server on http://127.0.0.1:8080");
-    println("  Living Specs UI: http://127.0.0.1:8080/_specs");
-    println("  Swagger UI:      http://127.0.0.1:8080/_specs/swagger");
     println("Try:");
     println("  curl http://127.0.0.1:8080/health");
     println("  curl 'http://127.0.0.1:8080/hello/Flix?loud=true'");

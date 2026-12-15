@@ -16,14 +16,8 @@ mod OrderJobsApp {
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
     use weft::Weft.Req
-    use weft::Weft.Request
     use weft::Weft.Router
-    use weft::Weft.Spec
-    use weft::Weft.Spec.SpecReport
-    use weft::Weft.SpecTrace
-    use weft::Weft.SpecUi
     use weft::Weft.Status
-    use weft::Weft.TestEffects
     use weft::Weft.WithStatus
 
     ///
@@ -131,47 +125,10 @@ mod OrderJobsApp {
         Endpoint.meta(healthEp) :: Endpoint.meta(createOrderEp) :: Endpoint.meta(webhookEp) :: Endpoint.meta(listJobsEp) :: Nil
     }
 
-    pub def buildSpec(): Spec =
-        Spec.suite("Background Jobs API",
-            Spec.featureDesc(
-                "Async Order & Webhook Jobs",
-                "HTTP endpoints enqueueing immediate, delayed, and retryable jobs through JobQueue",
-                Spec.rule("Submitting an order enqueues both confirmation and delayed followup jobs",
-                    Spec.scenario("POST /orders returns 202 and enqueues confirm + followup jobs", () -> {
-                        let _ = Spec.whenGet("/health");
-                        Spec.thenStatus(200);
-                        let _ = Spec.whenPostJson("/orders", Json.obj(
-                            ("orderId", Json.str("ORD-42")) ::
-                            ("email",   Json.str("ada@example.com")) ::
-                            Nil
-                        ));
-                        Spec.thenStatus(202);
-                        Spec.thenJsonField("orderId", Json.str("ORD-42"));
-                        Spec.thenEffectContaining("JobQueue", "enqueue", "kind=order.confirm");
-                        Spec.thenEffectContaining("JobQueue", "enqueue", "kind=order.followup");
-                        Spec.thenEffectCount("JobQueue", "enqueue", 2);
-                        let _ = Spec.whenGet("/jobs?status=pending");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("count", Json.int(2))
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Webhook triggers enqueue a retryable job",
-                    Spec.scenario("POST /orders/:id/webhook enqueues order.webhook", () -> {
-                        let _ = Spec.whenRequest("Trigger retryable webhook", Request.post("/orders/ORD-42/webhook"));
-                        Spec.thenStatus(202);
-                        Spec.thenEffectContaining("JobQueue", "enqueue", "kind=order.webhook")
-                    }) ::
-                    Nil
-                ) ::
-                Nil
-            ) :: Nil
-        )
-            |> Spec.withVersion("1.0.0")
-            |> Spec.withDescription("Living specification verifying JobQueue dispatch traces and endpoint contracts.")
-            |> Spec.withEndpoints(endpointSpecs())
-
-    def coreApp(): App[{JobQueue, JobStore, Logger, Clock}] =
+    ///
+    /// Builds the HTTP app — requires `{JobQueue, JobStore, Logger, Clock}` (no `IO`!).
+    ///
+    pub def buildApp(): App[{JobQueue, JobStore, Logger, Clock}] =
         Router.empty()
             |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
             |> Router.post("/orders", createOrder)
@@ -181,46 +138,6 @@ mod OrderJobsApp {
             |> Middleware.errorJson
             |> Middleware.timingHeader
             |> Middleware.requestLogger
-
-    pub def runLiveSpecsPure(): SpecReport = {
-        let base = coreApp();
-        let traced = req ->
-            run { base(req) }
-                with SpecTrace.watchJobQueue;
-
-        Spec.executeIsolated(
-            execOne ->
-                run { execOne() }
-                    with JobQueue.runWithStore
-                    with JobStore.runPure
-                    with TestEffects.runSilentLogger
-                    with TestEffects.runFixedClock(1000i64),
-            traced,
-            buildSpec()
-        )
-    }
-
-    ///
-    /// Builds the HTTP app — requires `{JobQueue, JobStore, Logger, Clock}` (no `IO`!),
-    /// including the live editorial Spec UI at `/_specs`.
-    ///
-    pub def buildApp(): App[{JobQueue, JobStore, Logger, Clock}] = {
-        let portal = SpecUi.make("Background Jobs API", "1.0.0")
-            |> SpecUi.withDescription("Async JobQueue dispatch, delayed jobs, retries, and live effect traces")
-            |> SpecUi.withEndpoints(endpointSpecs())
-            |> SpecUi.withLiveRunner(runLiveSpecsPure);
-
-        Router.empty()
-            |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
-            |> Router.post("/orders", createOrder)
-            |> Router.post("/orders/:id/webhook", triggerWebhook)
-            |> Router.get("/jobs", listJobs)
-            |> Router.merge(SpecUi.mountAt("/_specs", portal))
-            |> Router.toApp
-            |> Middleware.errorJson
-            |> Middleware.timingHeader
-            |> Middleware.requestLogger
-    }
 
     ///
     /// Builds the effect-polymorphic job registry (`JobRegistry[{Mailer, JobError, Logger}]`).
@@ -264,7 +181,6 @@ def main(): Unit \ IO = {
     use weft::Weft.WorkerConfig;
     use weft::Weft.WorkerHandle;
 
-    // Swap `JobBackend.inMemory()` for `JobBackend.sqlite(db)` for persistent jobs!
     let backend = JobBackend.inMemory();
     let app = OrderJobsApp.buildApp();
     let registry = OrderJobsApp.buildRegistry();
@@ -274,7 +190,6 @@ def main(): Unit \ IO = {
         |> WorkerConfig.withPollIntervalMs(250i64)
         |> WorkerConfig.withRetryBackoffMs(1000i64);
 
-    // Start 2 background Java 21 virtual-thread workers
     let workerHandle = JobWorker.startBackground(workerCfg, () -> {
         let stepRes = run {
             JobWorker.runNext(workerCfg, registry)
@@ -304,8 +219,6 @@ def main(): Unit \ IO = {
           with Clock.runWithIO;
 
     println("Starting Weft Background Jobs server on http://127.0.0.1:8080");
-    println("  Living Specs UI: http://127.0.0.1:8080/_specs");
-    println("  Swagger UI:      http://127.0.0.1:8080/_specs/swagger");
     println("Try:");
     println("  curl -X POST http://127.0.0.1:8080/orders \\");
     println("       -H 'Content-Type: application/json' \\");

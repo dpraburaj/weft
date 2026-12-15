@@ -5,7 +5,6 @@ mod NotesApp {
     use weft::Weft.Codec
     use weft::Weft.CorsConfig
     use weft::Weft.Db
-    use weft::Weft.Db.Sqlite
     use weft::Weft.DbError
     use weft::Weft.Endpoint
     use weft::Weft.Endpoint.EndpointMeta
@@ -19,16 +18,12 @@ mod NotesApp {
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Row
-    use weft::Weft.Spec
-    use weft::Weft.Spec.SpecReport
-    use weft::Weft.SpecUi
     use weft::Weft.Sql.Col
     use weft::Weft.Sql.Insert
     use weft::Weft.Sql.Query
     use weft::Weft.Sql.Table
     use weft::Weft.Sql.Update
     use weft::Weft.Status
-    use weft::Weft.TestEffects
     use weft::Weft.WithStatus
 
     ///
@@ -232,121 +227,11 @@ mod NotesApp {
         Endpoint.meta(batchEp) :: Endpoint.meta(archiveEp) :: Endpoint.meta(deleteEp) :: Nil
     }
 
-    pub def buildSpec(): Spec =
-        Spec.suite("SQLite Notes API",
-            Spec.featureDesc(
-                "Persistent Notes, RBAC & Atomic Transactions",
-                "SQLite-backed CRUD with typed Weft.Sql queries, conflict mapping, and atomic batch rollback",
-                Spec.rule("Writers can create, view, and archive notes while duplicate slugs return 409 Conflict",
-                    Spec.scenario("Writer creates, reads, archives, and hits 409 on duplicate slug", () -> {
-                        Spec.givenBearer("writer-token");
-                        let payload = Json.obj(
-                            ("slug",  Json.str("first-note")) ::
-                            ("title", Json.str("First Note")) ::
-                            ("body",  Json.str("Stored in SQLite!")) ::
-                            Nil
-                        );
-                        let _ = Spec.whenPostJson("/api/notes", payload);
-                        Spec.thenStatus(201);
-                        Spec.thenJsonField("author", Json.str("bob"));
-                        let _ = Spec.whenPostJson("/api/notes", payload);
-                        Spec.thenStatus(409);
-                        let _ = Spec.whenGet("/api/notes/1");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("slug", Json.str("first-note"));
-                        let _ = Spec.whenPatchJson("/api/notes/1/archive", Json.obj(Nil));
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("archived", Json.bool(true))
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Only admins can permanently delete notes",
-                    Spec.scenario("Writer is denied 403 while admin succeeds with 204", () -> {
-                        Spec.givenBearer("writer-token");
-                        let _ = Spec.whenPostJson("/api/notes", Json.obj(
-                            ("slug",  Json.str("to-delete")) ::
-                            ("title", Json.str("Temp")) ::
-                            ("body",  Json.str("Body")) ::
-                            Nil
-                        ));
-                        Spec.thenStatus(201);
-                        let _ = Spec.whenDelete("/api/notes/1");
-                        Spec.thenStatus(403);
-                        Spec.givenBearer("admin-token");
-                        let _ = Spec.whenDelete("/api/notes/1");
-                        Spec.thenStatus(204)
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Batch note creation is strictly atomic",
-                    Spec.scenario("Mid-batch validation error rolls back earlier inserts", () -> {
-                        Spec.givenBearer("writer-token");
-                        let badBatch = Json.obj(
-                            ("notes", Json.arr(
-                                Json.obj(("slug", Json.str("ok-one")) :: ("title", Json.str("Valid")) :: ("body", Json.str("Body")) :: Nil) ::
-                                Json.obj(("slug", Json.str("bad-two")) :: ("title", Json.str("   ")) :: ("body", Json.str("Body")) :: Nil) ::
-                                Nil
-                            )) :: Nil
-                        );
-                        let _ = Spec.whenPostJson("/api/notes/batch", badBatch);
-                        Spec.thenStatus(400);
-                        let _ = Spec.whenGet("/api/notes");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("count", Json.int(0))
-                    }) ::
-                    Nil
-                ) ::
-                Nil
-            ) :: Nil
-        )
-            |> Spec.withVersion("1.0.0")
-            |> Spec.withDescription("Living specification for the SQLite Notes API with transactional rollback guarantees.")
-            |> Spec.withEndpoints(endpointSpecs())
-
-    ///
-    /// Executes every scenario against a fresh, migrated in-memory SQLite database.
-    ///
-    pub def runSpecsInMemory(): SpecReport \ IO = {
-        let app = buildApp();
-        let tracedApp = req -> checked_ecast(app(req));
-        Spec.executeIsolated(
-            execOne -> {
-                match Sqlite.withInMemory(db -> {
-                    let _ = run {
-                        Migration.runAll(migrations())
-                    } with Sqlite.runWith(db)
-                      with DbError.runToResult;
-                    run {
-                        execOne()
-                    } with Sqlite.runWith(db)
-                      with TestEffects.runSilentLogger
-                      with TestEffects.runFixedClock(1000i64)
-                }) {
-                    case Ok(rep)  => rep
-                    case Err(msg) => bug!("In-memory SQLite failed: ${msg}")
-                }
-            },
-            tracedApp,
-            buildSpec()
-        )
-    }
-
     ///
     /// Notice: `Middleware.dbErrorToHttp` translates SQLite `ConstraintViolation`
     /// (e.g., duplicate `slug`) directly into a `409 Conflict` JSON error!
     ///
-    pub def buildApp(): App[{Db, Logger, Clock}] =
-        buildAppWithSpec(None)
-
-    pub def buildAppWithSpec(reportOpt: Option[SpecReport]): App[{Db, Logger, Clock}] = {
-        let portalBase = SpecUi.make("SQLite Notes API", "1.0.0")
-            |> SpecUi.withDescription("Typed Weft.Sql queries, RBAC, 409 conflict mapping & atomic transactions")
-            |> SpecUi.withEndpoints(endpointSpecs());
-        let portal = match reportOpt {
-            case Some(rep) => SpecUi.withReport(rep, portalBase)
-            case None      => portalBase
-        };
-
+    pub def buildApp(): App[{Db, Logger, Clock}] = {
         let protectedApi = Router.empty()
             |> Router.post("/notes", createNote)
             |> Router.post("/notes/batch", batchCreateNotes)
@@ -362,7 +247,6 @@ mod NotesApp {
         Router.empty()
             |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
             |> Router.scope("/api", publicApi)
-            |> Router.merge(SpecUi.mountAt("/_specs", portal))
             |> Router.toApp
             |> Middleware.dbErrorToHttp
             |> Middleware.errorJson
@@ -400,8 +284,7 @@ def main(): Unit \ IO = {
                     Sqlite.close(db)
                 case Ok(applied) =>
                     println("Applied migrations: ${applied}");
-                    let startupSpecReport = NotesApp.runSpecsInMemory();
-                    let app = NotesApp.buildAppWithSpec(Some(startupSpecReport));
+                    let app = NotesApp.buildApp();
                     let ioApp: App[IO] = req ->
                         run {
                             app(req)
@@ -412,8 +295,6 @@ def main(): Unit \ IO = {
                           with Clock.runWithIO;
 
                     println("Starting Weft SQLite Notes server on http://127.0.0.1:8080 (db: notes.db)");
-                    println("  Living Specs UI: http://127.0.0.1:8080/_specs");
-                    println("  Swagger UI:      http://127.0.0.1:8080/_specs/swagger");
                     println("Try:");
                     println("  curl -X POST http://127.0.0.1:8080/api/notes \\");
                     println("       -H 'Authorization: Bearer writer-token' \\");

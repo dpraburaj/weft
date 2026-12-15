@@ -1,6 +1,5 @@
 mod BookmarkDomain {
     use weft::Weft.Json
-    use weft::Weft.SpecTrace
 
     pub type alias Bookmark = {
         id = Int32,
@@ -38,7 +37,7 @@ mod BookmarkDomain {
 
     ///
     /// 100% PURE in-memory handler for `BookmarkStore` scoped to a Flix `region`.
-    /// Ideal for deterministic, zero-IO unit tests!
+    /// Ideal for deterministic, zero-IO unit & E2E tests!
     ///
     pub def runStorePure(
         seed: List[Bookmark],
@@ -72,6 +71,7 @@ mod BookmarkDomain {
 
     ///
     /// 100% PURE collecting handler for `Notifier` returning `(result, events)`.
+    /// Tests assert directly on the returned `events` list — no spy effects needed!
     ///
     pub def runNotifierCollecting(f: Unit -> a \ ef): (a, List[(String, String)]) \ (ef - Notifier) =
         region rc {
@@ -85,21 +85,6 @@ mod BookmarkDomain {
                 }
             };
             (result, List.reverse(Ref.get(events)))
-        }
-
-    ///
-    /// Transparent `SpecTrace` spy for `Notifier` — records every emitted notification
-    /// in the behavioral spec timeline and forwards it to the outer `Notifier` handler.
-    ///
-    pub def watchNotifier(f: Unit -> a \ ef): a \ (ef - Notifier) + {Notifier, SpecTrace} =
-        run {
-            f()
-        } with handler Notifier {
-            def notify(event, detail, k) = {
-                SpecTrace.record("Notifier", event, detail);
-                Notifier.notify(event, detail);
-                k()
-            }
         }
 
 }
@@ -122,16 +107,9 @@ mod BookmarkApp {
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
-    use weft::Weft.Spec
-    use weft::Weft.Spec.SpecReport
-    use weft::Weft.SpecUi
     use weft::Weft.Status
-    use weft::Weft.TestEffects
     use weft::Weft.WithStatus
 
-    ///
-    /// Simple token verifier for demo purposes.
-    ///
     pub def verifyToken(token: String): Option[Principal] = match token {
         case "editor-token" => Some(Principal.make("u-1", "ada", "editor" :: Nil))
         case "viewer-token" => Some(Principal.make("u-2", "bob", "viewer" :: Nil))
@@ -212,115 +190,7 @@ mod BookmarkApp {
         Endpoint.meta(listEp) :: Endpoint.meta(getEp) :: Endpoint.meta(createEp) :: Endpoint.meta(deleteEp) :: Nil
     }
 
-    pub def buildSpec(): Spec =
-        Spec.suite("Bookmarks API",
-            Spec.featureDesc(
-                "Bookmark Management & RBAC",
-                "Custom algebraic domain effects (BookmarkStore & Notifier) with Bearer RBAC enforcement",
-                Spec.rule("Editors can create, inspect, and delete bookmarks with audit notifications",
-                    Spec.scenario("Editor creates, fetches, and deletes a bookmark", () -> {
-                        Spec.givenBearer("editor-token");
-                        let _ = Spec.whenGet("/bookmarks");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("count", Json.int(1));
-                        let _ = Spec.whenPostJson("/bookmarks", Json.obj(
-                            ("title", Json.str("Weft Docs")) ::
-                            ("url",   Json.str("https://github.com/dpraburaj/weft")) ::
-                            Nil
-                        ));
-                        Spec.thenStatus(201);
-                        Spec.thenJsonField("createdBy", Json.str("ada"));
-                        Spec.thenEffect("Notifier", "bookmark.created");
-                        let _ = Spec.whenGet("/bookmarks/2");
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("title", Json.str("Weft Docs"));
-                        let _ = Spec.whenDelete("/bookmarks/2");
-                        Spec.thenStatus(204);
-                        Spec.thenEffect("Notifier", "bookmark.deleted")
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Unauthorized and viewer callers cannot mutate bookmarks",
-                    Spec.scenario("Anonymous request receives 401 without notifying", () -> {
-                        let _ = Spec.whenPostJson("/bookmarks", Json.obj(
-                            ("title", Json.str("Blocked")) ::
-                            ("url",   Json.str("https://example.com")) ::
-                            Nil
-                        ));
-                        Spec.thenStatus(401);
-                        Spec.thenNoEffect("Notifier", "bookmark.created")
-                    }) ::
-                    Spec.scenario("Viewer role receives 403 Forbidden without notifying", () -> {
-                        Spec.givenBearer("viewer-token");
-                        let _ = Spec.whenPostJson("/bookmarks", Json.obj(
-                            ("title", Json.str("Blocked")) ::
-                            ("url",   Json.str("https://example.com")) ::
-                            Nil
-                        ));
-                        Spec.thenStatus(403);
-                        Spec.thenNoEffect("Notifier", "bookmark.created")
-                    }) ::
-                    Nil
-                ) ::
-                Nil
-            ) :: Nil
-        )
-            |> Spec.withVersion("1.0.0")
-            |> Spec.withDescription("Living specification exercising custom BookmarkStore and Notifier algebraic effects.")
-            |> Spec.withEndpoints(endpointSpecs())
-
-    def coreApp(): App[{BookmarkStore, Notifier, Logger, Clock}] = {
-        let writeRoutes = Router.empty()
-            |> Router.post("/bookmarks", createBookmark)
-            |> Router.delete("/bookmarks/:id", deleteBookmark)
-            |> Router.withMiddleware(Middleware.bearerAuth(verifyToken));
-
-        Router.empty()
-            |> Router.get("/bookmarks", listBookmarks)
-            |> Router.get("/bookmarks/:id", getBookmark)
-            |> Router.merge(writeRoutes)
-            |> Router.toApp
-            |> Middleware.errorJson
-            |> Middleware.cors(CorsConfig.permissive())
-            |> Middleware.timingHeader
-            |> Middleware.requestLogger
-    }
-
-    pub def runLiveSpecsPure(): SpecReport = {
-        let seed = { id = 1, title = "Flix", url = "https://flix.dev", createdBy = "seed" } :: Nil;
-        let base = coreApp();
-        let traced = req ->
-            run { base(req) }
-                with BookmarkDomain.watchNotifier;
-
-        Spec.executeIsolated(
-            execOne -> {
-                let (rep, _) = run { execOne() }
-                    with BookmarkDomain.runStorePure(seed)
-                    with BookmarkDomain.runNotifierCollecting
-                    with TestEffects.runSilentLogger
-                    with TestEffects.runFixedClock(1000i64);
-                rep
-            },
-            traced,
-            buildSpec()
-        )
-    }
-
-    ///
-    /// Notice the inferred/declared effect row:
-    /// `App[{BookmarkStore, Notifier, Logger, Clock}]`
-    ///
-    /// `Req`, `Res`, `Auth`, and `HttpError` have all been discharged by the router &
-    /// middleware — leaving ONLY your domain and observability effects!
-    /// Also mounts the live editorial Spec UI at `/_specs`.
-    ///
     pub def buildApp(): App[{BookmarkStore, Notifier, Logger, Clock}] = {
-        let portal = SpecUi.make("Bookmarks API", "1.0.0")
-            |> SpecUi.withDescription("Custom domain effects, Bearer RBAC, and live Notifier traces")
-            |> SpecUi.withEndpoints(endpointSpecs())
-            |> SpecUi.withLiveRunner(runLiveSpecsPure);
-
         let writeRoutes = Router.empty()
             |> Router.post("/bookmarks", createBookmark)
             |> Router.delete("/bookmarks/:id", deleteBookmark)
@@ -330,7 +200,6 @@ mod BookmarkApp {
             |> Router.get("/bookmarks", listBookmarks)
             |> Router.get("/bookmarks/:id", getBookmark)
             |> Router.merge(writeRoutes)
-            |> Router.merge(SpecUi.mountAt("/_specs", portal))
             |> Router.toApp
             |> Middleware.errorJson
             |> Middleware.cors(CorsConfig.permissive())
@@ -445,8 +314,6 @@ def main(): Unit \ IO = {
           with Clock.runWithIO;
 
     println("Starting Weft Custom Effects (Bookmarks) server on http://127.0.0.1:8080");
-    println("  Living Specs UI: http://127.0.0.1:8080/_specs");
-    println("  Swagger UI:      http://127.0.0.1:8080/_specs/swagger");
     println("Try:");
     println("  curl http://127.0.0.1:8080/bookmarks");
     println("  curl -X POST http://127.0.0.1:8080/bookmarks \\");

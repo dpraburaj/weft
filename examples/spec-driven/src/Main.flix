@@ -16,12 +16,7 @@ mod SpecDriven {
     use weft::Weft.Router
     use weft::Weft.Server
     use weft::Weft.ServerConfig
-    use weft::Weft.Spec
-    use weft::Weft.Spec.SpecReport
-    use weft::Weft.SpecTrace
-    use weft::Weft.SpecUi
     use weft::Weft.Status
-    use weft::Weft.TestEffects
     use weft::Weft.ValidationError
 
     import java.util.concurrent.ConcurrentHashMap
@@ -90,7 +85,7 @@ mod SpecDriven {
             |> Codec.finish
 
     // =========================================================================
-    // 2. Typed Endpoint Contracts (Single Source of Truth)
+    // 2. Typed Endpoint Contracts (Single Source of Truth -> Runtime + OpenAPI)
     // =========================================================================
 
     pub def createTicketEp(): Endpoint[CreateTicket, TicketView] =
@@ -173,7 +168,7 @@ mod SpecDriven {
         }
 
     // =========================================================================
-    // 4. ContractRouter Wiring (Implements Contracts Once)
+    // 4. ContractRouter Wiring (Zero Spec/Spy Pollution in Production Code!)
     // =========================================================================
 
     def verifyToken(tok: String): Option[Principal] =
@@ -182,14 +177,13 @@ mod SpecDriven {
         else
             None
 
-    pub def buildContractRouter(): ContractRouter[{TicketStore, JobQueue, SpecTrace, HttpError, ValidationError, Req}] =
+    pub def buildContractRouter(): ContractRouter[{TicketStore, JobQueue, HttpError, ValidationError, Req}] =
         ContractRouter.empty()
             |> ContractRouter.implement(createTicketEp(), inp -> {
                 let CreateTicket.CreateTicket(r) = inp;
                 let assignee = Auth.userName();
                 let tv = TicketStore.create(r#title, r#priority, r#reporter, assignee);
                 let TicketView.TicketView(created) = tv;
-                SpecTrace.record("TicketStore", "create", "id=${created#id} priority=${r#priority}");
                 let _ = JobQueue.dispatch("ticket.triage", Json.obj(("ticketId", Json.int64(created#id)) :: Nil));
                 tv
             })
@@ -206,131 +200,19 @@ mod SpecDriven {
                 let _ = Auth.userId();
                 let id = Req.requireInt64Param("id");
                 let closed = TicketStore.close(id) |> HttpError.orNotFound("Ticket #${id} not found");
-                SpecTrace.record("TicketStore", "close", "id=${id}");
                 let _ = JobQueue.dispatch("ticket.closed", Json.obj(("ticketId", Json.int64(id)) :: Nil));
                 closed
             })
             |> ContractRouter.withMiddleware(Middleware.bearerAuth(verifyToken))
 
-    // =========================================================================
-    // 5. Executable Behavioral Specifications (`Weft.Spec`)
-    // =========================================================================
-
-    pub def buildBehavioralSpec(): Spec =
-        Spec.suite("Support Tickets API",
-            Spec.featureDesc(
-                "Ticket Lifecycle",
-                "End-to-end opening, querying, validation, and closing of support tickets",
-                Spec.rule("Authenticated agents can open valid tickets",
-                    Spec.scenario("Opening a ticket persists it and enqueues triage", () -> {
-                        Spec.givenBearer("agent-token");
-                        let _ = Spec.whenCall(createTicketEp(), CreateTicket.CreateTicket({
-                            title    = "Checkout latency spike",
-                            priority = "high",
-                            reporter = "ops@example.com",
-                            details  = Some("p99 > 2s on eu-west")
-                        }));
-                        Spec.thenStatus(201);
-                        Spec.thenResponseMatches(createTicketEp());
-                        Spec.thenJsonField("status", Json.str("open"));
-                        Spec.thenEffect("TicketStore", "create");
-                        Spec.thenEffectContaining("JobQueue", "enqueue", "kind=ticket.triage")
-                    }) ::
-                    Spec.scenario("All invalid ticket payloads are rejected without queueing jobs", () -> {
-                        Spec.givenBearer("agent-token");
-                        Spec.thenInvalidPayloadsRejected(createTicketEp(), Nil);
-                        Spec.thenNoEffect("JobQueue", "enqueue")
-                    }) ::
-                    Spec.scenario("Unauthenticated callers receive 401 Unauthorized", () -> {
-                        let _ = Spec.whenCall(createTicketEp(), CreateTicket.CreateTicket({
-                            title    = "Blocked ticket",
-                            priority = "low",
-                            reporter = "anon@example.com",
-                            details  = None
-                        }));
-                        Spec.thenStatus(401);
-                        Spec.thenNoEffect("TicketStore", "create")
-                    }) ::
-                    Nil
-                ) ::
-                Spec.rule("Agents can query and close existing tickets",
-                    Spec.scenario("Listing, fetching, and closing a created ticket", () -> {
-                        Spec.givenBearer("agent-token");
-                        let _ = Spec.whenCall(createTicketEp(), CreateTicket.CreateTicket({
-                            title    = "Broken invoice PDF",
-                            priority = "normal",
-                            reporter = "billing@example.com",
-                            details  = None
-                        }));
-                        Spec.thenStatus(201);
-                        let _ = Spec.whenCall(listTicketsEp(), ());
-                        Spec.thenStatus(200);
-                        Spec.thenBodyContains("Broken invoice PDF");
-                        let _ = Spec.whenCallWithParams(getTicketEp(), ("id", "1") :: Nil, ());
-                        Spec.thenStatus(200);
-                        Spec.thenResponseMatches(getTicketEp());
-                        let _ = Spec.whenCallWithParams(closeTicketEp(), ("id", "1") :: Nil, ());
-                        Spec.thenStatus(200);
-                        Spec.thenJsonField("status", Json.str("closed"));
-                        Spec.thenEffect("TicketStore", "close");
-                        Spec.thenEffectContaining("JobQueue", "enqueue", "kind=ticket.closed")
-                    }) ::
-                    Spec.scenario("Fetching an unknown ticket returns 404 Not Found", () -> {
-                        Spec.givenBearer("agent-token");
-                        let _ = Spec.whenCallWithParams(getTicketEp(), ("id", "999") :: Nil, ());
-                        Spec.thenStatus(404)
-                    }) ::
-                    Nil
-                ) ::
-                Nil
-            ) :: Nil
-        )
-            |> Spec.withVersion("1.0.0")
-            |> Spec.withDescription("Executable contracts, effect traces, and behavioral specifications for the Support Tickets API.")
-            |> Spec.withContractRouter(buildContractRouter())
-
-    ///
-    /// Executes the entire behavioral spec suite 100% purely in-memory with per-scenario
-    /// isolation — used both in `flix test` AND live inside `Weft.SpecUi`!
-    ///
-    pub def runLiveSpecsPure(): SpecReport = {
+    pub def buildApp(): App[{TicketStore, JobQueue}] = {
         let cr = buildContractRouter();
-        let baseApp = ContractRouter.toApp(cr)
-            |> Middleware.validationErrorJson
-            |> Middleware.errorJson;
-        let tracedApp = req ->
-            run { baseApp(req) }
-                with SpecTrace.watchJobQueue;
-
-        Spec.executeIsolated(
-            execOne ->
-                run { execOne() }
-                    with runPureTicketStore
-                    with JobQueue.runWithStore
-                    with JobStore.runPure
-                    with TestEffects.runStandard(1700000000000i64, 42i64),
-            tracedApp,
-            buildBehavioralSpec()
-        )
-    }
-
-    // =========================================================================
-    // 6. Unified Spec Dev Portal (`/_specs`) + Full Application
-    // =========================================================================
-
-    pub def buildSpecPortal(): SpecUi =
-        SpecUi.make("Support Tickets API", "1.0.0")
-            |> SpecUi.withDescription("Unified Codecs, Endpoint Contracts, Live Behavioral Specs, and OpenAPI 3.1")
-            |> SpecUi.withContractRouter(buildContractRouter())
-            |> SpecUi.withLiveRunner(runLiveSpecsPure)
-
-    pub def buildApp(): App[{TicketStore, JobQueue, SpecTrace}] = {
-        let cr = buildContractRouter();
-        let portalRoutes = SpecUi.mountAt("/_specs", buildSpecPortal());
+        let oaDoc = ContractRouter.toOpenApi("Support Tickets API", "1.0.0", cr)
+            |> OpenApi.withDescription("Contract-first Support Tickets API with accumulating 422 validation.");
         let fullRouter = Router.empty()
             |> Router.get("/health", () -> "ok")
             |> Router.merge(ContractRouter.router(cr))
-            |> Router.merge(portalRoutes);
+            |> Router.merge(OpenApi.routes("/openapi.json", "/docs", oaDoc));
         Router.toApp(fullRouter)
             |> Middleware.validationErrorJson
             |> Middleware.errorJson
@@ -384,17 +266,15 @@ mod SpecDriven {
 
         let ioApp: App[IO] = req ->
             run { app(req) }
-                with SpecTrace.runSilent
                 with runLiveTicketStore(nextId, storeMap)
                 with JobQueue.runWithStore
                 with JobStore.runPure
                 with Clock.runWithIO;
 
         println("Weft Spec-Driven API listening on http://127.0.0.1:8080");
-        println("  Spec Dev UI:   http://127.0.0.1:8080/_specs");
-        println("  Swagger UI:    http://127.0.0.1:8080/_specs/swagger");
-        println("  OpenAPI JSON:  http://127.0.0.1:8080/_specs/openapi.json");
-        println("  Living Docs:   http://127.0.0.1:8080/_specs/spec.md");
+        println("  Swagger UI:    http://127.0.0.1:8080/docs");
+        println("  OpenAPI JSON:  http://127.0.0.1:8080/openapi.json");
+        println("  E2E Spec HTML: run `flix test` -> build/spec-report.html");
         match Server.serve(ServerConfig.local(8080), ioApp) {
             case Ok(())   => ()
             case Err(msg) => println("Server error: ${msg}")

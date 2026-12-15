@@ -95,10 +95,10 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 5 feature-slice test suites (pure store tests + zero-socket SQLite E2E)
+# Run all 5 feature-slice test suites + E2E living spec (generates build/spec-report.html)
 flix test
 
-# Start the server on http://127.0.0.1:8080 (Living Specs UI at http://127.0.0.1:8080/_specs)
+# Start the server on http://127.0.0.1:8080
 flix run
 ```
 

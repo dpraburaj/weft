@@ -1,19 +1,20 @@
 # Spec-Driven API Example
 
-Demonstrates Weft's **Specifications in Code** stack end to end:
+Demonstrates Weft's **Specifications in Code** stack end to end without spy effects or duplicate test suites:
 
-1. **`Weft.Codec`** — Bidirectional JSON codecs (`CreateTicket`, `TicketView`) unifying encoding, accumulating `Validate` decoding, OpenAPI 3.1 schemas, valid example JSON, and auto-generated negative contract payloads.
-2. **`Weft.Endpoint` + `Weft.ContractRouter`** — Single-source-of-truth typed HTTP endpoints with auth specs, path params, invariants, and zero-drift OpenAPI 3.1 derivation.
-3. **`Weft.Spec` + `Weft.SpecTrace`** — Pure, isolated Given/When/Then behavioral specifications asserting on HTTP responses, contract schemas, synthesized invalid payloads, and algebraic effect traces (`JobQueue.enqueue`, `TicketStore`).
-4. **`Weft.SpecUi`** — Minimal, scenario-first Spec Dev UI mounted at `/_specs` with a **live pure spec runner**, paired with Swagger UI for OpenAPI endpoints & schemas.
+1. **`Weft.Codec`** — Bidirectional JSON codecs (`CreateTicket`, `TicketView`) unifying encoding, accumulating `Validate` decoding (`422`), OpenAPI 3.1 schemas, valid example JSON, and auto-generated negative contract payloads.
+2. **`Weft.Endpoint` + `Weft.ContractRouter`** — Single-source-of-truth typed HTTP endpoints with auth specs, path params, invariants, and zero-drift OpenAPI 3.1 + Swagger UI at `/docs`.
+3. **E2E Tests as Living Specs (`TestSession` + `Weft.Spec`)** — Real E2E tests in `test/TestSpecDriven.flix` wrap normal `TestSession` + `TestAssert` steps in `Spec.journeyUnder` / `Spec.whenStep` / `Spec.check`, asserting directly on real `TicketStore` and `JobStore` outcomes with 100% route coverage.
+4. **`Weft.SpecUi`** — Generates a self-contained Editorial Monograph HTML report (`build/spec-report.html` via `SpecUi.writeHtml`) with Product / QA / Engineering views, native SVG HTTP sequence diagrams, and business guarantees.
 
-## Run Tests
+## Run Tests & Generate `build/spec-report.html`
 
 ```bash
 flix test
+open build/spec-report.html
 ```
 
-## Run Server & Open the Spec Portal
+## Run Server
 
 ```bash
 flix run
@@ -21,8 +22,6 @@ flix run
 
 Then visit:
 
-- **Scenarios UI**: `http://127.0.0.1:8080/_specs`
-- **OpenAPI / Swagger UI**: `http://127.0.0.1:8080/_specs/swagger`
-- **OpenAPI 3.1 JSON**: `http://127.0.0.1:8080/_specs/openapi.json`
-- **Living Markdown Spec**: `http://127.0.0.1:8080/_specs/spec.md`
-- **SpecReport JSON**: `http://127.0.0.1:8080/_specs/report.json`
+- **Swagger UI**: `http://127.0.0.1:8080/docs`
+- **OpenAPI 3.1 JSON**: `http://127.0.0.1:8080/openapi.json`
+- **Health**: `http://127.0.0.1:8080/health`

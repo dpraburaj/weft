@@ -10,6 +10,7 @@ pub mod Weft.TestSession {
     use Weft.Status
     use Weft.TestClient
     use Weft.TestSession
+    use Weft.TestSession.HttpExchange
     use Weft.UploadedFile
     use Weft.Url
 
@@ -34,13 +35,30 @@ pub mod Weft.TestSession {
             csrfToken       = Ref[Option[String], r],
             remoteAddr      = Ref[Option[String], r],
             lastUrl         = Ref[Option[String], r],
-            lastResponse    = Ref[Option[Response], r]
+            lastResponse    = Ref[Option[Response], r],
+            recording       = Ref[Bool, r],
+            exchanges       = Ref[List[HttpExchange], r]
+        })
+    }
+
+    ///
+    /// A single HTTP request/response exchange captured by `TestSession` when
+    /// recording is enabled (`TestSession.withRecording(true)`).
+    ///
+    pub enum HttpExchange {
+        case HttpExchange({
+            method     = Method,
+            path       = String,
+            status     = Int32,
+            reqPreview = Option[String],
+            resPreview = Option[String]
         })
     }
 
     ///
     /// Creates a fresh stateful `TestSession[r]` in local region `rc`.
     /// Redirect following defaults to `false` (enable with `TestSession.withFollowRedirects(true)`).
+    /// Exchange recording defaults to `false` (enable with `TestSession.withRecording(true)`).
     ///
     pub def make(rc: Region[r]): TestSession[r] \ r =
         TestSession.TestSession({
@@ -51,7 +69,9 @@ pub mod Weft.TestSession {
             csrfToken       = Ref.fresh(rc, None),
             remoteAddr      = Ref.fresh(rc, None),
             lastUrl         = Ref.fresh(rc, None),
-            lastResponse    = Ref.fresh(rc, None)
+            lastResponse    = Ref.fresh(rc, None),
+            recording       = Ref.fresh(rc, false),
+            exchanges       = Ref.fresh(rc, Nil)
         })
 
     // --- Configuration (Chainable) ---
@@ -127,8 +147,182 @@ pub mod Weft.TestSession {
         Ref.put(None, st#csrfToken);
         Ref.put(None, st#remoteAddr);
         Ref.put(None, st#lastUrl);
-        Ref.put(None, st#lastResponse)
+        Ref.put(None, st#lastResponse);
+        Ref.put(Nil, st#exchanges)
     }
+
+    // --- E2E HTTP Exchange Recording ---
+
+    ///
+    /// Enables or disables recording of HTTP request/response exchanges on `s`
+    /// (used by `Weft.Spec.step` to turn normal E2E tests into living specifications).
+    ///
+    pub def withRecording(enabled: Bool, s: TestSession[r]): TestSession[r] \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.put(enabled, st#recording);
+        s
+    }
+
+    ///
+    /// Returns all recorded `HttpExchange`s in chronological order without clearing them.
+    ///
+    pub def exchanges(s: TestSession[r]): List[HttpExchange] \ r = {
+        let TestSession.TestSession(st) = s;
+        List.reverse(Ref.get(st#exchanges))
+    }
+
+    ///
+    /// Returns all recorded `HttpExchange`s in chronological order and clears the buffer.
+    ///
+    pub def drainExchanges(s: TestSession[r]): List[HttpExchange] \ r = {
+        let TestSession.TestSession(st) = s;
+        let captured = List.reverse(Ref.get(st#exchanges));
+        Ref.put(Nil, st#exchanges);
+        captured
+    }
+
+    ///
+    /// Clears any recorded `HttpExchange`s buffered on `s`.
+    ///
+    pub def clearExchanges(s: TestSession[r]): Unit \ r = {
+        let TestSession.TestSession(st) = s;
+        Ref.put(Nil, st#exchanges)
+    }
+
+    pub def exchangeMethod(e: HttpExchange): Method              = let HttpExchange.HttpExchange(r) = e; r#method
+    pub def exchangePath(e: HttpExchange): String                = let HttpExchange.HttpExchange(r) = e; r#path
+    pub def exchangeStatus(e: HttpExchange): Int32               = let HttpExchange.HttpExchange(r) = e; r#status
+    pub def exchangeReqPreview(e: HttpExchange): Option[String]  = let HttpExchange.HttpExchange(r) = e; r#reqPreview
+    pub def exchangeResPreview(e: HttpExchange): Option[String]  = let HttpExchange.HttpExchange(r) = e; r#resPreview
+
+    pub def exchangeToJson(e: HttpExchange): Json = {
+        let HttpExchange.HttpExchange(r) = e;
+        let base =
+            ("method", Json.str("${r#method}")) ::
+            ("path",   Json.str(r#path)) ::
+            ("status", Json.int(r#status)) ::
+            Nil;
+        let withReq = match r#reqPreview {
+            case Some(p) => List.append(base, ("reqPreview", Json.str(p)) :: Nil)
+            case None    => base
+        };
+        let withRes = match r#resPreview {
+            case Some(p) => List.append(withReq, ("resPreview", Json.str(p)) :: Nil)
+            case None    => withReq
+        };
+        Json.obj(withRes)
+    }
+
+    ///
+    /// Generates a Mermaid `sequenceDiagram` from recorded E2E `HttpExchange`s.
+    ///
+    pub def exchangesToMermaid(exs: List[HttpExchange]): String = region rc {
+        let sb = StringBuilder.empty(rc);
+        StringBuilder.appendLine("sequenceDiagram", sb);
+        StringBuilder.appendLine("    participant Client", sb);
+        StringBuilder.appendLine("    participant App", sb);
+        List.forEach(e -> {
+            let HttpExchange.HttpExchange(r) = e;
+            let cleanPath = String.replace({src = ";"}, {dst = ","}, r#path);
+            StringBuilder.appendLine("    Client->>App: ${r#method} ${cleanPath}", sb);
+            StringBuilder.appendLine("    App-->>Client: HTTP ${r#status}", sb)
+        }, exs);
+        StringBuilder.toString(sb)
+    }
+
+    ///
+    /// Renders a clean, zero-dependency, theme-aware native SVG HTTP sequence diagram
+    /// from recorded E2E `HttpExchange`s.
+    ///
+    pub def exchangesToSvg(exs: List[HttpExchange]): String = region rc {
+        let width = 520;
+        let xClient = 100;
+        let xApp = 420;
+        let topY = 42;
+        let rowH = 34;
+        let startY = topY + 28;
+        let pairCount = List.length(exs);
+        let bottomY = startY + pairCount * rowH * 2 + 10;
+        let height = bottomY + 16;
+
+        let sb = StringBuilder.empty(rc);
+        StringBuilder.appendString(
+            "<svg class=\"seq-svg\" viewBox=\"0 0 ${width} ${height}\" style=\"max-width:${width}px\" role=\"img\" aria-label=\"HTTP sequence diagram\" xmlns=\"http://www.w3.org/2000/svg\">",
+            sb
+        );
+        StringBuilder.appendString(
+            "<defs>" +
+            "<marker id=\"arr-accent\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0,1 L9,5 L0,9 z\" fill=\"var(--accent)\"/></marker>" +
+            "<marker id=\"arr-fail\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0,1 L9,5 L0,9 z\" fill=\"var(--fail)\"/></marker>" +
+            "<marker id=\"arr-muted\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto-start-reverse\"><path d=\"M0,1 L9,5 L0,9 z\" fill=\"var(--muted)\"/></marker>" +
+            "</defs>",
+            sb
+        );
+
+        // Lifelines & headers
+        List.forEach(match (cx, label) -> {
+            let bx = cx - 48;
+            StringBuilder.appendString(
+                "<line x1=\"${cx}\" y1=\"${topY}\" x2=\"${cx}\" y2=\"${bottomY}\" stroke=\"var(--border-strong)\" stroke-width=\"1\" stroke-dasharray=\"3 4\"/>",
+                sb
+            );
+            StringBuilder.appendString(
+                "<rect x=\"${bx}\" y=\"12\" width=\"96\" height=\"28\" rx=\"2\" fill=\"var(--surface)\" stroke=\"var(--border-strong)\" stroke-width=\"1\"/>",
+                sb
+            );
+            StringBuilder.appendString(
+                "<text x=\"${cx}\" y=\"30\" text-anchor=\"middle\" font-size=\"11.5\" font-weight=\"600\" fill=\"var(--text)\">${label}</text>",
+                sb
+            )
+        }, (xClient, "Client") :: (xApp, "App") :: Nil);
+
+        let midX = (xClient + xApp) / 2;
+        List.forEach(match (idx, e) -> {
+            let HttpExchange.HttpExchange(r) = e;
+            let yReq = startY + idx * rowH * 2;
+            let yRes = yReq + rowH;
+            let reqLabel = "${r#method} ${truncatePreview(44, r#path)}";
+            StringBuilder.appendString(
+                "<line x1=\"${xClient}\" y1=\"${yReq}\" x2=\"${xApp - 4}\" y2=\"${yReq}\" stroke=\"var(--accent)\" stroke-width=\"1.5\" marker-end=\"url(#arr-accent)\"/>",
+                sb
+            );
+            StringBuilder.appendString(
+                "<text x=\"${midX}\" y=\"${yReq - 6}\" text-anchor=\"middle\" font-size=\"11\" font-weight=\"500\" font-family=\"var(--font-mono)\" fill=\"var(--text)\">${escapeSvgXml(reqLabel)}</text>",
+                sb
+            );
+            let isErr = r#status >= 400;
+            let resStroke = if (isErr) "var(--fail)" else "var(--muted)";
+            let resMarker = if (isErr) "url(#arr-fail)" else "url(#arr-muted)";
+            let resFill = if (isErr) "var(--fail)" else "var(--text-2)";
+            StringBuilder.appendString(
+                "<line x1=\"${xApp}\" y1=\"${yRes}\" x2=\"${xClient + 4}\" y2=\"${yRes}\" stroke=\"${resStroke}\" stroke-width=\"1.4\" stroke-dasharray=\"5 4\" marker-end=\"${resMarker}\"/>",
+                sb
+            );
+            StringBuilder.appendString(
+                "<text x=\"${midX}\" y=\"${yRes - 6}\" text-anchor=\"middle\" font-size=\"11\" font-family=\"var(--font-mono)\" fill=\"${resFill}\">HTTP ${r#status}</text>",
+                sb
+            )
+        }, List.zipWithIndex(exs));
+
+        StringBuilder.appendString("</svg>", sb);
+        StringBuilder.toString(sb)
+    }
+
+    def previewBody(raw: String): Option[String] =
+        if (String.isEmpty(raw)) None
+        else Some(truncatePreview(240, raw))
+
+    def truncatePreview(maxLen: Int32, s: String): String =
+        if (String.length(s) <= maxLen) s
+        else String.sliceLeft({end = maxLen}, s) + "..."
+
+    def escapeSvgXml(s: String): String =
+        s
+            |> String.replace({src = "&"},  {dst = "&amp;"})
+            |> String.replace({src = "<"},  {dst = "&lt;"})
+            |> String.replace({src = ">"},  {dst = "&gt;"})
+            |> String.replace({src = "\""}, {dst = "&quot;"})
+            |> String.replace({src = "'"},  {dst = "&#39;"})
 
     // --- Cookie Jar Inspection & Manipulation ---
 
@@ -227,6 +421,16 @@ pub mod Weft.TestSession {
         absorbCsrfToken(res, s);
         Ref.put(Some(reqUrl), st#lastUrl);
         Ref.put(Some(res), st#lastResponse);
+        if (Ref.get(st#recording)) {
+            let ex = HttpExchange.HttpExchange({
+                method     = Request.method(prepared),
+                path       = reqUrl,
+                status     = Response.statusCode(res),
+                reqPreview = previewBody(Request.body(prepared)),
+                resPreview = previewBody(Response.body(res))
+            });
+            Ref.transform(xs -> ex :: xs, st#exchanges)
+        } else ();
         res
     }
 

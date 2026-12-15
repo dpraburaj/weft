@@ -1,17 +1,24 @@
 mod TestSpecUi {
-    use Assert.assertTrue
+    use Assert.{assertEq, assertTrue}
     use Weft.App
     use Weft.Codec
     use Weft.ContractRouter
     use Weft.Endpoint
+    use Weft.Json
     use Weft.Middleware
+    use Weft.Response
     use Weft.Router
     use Weft.Spec
-    use Weft.SpecTrace
     use Weft.SpecUi
     use Weft.Status
     use Weft.TestAssert
     use Weft.TestClient
+    use Weft.TestSession
+
+    import java.io.File
+    import java.lang.System
+    import java.nio.charset.StandardCharsets
+    import java.nio.file.Files
 
     enum CreateItem {
         case CreateItem({ name = String, priceCents = Int32 })
@@ -44,49 +51,55 @@ mod TestSpecUi {
             |> Endpoint.invariant("Price must be positive")
 
     @Test
-    def testSpecUiScenariosFirstAndOpenApiExports(): Unit \ Assert = {
+    def testSpecUiJourneysFirstAndOpenApiExports(): Unit \ Assert = {
         let cr = ContractRouter.empty()
             |> ContractRouter.implement(createItemEp(), inp -> {
                 let CreateItem.CreateItem(r) = inp;
-                SpecTrace.record("Catalog", "insert", "name=${r#name}");
                 ItemView.ItemView({ id = 1i64, name = r#name, priceCents = r#priceCents })
             });
 
-        let apiApp = ContractRouter.toApp(cr)
+        let apiApp: App[{}] = ContractRouter.toApp(cr)
             |> Middleware.validationErrorJson
             |> Middleware.errorJson;
 
-        let specSuite = Spec.suite("Catalog Spec",
-            Spec.featureScenarios("Catalog CRUD",
-                Spec.scenario("Creates a valid item", () -> {
-                    let _ = Spec.whenCall(createItemEp(), CreateItem.CreateItem({ name = "Espresso", priceCents = 450 }));
-                    Spec.thenStatus(201);
-                    Spec.thenResponseMatches(createItemEp());
-                    Spec.thenEffect("Catalog", "insert")
-                }) :: Nil
-            ) :: Nil
-        )
-            |> Spec.withVersion("2.0.0")
-            |> Spec.withContractRouter(cr);
+        let runReport = () -> {
+            let j1 = Spec.captureJourney("Catalog CRUD", "Creates a valid item", () -> {
+                Spec.tag("smoke");
+                region rc {
+                    let sess = TestSession.make(rc);
+                    let res = Spec.whenStep("POST /api/items with Espresso", sess, () -> {
+                        let body = Json.obj(("name", Json.str("Espresso")) :: ("price_cents", Json.int(450)) :: Nil);
+                        let r = TestSession.postJson("/api/items", body, apiApp, sess);
+                        TestAssert.created(r);
+                        r
+                    });
+                    Spec.thenStep("Returns persisted ItemView", sess, () -> {
+                        TestAssert.bodyContains("Espresso", res);
+                        TestAssert.bodyContains("450", res)
+                    })
+                }
+            });
+            Spec.report("Catalog Spec", "2.0.0", j1 :: Nil)
+                |> Spec.withContractRouterCoverage(cr)
+        };
 
         let portal = SpecUi.make("Catalog API", "2.0.0")
-            |> SpecUi.withDescription("Living behavioral specs & OpenAPI contracts")
+            |> SpecUi.withDescription("Living E2E specifications & OpenAPI contracts")
             |> SpecUi.withContractRouter(cr)
-            |> SpecUi.withLiveRunner(() -> Spec.execute(apiApp, specSuite));
+            |> SpecUi.withLiveRunner(runReport);
 
         let portalApp: App[{}] = Router.toApp(SpecUi.mountAt("/_specs", portal))
             |> Middleware.errorJson;
 
-        // 1. Scenarios-first landing page with Product/QA/Engineering perspectives & native SVG sequence diagram
+        // 1. Journeys-first landing page with Product/QA/Engineering perspectives & native SVG sequence diagram
         let home = TestClient.get("/_specs", portalApp);
         TestAssert.ok(home);
         TestAssert.bodyContains("Catalog API", home);
-        TestAssert.bodyContains("1/1 scenarios passing", home);
+        TestAssert.bodyContains("1/1 journeys passing", home);
         TestAssert.bodyContains("100% route coverage", home);
         TestAssert.bodyContains("Creates a valid item", home);
         TestAssert.bodyContains("Business Guarantees", home);
         TestAssert.bodyContains("Price must be positive", home);
-        TestAssert.bodyContains("Catalog.insert", home);
         TestAssert.bodyContains("seq-svg", home);
         TestAssert.bodyContains("data-role=\"product\"", home);
         TestAssert.bodyContains("data-role=\"qa\"", home);
@@ -114,31 +127,79 @@ mod TestSpecUi {
         let md = TestClient.get("/_specs/spec.md", portalApp);
         TestAssert.ok(md);
         TestAssert.bodyContains("# Catalog Spec (v2.0.0)", md);
-        TestAssert.bodyContains("App->>Catalog: insert", md)
+        TestAssert.bodyContains("POST /api/items", md)
     }
 
     @Test
-    def testSpecUiStaticReportSnapshotMode(): Unit \ Assert = {
+    def testSpecUiWriteHtmlStandaloneReport(): Unit \ {Assert, IO} = {
         let cr = ContractRouter.empty()
             |> ContractRouter.implement(createItemEp(), inp -> {
                 let CreateItem.CreateItem(r) = inp;
                 ItemView.ItemView({ id = 1i64, name = r#name, priceCents = r#priceCents })
             });
-        let apiApp = ContractRouter.toApp(cr)
-            |> Middleware.validationErrorJson
-            |> Middleware.errorJson;
-        let specSuite = Spec.suite("Snapshot Spec", Nil) |> Spec.withContractRouter(cr);
-        let staticReport = Spec.execute(apiApp, specSuite);
+        let staticReport = Spec.report("Snapshot Spec", "1.0.0", Nil)
+            |> Spec.withContractRouterCoverage(cr);
 
         let portal = SpecUi.make("Snapshot API", "1.0.0")
             |> SpecUi.withContractRouter(cr)
             |> SpecUi.withReport(staticReport);
 
-        let app: App[{}] = Router.toApp(SpecUi.mountAt("/specs", portal)) |> Middleware.errorJson;
-        let res = TestClient.get("/specs", app);
+        let tmpRoot = System.getProperty("java.io.tmpdir");
+        let outFile = new File(tmpRoot, "weft-spec-ui-test-${System.nanoTime()}/spec-report.html");
+        let outPath = outFile.getAbsolutePath();
+
+        match SpecUi.writeHtml(outPath, portal) {
+            case Err(msg) => Assert.fail("writeHtml failed: ${msg}")
+            case Ok(()) =>
+                let content = Files.readString(outFile.toPath(), StandardCharsets.UTF_8);
+                assertTrue(String.contains({substr = "Snapshot API"}, content));
+                assertTrue(String.contains({substr = "E2E TEST REPORT"}, content));
+                assertTrue(String.contains({substr = "uncovered"}, content));
+                // Standalone HTML omits live server-only export links
+                assertEq(expected = false, String.contains({substr = "/_specs/openapi.json"}, content));
+                let _ = outFile.delete();
+                let parent = outFile.getParentFile();
+                if (not Object.isNull(parent)) { let _ = parent.delete(); () } else ()
+        }
+    }
+
+    @Test
+    def testSpecUiScalesToHundredsOfSpecsWithCompactModeTriageAndLazyTraces(): Unit \ Assert = {
+        let okApp: App[{}] = _ -> Response.ok("ok");
+        let journeys = List.range(1, 11) |> List.flatMap(fIdx ->
+            List.range(1, 21) |> List.map(sIdx -> {
+                let isFailing = fIdx == 7 and sIdx == 13;
+                Spec.captureJourney("Domain Area ${fIdx}", "Feature ${fIdx} journey ${sIdx}", () -> {
+                    if (sIdx == 1) Spec.tag("smoke") else ();
+                    if (fIdx == 7) Spec.tag("billing") else ();
+                    region rc {
+                        let sess = TestSession.make(rc);
+                        Spec.step("GET /f/${fIdx}/s/${sIdx}", sess, () -> {
+                            let r = TestSession.get("/f/${fIdx}/s/${sIdx}", okApp, sess);
+                            if (isFailing) TestAssert.status(500, r) else TestAssert.ok(r)
+                        })
+                    }
+                })
+            })
+        );
+
+        let rep = Spec.report("Enterprise Spec Suite", "3.0.0", journeys);
+        let portal = SpecUi.make("Enterprise Spec Suite", "3.0.0")
+            |> SpecUi.withReport(rep);
+        let app: App[{}] = Router.toApp(SpecUi.mountAt("/_specs", portal)) |> Middleware.errorJson;
+
+        let res = TestClient.get("/_specs", app);
         TestAssert.ok(res);
-        TestAssert.bodyContains("Snapshot", res);
-        TestAssert.bodyContains("uncovered", res)
+        TestAssert.bodyContains("199/200 journeys passing", res);
+        TestAssert.bodyContains("1 journey(s) require attention", res);
+        TestAssert.bodyContains("id=\"toc-filter\"", res);
+        TestAssert.bodyContains("Expand all", res);
+        TestAssert.bodyContains("#smoke", res);
+        TestAssert.bodyContains("#billing", res);
+        TestAssert.bodyContains("class=\"trace-tpl\"", res);
+        // Failing clause starts open automatically while passing clauses stay compact
+        TestAssert.bodyContains("class=\"clause is-fail\" open", res);
+        TestAssert.bodyContains("class=\"clause is-pass\" data-status=\"pass\"", res)
     }
 
 }
