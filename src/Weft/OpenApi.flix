@@ -60,8 +60,8 @@ pub mod Weft.OpenApi {
             description = Option[String],
             tags        = List[String],
             params      = List[Param],
-            requestBody = Option[(Schema, Bool)],
-            responses   = List[(Int32, String, Option[Schema])],
+            requestBody = Option[(String, Schema, Bool)],
+            responses   = List[(Int32, String, Option[(String, Schema)])],
             security    = List[String]
         })
     }
@@ -120,13 +120,28 @@ pub mod Weft.OpenApi {
         Operation.Operation({ params = List.append(r#params, p :: Nil) | r })
 
     pub def withJsonRequestBody(schema: Schema, required: Bool, op: Operation): Operation =
+        withContentRequestBody("application/json", schema, required, op)
+
+    pub def withFormRequestBody(schema: Schema, required: Bool, op: Operation): Operation =
+        withContentRequestBody("application/x-www-form-urlencoded", schema, required, op)
+
+    pub def withContentRequestBody(mediaType: String, schema: Schema, required: Bool, op: Operation): Operation =
         let Operation.Operation(r) = op;
-        Operation.Operation({ requestBody = Some((schema, required)) | r })
+        Operation.Operation({ requestBody = Some((mediaType, schema, required)) | r })
 
     pub def withJsonResponse(statusCode: Int32, desc: String, schema: Schema, op: Operation): Operation =
+        withContentResponse(statusCode, desc, "application/json", schema, op)
+
+    pub def withHtmlResponse(statusCode: Int32, desc: String, op: Operation): Operation =
+        withContentResponse(statusCode, desc, "text/html", stringSchema(), op)
+
+    pub def withTextResponse(statusCode: Int32, desc: String, op: Operation): Operation =
+        withContentResponse(statusCode, desc, "text/plain", stringSchema(), op)
+
+    pub def withContentResponse(statusCode: Int32, desc: String, mediaType: String, schema: Schema, op: Operation): Operation =
         let Operation.Operation(r) = op;
         let filtered = List.filter(match (c, _, _) -> c != statusCode, r#responses);
-        Operation.Operation({ responses = List.append(filtered, (statusCode, desc, Some(schema)) :: Nil) | r })
+        Operation.Operation({ responses = List.append(filtered, (statusCode, desc, Some((mediaType, schema))) :: Nil) | r })
 
     pub def withEmptyResponse(statusCode: Int32, desc: String, op: Operation): Operation =
         let Operation.Operation(r) = op;
@@ -359,9 +374,9 @@ pub mod Weft.OpenApi {
             let base = ("description", Json.str(desc)) :: Nil;
             let fields = match schemaOpt {
                 case None => base
-                case Some(sc) =>
+                case Some((mediaType, sc)) =>
                     let content = Json.obj(
-                        ("application/json", Json.obj(("schema", schemaToJson(sc)) :: Nil)) :: Nil
+                        (mediaType, Json.obj(("schema", schemaToJson(sc)) :: Nil)) :: Nil
                     );
                     List.append(base, ("content", content) :: Nil)
             };
@@ -379,11 +394,11 @@ pub mod Weft.OpenApi {
             else ("parameters", Json.arr(List.map(paramToJson, r#params))) :: f2;
         let f4 = match r#requestBody {
             case None => f3
-            case Some((sc, reqd)) =>
+            case Some((mediaType, sc, reqd)) =>
                 let rb = Json.obj(
                     ("required", Json.bool(reqd)) ::
                     ("content", Json.obj(
-                        ("application/json", Json.obj(("schema", schemaToJson(sc)) :: Nil)) :: Nil
+                        (mediaType, Json.obj(("schema", schemaToJson(sc)) :: Nil)) :: Nil
                     )) ::
                     Nil
                 );

@@ -91,7 +91,7 @@ mod TestHtmlSsr {
                 |> SpecUi.renderHtml
         );
         assertTrue(String.contains({substr = "HTML SSR Tasks"}, html));
-        assertTrue(String.contains({substr = "2/2 journeys passing"}, html));
+        assertTrue(String.contains({substr = "2/2 passing"}, html));
         assertTrue(String.contains({substr = "100% route coverage"}, html))
     }
 

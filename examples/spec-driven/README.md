@@ -1,13 +1,19 @@
 # Spec-Driven API Example
 
-Demonstrates Weft's **Specifications in Code** stack end to end without spy effects or duplicate test suites:
+Demonstrates Weft's general, transport-agnostic **Specifications in Code** engine without effect spies, lying prose labels, or duplicate test suites:
 
-1. **`Weft.Codec`** — Bidirectional JSON codecs (`CreateTicket`, `TicketView`) unifying encoding, accumulating `Validate` decoding (`422`), OpenAPI 3.1 schemas, valid example JSON, and auto-generated negative contract payloads.
-2. **`Weft.Endpoint` + `Weft.ContractRouter`** — Single-source-of-truth typed HTTP endpoints with auth specs, path params, invariants, and zero-drift OpenAPI 3.1 + Swagger UI at `/docs`.
-3. **E2E Tests as Living Specs (`TestSession` + `Weft.Spec`)** — Real E2E tests in `test/TestSpecDriven.flix` wrap normal `TestSession` + `TestAssert` steps in `Spec.journeyUnder` / `Spec.whenStep` / `Spec.check`, asserting directly on real `TicketStore` and `JobStore` outcomes with 100% route coverage.
-4. **`Weft.SpecUi`** — Generates a self-contained Editorial Monograph HTML report (`build/spec-report.html` via `SpecUi.writeHtml`) with Product / QA / Engineering views, native SVG HTTP sequence diagrams, and business guarantees.
+1. **Self-Describing Expectations (`Spec.expectEq`, `Spec.expectDelta`, `Spec.expectStatus`, ...)** — Assertions themselves emit structured `Fact`s rendered directly into the specification sheet; `Spec.clause` / `Spec.captureClause` automatically fails if zero expectations are recorded.
+2. **Declarative Decision Tables (`Spec.table` / `Spec.tableUnder`)** — Typed `Inputs -> Expected Outcome` truth tables usable on pure functions, domain effects, SQLite, or HTTP.
+3. **Explicit State Lifecycles (`Spec.transitions` / `Spec.transitionsUnder`)** — `State × Command -> Transitioned(NextState) | Rejected(Reason)` verifying both legal and illegal transitions and rendering a formal transition matrix + native **Paper & Ink SVG state diagram** + Mermaid `stateDiagram-v2`.
+4. **Boundary & Generative Contracts (`Weft.Codec` + `Weft.Endpoint` + `Spec.fuzzContracts`)** — Single-source-of-truth bidirectional codecs (JSON & HTML forms) with accumulating `422` validation, OpenAPI 3.1 derivation, `Codec.assertLawful`, and automated negative/auth-guard/generative fuzzing.
+5. **Executable Domain Invariants & Stateful Property Specs (`Spec.withInvariants` + `Spec.stateMachine`)** — Domain invariants checked automatically after every step with zero extra effect-row bloat, paired with deterministic random sequences verified against a pure `Map` reference model.
+6. **100% Route + HTTP Status-Branch Coverage (`Spec.assertFullOutcomeCoverage`)** — Verifies every declared success AND error HTTP status (`200`, `201`, `400`, `401`, `404`, `422`).
 
-## Run Tests & Generate `build/spec-report.html`
+Running `flix test` exports both:
+- `build/spec-report.html` (`SpecUi.writeHtml`) — Self-contained **Editorial Monograph** HTML report with Product / QA / Engineering views and native SVG diagrams.
+- `build/SPEC.md` (`Spec.writeMarkdown`) — Deterministic, PR-diffable Markdown specification.
+
+## Run Tests & Generate Specification Artifacts
 
 ```bash
 flix test

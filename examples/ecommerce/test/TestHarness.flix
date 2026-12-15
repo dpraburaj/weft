@@ -27,6 +27,7 @@ mod TestHarness {
     use weft::Weft.Response
     use weft::Weft.Row
     use weft::Weft.SessionStore
+    use weft::Weft.SpecUi
     use weft::Weft.StaticStore
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
@@ -112,44 +113,47 @@ mod TestHarness {
         db: SqliteDb,
         assets: Map[String, Vector[Int8]],
         app: App[ShopApp.ShopEffects]
-    ): App[IO] = req -> {
-        if (Request.method(req) == Method.Get and Request.path(req) == "/health") {
-            LiveServer.healthResponse(db)
-        } else {
-            let s1: Unit -> Response \ {UserStore, OrderStore, SessionStore, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                run {
-                    app(req)
-                } with CatalogStore.runWithDb
-                  with CartStore.runWithDb;
+    ): App[IO] = {
+        let baseIoApp: App[IO] = req -> {
+            if (Request.method(req) == Method.Get and Request.path(req) == "/health") {
+                LiveServer.healthResponse(db)
+            } else {
+                let s1: Unit -> Response \ {UserStore, OrderStore, SessionStore, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
+                    run {
+                        app(req)
+                    } with CatalogStore.runWithDb
+                      with CartStore.runWithDb;
 
-            let s2: Unit -> Response \ {SessionStore, JobQueue, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                run {
-                    s1()
-                } with UserStore.runWithDb
-                  with OrderStore.runWithDb;
+                let s2: Unit -> Response \ {SessionStore, JobQueue, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
+                    run {
+                        s1()
+                    } with UserStore.runWithDb
+                      with OrderStore.runWithDb;
 
-            let s3: Unit -> Response \ {Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                run {
-                    s2()
-                } with SessionStore.runWithDb
-                  with JobQueue.runWithDb
-                  with Cache.runWithDb
-                  with RateLimiter.runWithDb;
+                let s3: Unit -> Response \ {Db, DbError, Random, Clock, StaticStore, Logger} = () ->
+                    run {
+                        s2()
+                    } with SessionStore.runWithDb
+                      with JobQueue.runWithDb
+                      with Cache.runWithDb
+                      with RateLimiter.runWithDb;
 
-            let s4: Unit -> Response \ {Random, Clock, Logger, IO} = () ->
-                run {
-                    s3()
-                } with StaticStore.runPure(assets)
-                  with Sqlite.runWith(db)
-                  with DbError.runToHttpErrorSafe
-                  with HttpError.runAsHtml;
+                let s4: Unit -> Response \ {Random, Clock, Logger, IO} = () ->
+                    run {
+                        s3()
+                    } with StaticStore.runPure(assets)
+                      with Sqlite.runWith(db)
+                      with DbError.runToHttpErrorSafe
+                      with HttpError.runAsHtml;
 
-            run {
-                s4()
-            } with Random.runWithSecureRandom
-              with Clock.runWithIO
-              with TestEffects.runSilentLogger
-        }
+                run {
+                    s4()
+                } with Random.runWithSecureRandom
+                  with Clock.runWithIO
+                  with TestEffects.runSilentLogger
+            }
+        };
+        SpecUi.serveDevAt("/_specs", "build", ShopSpec.portalUi(), baseIoApp)
     }
 
     ///
@@ -234,6 +238,32 @@ mod TestHarness {
         match res {
             case Ok(Some(Some(id))) => id
             case _                  => -1i64
+        }
+    }
+
+    pub def negativeStockCount(db: SqliteDb): Int64 \ IO = {
+        let res = run {
+            Db.queryOneMap("SELECT COUNT(*) AS cnt FROM products WHERE stock < 0", Nil, Row.requireInt64("cnt"))
+        } with Sqlite.runWith(db)
+          with DbError.runToResult;
+        match res {
+            case Ok(Some(n)) => n
+            case _           => -1i64
+        }
+    }
+
+    pub def invalidOrderIntegrityCount(db: SqliteDb): Int64 \ IO = {
+        let sql =
+            "SELECT COUNT(*) AS cnt FROM orders o " +
+            "WHERE o.total_cents <= 0 " +
+            "   OR NOT EXISTS (SELECT 1 FROM order_items oi WHERE oi.order_id = o.id AND oi.quantity > 0)";
+        let res = run {
+            Db.queryOneMap(sql, Nil, Row.requireInt64("cnt"))
+        } with Sqlite.runWith(db)
+          with DbError.runToResult;
+        match res {
+            case Ok(Some(n)) => n
+            case _           => -1i64
         }
     }
 

@@ -7,6 +7,7 @@ mod TestCodecAndEndpoint {
     use Weft.Codec
     use Weft.ContractRouter
     use Weft.Endpoint
+    use Weft.HtmlDoc
     use Weft.Json
     use Weft.Method
     use Weft.Middleware
@@ -18,6 +19,7 @@ mod TestCodecAndEndpoint {
     use Weft.Status
     use Weft.TestAssert
     use Weft.ValidationErrors
+    use Weft.View
 
     enum CreateOrderInput {
         case CreateOrderInput({
@@ -268,7 +270,92 @@ mod TestCodecAndEndpoint {
         assertTrue(String.contains({substr = "OrderView"}, oaJson));
         assertTrue(String.contains({substr = "bearerAuth"}, oaJson));
         assertEq(expected = 2, List.length(ContractRouter.endpoints(api)));
-        assertEq(expected = 2, List.length(ContractRouter.schemas(api)))
+        assertEq(expected = 2, List.length(ContractRouter.schemas(api)));
+
+        // 6. Generative & boundary fuzzing across all endpoints in ContractRouter
+        let fuzzCfg = ContractRouter.defaultFuzzConfig()
+            |> ContractRouter.withFuzzSamples(15)
+            |> ContractRouter.withFuzzBearer("secret-tok")
+            |> ContractRouter.withFuzzPathParam("id", "42");
+        let fuzzSum = ContractRouter.assertContracts(fuzzCfg, app, api);
+        assertTrue(ContractRouter.fuzzPassed(fuzzSum));
+        assertEq(expected = 2, ContractRouter.fuzzEndpointsChecked(fuzzSum));
+        assertEq(expected = 1, ContractRouter.fuzzAuthChecks(fuzzSum));
+        assertEq(expected = 30, ContractRouter.fuzzValidSamples(fuzzSum))
+    }
+
+    @Test
+    def testCodecGenerativeLawfulnessAndUnifiedFormHtmlRedirectEndpoints(): Unit \ Assert = {
+        let orderCodec = createOrderCodec();
+        let outCodec = orderViewCodec();
+
+        // 1. Property-test 40 generated samples + all negative boundaries automatically
+        Codec.assertLawful(12345i64, 40, orderCodec);
+        Codec.assertLawful(99999i64, 40, outCodec);
+
+        // Verify generated samples strictly obey qty in [1..20], email format, and tier enum
+        let generated = Codec.samples(77i64, 25, orderCodec);
+        assertEq(expected = 25, List.length(generated));
+        List.forEach(item -> {
+            let CreateOrderInput.CreateOrderInput(r) = item;
+            assertTrue(r#qty >= 1 and r#qty <= 20);
+            assertTrue(String.contains({substr = "@"}, r#email));
+            assertTrue(r#tier == "standard" or r#tier == "express")
+        }, generated);
+
+        // 2. Unified Form + HTML + Redirect Endpoints in ContractRouter (SSR/HTMX without route drift!)
+        let homeEp = Endpoint.get("/shop")
+            |> Endpoint.summary("Render SSR shop page")
+            |> Endpoint.htmlResponse(Status.ok());
+
+        let submitFormEp = Endpoint.post("/shop/orders")
+            |> Endpoint.summary("Submit HTML order form")
+            |> Endpoint.formBody(orderCodec)
+            |> Endpoint.seeOtherResponse;
+
+        let ssrRouter = ContractRouter.empty()
+            |> ContractRouter.implement(homeEp, _ ->
+                View.page("Coffee Shop", View.h1Text("Welcome to Weft Roasters"))
+            )
+            |> ContractRouter.implement(submitFormEp, inp -> {
+                let CreateOrderInput.CreateOrderInput(r) = inp;
+                "/shop/receipt?tier=${r#tier}&qty=${r#qty}"
+            });
+
+        let ssrApp: App[{}] = ContractRouter.toApp(ssrRouter)
+            |> Middleware.validationErrorJson
+            |> Middleware.errorJson;
+
+        // Valid HTML SSR GET
+        let homeRes = Endpoint.testCall(homeEp, (), ssrApp);
+        TestAssert.ok(homeRes);
+        TestAssert.contentTypeContains("text/html", homeRes);
+        TestAssert.bodyContains("Welcome to Weft Roasters", homeRes);
+
+        // Valid application/x-www-form-urlencoded POST -> 303 See Other
+        let formInput = CreateOrderInput.CreateOrderInput({
+            email = "grace@weft.dev",
+            qty   = 5,
+            tier  = "express",
+            note  = Some("Whole bean")
+        });
+        match Endpoint.testCallDecoded(submitFormEp, formInput, ssrApp) {
+            case Ok(loc) => assertEq(expected = "/shop/receipt?tier=express&qty=5", loc)
+            case Err(e)  => Assert.fail("Expected valid 303 redirect: ${e}")
+        };
+
+        // Generative fuzzing works seamlessly across HTML + Form + Redirect endpoints too!
+        let fuzzSum = ContractRouter.assertContracts(
+            ContractRouter.defaultFuzzConfig() |> ContractRouter.withFuzzSamples(12),
+            ssrApp,
+            ssrRouter
+        );
+        assertTrue(ContractRouter.fuzzPassed(fuzzSum));
+
+        // OpenAPI 3.1 reflects text/html and application/x-www-form-urlencoded
+        let oa = Json.encode(OpenApi.toJson(ContractRouter.toOpenApi("SSR Shop", "1.0.0", ssrRouter)));
+        assertTrue(String.contains({substr = "application/x-www-form-urlencoded"}, oa));
+        assertTrue(String.contains({substr = "text/html"}, oa))
     }
 
 }

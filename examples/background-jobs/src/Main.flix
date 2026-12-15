@@ -178,6 +178,7 @@ def main(): Unit \ IO = {
     use weft::Weft.JobWorker;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
+    use weft::Weft.SpecUi;
     use weft::Weft.WorkerConfig;
     use weft::Weft.WorkerHandle;
 
@@ -209,7 +210,7 @@ def main(): Unit \ IO = {
         }
     });
 
-    let ioApp: App[IO] = req ->
+    let baseIoApp: App[IO] = req ->
         run {
             app(req)
         } with JobBackend.runQueue(backend)
@@ -217,8 +218,12 @@ def main(): Unit \ IO = {
           with HttpError.runAsJson
           with Logger.runWithIO
           with Clock.runWithIO;
+    let portal = SpecUi.make("Order Jobs API", "1.0.0")
+        |> SpecUi.withEndpoints(OrderJobsApp.endpointSpecs());
+    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
 
     println("Starting Weft Background Jobs server on http://127.0.0.1:8080");
+    println("  Specs UI: http://127.0.0.1:8080/_specs");
     println("Try:");
     println("  curl -X POST http://127.0.0.1:8080/orders \\");
     println("       -H 'Content-Type: application/json' \\");

@@ -110,7 +110,7 @@ mod TestBookmarks {
                 |> SpecUi.renderHtml
         );
         assertTrue(String.contains({substr = "Bookmarks API"}, html));
-        assertTrue(String.contains({substr = "2/2 journeys passing"}, html));
+        assertTrue(String.contains({substr = "2/2 passing"}, html));
         assertTrue(String.contains({substr = "seq-svg"}, html))
     }
 

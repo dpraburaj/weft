@@ -95,15 +95,12 @@ mod TestSpecUi {
         let home = TestClient.get("/_specs", portalApp);
         TestAssert.ok(home);
         TestAssert.bodyContains("Catalog API", home);
-        TestAssert.bodyContains("1/1 journeys passing", home);
+        TestAssert.bodyContains("1/1 passing", home);
         TestAssert.bodyContains("100% route coverage", home);
         TestAssert.bodyContains("Creates a valid item", home);
         TestAssert.bodyContains("Business Guarantees", home);
         TestAssert.bodyContains("Price must be positive", home);
         TestAssert.bodyContains("seq-svg", home);
-        TestAssert.bodyContains("data-role=\"product\"", home);
-        TestAssert.bodyContains("data-role=\"qa\"", home);
-        TestAssert.bodyContains("data-role=\"dev\"", home);
         TestAssert.bodyContains("/_specs/swagger", home);
         TestAssert.bodyNotContains("/_specs/endpoints", home);
         TestAssert.bodyNotContains("/_specs/schemas", home);
@@ -153,7 +150,7 @@ mod TestSpecUi {
             case Ok(()) =>
                 let content = Files.readString(outFile.toPath(), StandardCharsets.UTF_8);
                 assertTrue(String.contains({substr = "Snapshot API"}, content));
-                assertTrue(String.contains({substr = "E2E TEST REPORT"}, content));
+                assertTrue(String.contains({substr = "0/0 passing"}, content));
                 assertTrue(String.contains({substr = "uncovered"}, content));
                 // Standalone HTML omits live server-only export links
                 assertEq(expected = false, String.contains({substr = "/_specs/openapi.json"}, content));
@@ -190,16 +187,80 @@ mod TestSpecUi {
 
         let res = TestClient.get("/_specs", app);
         TestAssert.ok(res);
-        TestAssert.bodyContains("199/200 journeys passing", res);
-        TestAssert.bodyContains("1 journey(s) require attention", res);
+        TestAssert.bodyContains("199/200 passing", res);
+        TestAssert.bodyContains("1 failing", res);
         TestAssert.bodyContains("id=\"toc-filter\"", res);
         TestAssert.bodyContains("Expand all", res);
-        TestAssert.bodyContains("#smoke", res);
-        TestAssert.bodyContains("#billing", res);
         TestAssert.bodyContains("class=\"trace-tpl\"", res);
         // Failing clause starts open automatically while passing clauses stay compact
         TestAssert.bodyContains("class=\"clause is-fail\" open", res);
         TestAssert.bodyContains("class=\"clause is-pass\" data-status=\"pass\"", res)
+    }
+
+    @Test
+    def testSpecUiWriteArtifactsAndServeDevAt(): Unit \ {Assert, IO} = {
+        let cr = ContractRouter.empty()
+            |> ContractRouter.implement(createItemEp(), inp -> {
+                let CreateItem.CreateItem(r) = inp;
+                ItemView.ItemView({ id = 1i64, name = r#name, priceCents = r#priceCents })
+            });
+        let baseApp: App[{}] = Router.empty()
+            |> Router.get("/health", () -> Response.ok("healthy"))
+            |> Router.merge(ContractRouter.router(cr))
+            |> Router.toApp
+            |> Middleware.validationErrorJson
+            |> Middleware.errorJson;
+
+        let tmpRoot = System.getProperty("java.io.tmpdir");
+        let buildDir = new File(tmpRoot, "weft-spec-dev-${System.nanoTime()}");
+        let buildPath = buildDir.getAbsolutePath();
+
+        let devUi = SpecUi.make("Dev Catalog API", "1.0.0")
+            |> SpecUi.withContractRouter(cr);
+        let devApp: App[IO] = SpecUi.serveDevAt("/_specs", buildPath, devUi, baseApp);
+
+        // 1. Before `flix test` writes artifacts: `/_specs`, `/_specs/swagger`, `/_specs/openapi.json`, and `/health` all work!
+        TestAssert.ok(TestClient.get("/health", devApp));
+        let preSpecs = TestClient.get("/_specs", devApp);
+        TestAssert.ok(preSpecs);
+        TestAssert.bodyContains("Dev Catalog API", preSpecs);
+        TestAssert.bodyContains("DRAFT", preSpecs);
+        TestAssert.ok(TestClient.get("/_specs/swagger", devApp));
+        TestAssert.ok(TestClient.get("/_specs/openapi.json", devApp));
+
+        // 2. After `flix test` calls `SpecUi.writeArtifacts`, `/_specs` & `/_specs/` live-reload the VERIFIED monograph!
+        let c1 = Spec.captureClause("Catalog", "Verifies item price math", () ->
+            Spec.expectEq("Item price cents", 450, 450)
+        );
+        let rep = Spec.report("Dev Catalog API", "1.0.0", c1 :: Nil);
+        match SpecUi.writeArtifacts(buildPath, devUi |> SpecUi.withReport(rep)) {
+            case Err(e) => Assert.fail("writeArtifacts failed: ${e}")
+            case Ok(()) =>
+                let postSpecs = TestClient.get("/_specs", devApp);
+                TestAssert.ok(postSpecs);
+                TestAssert.bodyContains("VERIFIED", postSpecs);
+                TestAssert.bodyContains("Verifies item price math", postSpecs);
+                TestAssert.bodyContains("/_specs/swagger", postSpecs);
+
+                let postSlash = TestClient.get("/_specs/", devApp);
+                TestAssert.ok(postSlash);
+                TestAssert.bodyContains("VERIFIED", postSlash);
+
+                let mdRes = TestClient.get("/_specs/spec.md", devApp);
+                TestAssert.ok(mdRes);
+                TestAssert.bodyContains("# Dev Catalog API (v1.0.0) — VERIFIED", mdRes);
+
+                let jsonRes = TestClient.get("/_specs/report.json", devApp);
+                TestAssert.ok(jsonRes);
+                TestAssert.bodyContains("\"passed\":true", jsonRes)
+        };
+
+        let _ = (new File(buildPath, "spec-report.html")).delete();
+        let _ = (new File(buildPath, "spec-portal.html")).delete();
+        let _ = (new File(buildPath, "SPEC.md")).delete();
+        let _ = (new File(buildPath, "spec-report.json")).delete();
+        let _ = buildDir.delete();
+        ()
     }
 
 }

@@ -6,6 +6,8 @@ pub mod Weft.Endpoint {
     use Weft.Endpoint.AuthSpec
     use Weft.Endpoint.EndpointMeta
     use Weft.Endpoint.ErrorSpec
+    use Weft.Headers
+    use Weft.HtmlDoc
     use Weft.HttpError
     use Weft.Json
     use Weft.Method
@@ -21,38 +23,45 @@ pub mod Weft.Endpoint {
     use Weft.ValidationError
 
     ///
-    /// First-class typed HTTP endpoint contract uniting:
+    /// First-class typed HTTP endpoint contract uniting JSON APIs, HTML/HTMX forms,
+    /// SSR views, and PRG redirects:
     /// - Route method + path pattern
-    /// - Typed request decoding & accumulating `ValidationError` via `Weft.Codec`
-    /// - Typed response encoding & status code via `Weft.Codec`
+    /// - Typed request decoding (`jsonBody` or `formBody`) with accumulating `ValidationError` (`422`)
+    /// - Typed response encoding (`jsonResponse`, `htmlResponse`, `redirectResponse`, `textResponse`, `noContentResponse`, `rawResponse`)
     /// - Zero-drift OpenAPI 3.1 metadata, auth requirements, error statuses, and business invariants
-    /// - Typed `TestClient` invocation and automatic negative contract testing
+    /// - Deterministic request generation (`sampleRequest`) and automatic negative/fuzz contract verification
     ///
     pub enum Endpoint[inp, out] {
         case Endpoint({
-            method          = Method,
-            pattern         = String,
-            summary         = String,
-            description     = Option[String],
-            tags            = List[String],
-            auth            = AuthSpec,
-            params          = List[Param],
-            invariants      = List[String],
-            decodeRequest   = Unit -> inp \ {Req, HttpError, ValidationError},
-            encodeRequest   = Option[inp -> Request -> Request],
-            requestSchema   = Option[SchemaMeta],
-            invalidPayloads = List[(String, Json)],
-            responseStatus  = Status,
-            encodeResponse  = out -> Response,
-            decodeResponse  = Response -> Result[String, out],
-            responseSchema  = Option[SchemaMeta],
-            errors          = List[ErrorSpec]
+            method                 = Method,
+            pattern                = String,
+            summary                = String,
+            description            = Option[String],
+            tags                   = List[String],
+            auth                   = AuthSpec,
+            params                 = List[Param],
+            invariants             = List[String],
+            requestMediaType       = Option[String],
+            decodeRequest          = Unit -> inp \ {Req, HttpError, ValidationError},
+            encodeRequest          = Option[inp -> Request -> Request],
+            sampleInput            = Option[Int64 -> inp],
+            sampleRequestBody      = Option[Int64 -> (String, String)],
+            requestSchema          = Option[SchemaMeta],
+            invalidPayloads        = List[(String, Json)],
+            invalidRawPayloads     = List[(String, String, String)],
+            responseStatus         = Status,
+            responseMediaType      = Option[String],
+            encodeResponse         = out -> Response,
+            decodeResponse         = Response -> Result[String, out],
+            verifyContractResponse = Response -> Result[String, Unit],
+            responseSchema         = Option[SchemaMeta],
+            errors                 = List[ErrorSpec]
         })
     }
 
     ///
     /// Declarative authentication / authorization requirement on an `Endpoint`.
-    /// Reflected in OpenAPI security schemes and rendered as badges in `Weft.SpecUi`.
+    /// Reflected in OpenAPI security schemes, Spec UI, and automatic auth-boundary fuzzing.
     ///
     pub enum AuthSpec with Eq {
         case Public
@@ -84,24 +93,30 @@ pub mod Weft.Endpoint {
     }
 
     ///
-    /// Type-erased metadata snapshot of an `Endpoint[inp, out]` used by `ContractRouter`,
-    /// `OpenApi`, `Weft.Spec` coverage tracking, and `Weft.SpecUi`.
+    /// Type-erased metadata & generative contract verifier snapshot of an `Endpoint[inp, out]`
+    /// used by `ContractRouter`, `OpenApi`, `Weft.Spec` coverage tracking, `ContractRouter.fuzz`,
+    /// and `Weft.SpecUi`.
     ///
     pub enum EndpointMeta {
         case EndpointMeta({
-            method          = Method,
-            pattern         = String,
-            summary         = String,
-            description     = Option[String],
-            tags            = List[String],
-            auth            = AuthSpec,
-            params          = List[Param],
-            invariants      = List[String],
-            requestSchema   = Option[SchemaMeta],
-            responseStatus  = Status,
-            responseSchema  = Option[SchemaMeta],
-            errors          = List[ErrorSpec],
-            invalidPayloads = List[(String, Json)]
+            method                 = Method,
+            pattern                = String,
+            summary                = String,
+            description            = Option[String],
+            tags                   = List[String],
+            auth                   = AuthSpec,
+            params                 = List[Param],
+            invariants             = List[String],
+            requestMediaType       = Option[String],
+            requestSchema          = Option[SchemaMeta],
+            sampleRequestBody      = Option[Int64 -> (String, String)],
+            responseStatus         = Status,
+            responseMediaType      = Option[String],
+            responseSchema         = Option[SchemaMeta],
+            verifyContractResponse = Response -> Result[String, Unit],
+            errors                 = List[ErrorSpec],
+            invalidPayloads        = List[(String, Json)],
+            invalidRawPayloads     = List[(String, String, String)]
         })
     }
 
@@ -112,23 +127,29 @@ pub mod Weft.Endpoint {
         let autoPathParams = extractPathParams(normalized)
             |> List.map(pName -> OpenApi.pathParam(pName, OpenApi.stringSchema(), "Path parameter ${pName}"));
         Endpoint.Endpoint({
-            method          = method,
-            pattern         = normalized,
-            summary         = "${method} ${normalized}",
-            description     = None,
-            tags            = Nil,
-            auth            = AuthSpec.Public,
-            params          = autoPathParams,
-            invariants      = Nil,
-            decodeRequest   = () -> (),
-            encodeRequest   = None,
-            requestSchema   = None,
-            invalidPayloads = Nil,
-            responseStatus  = Status.ok(),
-            encodeResponse  = _ -> Response.noContent(),
-            decodeResponse  = _ -> Ok(()),
-            responseSchema  = None,
-            errors          = Nil
+            method                 = method,
+            pattern                = normalized,
+            summary                = "${method} ${normalized}",
+            description            = None,
+            tags                   = Nil,
+            auth                   = AuthSpec.Public,
+            params                 = autoPathParams,
+            invariants             = Nil,
+            requestMediaType       = None,
+            decodeRequest          = () -> (),
+            encodeRequest          = None,
+            sampleInput            = Some(_ -> ()),
+            sampleRequestBody      = None,
+            requestSchema          = None,
+            invalidPayloads        = Nil,
+            invalidRawPayloads     = Nil,
+            responseStatus         = Status.ok(),
+            responseMediaType      = None,
+            encodeResponse         = _ -> Response.noContent(),
+            decodeResponse         = _ -> Ok(()),
+            verifyContractResponse = _ -> Ok(()),
+            responseSchema         = None,
+            errors                 = Nil
         })
     }
 
@@ -138,73 +159,216 @@ pub mod Weft.Endpoint {
     pub def patch(pattern: String): Endpoint[Unit, Unit]  = make(Method.Patch, pattern)
     pub def delete(pattern: String): Endpoint[Unit, Unit] = make(Method.Delete, pattern)
 
-    // --- Input / Output Contract Combinators ---
+    // --- Input Contract Combinators (JSON & HTML/HTMX Forms) ---
 
     ///
     /// Declares that this endpoint accepts a JSON request body validated by `codec`.
-    /// Automatically registers `400 Bad Request` and `422 Unprocessable Entity` error contracts
-    /// and captures generated invalid payloads for negative contract tests.
+    /// Automatically wires `400`/`422` validation, OpenAPI JSON schema, deterministic
+    /// request fuzzing, and synthesized negative payloads.
     ///
     pub def jsonBody(codec: Codec[newInp], ep: Endpoint[oldInp, out]): Endpoint[newInp, out] = {
         let Endpoint.Endpoint(r) = ep;
         let errs1 = addErrorIfAbsent(Status.badRequest(), "Malformed JSON payload", None, r#errors);
         let errs2 = addErrorIfAbsent(Status.unprocessableEntity(), "Validation failed", None, errs1);
+        let invalids = Codec.invalidExamples(codec);
+        let rawInvalids =
+            ("malformed JSON syntax", "application/json", "{malformed_json:") ::
+            List.map(match (lbl, j) -> (lbl, "application/json", Json.encode(j)), invalids);
         Endpoint.Endpoint({
-            method          = r#method,
-            pattern         = r#pattern,
-            summary         = r#summary,
-            description     = r#description,
-            tags            = r#tags,
-            auth            = r#auth,
-            params          = r#params,
-            invariants      = r#invariants,
-            decodeRequest   = () -> Codec.decodeJsonStringOrFail(codec, Req.body()),
-            encodeRequest   = Some(v -> req ->
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = Some("application/json"),
+            decodeRequest          = () -> Codec.decodeJsonStringOrFail(codec, Req.body()),
+            encodeRequest          = Some(v -> req ->
                 req
                     |> Request.withHeader("Content-Type", "application/json")
                     |> Request.withBody(Codec.encodeString(codec, v))
             ),
-            requestSchema   = Some(Codec.schemaMeta(codec)),
-            invalidPayloads = Codec.invalidExamples(codec),
-            responseStatus  = r#responseStatus,
-            encodeResponse  = r#encodeResponse,
-            decodeResponse  = r#decodeResponse,
-            responseSchema  = r#responseSchema,
-            errors          = errs2
+            sampleInput            = Some(seed -> Codec.generate(seed, codec)),
+            sampleRequestBody      = Some(seed -> ("application/json", Codec.encodeString(codec, Codec.generate(seed, codec)))),
+            requestSchema          = Some(Codec.schemaMeta(codec)),
+            invalidPayloads        = invalids,
+            invalidRawPayloads     = rawInvalids,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs2
         })
     }
+
+    ///
+    /// Declares that this endpoint accepts an `application/x-www-form-urlencoded` request body
+    /// (HTML `<form>` or HTMX `hx-post`) validated by `codec` with accumulating `422` errors.
+    /// Eliminates route/schema drift between JSON APIs and SSR/HTMX apps!
+    ///
+    pub def formBody(codec: Codec[newInp], ep: Endpoint[oldInp, out]): Endpoint[newInp, out] = {
+        let Endpoint.Endpoint(r) = ep;
+        let errs = addErrorIfAbsent(Status.unprocessableEntity(), "Form validation failed", None, r#errors);
+        let formInvalids = Codec.invalidFormExamples(codec)
+            |> List.map(match (lbl, rawForm) -> (lbl, "application/x-www-form-urlencoded", rawForm));
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = Some("application/x-www-form-urlencoded"),
+            decodeRequest          = () -> Codec.decodeFormStringOrFail(codec, Req.body()),
+            encodeRequest          = Some(v -> req ->
+                req
+                    |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                    |> Request.withBody(Codec.encodeFormString(codec, v))
+            ),
+            sampleInput            = Some(seed -> Codec.generate(seed, codec)),
+            sampleRequestBody      = Some(seed -> ("application/x-www-form-urlencoded", Codec.encodeFormString(codec, Codec.generate(seed, codec)))),
+            requestSchema          = Some(Codec.schemaMeta(codec)),
+            invalidPayloads        = Codec.invalidExamples(codec),
+            invalidRawPayloads     = formInvalids,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs
+        })
+    }
+
+    // --- Output Contract Combinators (JSON, HTML/SSR, Redirect, Text, Raw) ---
 
     ///
     /// Declares that this endpoint returns a JSON response with HTTP `status` encoded by `codec`.
     ///
     pub def jsonResponse(status: Status, codec: Codec[newOut], ep: Endpoint[inp, oldOut]): Endpoint[inp, newOut] = {
         let Endpoint.Endpoint(r) = ep;
+        let decoder = res -> match Json.parse(Response.body(res)) {
+            case Err(e) => Err("Response is not valid JSON: ${e}")
+            case Ok(j)  => match Codec.decode(codec, j) {
+                case Ok(v)     => Ok(v)
+                case Err(errs) => Err("Response violated output codec: ${Weft.ValidationErrors.summary(errs)}")
+            }
+        };
         Endpoint.Endpoint({
-            method          = r#method,
-            pattern         = r#pattern,
-            summary         = r#summary,
-            description     = r#description,
-            tags            = r#tags,
-            auth            = r#auth,
-            params          = r#params,
-            invariants      = r#invariants,
-            decodeRequest   = r#decodeRequest,
-            encodeRequest   = r#encodeRequest,
-            requestSchema   = r#requestSchema,
-            invalidPayloads = r#invalidPayloads,
-            responseStatus  = status,
-            encodeResponse  = v -> Json.toResponseWithStatus(status, Codec.encode(codec, v)),
-            decodeResponse  = res -> match Json.parse(Response.body(res)) {
-                case Err(e) => Err("Response is not valid JSON: ${e}")
-                case Ok(j)  => match Codec.decode(codec, j) {
-                    case Ok(v)     => Ok(v)
-                    case Err(errs) => Err("Response violated output codec: ${Weft.ValidationErrors.summary(errs)}")
-                }
-            },
-            responseSchema  = Some(Codec.schemaMeta(codec)),
-            errors          = r#errors
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = r#decodeRequest,
+            encodeRequest          = r#encodeRequest,
+            sampleInput            = r#sampleInput,
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = status,
+            responseMediaType      = Some("application/json"),
+            encodeResponse         = v -> Json.toResponseWithStatus(status, Codec.encode(codec, v)),
+            decodeResponse         = decoder,
+            verifyContractResponse = res -> Result.map(_ -> (), decoder(res)),
+            responseSchema         = Some(Codec.schemaMeta(codec)),
+            errors                 = r#errors
         })
     }
+
+    ///
+    /// Declares that this endpoint returns an SSR or HTMX `HtmlDoc` (`text/html; charset=utf-8`)
+    /// with HTTP `status`.
+    ///
+    pub def htmlResponse(status: Status, ep: Endpoint[inp, oldOut]): Endpoint[inp, HtmlDoc] = {
+        let Endpoint.Endpoint(r) = ep;
+        let decoder = res -> {
+            let ct = Option.getWithDefault("", Headers.get("Content-Type", Response.headers(res)));
+            if (String.contains({substr = "text/html"}, String.toLowerCase(ct)))
+                Ok(HtmlDoc.HtmlDoc(Response.body(res)))
+            else
+                Err("Expected Content-Type containing 'text/html', got '${ct}'")
+        };
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = r#decodeRequest,
+            encodeRequest          = r#encodeRequest,
+            sampleInput            = r#sampleInput,
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = status,
+            responseMediaType      = Some("text/html"),
+            encodeResponse         = doc -> HtmlDoc.toResponseWithStatus(status, doc),
+            decodeResponse         = decoder,
+            verifyContractResponse = res -> Result.map(_ -> (), decoder(res)),
+            responseSchema         = None,
+            errors                 = r#errors
+        })
+    }
+
+    ///
+    /// Declares that this endpoint responds with an HTTP redirect (`status`, e.g. `Status.seeOther()`
+    /// or `Status.found()`) whose `Location` header is returned by the handler as a `String`.
+    ///
+    pub def redirectResponse(status: Status, ep: Endpoint[inp, oldOut]): Endpoint[inp, String] = {
+        let Endpoint.Endpoint(r) = ep;
+        let decoder = res -> match Headers.get("Location", Response.headers(res)) {
+            case Some(loc) if not String.isEmpty(loc) => Ok(loc)
+            case _ => Err("Expected non-empty redirect 'Location' header")
+        };
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = r#decodeRequest,
+            encodeRequest          = r#encodeRequest,
+            sampleInput            = r#sampleInput,
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = status,
+            responseMediaType      = None,
+            encodeResponse         = loc -> Response.redirect(loc) |> Response.withStatus(status),
+            decodeResponse         = decoder,
+            verifyContractResponse = res -> Result.map(_ -> (), decoder(res)),
+            responseSchema         = None,
+            errors                 = r#errors
+        })
+    }
+
+    ///
+    /// Convenience shorthand for `Endpoint.redirectResponse(Status.seeOther())` (`303 See Other` PRG).
+    ///
+    pub def seeOtherResponse(ep: Endpoint[inp, oldOut]): Endpoint[inp, String] =
+        redirectResponse(Status.seeOther(), ep)
 
     ///
     /// Declares that this endpoint returns `204 No Content`.
@@ -212,23 +376,29 @@ pub mod Weft.Endpoint {
     pub def noContentResponse(ep: Endpoint[inp, oldOut]): Endpoint[inp, Unit] = {
         let Endpoint.Endpoint(r) = ep;
         Endpoint.Endpoint({
-            method          = r#method,
-            pattern         = r#pattern,
-            summary         = r#summary,
-            description     = r#description,
-            tags            = r#tags,
-            auth            = r#auth,
-            params          = r#params,
-            invariants      = r#invariants,
-            decodeRequest   = r#decodeRequest,
-            encodeRequest   = r#encodeRequest,
-            requestSchema   = r#requestSchema,
-            invalidPayloads = r#invalidPayloads,
-            responseStatus  = Status.noContent(),
-            encodeResponse  = _ -> Response.noContent(),
-            decodeResponse  = _ -> Ok(()),
-            responseSchema  = None,
-            errors          = r#errors
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = r#decodeRequest,
+            encodeRequest          = r#encodeRequest,
+            sampleInput            = r#sampleInput,
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = Status.noContent(),
+            responseMediaType      = None,
+            encodeResponse         = _ -> Response.noContent(),
+            decodeResponse         = _ -> Ok(()),
+            verifyContractResponse = _ -> Ok(()),
+            responseSchema         = None,
+            errors                 = r#errors
         })
     }
 
@@ -238,23 +408,62 @@ pub mod Weft.Endpoint {
     pub def textResponse(status: Status, ep: Endpoint[inp, oldOut]): Endpoint[inp, String] = {
         let Endpoint.Endpoint(r) = ep;
         Endpoint.Endpoint({
-            method          = r#method,
-            pattern         = r#pattern,
-            summary         = r#summary,
-            description     = r#description,
-            tags            = r#tags,
-            auth            = r#auth,
-            params          = r#params,
-            invariants      = r#invariants,
-            decodeRequest   = r#decodeRequest,
-            encodeRequest   = r#encodeRequest,
-            requestSchema   = r#requestSchema,
-            invalidPayloads = r#invalidPayloads,
-            responseStatus  = status,
-            encodeResponse  = s -> Response.text(s) |> Response.withStatus(status),
-            decodeResponse  = res -> Ok(Response.body(res)),
-            responseSchema  = Some(Codec.schemaMeta(Codec.string() |> Codec.withName("PlainText"))),
-            errors          = r#errors
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = r#decodeRequest,
+            encodeRequest          = r#encodeRequest,
+            sampleInput            = r#sampleInput,
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = status,
+            responseMediaType      = Some("text/plain"),
+            encodeResponse         = s -> Response.text(s) |> Response.withStatus(status),
+            decodeResponse         = res -> Ok(Response.body(res)),
+            verifyContractResponse = _ -> Ok(()),
+            responseSchema         = Some(Codec.schemaMeta(Codec.string() |> Codec.withName("PlainText"))),
+            errors                 = r#errors
+        })
+    }
+
+    ///
+    /// Declares that this endpoint returns a raw `Weft.Response` directly (useful for mixed
+    /// HTMX partial/redirect handlers, custom headers, or SSE streams mounted in `ContractRouter`).
+    ///
+    pub def rawResponse(status: Status, ep: Endpoint[inp, oldOut]): Endpoint[inp, Response] = {
+        let Endpoint.Endpoint(r) = ep;
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = r#decodeRequest,
+            encodeRequest          = r#encodeRequest,
+            sampleInput            = r#sampleInput,
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = status,
+            responseMediaType      = None,
+            encodeResponse         = res -> res,
+            decodeResponse         = res -> Ok(res),
+            verifyContractResponse = _ -> Ok(()),
+            responseSchema         = None,
+            errors                 = r#errors
         })
     }
 
@@ -337,11 +546,6 @@ pub mod Weft.Endpoint {
 
     // --- Router Mounting ---
 
-    ///
-    /// Mounts `ep` onto `router` using a strongly-typed `handler: inp -> out \ ef1`.
-    /// Automatically decodes and validates the request via the endpoint's input `Codec`
-    /// and encodes the return value with the endpoint's declared response status and output `Codec`.
-    ///
     pub def mount(
         ep: Endpoint[inp, out],
         h: inp -> out \ ef1,
@@ -355,27 +559,21 @@ pub mod Weft.Endpoint {
         }, router)
     }
 
-    // --- Typed Request Construction & Testing ---
+    // --- Typed Request Construction, Sampling & Testing ---
 
-    ///
-    /// Substitutes `:param` placeholders in `pattern` using `pathParams`.
-    ///
     pub def resolvePath(pattern: String, pathParams: List[(String, String)]): String = {
         let paramMap = List.toMap(pathParams);
         let segs = String.splitOn({substr = "/"}, pattern);
         let resolved = List.map(seg ->
             if (String.startsWith({prefix = ":"}, seg)) {
                 let pName = String.sliceRight({start = 1}, seg);
-                Map.getWithDefault(pName, seg, paramMap)
+                Map.getWithDefault(pName, "1", paramMap)
             } else seg
         , segs);
         let joined = String.intercalate("/", resolved);
         if (String.startsWith({prefix = "/"}, joined)) joined else "/${joined}"
     }
 
-    ///
-    /// Builds a typed `Request` matching `ep`'s method, resolved path, and encoded body.
-    ///
     pub def toRequest(ep: Endpoint[inp, out], pathParams: List[(String, String)], input: inp): Request = {
         let Endpoint.Endpoint(r) = ep;
         let resolved = resolvePath(r#pattern, pathParams);
@@ -387,14 +585,55 @@ pub mod Weft.Endpoint {
     }
 
     ///
-    /// Executes `ep` directly against an in-memory `App[ef]` with zero IO.
+    /// Deterministically generates a valid typed input for `ep` from `seed` (if `ep` has a body or `Unit` input).
     ///
+    pub def sampleInput(seed: Int64, ep: Endpoint[inp, out]): Option[inp] = {
+        let Endpoint.Endpoint(r) = ep;
+        Option.map(gen -> gen(seed), r#sampleInput)
+    }
+
+    ///
+    /// Builds a valid randomized `Request` for `m` (`EndpointMeta`) from `seed` and `pathParams`.
+    ///
+    pub def sampleMetaRequest(seed: Int64, pathParams: List[(String, String)], m: EndpointMeta): Request = {
+        let EndpointMeta.EndpointMeta(r) = m;
+        let resolved = resolvePath(r#pattern, pathParams);
+        let baseReq = Request.make(r#method, resolved);
+        match r#sampleRequestBody {
+            case None => baseReq
+            case Some(gen) =>
+                let (ct, body) = gen(seed);
+                baseReq
+                    |> Request.withHeader("Content-Type", ct)
+                    |> Request.withBody(body)
+        }
+    }
+
+    ///
+    /// Builds all synthesized negative/invalid `Request`s for `m` (`EndpointMeta`).
+    ///
+    pub def invalidMetaRequests(pathParams: List[(String, String)], m: EndpointMeta): List[(String, Request)] = {
+        let EndpointMeta.EndpointMeta(r) = m;
+        let resolved = resolvePath(r#pattern, pathParams);
+        List.map(match (lbl, ct, rawBody) -> {
+            let req = Request.make(r#method, resolved)
+                |> Request.withHeader("Content-Type", ct)
+                |> Request.withBody(rawBody);
+            (lbl, req)
+        }, r#invalidRawPayloads)
+    }
+
+    ///
+    /// Verifies that `res` conforms to `m`'s output contract whenever `res` has `m`'s declared success status.
+    ///
+    pub def verifyMetaResponse(m: EndpointMeta, res: Response): Result[String, Unit] = {
+        let EndpointMeta.EndpointMeta(r) = m;
+        (r#verifyContractResponse)(res)
+    }
+
     pub def testCall(ep: Endpoint[inp, out], input: inp, app: App[ef]): Response \ ef =
         app(toRequest(ep, Nil, input))
 
-    ///
-    /// Executes `ep` with path parameters directly against an in-memory `App[ef]`.
-    ///
     pub def testCallWithParams(
         ep: Endpoint[inp, out],
         pathParams: List[(String, String)],
@@ -403,9 +642,6 @@ pub mod Weft.Endpoint {
     ): Response \ ef =
         app(toRequest(ep, pathParams, input))
 
-    ///
-    /// Decodes a `Response` using `ep`'s declared output `Codec`, verifying status and schema.
-    ///
     pub def decodeResponse(ep: Endpoint[inp, out], res: Response): Result[String, out] = {
         let Endpoint.Endpoint(r) = ep;
         let expectedCode = Status.code(r#responseStatus);
@@ -416,37 +652,19 @@ pub mod Weft.Endpoint {
             (r#decodeResponse)(res)
     }
 
-    ///
-    /// Calls `ep` against `app` and immediately decodes + verifies the response against `ep`'s output contract.
-    ///
     pub def testCallDecoded(ep: Endpoint[inp, out], input: inp, app: App[ef]): Result[String, out] \ ef =
         decodeResponse(ep, testCall(ep, input, app))
 
-    ///
-    /// Sends every automatically synthesized invalid JSON payload from `ep`'s input `Codec`
-    /// through `app`, applying `transformReq` (e.g. to attach auth headers) to each request.
-    ///
     pub def testInvalidPayloads(
         ep: Endpoint[inp, out],
         pathParams: List[(String, String)],
         transformReq: Request -> Request \ ef2,
         app: App[ef1]
     ): List[(String, Response)] \ ef1 + ef2 = {
-        let Endpoint.Endpoint(r) = ep;
-        let resolved = resolvePath(r#pattern, pathParams);
-        List.map(match (label, badJson) -> {
-            let req = Request.make(r#method, resolved)
-                |> Request.withHeader("Content-Type", "application/json")
-                |> Request.withBody(Json.encode(badJson))
-                |> transformReq;
-            (label, app(req))
-        }, r#invalidPayloads)
+        let m = meta(ep);
+        List.map(match (label, req) -> (label, app(transformReq(req))), invalidMetaRequests(pathParams, m))
     }
 
-    ///
-    /// Automatically asserts that every synthesized invalid payload from `ep`'s input `Codec`
-    /// is rejected with `400 Bad Request` or `422 Unprocessable Entity`.
-    ///
     pub def assertInvalidPayloadsRejected(
         ep: Endpoint[inp, out],
         pathParams: List[(String, String)],
@@ -468,40 +686,35 @@ pub mod Weft.Endpoint {
 
     // --- Metadata Extraction & OpenAPI Generation ---
 
-    ///
-    /// Extracts type-erased `EndpointMeta` from a typed `Endpoint[inp, out]`.
-    ///
     pub def meta(ep: Endpoint[inp, out]): EndpointMeta = {
         let Endpoint.Endpoint(r) = ep;
         EndpointMeta.EndpointMeta({
-            method          = r#method,
-            pattern         = r#pattern,
-            summary         = r#summary,
-            description     = r#description,
-            tags            = r#tags,
-            auth            = r#auth,
-            params          = r#params,
-            invariants      = r#invariants,
-            requestSchema   = r#requestSchema,
-            responseStatus  = r#responseStatus,
-            responseSchema  = r#responseSchema,
-            errors          = r#errors,
-            invalidPayloads = r#invalidPayloads
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            requestSchema          = r#requestSchema,
+            sampleRequestBody      = r#sampleRequestBody,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            responseSchema         = r#responseSchema,
+            verifyContractResponse = r#verifyContractResponse,
+            errors                 = r#errors,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads
         })
     }
 
-    ///
-    /// Prefixes an `EndpointMeta`'s pattern with `prefix` (used by `ContractRouter.prefix`/`scope`).
-    ///
     pub def prefixMeta(p: String, m: EndpointMeta): EndpointMeta = {
         let EndpointMeta.EndpointMeta(r) = m;
         EndpointMeta.EndpointMeta({ pattern = Url.joinPaths(p, r#pattern) | r })
     }
 
-    ///
-    /// Checks whether a concrete HTTP request `(reqMethod, reqPath)` matches an `EndpointMeta`
-    /// pattern (handling `:param` and `*wildcard` segments and stripping any query string).
-    ///
     pub def matchesRequest(reqMethod: Method, reqPath: String, m: EndpointMeta): Bool = {
         let EndpointMeta.EndpointMeta(r) = m;
         if (r#method != reqMethod)
@@ -525,10 +738,6 @@ pub mod Weft.Endpoint {
         case _ => false
     }
 
-    ///
-    /// Builds a zero-drift OpenAPI 3.1 document from a list of `EndpointMeta` specs,
-    /// automatically registering all named component schemas and auth security schemes.
-    ///
     pub def toOpenApi(title: String, version: String, endpoints: List[EndpointMeta]): OpenApi = {
         let base = OpenApi.make(title, version);
         List.foldLeft((spec, em) -> {
@@ -564,17 +773,28 @@ pub mod Weft.Endpoint {
                         OpenApi.refSchema(Codec.metaName(sm))
                     else
                         Codec.metaSchema(sm);
-                    OpenApi.withJsonRequestBody(refOrInline, true, op3)
+                    let mediaType = Option.getWithDefault("application/json", r#requestMediaType);
+                    OpenApi.withContentRequestBody(mediaType, refOrInline, true, op3)
             };
-            let op5 = match r#responseSchema {
-                case None =>
-                    OpenApi.withEmptyResponse(Status.code(r#responseStatus), Status.reason(r#responseStatus), op4)
-                case Some(sm) =>
+            let statusCode = Status.code(r#responseStatus);
+            let statusReason = Status.reason(r#responseStatus);
+            let op5 = match (r#responseMediaType, r#responseSchema) {
+                case (Some("text/html"), _) =>
+                    OpenApi.withHtmlResponse(statusCode, statusReason, op4)
+                case (Some(mt), Some(sm)) =>
                     let refOrInline = if (Codec.metaName(sm) != "Anonymous")
                         OpenApi.refSchema(Codec.metaName(sm))
                     else
                         Codec.metaSchema(sm);
-                    OpenApi.withJsonResponse(Status.code(r#responseStatus), Status.reason(r#responseStatus), refOrInline, op4)
+                    OpenApi.withContentResponse(statusCode, statusReason, mt, refOrInline, op4)
+                case (_, Some(sm)) =>
+                    let refOrInline = if (Codec.metaName(sm) != "Anonymous")
+                        OpenApi.refSchema(Codec.metaName(sm))
+                    else
+                        Codec.metaSchema(sm);
+                    OpenApi.withJsonResponse(statusCode, statusReason, refOrInline, op4)
+                case _ =>
+                    OpenApi.withEmptyResponse(statusCode, statusReason, op4)
             };
             let op6 = List.foldLeft((o, errSpec) -> {
                 let ErrorSpec.ErrorSpec(es) = errSpec;
@@ -604,8 +824,10 @@ pub mod Weft.Endpoint {
     pub def metaAuth(m: EndpointMeta): AuthSpec                  = let EndpointMeta.EndpointMeta(r) = m; r#auth
     pub def metaParams(m: EndpointMeta): List[Param]             = let EndpointMeta.EndpointMeta(r) = m; r#params
     pub def metaInvariants(m: EndpointMeta): List[String]        = let EndpointMeta.EndpointMeta(r) = m; r#invariants
+    pub def metaRequestMediaType(m: EndpointMeta): Option[String] = let EndpointMeta.EndpointMeta(r) = m; r#requestMediaType
     pub def metaRequestSchema(m: EndpointMeta): Option[SchemaMeta] = let EndpointMeta.EndpointMeta(r) = m; r#requestSchema
     pub def metaResponseStatus(m: EndpointMeta): Status          = let EndpointMeta.EndpointMeta(r) = m; r#responseStatus
+    pub def metaResponseMediaType(m: EndpointMeta): Option[String] = let EndpointMeta.EndpointMeta(r) = m; r#responseMediaType
     pub def metaResponseSchema(m: EndpointMeta): Option[SchemaMeta] = let EndpointMeta.EndpointMeta(r) = m; r#responseSchema
     pub def metaErrors(m: EndpointMeta): List[ErrorSpec]         = let EndpointMeta.EndpointMeta(r) = m; r#errors
     pub def metaInvalidPayloads(m: EndpointMeta): List[(String, Json)] = let EndpointMeta.EndpointMeta(r) = m; r#invalidPayloads

@@ -16,6 +16,7 @@ mod SpecDriven {
     use weft::Weft.Router
     use weft::Weft.Server
     use weft::Weft.ServerConfig
+    use weft::Weft.SpecUi
     use weft::Weft.Status
     use weft::Weft.ValidationError
 
@@ -259,22 +260,28 @@ mod SpecDriven {
             }
         }
 
+    pub def portalUi(): SpecUi =
+        SpecUi.make("Support Tickets API", "1.0.0")
+            |> SpecUi.withDescription("Living Specifications: Decision Tables, State Lifecycles, Fact Sheets, Generative Contracts & Invariants")
+            |> SpecUi.withContractRouter(buildContractRouter())
+
     pub def serve(): Unit \ IO = {
         let nextId = new AtomicLong(1i64);
         let storeMap = new ConcurrentHashMap();
         let app = buildApp();
 
-        let ioApp: App[IO] = req ->
+        let baseIoApp: App[IO] = req ->
             run { app(req) }
                 with runLiveTicketStore(nextId, storeMap)
                 with JobQueue.runWithStore
                 with JobStore.runPure
                 with Clock.runWithIO;
+        let ioApp = SpecUi.serveDevAt("/_specs", "build", portalUi(), baseIoApp);
 
         println("Weft Spec-Driven API listening on http://127.0.0.1:8080");
+        println("  Specs UI:      http://127.0.0.1:8080/_specs");
         println("  Swagger UI:    http://127.0.0.1:8080/docs");
         println("  OpenAPI JSON:  http://127.0.0.1:8080/openapi.json");
-        println("  E2E Spec HTML: run `flix test` -> build/spec-report.html");
         match Server.serve(ServerConfig.local(8080), ioApp) {
             case Ok(())   => ()
             case Err(msg) => println("Server error: ${msg}")

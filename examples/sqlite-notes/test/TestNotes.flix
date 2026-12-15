@@ -156,7 +156,7 @@ mod TestNotes {
 
                 let html = renderSpecHtml(rep);
                 assertTrue(String.contains({substr = "SQLite Notes API"}, html));
-                assertTrue(String.contains({substr = "3/3 journeys passing"}, html));
+                assertTrue(String.contains({substr = "3/3 passing"}, html));
                 assertTrue(String.contains({substr = "100% route coverage"}, html))
             case (Err(e), _, _) => Assert.fail("CRUD journey SQLite setup failed: ${e}")
             case (_, Err(e), _) => Assert.fail("RBAC journey SQLite setup failed: ${e}")

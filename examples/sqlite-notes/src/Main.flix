@@ -268,6 +268,7 @@ def main(): Unit \ IO = {
     use weft::Weft.Migration;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
+    use weft::Weft.SpecUi;
 
     match Sqlite.open(SqliteConfig.file("notes.db")) {
         case Err(msg) =>
@@ -285,7 +286,7 @@ def main(): Unit \ IO = {
                 case Ok(applied) =>
                     println("Applied migrations: ${applied}");
                     let app = NotesApp.buildApp();
-                    let ioApp: App[IO] = req ->
+                    let baseIoApp: App[IO] = req ->
                         run {
                             app(req)
                         } with Sqlite.runWith(db)
@@ -293,8 +294,12 @@ def main(): Unit \ IO = {
                           with HttpError.runAsJson
                           with Logger.runWithIO
                           with Clock.runWithIO;
+                    let portal = SpecUi.make("SQLite Notes API", "1.0.0")
+                        |> SpecUi.withEndpoints(NotesApp.endpointSpecs());
+                    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
 
                     println("Starting Weft SQLite Notes server on http://127.0.0.1:8080 (db: notes.db)");
+                    println("  Specs UI: http://127.0.0.1:8080/_specs");
                     println("Try:");
                     println("  curl -X POST http://127.0.0.1:8080/api/notes \\");
                     println("       -H 'Authorization: Bearer writer-token' \\");

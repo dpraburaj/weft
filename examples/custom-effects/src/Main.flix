@@ -294,13 +294,14 @@ def main(): Unit \ IO = {
     use weft::Weft.App;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
+    use weft::Weft.SpecUi;
 
     let storeState = LiveBookmarkStore.init();
     let app = BookmarkApp.buildApp();
 
     // The compiler statically verifies that EVERY custom effect (`BookmarkStore`,
     // `Notifier`, `Logger`, `Clock`) is handled before `Server.serve` will compile!
-    let ioApp: App[IO] = req ->
+    let baseIoApp: App[IO] = req ->
         run {
             app(req)
         } with LiveBookmarkStore.runWithIO(storeState)
@@ -312,8 +313,12 @@ def main(): Unit \ IO = {
           }
           with Logger.runWithIO
           with Clock.runWithIO;
+    let portal = SpecUi.make("Bookmarks API", "1.0.0")
+        |> SpecUi.withEndpoints(BookmarkApp.endpointSpecs());
+    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
 
     println("Starting Weft Custom Effects (Bookmarks) server on http://127.0.0.1:8080");
+    println("  Specs UI: http://127.0.0.1:8080/_specs");
     println("Try:");
     println("  curl http://127.0.0.1:8080/bookmarks");
     println("  curl -X POST http://127.0.0.1:8080/bookmarks \\");

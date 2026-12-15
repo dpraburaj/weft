@@ -268,19 +268,24 @@ def main(): Unit \ IO = {
     use weft::Weft.App;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
+    use weft::Weft.SpecUi;
 
     let storeState = LiveTaskStore.init();
     let app = HtmlSsrApp.buildApp();
 
-    let ioApp: App[IO] = req ->
+    let baseIoApp: App[IO] = req ->
         run {
             app(req)
         } with LiveTaskStore.runWithIO(storeState)
           with Logger.runWithIO
           with Clock.runWithIO;
+    let portal = SpecUi.make("Tasks SSR App", "1.0.0")
+        |> SpecUi.withEndpoints(HtmlSsrApp.endpointSpecs());
+    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
 
     println("Starting Weft HTML SSR server on http://127.0.0.1:8080");
-    println("  App: http://127.0.0.1:8080/");
+    println("  App:      http://127.0.0.1:8080/");
+    println("  Specs UI: http://127.0.0.1:8080/_specs");
 
     match Server.serve(ServerConfig.local(8080), ioApp) {
         case Ok(())   => ()

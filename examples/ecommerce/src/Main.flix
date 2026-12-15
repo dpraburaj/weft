@@ -20,6 +20,7 @@ mod LiveServer {
     use weft::Weft.Request
     use weft::Weft.Response
     use weft::Weft.SessionStore
+    use weft::Weft.SpecUi
     use weft::Weft.StaticStore
     use weft::Weft.Status
 
@@ -29,44 +30,47 @@ mod LiveServer {
     /// `Cache`, `RateLimiter`, `StaticStore`) to pooled WAL SQLite and the local filesystem,
     /// plus exposes a live `/health` endpoint reporting DB liveness and WAL reader pool stats.
     ///
-    pub def wire(db: SqliteDb, publicDir: String, app: App[ShopApp.ShopEffects]): App[IO] = req -> {
-        if (Request.method(req) == Method.Get and Request.path(req) == "/health") {
-            healthResponse(db)
-        } else {
-            let s1: Unit -> Response \ {UserStore, OrderStore, SessionStore, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                run {
-                    app(req)
-                } with CatalogStore.runWithDb
-                  with CartStore.runWithDb;
+    pub def wire(db: SqliteDb, publicDir: String, app: App[ShopApp.ShopEffects]): App[IO] = {
+        let baseIoApp: App[IO] = req -> {
+            if (Request.method(req) == Method.Get and Request.path(req) == "/health") {
+                healthResponse(db)
+            } else {
+                let s1: Unit -> Response \ {UserStore, OrderStore, SessionStore, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
+                    run {
+                        app(req)
+                    } with CatalogStore.runWithDb
+                      with CartStore.runWithDb;
 
-            let s2: Unit -> Response \ {SessionStore, JobQueue, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                run {
-                    s1()
-                } with UserStore.runWithDb
-                  with OrderStore.runWithDb;
+                let s2: Unit -> Response \ {SessionStore, JobQueue, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
+                    run {
+                        s1()
+                    } with UserStore.runWithDb
+                      with OrderStore.runWithDb;
 
-            let s3: Unit -> Response \ {Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                run {
-                    s2()
-                } with SessionStore.runWithDb
-                  with JobQueue.runWithDb
-                  with Cache.runWithDb
-                  with RateLimiter.runWithDb;
+                let s3: Unit -> Response \ {Db, DbError, Random, Clock, StaticStore, Logger} = () ->
+                    run {
+                        s2()
+                    } with SessionStore.runWithDb
+                      with JobQueue.runWithDb
+                      with Cache.runWithDb
+                      with RateLimiter.runWithDb;
 
-            let s4: Unit -> Response \ {Random, Clock, Logger, IO} = () ->
-                run {
-                    s3()
-                } with StaticStore.runFromDir(publicDir)
-                  with Sqlite.runWith(db)
-                  with DbError.runToHttpErrorSafe
-                  with HttpError.runAsHtml;
+                let s4: Unit -> Response \ {Random, Clock, Logger, IO} = () ->
+                    run {
+                        s3()
+                    } with StaticStore.runFromDir(publicDir)
+                      with Sqlite.runWith(db)
+                      with DbError.runToHttpErrorSafe
+                      with HttpError.runAsHtml;
 
-            run {
-                s4()
-            } with Random.runWithSecureRandom
-              with Clock.runWithIO
-              with Logger.runWithIO
-        }
+                run {
+                    s4()
+                } with Random.runWithSecureRandom
+                  with Clock.runWithIO
+                  with Logger.runWithIO
+            }
+        };
+        SpecUi.serveDevAt("/_specs", "build", ShopSpec.portalUi(), baseIoApp)
     }
 
     pub def healthResponse(db: SqliteDb): Response \ IO = {
@@ -226,6 +230,8 @@ def main(): Unit \ IO = {
                     println("  Customer:    ada@example.com / coffee123");
                     println("  Catalog API: http://127.0.0.1:${port}/api/products");
                     println("  SSE Stream:  http://127.0.0.1:${port}/api/events/catalog");
+                    println("  Specs UI:    http://127.0.0.1:${port}/_specs");
+                    println("  Swagger UI:  http://127.0.0.1:${port}/_specs/swagger");
 
                     // 3. Hardened server with coordinated graceful shutdown draining HTTP, Scheduler, Worker & SQLite pool
                     let shutdownHooks =

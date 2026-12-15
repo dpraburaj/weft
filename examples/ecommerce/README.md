@@ -95,7 +95,8 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 5 feature-slice test suites + E2E living spec (generates build/spec-report.html)
+# Run all 5 feature-slice test suites + domain & wire specification suite
+# (exports build/spec-report.html Editorial Monograph + build/SPEC.md)
 flix test
 
 # Start the server on http://127.0.0.1:8080

@@ -101,7 +101,7 @@ mod TestHello {
                 |> SpecUi.renderHtml
         );
         assertTrue(String.contains({substr = "Hello World API"}, html));
-        assertTrue(String.contains({substr = "3/3 journeys passing"}, html));
+        assertTrue(String.contains({substr = "3/3 passing"}, html));
         assertTrue(String.contains({substr = "100% route coverage"}, html))
     }
 
