@@ -302,9 +302,12 @@ pub mod Weft.OpenApi {
             |> Router.get(docsPath, () -> HtmlDoc.toResponse(docsHtml))
     }
 
-    // --- Internal Serializers ---
+    // --- Schema Serialization ---
 
-    def schemaToJson(s: Schema): Json = match s {
+    ///
+    /// Serializes a `Schema` node to its OpenAPI 3.1 / JSON Schema `Json` representation.
+    ///
+    pub def schemaToJson(s: Schema): Json = match s {
         case Schema.Prim(t, None) =>
             Json.obj(("type", Json.str(t)) :: Nil)
         case Schema.Prim(t, Some(fmt)) =>

@@ -136,6 +136,7 @@ let createdId = Db.transactionHttp(() ->
 | **Jobs & Scheduling** | `JobQueue`, `JobStore`, `JobBackend`, `JobWorker`, `Scheduler` | Pure/InMemory/SQLite/Postgres (`SKIP LOCKED`) backends, outbox, deduplication, retries, graceful draining, interval & UTC cron |
 | **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 HTTP client |
 | **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + PubSub, Prometheus, W3C tracing, `/healthz`/`/readyz` |
+| **Specs in Code** | `Codec`, `Endpoint`, `ContractRouter`, `Spec`, `SpecTrace`, `SpecUi` | Bidirectional JSON codecs (encode + accumulating `Validate` + OpenAPI + auto negative cases), typed endpoints, pure BDD specs with effect tracing & route coverage, unified `/_specs` Dev UI |
 | **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects` | Stateless & stateful cookie/CSRF/HTMX testing, diagnostic assertions, `runStandard`/`runManualClock`, `Sqlite.withInMemory` |
 
 ## Examples
@@ -147,6 +148,7 @@ Runnable projects live in [`examples/`](examples/README.md):
 - [`sqlite-notes`](examples/sqlite-notes/) — SQLite REST API with typed `Weft.Sql.*`, migrations, `Db.transactionHttp`, `409 Conflict` mapping
 - [`background-jobs`](examples/background-jobs/) — Virtual-thread `JobWorker`, delayed jobs, backoff retries, clock-driven tests
 - [`html-ssr`](examples/html-ssr/) — Pure `Weft.View` server-rendered HTML, forms, `Middleware.errorHtml`
+- [`spec-driven`](examples/spec-driven/) — Specifications in code: bidirectional `Codec`, typed `Endpoint`/`ContractRouter`, pure `Spec` + `SpecTrace` effect assertions, 100% route coverage, and live `/_specs` `SpecUi` dev portal
 - [`ecommerce`](examples/ecommerce/) — Full **Weft Roasters** store (Vertical Slices, SSR + HTMX, SQLite WAL, `Weft.Sql.*`, sessions/CSRF/PBKDF2, multipart uploads, outbox jobs, mailer, scheduler, `TestSession` E2E)
 
 ```bash
