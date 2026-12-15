@@ -1,4 +1,5 @@
 mod TestNotes {
+    use Assert.assertEq
     use Assert.assertTrue
     use weft::Weft.Db.Sqlite
     use weft::Weft.DbError
@@ -7,7 +8,9 @@ mod TestNotes {
     use weft::Weft.Migration
     use weft::Weft.Request
     use weft::Weft.Response
+    use weft::Weft.Spec
     use weft::Weft.TestAssert
+    use weft::Weft.TestClient
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
 
@@ -82,5 +85,31 @@ mod TestNotes {
             TestAssert.ok(rList);
             TestAssert.jsonField("count", Json.int(0), rList)
         })
+
+    @Test
+    def testExecutableSpecFullCoverageAndSpecUi(): Unit \ {Assert, IO} = {
+        let report = NotesApp.runSpecsInMemory();
+        Spec.assertAll(report);
+        Spec.assertFullCoverage(report);
+        assertEq(expected = 100, Spec.coveragePercent(report));
+
+        let app = NotesApp.buildAppWithSpec(Some(report));
+        match Sqlite.withInMemory(db -> {
+            let page = run {
+                TestClient.get("/_specs", app)
+            } with Sqlite.runWith(db)
+              with DbError.runToHttpError
+              with HttpError.runAsJson
+              with TestEffects.runSilentLogger
+              with TestEffects.runFixedClock(0i64);
+            TestAssert.ok(page);
+            TestAssert.bodyContains("SQLite Notes API", page);
+            TestAssert.bodyContains("3/3 scenarios passing", page);
+            TestAssert.bodyContains("100% route coverage", page)
+        }) {
+            case Ok(()) => ()
+            case Err(e) => Assert.fail("In-memory SQLite failed: ${e}")
+        }
+    }
 
 }

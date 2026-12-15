@@ -1,6 +1,6 @@
 # Weft Roasters — Real-World E-Commerce Example
 
-A complete server-rendered **Flix + Weft + SQLite (WAL pooled) + HTMX** e-commerce storefront, customer portal, admin dashboard, JSON/SSE catalog API, and scheduled maintenance worker demonstrating Weft `v0.20.0`, structured using **Vertical Slice Architecture** (Jimmy Bogard) + **Algebraic-Effect Persistence Stores** (Repository Pattern).
+A complete server-rendered **Flix + Weft + SQLite (WAL pooled) + HTMX** e-commerce storefront, customer portal, admin dashboard, JSON/SSE catalog API, scheduled maintenance worker, and living business specification (`Weft.Spec` + `Weft.SpecUi`) demonstrating Weft `v0.22.0`, structured using **Vertical Slice Architecture** (Jimmy Bogard) + **Algebraic-Effect Persistence Stores** (Repository Pattern).
 
 ## Architecture (Vertical Slices + Algebraic-Effect Stores)
 
@@ -98,7 +98,7 @@ cd examples/ecommerce
 # Run all 5 feature-slice test suites (pure store tests + zero-socket SQLite E2E)
 flix test
 
-# Start the server on http://127.0.0.1:8080
+# Start the server on http://127.0.0.1:8080 (Living Specs UI at http://127.0.0.1:8080/_specs)
 flix run
 ```
 

@@ -200,7 +200,8 @@ def main(): Unit \ IO = {
                         }
                     });
 
-                    let app = ShopApp.build(secret, Crypto.defaultPasswordIterations());
+                    let startupSpecReport = ShopSpec.runFullBusinessSpec();
+                    let app = ShopApp.buildWithSpec(secret, Crypto.defaultPasswordIterations(), Some(startupSpecReport));
                     let ioApp = LiveServer.wire(db, publicDir, app);
                     let srvCfg = ServerConfig.local(port)
                         |> ServerConfig.withReadTimeoutMs(15000i64)
@@ -216,10 +217,12 @@ def main(): Unit \ IO = {
                         case None    => "Logger (dev mode)"
                     };
 
-                    println("Weft Roasters e-commerce server (Weft v0.10.0) running at http://127.0.0.1:${port}");
+                    println("Weft Roasters e-commerce server (Weft v0.22.0) running at http://127.0.0.1:${port}");
                     println("  Database:    ${dbPath} (${poolDesc})");
                     println("  Mailer:      ${mailDesc}");
                     println("  Health:      http://127.0.0.1:${port}/health");
+                    println("  Specs UI:    http://127.0.0.1:${port}/_specs");
+                    println("  Swagger UI:  http://127.0.0.1:${port}/_specs/swagger");
                     println("  Storefront:  http://127.0.0.1:${port}/");
                     println("  Cart:        http://127.0.0.1:${port}/cart");
                     println("  Admin:       http://127.0.0.1:${port}/admin  (admin@weftroasters.com / admin123)");

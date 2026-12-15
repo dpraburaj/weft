@@ -31,6 +31,8 @@ mod ShopApp {
     use weft::Weft.Session
     use weft::Weft.SessionConfig
     use weft::Weft.SessionStore
+    use weft::Weft.Spec.SpecReport
+    use weft::Weft.SpecUi
     use weft::Weft.StaticConfig
     use weft::Weft.StaticFiles
     use weft::Weft.StaticStore
@@ -87,7 +89,24 @@ mod ShopApp {
     /// - `Features.Admin`    (`/admin/*`)
     /// - Static assets       (`/static/*` — with `ETag`, `304`, and `206` Range support)
     ///
-    pub def build(sessionSecret: String, passwordIterations: Int32): App[ShopEffects] = {
+    pub def build(sessionSecret: String, passwordIterations: Int32): App[ShopEffects] =
+        buildWithSpec(sessionSecret, passwordIterations, None)
+
+    pub def buildCore(sessionSecret: String, passwordIterations: Int32): App[ShopEffects] =
+        buildInternal(sessionSecret, passwordIterations, None)
+
+    pub def buildWithSpec(
+        sessionSecret: String,
+        passwordIterations: Int32,
+        specReport: Option[SpecReport]
+    ): App[ShopEffects] =
+        buildInternal(sessionSecret, passwordIterations, Some(ShopSpec.portal(specReport)))
+
+    def buildInternal(
+        sessionSecret: String,
+        passwordIterations: Int32,
+        portalOpt: Option[SpecUi]
+    ): App[ShopEffects] = {
         let sessionCfg = SessionConfig.default(sessionSecret)
             |> SessionConfig.withCookieName("weft_shop_session")
             |> SessionConfig.withTtlSeconds(86400 * 7);
@@ -121,16 +140,20 @@ mod ShopApp {
             CatalogFeature.apiRoutes();
 
         // 4. Compose full application router
+        let baseRouted = Router.empty()
+            |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
+            |> Router.merge(CatalogFeature.mediaRoutes())
+            |> Router.merge(publicReadRouter)
+            |> Router.merge(publicMutRouter)
+            |> Router.merge(checkoutRouter)
+            |> Router.scope("/admin", adminRouter)
+            |> Router.scope("/api", apiRouter);
+        let fullRouter = match portalOpt {
+            case Some(p) => Router.merge(SpecUi.mountAt("/_specs", p), baseRouted)
+            case None    => baseRouted
+        };
         let routed: App[{CatalogStore, CartStore, UserStore, OrderStore, Cache, RateLimiter, HttpError, Session, Random, Clock, StaticStore}] =
-            Router.empty()
-                |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
-                |> Router.merge(CatalogFeature.mediaRoutes())
-                |> Router.merge(publicReadRouter)
-                |> Router.merge(publicMutRouter)
-                |> Router.merge(checkoutRouter)
-                |> Router.scope("/admin", adminRouter)
-                |> Router.scope("/api", apiRouter)
-                |> Router.toApp;
+            fullRouter |> Router.toApp;
 
         let withErr: App[{CatalogStore, CartStore, UserStore, OrderStore, Cache, RateLimiter, Session, Random, Clock, StaticStore}] =
             routed |> Middleware.errorNegotiated;

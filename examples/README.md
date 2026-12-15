@@ -1,6 +1,6 @@
 # Weft Examples
 
-Each directory below is a standalone Flix project demonstrating a different slice of **Weft**. Every example includes both a runnable virtual-thread HTTP server (`flix run`) and a test suite (`flix test`).
+Each directory below is a standalone Flix project demonstrating a different slice of **Weft**. Every example includes a runnable virtual-thread HTTP server (`flix run`), a test suite (`flix test`), executable **`Weft.Spec`** behavioral specifications with 100% route coverage, and the editorial **`Weft.SpecUi`** portal mounted at `http://127.0.0.1:8080/_specs` (plus Swagger UI at `/_specs/swagger`).
 
 ## Index
 

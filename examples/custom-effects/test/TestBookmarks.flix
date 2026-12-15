@@ -1,7 +1,9 @@
 mod TestBookmarks {
     use Assert.assertEq
     use weft::Weft.Json
+    use weft::Weft.Spec
     use weft::Weft.TestAssert
+    use weft::Weft.TestClient
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
 
@@ -78,6 +80,26 @@ mod TestBookmarks {
         TestAssert.unauthorized(rNoAuth);
         TestAssert.forbidden(rViewer);
         assertEq(expected = Nil, events)
+    }
+
+    @Test
+    def testExecutableSpecWithNotifierTraceAndSpecUi(): Unit \ Assert = {
+        let report = BookmarkApp.runLiveSpecsPure();
+        Spec.assertAll(report);
+        Spec.assertFullCoverage(report);
+        assertEq(expected = 100, Spec.coveragePercent(report));
+
+        let app = BookmarkApp.buildApp();
+        let (specsPage, _) = run {
+            TestClient.get("/_specs", app)
+        } with BookmarkDomain.runStorePure(Nil)
+          with BookmarkDomain.runNotifierCollecting
+          with TestEffects.runSilentLogger
+          with TestEffects.runFixedClock(0i64);
+        TestAssert.ok(specsPage);
+        TestAssert.bodyContains("Bookmarks API", specsPage);
+        TestAssert.bodyContains("Notifier.bookmark.created", specsPage);
+        TestAssert.bodyContains("seq-svg", specsPage)
     }
 
 }

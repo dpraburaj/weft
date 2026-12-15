@@ -1,13 +1,22 @@
 mod HtmlSsrApp {
     use Time.Clock
     use weft::Weft.App
+    use weft::Weft.Endpoint
+    use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HtmlDoc
     use weft::Weft.HttpError
     use weft::Weft.Middleware
+    use weft::Weft.OpenApi
     use weft::Weft.Req
+    use weft::Weft.Request
     use weft::Weft.Response
     use weft::Weft.Router
+    use weft::Weft.Spec
+    use weft::Weft.Spec.SpecReport
+    use weft::Weft.SpecTrace
+    use weft::Weft.SpecUi
     use weft::Weft.Status
+    use weft::Weft.TestEffects
     use weft::Weft.Url
     use weft::Weft.View
     use weft::Weft.View.{
@@ -46,7 +55,7 @@ mod HtmlSsrApp {
             frag(Vector#{
                 header(Vector#{
                     h1Text("Weft HTML Builder"),
-                    nav(Vector#{ link("/", "Tasks") })
+                    nav(Vector#{ link("/", "Tasks"), text(" · "), link("/_specs", "Living Specs") })
                 }),
                 main_(Vector#{ bodyContent })
             })
@@ -132,7 +141,87 @@ mod HtmlSsrApp {
         Response.redirect("/")
     }
 
-    pub def buildApp(): App[{TaskStore, Logger, Clock}] =
+    pub def watchTaskStore(f: Unit -> a \ ef): a \ (ef - TaskStore) + {TaskStore, SpecTrace} =
+        run {
+            f()
+        } with handler TaskStore {
+            def listTasks(k) = k(TaskStore.listTasks())
+            def addTask(title, k) = {
+                SpecTrace.record("TaskStore", "addTask", "title=${title}");
+                k(TaskStore.addTask(title))
+            }
+            def toggleTask(id, k) = {
+                SpecTrace.record("TaskStore", "toggleTask", "id=${id}");
+                k(TaskStore.toggleTask(id))
+            }
+        }
+
+    pub def endpointSpecs(): List[EndpointMeta] = {
+        let homeEp = Endpoint.get("/")
+            |> Endpoint.summary("Render server-side HTML task list")
+            |> Endpoint.tag("SSR Pages")
+            |> Endpoint.textResponse(Status.ok())
+            |> Endpoint.invariant("All user-supplied task titles are HTML-escaped by Weft.View (XSS-safe)");
+        let addEp = Endpoint.post("/tasks")
+            |> Endpoint.summary("Create a task from form submission")
+            |> Endpoint.tag("SSR Forms")
+            |> Endpoint.textResponse(Status.found())
+            |> Endpoint.errorResponse(Status.badRequest(), "Missing or blank task title")
+            |> Endpoint.invariant("Redirects via Post-Redirect-Get to '/?flash=Added' on success");
+        let toggleEp = Endpoint.post("/tasks/:id/toggle")
+            |> Endpoint.summary("Toggle completion state of a task")
+            |> Endpoint.tag("SSR Forms")
+            |> Endpoint.pathParam("id", OpenApi.integerSchema(), "Task ID")
+            |> Endpoint.textResponse(Status.found())
+            |> Endpoint.errorResponse(Status.notFound(), "Task not found");
+        Endpoint.meta(homeEp) :: Endpoint.meta(addEp) :: Endpoint.meta(toggleEp) :: Nil
+    }
+
+    pub def buildSpec(): Spec =
+        Spec.suite("HTML SSR Tasks App",
+            Spec.featureDesc(
+                "Server-Rendered Task List",
+                "Pure Weft.View HTML rendering, XSS escaping, and Post-Redirect-Get form workflows",
+                Spec.rule("Users can view, add (with automatic XSS escaping), and toggle tasks",
+                    Spec.scenario("Adding a task with HTML characters escapes it after PRG redirect", () -> {
+                        Spec.givenFollowRedirects(true);
+                        let _ = Spec.whenGet("/");
+                        Spec.thenStatus(200);
+                        Spec.thenBodyContains("Write Flix");
+                        let formReq = Request.post("/tasks")
+                            |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                            |> Request.withBody(Url.encodeQuery(("title", "Ship <Weft>") :: Nil));
+                        let _ = Spec.whenRequest("Submit new task form", formReq);
+                        Spec.thenStatus(200);
+                        Spec.thenBodyContains("Ship &lt;Weft&gt;");
+                        Spec.thenBodyContains("<div class=\"alert\">Added</div>");
+                        Spec.thenEffect("TaskStore", "addTask")
+                    }) ::
+                    Spec.scenario("Toggling an existing task marks it completed", () -> {
+                        Spec.givenFollowRedirects(true);
+                        let _ = Spec.whenRequest("Toggle task #1", Request.post("/tasks/1/toggle"));
+                        Spec.thenStatus(200);
+                        Spec.thenBodyContains("<span class=\"done\">Write Flix</span>");
+                        Spec.thenEffect("TaskStore", "toggleTask")
+                    }) ::
+                    Spec.scenario("Blank task titles are rejected with 400", () -> {
+                        let badForm = Request.post("/tasks")
+                            |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                            |> Request.withBody(Url.encodeQuery(("title", "   ") :: Nil));
+                        let _ = Spec.whenRequest("Submit blank task form", badForm);
+                        Spec.thenStatus(400);
+                        Spec.thenNoEffect("TaskStore", "addTask")
+                    }) ::
+                    Nil
+                ) ::
+                Nil
+            ) :: Nil
+        )
+            |> Spec.withVersion("1.0.0")
+            |> Spec.withDescription("Living specification for pure SSR HTML views, XSS escaping, and PRG forms.")
+            |> Spec.withEndpoints(endpointSpecs())
+
+    def coreApp(): App[{TaskStore, Logger, Clock}] =
         Router.empty()
             |> Router.get("/", homePage)
             |> Router.post("/tasks", createTask)
@@ -141,6 +230,40 @@ mod HtmlSsrApp {
             |> Middleware.errorHtml
             |> Middleware.timingHeader
             |> Middleware.requestLogger
+
+    pub def runLiveSpecsPure(): SpecReport = {
+        let seed = { id = 1, title = "Write Flix", done = false } :: Nil;
+        let base = coreApp();
+        let traced = req ->
+            run { base(req) }
+                with watchTaskStore;
+        Spec.executeIsolated(
+            execOne ->
+                run { execOne() }
+                    with runStorePure(seed)
+                    with TestEffects.runSilentLogger
+                    with TestEffects.runFixedClock(1000i64),
+            traced,
+            buildSpec()
+        )
+    }
+
+    pub def buildApp(): App[{TaskStore, Logger, Clock}] = {
+        let portal = SpecUi.make("HTML SSR Tasks", "1.0.0")
+            |> SpecUi.withDescription("Pure Weft.View SSR pages, PRG forms, XSS safety & live TaskStore traces")
+            |> SpecUi.withEndpoints(endpointSpecs())
+            |> SpecUi.withLiveRunner(runLiveSpecsPure);
+
+        Router.empty()
+            |> Router.get("/", homePage)
+            |> Router.post("/tasks", createTask)
+            |> Router.post("/tasks/:id/toggle", toggleTaskHandler)
+            |> Router.merge(SpecUi.mountAt("/_specs", portal))
+            |> Router.toApp
+            |> Middleware.errorHtml
+            |> Middleware.timingHeader
+            |> Middleware.requestLogger
+    }
 
     ///
     /// Pure region-scoped `TaskStore` handler for zero-IO tests.
@@ -256,7 +379,8 @@ def main(): Unit \ IO = {
           with Clock.runWithIO;
 
     println("Starting Weft HTML SSR server on http://127.0.0.1:8080");
-    println("Open http://127.0.0.1:8080 in your browser!");
+    println("  App:             http://127.0.0.1:8080/");
+    println("  Living Specs UI: http://127.0.0.1:8080/_specs");
 
     match Server.serve(ServerConfig.local(8080), ioApp) {
         case Ok(())   => ()

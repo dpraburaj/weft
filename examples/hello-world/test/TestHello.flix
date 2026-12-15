@@ -2,6 +2,7 @@ mod TestHello {
     use Assert.assertEq
     use Logger.Severity
     use weft::Weft.Json
+    use weft::Weft.Spec
     use weft::Weft.TestAssert
     use weft::Weft.TestClient
     use weft::Weft.TestEffects
@@ -59,6 +60,23 @@ mod TestHello {
         TestAssert.header("X-Theme", "dark", res);
         let _ = TestAssert.headerPresent("Set-Cookie", res);
         ()
+    }
+
+    @Test
+    def testExecutableSpecAndSpecUi(): Unit \ Assert = {
+        let report = HelloApp.runLiveSpecsPure();
+        Spec.assertAll(report);
+        Spec.assertFullCoverage(report);
+        assertEq(expected = 100, Spec.coveragePercent(report));
+
+        let app = HelloApp.buildApp();
+        let specsPage = run {
+            TestClient.get("/_specs", app)
+        } with TestEffects.runSilentLogger
+          with TestEffects.runFixedClock(0i64);
+        TestAssert.ok(specsPage);
+        TestAssert.bodyContains("Hello World API", specsPage);
+        TestAssert.bodyContains("5/5 scenarios passing", specsPage)
     }
 
 }

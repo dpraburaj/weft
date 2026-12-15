@@ -1,6 +1,8 @@
 mod TestHtmlSsr {
     use Assert.assertEq
+    use weft::Weft.Spec
     use weft::Weft.TestAssert
+    use weft::Weft.TestClient
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
 
@@ -38,6 +40,25 @@ mod TestHtmlSsr {
             TestAssert.bodyContains("<span class=\"done\">Write Flix</span>", rAfterToggle);
             assertEq(expected = Some("/"), TestSession.lastUrl(browser))
         }
+    }
+
+    @Test
+    def testExecutableSpecAndSpecUi(): Unit \ Assert = {
+        let report = HtmlSsrApp.runLiveSpecsPure();
+        Spec.assertAll(report);
+        Spec.assertFullCoverage(report);
+        assertEq(expected = 100, Spec.coveragePercent(report));
+
+        let app = HtmlSsrApp.buildApp();
+        let page = run {
+            TestClient.get("/_specs", app)
+        } with HtmlSsrApp.runStorePure(Nil)
+          with TestEffects.runSilentLogger
+          with TestEffects.runFixedClock(0i64);
+        TestAssert.ok(page);
+        TestAssert.bodyContains("HTML SSR Tasks", page);
+        TestAssert.bodyContains("TaskStore.addTask", page);
+        TestAssert.bodyContains("100% route coverage", page)
     }
 
 }

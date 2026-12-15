@@ -6,6 +6,7 @@ mod TestOrders {
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
     use weft::Weft.Json
+    use weft::Weft.Spec
     use weft::Weft.TestAssert
     use weft::Weft.TestClient
     use weft::Weft.TestEffects
@@ -72,6 +73,26 @@ mod TestOrders {
               with TestEffects.runManualClock(now)
               with TestEffects.runSilentLogger
         }
+    }
+
+    @Test
+    def testExecutableSpecJobQueueTracesAndSpecUi(): Unit \ Assert = {
+        let report = OrderJobsApp.runLiveSpecsPure();
+        Spec.assertAll(report);
+        Spec.assertFullCoverage(report);
+        assertEq(expected = 100, Spec.coveragePercent(report));
+
+        let app = OrderJobsApp.buildApp();
+        let page = run {
+            TestClient.get("/_specs", app)
+        } with JobQueue.runWithStore
+          with JobStore.runPure
+          with TestEffects.runFixedClock(1000i64)
+          with TestEffects.runSilentLogger;
+        TestAssert.ok(page);
+        TestAssert.bodyContains("Background Jobs API", page);
+        TestAssert.bodyContains("JobQueue.enqueue", page);
+        TestAssert.bodyContains("seq-svg", page)
     }
 
 }
