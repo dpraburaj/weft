@@ -974,7 +974,16 @@ pub mod Weft.Codec {
         decodeOrFail(codec, j)
     }
 
-    // --- HTML Form (`application/x-www-form-urlencoded`) Execution ---
+    // --- HTML Form & Scalar Path/Query (`application/x-www-form-urlencoded`) Execution ---
+
+    ///
+    /// Encodes a domain value into a `Map[String, String]` of field names to string values.
+    ///
+    pub def encodeFormMap(codec: Codec[a], value: a): Map[String, String] =
+        match jsonToFormPairs(encode(codec, value)) {
+            case Some(pairs) => List.toMap(pairs)
+            case None        => Map.empty()
+        }
 
     ///
     /// Encodes a domain value into an `application/x-www-form-urlencoded` string using
@@ -987,7 +996,37 @@ pub mod Weft.Codec {
         }
 
     ///
-    /// Decodes and validates a parsed HTML form `Map[String, String]` against `codec`,
+    /// Encodes a scalar domain value (`Int64`, `Int32`, `String`, `Bool`, etc.) into a plain
+    /// text segment suitable for URL path parameters, query parameters, or HTML attributes.
+    ///
+    pub def encodeText(codec: Codec[a], value: a): String = {
+        let j = encode(codec, value);
+        match jsonScalarToString(j) {
+            case Some(s) => s
+            case None    => Json.encode(j)
+        }
+    }
+
+    ///
+    /// Decodes and validates a single raw text segment (such as a URL `:param` or query parameter)
+    /// against a scalar `codec`, coercing integers/numbers/booleans and checking all constraints.
+    ///
+    pub def decodeText(fieldName: String, codec: Codec[a], rawVal: String): Result[ValidationErrors, a] = {
+        let Codec.Codec(c) = codec;
+        let coerced = coerceFormField(c#schema, true, rawVal);
+        let (optVal, errs) = Validate.collect(() -> (c#decode)(fieldName, coerced));
+        match optVal {
+            case Some(v) if ValidationErrors.isEmpty(errs) => Ok(v)
+            case _ =>
+                if (ValidationErrors.isEmpty(errs))
+                    Err(ValidationErrors.add(fieldName, "Invalid value '${rawVal}'", ValidationErrors.empty()))
+                else
+                    Err(errs)
+        }
+    }
+
+    ///
+    /// Decodes and validates a parsed HTML form or query `Map[String, String]` against `codec`,
     /// coercing integer, number, and boolean fields according to `codec`'s declared field schemas
     /// and accumulating all field errors via `Weft.Validate`.
     ///
@@ -995,6 +1034,16 @@ pub mod Weft.Codec {
         let j = formMapToJson(fields(codec), formMap);
         decode(codec, j)
     }
+
+    ///
+    /// Validates a `Map[String, String]` (such as `Req.formParams()` or `Req.queryParams()`)
+    /// against `codec`, raising `ValidationError` (`422`) on failure.
+    ///
+    pub def decodeFormMapOrFail(codec: Codec[a], formMap: Map[String, String]): a \ ValidationError =
+        match decodeFormMap(codec, formMap) {
+            case Ok(v)     => v
+            case Err(errs) => ValidationError.fail(errs)
+        }
 
     ///
     /// Parses a raw `application/x-www-form-urlencoded` body and validates it against `codec`

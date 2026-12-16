@@ -156,7 +156,7 @@ pub mod Weft.ContractRouter {
         let ContractRouter.ContractRouter(r) = cr;
         ContractRouter.ContractRouter({
             router    = Router.merge(raw, r#router),
-            endpoints = r#endpoints
+            endpoints = List.append(r#endpoints, Router.endpoints(raw))
         })
     }
 

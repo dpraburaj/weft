@@ -7,6 +7,7 @@ pub mod Weft.Spec {
     use Weft.Endpoint.EndpointMeta
     use Weft.Json
     use Weft.Response
+    use Weft.Router
     use Weft.Spec
     use Weft.Spec.EndpointCoverage
     use Weft.Spec.Fact
@@ -1683,6 +1684,9 @@ pub mod Weft.Spec {
 
     pub def withContractRouterCoverage(cr: ContractRouter[ef], r: SpecReport): SpecReport =
         withRouteCoverage(ContractRouter.endpoints(cr), r)
+
+    pub def withRouterCoverage(router: Router[ef], r: SpecReport): SpecReport =
+        withRouteCoverage(Router.endpoints(router), r)
 
     pub def isPassing(r: SpecReport): Bool = {
         let SpecReport.SpecReport(x) = r;

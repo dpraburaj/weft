@@ -19,6 +19,7 @@ mod TestHarness {
     use weft::Weft.JobQueue
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
+    use weft::Weft.Layer
     use weft::Weft.Mailer
     use weft::Weft.Method
     use weft::Weft.Random
@@ -114,45 +115,27 @@ mod TestHarness {
         assets: Map[String, Vector[Int8]],
         app: App[ShopApp.ShopEffects]
     ): App[IO] = {
-        let baseIoApp: App[IO] = req -> {
-            if (Request.method(req) == Method.Get and Request.path(req) == "/health") {
+        let wiredShopApp: App[IO] = app
+            |> Layer.provide(CatalogStore.runWithDb)
+            |> Layer.provide(CartStore.runWithDb)
+            |> Layer.provide(UserStore.runWithDb)
+            |> Layer.provide(OrderStore.runWithDb)
+            |> Layer.provide(SessionStore.runWithDb)
+            |> Layer.provide(JobQueue.runWithDb)
+            |> Layer.provide(Cache.runWithDb)
+            |> Layer.provide(RateLimiter.runWithDb)
+            |> Layer.provide(StaticStore.runPure(assets))
+            |> Layer.provide(Sqlite.runWith(db))
+            |> Layer.provide(DbError.runToHttpErrorSafe)
+            |> Layer.provide(HttpError.runAsHtml)
+            |> Layer.provide(Random.runWithSecureRandom)
+            |> Layer.provide(Clock.runWithIO)
+            |> Layer.provide(TestEffects.runSilentLogger);
+        let baseIoApp: App[IO] = req ->
+            if (Request.method(req) == Method.Get and Request.path(req) == "/health")
                 LiveServer.healthResponse(db)
-            } else {
-                let s1: Unit -> Response \ {UserStore, OrderStore, SessionStore, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                    run {
-                        app(req)
-                    } with CatalogStore.runWithDb
-                      with CartStore.runWithDb;
-
-                let s2: Unit -> Response \ {SessionStore, JobQueue, Cache, RateLimiter, Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                    run {
-                        s1()
-                    } with UserStore.runWithDb
-                      with OrderStore.runWithDb;
-
-                let s3: Unit -> Response \ {Db, DbError, Random, Clock, StaticStore, Logger} = () ->
-                    run {
-                        s2()
-                    } with SessionStore.runWithDb
-                      with JobQueue.runWithDb
-                      with Cache.runWithDb
-                      with RateLimiter.runWithDb;
-
-                let s4: Unit -> Response \ {Random, Clock, Logger, IO} = () ->
-                    run {
-                        s3()
-                    } with StaticStore.runPure(assets)
-                      with Sqlite.runWith(db)
-                      with DbError.runToHttpErrorSafe
-                      with HttpError.runAsHtml;
-
-                run {
-                    s4()
-                } with Random.runWithSecureRandom
-                  with Clock.runWithIO
-                  with TestEffects.runSilentLogger
-            }
-        };
+            else
+                wiredShopApp(req);
         SpecUi.serveDevAt("/_specs", "build", ShopSpec.portalUi(), baseIoApp)
     }
 

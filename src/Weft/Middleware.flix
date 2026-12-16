@@ -51,6 +51,16 @@ pub mod Weft.Middleware {
     // --- Effect-Discharging App Middleware ---
 
     ///
+    /// Discharges or translates effect(s) on `app` using any standard handler runner
+    /// `(Unit -> Response \ ef1) -> Response \ ef2` (alias for `Weft.Layer.provide`).
+    ///
+    pub def provide(
+        runner: (Unit -> Response \ ef1) -> Response \ ef2,
+        app: App[ef1]
+    ): App[ef2] =
+        Weft.Layer.provide(runner, app)
+
+    ///
     /// Discharges `HttpError` by rendering structured JSON error payloads.
     ///
     pub def errorJson(app: App[ef]): App[ef - HttpError] = req ->

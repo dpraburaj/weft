@@ -21,6 +21,7 @@ pub mod Weft.Endpoint {
     use Weft.Status
     use Weft.Url
     use Weft.ValidationError
+    use Weft.ValidationErrors
 
     ///
     /// First-class typed HTTP endpoint contract uniting JSON APIs, HTML/HTMX forms,
@@ -43,8 +44,10 @@ pub mod Weft.Endpoint {
             invariants             = List[String],
             requestMediaType       = Option[String],
             decodeRequest          = Unit -> inp \ {Req, HttpError, ValidationError},
+            encodeUrl              = Option[inp -> String],
             encodeRequest          = Option[inp -> Request -> Request],
             sampleInput            = Option[Int64 -> inp],
+            sampleUrl              = Option[Int64 -> String],
             sampleRequestBody      = Option[Int64 -> (String, String)],
             requestSchema          = Option[SchemaMeta],
             invalidPayloads        = List[(String, Json)],
@@ -109,6 +112,7 @@ pub mod Weft.Endpoint {
             invariants             = List[String],
             requestMediaType       = Option[String],
             requestSchema          = Option[SchemaMeta],
+            sampleUrl              = Option[Int64 -> String],
             sampleRequestBody      = Option[Int64 -> (String, String)],
             responseStatus         = Status,
             responseMediaType      = Option[String],
@@ -137,8 +141,10 @@ pub mod Weft.Endpoint {
             invariants             = Nil,
             requestMediaType       = None,
             decodeRequest          = () -> (),
+            encodeUrl              = None,
             encodeRequest          = None,
             sampleInput            = Some(_ -> ()),
+            sampleUrl              = None,
             sampleRequestBody      = None,
             requestSchema          = None,
             invalidPayloads        = Nil,
@@ -185,12 +191,14 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = Some("application/json"),
             decodeRequest          = () -> Codec.decodeJsonStringOrFail(codec, Req.body()),
+            encodeUrl              = None,
             encodeRequest          = Some(v -> req ->
                 req
                     |> Request.withHeader("Content-Type", "application/json")
                     |> Request.withBody(Codec.encodeString(codec, v))
             ),
             sampleInput            = Some(seed -> Codec.generate(seed, codec)),
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = Some(seed -> ("application/json", Codec.encodeString(codec, Codec.generate(seed, codec)))),
             requestSchema          = Some(Codec.schemaMeta(codec)),
             invalidPayloads        = invalids,
@@ -226,12 +234,14 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = Some("application/x-www-form-urlencoded"),
             decodeRequest          = () -> Codec.decodeFormStringOrFail(codec, Req.body()),
+            encodeUrl              = None,
             encodeRequest          = Some(v -> req ->
                 req
                     |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
                     |> Request.withBody(Codec.encodeFormString(codec, v))
             ),
             sampleInput            = Some(seed -> Codec.generate(seed, codec)),
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = Some(seed -> ("application/x-www-form-urlencoded", Codec.encodeFormString(codec, Codec.generate(seed, codec)))),
             requestSchema          = Some(Codec.schemaMeta(codec)),
             invalidPayloads        = Codec.invalidExamples(codec),
@@ -245,6 +255,266 @@ pub mod Weft.Endpoint {
             errors                 = errs
         })
     }
+
+    // --- Typed Path & Query Parameter Codecs + Combined Body Combinators ---
+
+    ///
+    /// Binds a typed `Codec[p]` to a URL path parameter `:paramName` (e.g. `"/orders/:id"`).
+    /// - Decodes and validates `:paramName` into `p` at runtime (`400 Bad Request` on invalid segment)
+    /// - Registers the typed OpenAPI path parameter schema
+    /// - Enables compile-time reverse URL generation via `Endpoint.url(ep, id)`
+    ///
+    pub def pathCodec(
+        paramNameStr: String,
+        codec: Codec[p],
+        desc: String,
+        ep: Endpoint[Unit, out]
+    ): Endpoint[p, out] = {
+        let Endpoint.Endpoint(r) = ep;
+        let filtered = List.filter(p -> paramName(p) != paramNameStr, r#params);
+        let oaParam = OpenApi.pathParam(paramNameStr, Codec.schema(codec), desc);
+        let errs = addErrorIfAbsent(Status.badRequest(), "Invalid path parameter '${paramNameStr}'", None, r#errors);
+        let urlFn = (v: p) -> resolvePath(r#pattern, (paramNameStr, Codec.encodeText(codec, v)) :: Nil);
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = List.append(filtered, oaParam :: Nil),
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = () -> decodePathSegment(paramNameStr, codec),
+            encodeUrl              = Some(urlFn),
+            encodeRequest          = None,
+            sampleInput            = Some(seed -> Codec.generate(seed, codec)),
+            sampleUrl              = Some(seed -> urlFn(Codec.generate(seed, codec))),
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs
+        })
+    }
+
+    ///
+    /// Binds two typed path parameters (`(p1, p2)`) on an endpoint such as `"/orgs/:org/orders/:id"`.
+    ///
+    pub def pathCodec2(
+        name1: String,
+        codec1: Codec[p1],
+        desc1: String,
+        name2: String,
+        codec2: Codec[p2],
+        desc2: String,
+        ep: Endpoint[Unit, out]
+    ): Endpoint[(p1, p2), out] = {
+        let Endpoint.Endpoint(r) = ep;
+        let filtered = List.filter(p -> paramName(p) != name1 and paramName(p) != name2, r#params);
+        let pA = OpenApi.pathParam(name1, Codec.schema(codec1), desc1);
+        let pB = OpenApi.pathParam(name2, Codec.schema(codec2), desc2);
+        let errs = addErrorIfAbsent(Status.badRequest(), "Invalid path parameters", None, r#errors);
+        let urlFn = (pair: (p1, p2)) -> {
+            let (v1, v2) = pair;
+            resolvePath(r#pattern, (name1, Codec.encodeText(codec1, v1)) :: (name2, Codec.encodeText(codec2, v2)) :: Nil)
+        };
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = List.append(filtered, pA :: pB :: Nil),
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = () -> (decodePathSegment(name1, codec1), decodePathSegment(name2, codec2)),
+            encodeUrl              = Some(urlFn),
+            encodeRequest          = None,
+            sampleInput            = Some(seed -> (Codec.generate(seed, codec1), Codec.generate(Codec.mixSeed(seed, 7i64), codec2))),
+            sampleUrl              = Some(seed -> urlFn((Codec.generate(seed, codec1), Codec.generate(Codec.mixSeed(seed, 7i64), codec2)))),
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs
+        })
+    }
+
+    ///
+    /// Binds an object `Codec[q]` to the URL query string (`?field1=...&field2=...`).
+    /// - Validates `Req.queryParams()` with accumulating `422` `ValidationError`s
+    /// - Derives OpenAPI query parameters from `qCodec`'s fields
+    /// - Enables typed reverse URL generation (`Endpoint.url(ep, filter)` -> `"/products?page=2"`)
+    ///
+    pub def queryCodec(qCodec: Codec[q], ep: Endpoint[Unit, out]): Endpoint[q, out] = {
+        let Endpoint.Endpoint(r) = ep;
+        let qParams = List.map(fm ->
+            OpenApi.queryParam(
+                Codec.fieldName(fm),
+                Codec.fieldSchema(fm),
+                Codec.fieldRequired(fm),
+                Option.getWithDefault("Query parameter ${Codec.fieldName(fm)}", Codec.fieldDescription(fm))
+            )
+        , Codec.fields(qCodec));
+        let errs = addErrorIfAbsent(Status.unprocessableEntity(), "Invalid query parameters", None, r#errors);
+        let urlFn = (qVal: q) -> {
+            let qs = Codec.encodeFormString(qCodec, qVal);
+            if (String.isEmpty(qs)) r#pattern else "${r#pattern}?${qs}"
+        };
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = List.append(r#params, qParams),
+            invariants             = r#invariants,
+            requestMediaType       = r#requestMediaType,
+            decodeRequest          = () -> Codec.decodeFormMapOrFail(qCodec, Req.queryParams()),
+            encodeUrl              = Some(urlFn),
+            encodeRequest          = None,
+            sampleInput            = Some(seed -> Codec.generate(seed, qCodec)),
+            sampleUrl              = Some(seed -> urlFn(Codec.generate(seed, qCodec))),
+            sampleRequestBody      = r#sampleRequestBody,
+            requestSchema          = r#requestSchema,
+            invalidPayloads        = r#invalidPayloads,
+            invalidRawPayloads     = r#invalidRawPayloads,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs
+        })
+    }
+
+    ///
+    /// Pairs an existing typed path/query input `p` with a validated JSON request body `b`,
+    /// producing `Endpoint[(p, b), out]`.
+    ///
+    pub def withJsonBody(bCodec: Codec[b], ep: Endpoint[p, out]): Endpoint[(p, b), out] = {
+        let Endpoint.Endpoint(r) = ep;
+        let errs1 = addErrorIfAbsent(Status.badRequest(), "Malformed JSON payload", None, r#errors);
+        let errs2 = addErrorIfAbsent(Status.unprocessableEntity(), "Validation failed", None, errs1);
+        let invalids = Codec.invalidExamples(bCodec);
+        let rawInvalids =
+            ("malformed JSON syntax", "application/json", "{malformed_json:") ::
+            List.map(match (lbl, j) -> (lbl, "application/json", Json.encode(j)), invalids);
+        let combinedUrl = Option.map(uFn -> (pair: (p, b)) -> uFn(fst(pair)), r#encodeUrl);
+        let combinedSample = Option.map(pGen -> (seed: Int64) -> (pGen(seed), Codec.generate(Codec.mixSeed(seed, 13i64), bCodec)), r#sampleInput);
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = Some("application/json"),
+            decodeRequest          = () -> {
+                let pVal = (r#decodeRequest)();
+                let bVal = Codec.decodeJsonStringOrFail(bCodec, Req.body());
+                (pVal, bVal)
+            },
+            encodeUrl              = combinedUrl,
+            encodeRequest          = Some(pair -> req -> {
+                let (_, bVal) = pair;
+                req
+                    |> Request.withHeader("Content-Type", "application/json")
+                    |> Request.withBody(Codec.encodeString(bCodec, bVal))
+            }),
+            sampleInput            = combinedSample,
+            sampleUrl              = r#sampleUrl,
+            sampleRequestBody      = Some(seed -> ("application/json", Codec.encodeString(bCodec, Codec.generate(seed, bCodec)))),
+            requestSchema          = Some(Codec.schemaMeta(bCodec)),
+            invalidPayloads        = invalids,
+            invalidRawPayloads     = rawInvalids,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs2
+        })
+    }
+
+    ///
+    /// Pairs an existing typed path/query input `p` with a validated HTML form body `b`,
+    /// producing `Endpoint[(p, b), out]` (e.g. `POST /admin/orders/:id/status`).
+    ///
+    pub def withFormBody(bCodec: Codec[b], ep: Endpoint[p, out]): Endpoint[(p, b), out] = {
+        let Endpoint.Endpoint(r) = ep;
+        let errs = addErrorIfAbsent(Status.unprocessableEntity(), "Form validation failed", None, r#errors);
+        let formInvalids = Codec.invalidFormExamples(bCodec)
+            |> List.map(match (lbl, rawForm) -> (lbl, "application/x-www-form-urlencoded", rawForm));
+        let combinedUrl = Option.map(uFn -> (pair: (p, b)) -> uFn(fst(pair)), r#encodeUrl);
+        let combinedSample = Option.map(pGen -> (seed: Int64) -> (pGen(seed), Codec.generate(Codec.mixSeed(seed, 17i64), bCodec)), r#sampleInput);
+        Endpoint.Endpoint({
+            method                 = r#method,
+            pattern                = r#pattern,
+            summary                = r#summary,
+            description            = r#description,
+            tags                   = r#tags,
+            auth                   = r#auth,
+            params                 = r#params,
+            invariants             = r#invariants,
+            requestMediaType       = Some("application/x-www-form-urlencoded"),
+            decodeRequest          = () -> {
+                let pVal = (r#decodeRequest)();
+                let bVal = Codec.decodeFormStringOrFail(bCodec, Req.body());
+                (pVal, bVal)
+            },
+            encodeUrl              = combinedUrl,
+            encodeRequest          = Some(pair -> req -> {
+                let (_, bVal) = pair;
+                req
+                    |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                    |> Request.withBody(Codec.encodeFormString(bCodec, bVal))
+            }),
+            sampleInput            = combinedSample,
+            sampleUrl              = r#sampleUrl,
+            sampleRequestBody      = Some(seed -> ("application/x-www-form-urlencoded", Codec.encodeFormString(bCodec, Codec.generate(seed, bCodec)))),
+            requestSchema          = Some(Codec.schemaMeta(bCodec)),
+            invalidPayloads        = Codec.invalidExamples(bCodec),
+            invalidRawPayloads     = formInvalids,
+            responseStatus         = r#responseStatus,
+            responseMediaType      = r#responseMediaType,
+            encodeResponse         = r#encodeResponse,
+            decodeResponse         = r#decodeResponse,
+            verifyContractResponse = r#verifyContractResponse,
+            responseSchema         = r#responseSchema,
+            errors                 = errs
+        })
+    }
+
+    def decodePathSegment(paramNameStr: String, codec: Codec[p]): p \ {Req, HttpError} =
+        match Req.param(paramNameStr) {
+            case None =>
+                HttpError.badRequest("Missing path parameter '${paramNameStr}'")
+            case Some(rawVal) =>
+                match Codec.decodeText(paramNameStr, codec, rawVal) {
+                    case Ok(v)     => v
+                    case Err(errs) => HttpError.badRequest("Invalid path parameter '${paramNameStr}': ${ValidationErrors.summary(errs)}")
+                }
+        }
 
     // --- Output Contract Combinators (JSON, HTML/SSR, Redirect, Text, Raw) ---
 
@@ -271,8 +541,10 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             decodeRequest          = r#decodeRequest,
+            encodeUrl              = r#encodeUrl,
             encodeRequest          = r#encodeRequest,
             sampleInput            = r#sampleInput,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             requestSchema          = r#requestSchema,
             invalidPayloads        = r#invalidPayloads,
@@ -311,8 +583,10 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             decodeRequest          = r#decodeRequest,
+            encodeUrl              = r#encodeUrl,
             encodeRequest          = r#encodeRequest,
             sampleInput            = r#sampleInput,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             requestSchema          = r#requestSchema,
             invalidPayloads        = r#invalidPayloads,
@@ -348,8 +622,10 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             decodeRequest          = r#decodeRequest,
+            encodeUrl              = r#encodeUrl,
             encodeRequest          = r#encodeRequest,
             sampleInput            = r#sampleInput,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             requestSchema          = r#requestSchema,
             invalidPayloads        = r#invalidPayloads,
@@ -386,8 +662,10 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             decodeRequest          = r#decodeRequest,
+            encodeUrl              = r#encodeUrl,
             encodeRequest          = r#encodeRequest,
             sampleInput            = r#sampleInput,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             requestSchema          = r#requestSchema,
             invalidPayloads        = r#invalidPayloads,
@@ -418,8 +696,10 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             decodeRequest          = r#decodeRequest,
+            encodeUrl              = r#encodeUrl,
             encodeRequest          = r#encodeRequest,
             sampleInput            = r#sampleInput,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             requestSchema          = r#requestSchema,
             invalidPayloads        = r#invalidPayloads,
@@ -451,8 +731,10 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             decodeRequest          = r#decodeRequest,
+            encodeUrl              = r#encodeUrl,
             encodeRequest          = r#encodeRequest,
             sampleInput            = r#sampleInput,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             requestSchema          = r#requestSchema,
             invalidPayloads        = r#invalidPayloads,
@@ -544,7 +826,7 @@ pub mod Weft.Endpoint {
         Endpoint.Endpoint({ invariants = List.append(r#invariants, rule :: Nil) | r })
     }
 
-    // --- Router Mounting ---
+    // --- Router Mounting & Compile-Time Reverse URLs ---
 
     pub def mount(
         ep: Endpoint[inp, out],
@@ -552,11 +834,49 @@ pub mod Weft.Endpoint {
         router: Router[ef2]
     ): Router[ef1 + ef2 + {Req, HttpError, ValidationError}] = {
         let Endpoint.Endpoint(r) = ep;
-        Router.route(r#method, r#pattern, () -> {
+        Router.routeWithMeta(r#method, r#pattern, meta(ep), () -> {
             let input = (r#decodeRequest)();
             let output = h(input);
             (r#encodeResponse)(output)
         }, router)
+    }
+
+    ///
+    /// Type-safe reverse URL generator for `ep` given its typed input `input`
+    /// (path parameter, query object, `(path, body)` tuple, or `()`).
+    ///
+    /// Example:
+    /// ```flix
+    /// Endpoint.url(orderDetailEp, 42i64) // "/orders/42"
+    /// Endpoint.url(gridEp, filter)       // "/products/grid?category=coffee&page=2"
+    /// ```
+    ///
+    pub def url(ep: Endpoint[inp, out], input: inp): String = {
+        let Endpoint.Endpoint(r) = ep;
+        match r#encodeUrl {
+            case Some(uFn) => uFn(input)
+            case None      => r#pattern
+        }
+    }
+
+    ///
+    /// Type-safe reverse URL generator for zero-parameter endpoints (`Endpoint[Unit, out]`).
+    /// Fails at compile time if `ep` requires a typed path or query parameter!
+    ///
+    pub def url0(ep: Endpoint[Unit, out]): String =
+        url(ep, ())
+
+    ///
+    /// Type-safe reverse URL generator appending extra `(key, value)` query parameters.
+    ///
+    pub def urlWithQuery(ep: Endpoint[inp, out], input: inp, extraQuery: List[(String, String)]): String = {
+        let base = url(ep, input);
+        if (List.isEmpty(extraQuery)) base
+        else {
+            let qs = Url.encodeQuery(extraQuery);
+            if (String.contains({substr = "?"}, base)) "${base}&${qs}"
+            else "${base}?${qs}"
+        }
     }
 
     // --- Typed Request Construction, Sampling & Testing ---
@@ -576,7 +896,10 @@ pub mod Weft.Endpoint {
 
     pub def toRequest(ep: Endpoint[inp, out], pathParams: List[(String, String)], input: inp): Request = {
         let Endpoint.Endpoint(r) = ep;
-        let resolved = resolvePath(r#pattern, pathParams);
+        let resolved = match (pathParams, r#encodeUrl) {
+            case (Nil, Some(uFn)) => uFn(input)
+            case _                => resolvePath(r#pattern, pathParams)
+        };
         let baseReq = Request.make(r#method, resolved);
         match r#encodeRequest {
             case None      => baseReq
@@ -597,7 +920,10 @@ pub mod Weft.Endpoint {
     ///
     pub def sampleMetaRequest(seed: Int64, pathParams: List[(String, String)], m: EndpointMeta): Request = {
         let EndpointMeta.EndpointMeta(r) = m;
-        let resolved = resolvePath(r#pattern, pathParams);
+        let resolved = match (pathParams, r#sampleUrl) {
+            case (Nil, Some(uGen)) => uGen(seed)
+            case _                 => resolvePath(r#pattern, pathParams)
+        };
         let baseReq = Request.make(r#method, resolved);
         match r#sampleRequestBody {
             case None => baseReq
@@ -699,6 +1025,7 @@ pub mod Weft.Endpoint {
             invariants             = r#invariants,
             requestMediaType       = r#requestMediaType,
             requestSchema          = r#requestSchema,
+            sampleUrl              = r#sampleUrl,
             sampleRequestBody      = r#sampleRequestBody,
             responseStatus         = r#responseStatus,
             responseMediaType      = r#responseMediaType,
@@ -712,7 +1039,11 @@ pub mod Weft.Endpoint {
 
     pub def prefixMeta(p: String, m: EndpointMeta): EndpointMeta = {
         let EndpointMeta.EndpointMeta(r) = m;
-        EndpointMeta.EndpointMeta({ pattern = Url.joinPaths(p, r#pattern) | r })
+        EndpointMeta.EndpointMeta({
+            pattern   = Url.joinPaths(p, r#pattern),
+            sampleUrl = Option.map(uGen -> seed -> Url.joinPaths(p, uGen(seed)), r#sampleUrl)
+            | r
+        })
     }
 
     pub def matchesRequest(reqMethod: Method, reqPath: String, m: EndpointMeta): Bool = {

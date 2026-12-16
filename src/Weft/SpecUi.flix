@@ -89,6 +89,9 @@ pub mod Weft.SpecUi {
     pub def withContractRouter(cr: ContractRouter[ef], ui: SpecUi): SpecUi =
         withEndpoints(ContractRouter.endpoints(cr), ui)
 
+    pub def withRouter(router: Router[ef], ui: SpecUi): SpecUi =
+        withEndpoints(Router.endpoints(router), ui)
+
     pub def withReport(report: SpecReport, ui: SpecUi): SpecUi = {
         let SpecUi.SpecUi(r) = ui;
         SpecUi.SpecUi({ reportSource = ReportSource.StaticReport(report) | r })

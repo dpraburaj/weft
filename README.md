@@ -20,12 +20,14 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 
 Requires **Flix 0.80.0+** and **JDK 21+**.
 
-### Scaffold a New Project (`bin/weft`)
+### Scaffold, Live-Reload & Verify (`bin/weft`)
 
 ```bash
 ./bin/weft new my-app                                              # interactive
 ./bin/weft new billing-api --arch hexagonal --db postgres --ui api # vertical | hexagonal | minimal
 ./bin/weft new notes-web   --arch vertical  --db sqlite   --ui ssr # sqlite | postgres | none; api | ssr
+./bin/weft spec                                                    # run flix test & summarize build/spec-report.html
+./bin/weft dev                                                     # watch src/ & test/, re-verify specs, hot-restart flix run
 ```
 
 ## Quick Start
@@ -35,6 +37,7 @@ use Time.Clock
 use weft::Weft.App
 use weft::Weft.HttpError
 use weft::Weft.Json
+use weft::Weft.Layer
 use weft::Weft.Middleware
 use weft::Weft.Req
 use weft::Weft.Router
@@ -55,10 +58,9 @@ def main(): Unit \ IO = {
         |> Middleware.timingHeader
         |> Middleware.requestLogger;
 
-    let ioApp: App[IO] = req ->
-        run { app(req) }
-            with Logger.runWithIO
-            with Clock.runWithIO;
+    let ioApp: App[IO] = app
+        |> Layer.provide(Logger.runWithIO)
+        |> Layer.provide(Clock.runWithIO);
 
     match Server.serve(ServerConfig.local(8080), ioApp) {
         case Ok(())   => ()
@@ -129,14 +131,14 @@ let createdId = Db.transactionHttp(() ->
 
 | Area | Key Modules | Highlights |
 |---|---|---|
-| **HTTP & Routing** | `Router`, `Req`, `Res`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, binary/streaming/SSE bodies, OpenAPI 3.1 + Swagger UI, `ETag`/Range static files, zero-buffering uploads |
-| **Views & Validation** | `View`, `HtmlDoc`, `Validate`, `ValidationErrors`, `Accept`, `Compression` | Pure XSS-safe single-pass HTML ADT (`IntoResponse`), accumulating `422` validation, `Accept` negotiation, `gzip`/`deflate` |
+| **HTTP & Routing** | `Router`, `Layer`, `Req`, `Res`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.toOpenApi`), `Layer.provide` 1-step effect wiring (no 11-effect unification limit), binary/streaming/SSE bodies, `ETag`/Range static files, zero-buffering uploads |
+| **Views, HTMX & Forms** | `View`, `HtmlDoc`, `Htmx`, `FormView`, `Validate`, `ValidationErrors`, `Accept`, `Compression` | Pure XSS-safe single-pass HTML ADT (`IntoResponse`), `Htmx` progressive-enhancement (`pageOrFragment`, `fragmentOrRedirect`, `oob`, `withTrigger`, `csrfHeadersAttr`), `Codec`-bound `FormView` (auto constraints, `aria-invalid`, CSRF & inline `422` errors), `Accept` negotiation, `gzip`/`deflate` |
 | **Auth & Security** | `Auth`, `OptionalAuth`, `Session`, `Csrf`, `Jwt`, `OAuth2`, `Crypto`, `Middleware` | Bearer, HS256/RS256/EdDSA JWT + JWKS, OAuth2/OIDC PKCE, signed rotating sessions, CSRF, PBKDF2, CORS, CIDR-aware throttling |
-| **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Migration`, `Weft.Sql.*` | SQLite WAL read pool, pooled Postgres, nested savepoints, reversible/advisory-locked migrations, full SQL query/DML/DDL builder |
+| **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Migration`, `Weft.Sql.*`, `TableCodec` | SQLite WAL read pool, pooled Postgres, nested savepoints, reversible/advisory-locked migrations, full SQL query/DML/DDL builder, single-definition `TableCodec` + live SQLite/Postgres schema drift verification |
 | **Jobs & Scheduling** | `JobQueue`, `JobStore`, `JobBackend`, `JobWorker`, `Scheduler` | Pure/InMemory/SQLite/Postgres (`SKIP LOCKED`) backends, outbox, deduplication, retries, graceful draining, interval & UTC cron |
 | **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 HTTP client |
 | **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + PubSub, Prometheus, W3C tracing, `/healthz`/`/readyz` |
-| **Specs in Code** | `Codec`, `Endpoint`, `ContractRouter`, `Spec`, `SpecUi` | Unified JSON + HTML-form `Codec`s & `Endpoint`s, decision tables (`Spec.table`), state lifecycles + native SVG state diagrams (`Spec.transitions`), self-describing fact sheets (`Spec.expect*`), generative contract fuzzing (`Spec.fuzzContracts`), runtime domain invariants (`Spec.withInvariants`), stateful property specs (`Spec.stateMachine`), 100% status-branch coverage, Editorial Monograph HTML (`SpecUi.writeHtml`) & diffable `SPEC.md` (`Spec.writeMarkdown`) |
+| **Specs in Code** | `Codec`, `Endpoint`, `ContractRouter`, `Spec`, `SpecUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s with compile-time reverse URLs (`Endpoint.url`), decision tables (`Spec.table`), state lifecycles + native SVG state diagrams (`Spec.transitions`), self-describing fact sheets (`Spec.expect*`), generative contract fuzzing (`Spec.fuzzContracts`), runtime domain invariants (`Spec.withInvariants`), stateful property specs (`Spec.stateMachine`), 100% status-branch coverage, Editorial Monograph HTML (`SpecUi.writeArtifacts`, `SpecUi.serveDevAt`) & diffable `SPEC.md` |
 | **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects` | Stateless & stateful cookie/CSRF/HTMX testing, diagnostic assertions, `runStandard`/`runManualClock`, `Sqlite.withInMemory` |
 
 ## Examples

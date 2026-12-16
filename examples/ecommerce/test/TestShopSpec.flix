@@ -21,6 +21,7 @@ mod TestShopSpec {
     use weft::Weft.Spec.SpecReport
     use weft::Weft.Spec.TransitionOutcome
     use weft::Weft.SpecUi
+    use weft::Weft.Sql.TableCodec
     use weft::Weft.TestAssert
     use weft::Weft.TestClient
     use weft::Weft.TestSession
@@ -811,5 +812,61 @@ mod TestShopSpec {
                     TestAssert.ok(TestClient.get("/_specs/report.json", app))
                 })
         }
+
+    type alias PromoRow = {
+        code        = String,
+        percentOff  = Int32,
+        freeShip    = Int32,
+        description = String
+    }
+
+    type alias UserRow = {
+        id           = Int64,
+        email        = String,
+        name         = String,
+        passwordHash = String,
+        role         = String,
+        createdAt    = String
+    }
+
+    @Test
+    pub def testLiveSqliteSchemaMatchesTableCodecs(): Unit \ {IO, Assert} = {
+        let promoCodec: TableCodec[PromoRow] =
+            TableCodec.make("promo_codes", code -> pct -> ship -> desc -> {
+                code = code, percentOff = pct, freeShip = ship, description = desc
+            })
+                |> TableCodec.pkText("code", p -> p#code)
+                |> TableCodec.intField("percent_off", p -> p#percentOff)
+                |> TableCodec.intField("free_ship", p -> p#freeShip)
+                |> TableCodec.textField("description", p -> p#description)
+                |> TableCodec.finish;
+
+        let usersCodec: TableCodec[UserRow] =
+            TableCodec.make("users", id -> email -> name -> pw -> role -> created -> {
+                id = id, email = email, name = name, passwordHash = pw, role = role, createdAt = created
+            })
+                |> TableCodec.id64("id", u -> u#id)
+                |> TableCodec.textField("email", u -> u#email)
+                |> TableCodec.textField("name", u -> u#name)
+                |> TableCodec.textField("password_hash", u -> u#passwordHash)
+                |> TableCodec.textField("role", u -> u#role)
+                |> TableCodec.textField("created_at", u -> u#createdAt)
+                |> TableCodec.finish;
+
+        TestHarness.withTestEnv((db, _app) -> {
+            let checkRes = run {
+                TableCodec.assertAllSqlite(
+                    TableCodec.meta(promoCodec) ::
+                    TableCodec.meta(usersCodec) ::
+                    Nil
+                )
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match checkRes {
+                case Ok(())        => ()
+                case Err((_, msg)) => Assert.fail("Schema verification DB error: ${msg}")
+            }
+        })
+    }
 
 }

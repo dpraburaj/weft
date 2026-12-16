@@ -1,9 +1,13 @@
 pub mod Weft.Router {
     use Weft.App
+    use Weft.ContractRouter
+    use Weft.Endpoint
+    use Weft.Endpoint.EndpointMeta
     use Weft.Handler
     use Weft.HttpError
     use Weft.IntoResponse
     use Weft.Method
+    use Weft.OpenApi
     use Weft.Req
     use Weft.Request
     use Weft.Res
@@ -11,6 +15,7 @@ pub mod Weft.Router {
     use Weft.Router
     use Weft.Status
     use Weft.Url
+    use Weft.ValidationError
 
     ///
     /// An immutable, effect-polymorphic HTTP router.
@@ -33,11 +38,11 @@ pub mod Weft.Router {
     }
 
     ///
-    /// A single route entry carrying its compiled pattern and effect-polymorphic handler.
-    /// `None` for method matches any HTTP method.
+    /// A single route entry carrying its compiled pattern, optional/synthesized `EndpointMeta`
+    /// contract, and effect-polymorphic handler. `None` for method matches any HTTP method.
     ///
     enum Route[ef: Eff] {
-        case Route(Option[Method], String, List[PathSegment], Handler[ef])
+        case Route(Option[Method], String, List[PathSegment], Option[EndpointMeta], Handler[ef])
     }
 
     // --- Construction ---
@@ -54,14 +59,56 @@ pub mod Weft.Router {
     ///
     /// The resulting router's effect set is `ef1 + ef2`.
     ///
-    pub def route(method: Method, pattern: String, h: Unit -> a \ ef1, router: Router[ef2]): Router[ef1 + ef2] with IntoResponse[a] =
-        addEntry(Some(method), pattern, () -> IntoResponse.intoResponse(h()), router)
+    pub def route(method: Method, pattern: String, h: Unit -> a \ ef1, router: Router[ef2]): Router[ef1 + ef2] with IntoResponse[a] = {
+        let normalized = Url.normalizePath(pattern);
+        let autoMeta = if (String.contains({substr = "*"}, normalized)) None
+                       else Some(Endpoint.meta(Endpoint.make(method, normalized)));
+        addEntry(Some(method), normalized, autoMeta, () -> IntoResponse.intoResponse(h()), router)
+    }
+
+    ///
+    /// Registers a route carrying explicit `EndpointMeta` contract metadata.
+    ///
+    pub def routeWithMeta(
+        method: Method,
+        pattern: String,
+        metaVal: EndpointMeta,
+        h: Unit -> a \ ef1,
+        router: Router[ef2]
+    ): Router[ef1 + ef2] with IntoResponse[a] = {
+        let normalized = Url.normalizePath(pattern);
+        addEntry(Some(method), normalized, Some(metaVal), () -> IntoResponse.intoResponse(h()), router)
+    }
+
+    ///
+    /// Implements a typed `Endpoint[inp, out]` directly on `Router` (decoding typed path/query/body
+    /// inputs, encoding typed responses, and recording `EndpointMeta` for OpenAPI, coverage & `/_specs`).
+    ///
+    pub def implement(
+        ep: Endpoint[inp, out],
+        h: inp -> out \ ef1,
+        router: Router[ef2]
+    ): Router[ef1 + ef2 + {Req, HttpError, ValidationError}] =
+        Endpoint.mount(ep, h, router)
+
+    ///
+    /// Attaches rich `Endpoint` metadata (summary, tags, error statuses, invariants) onto a
+    /// standard zero-argument route handler `Unit -> a` without requiring a parallel spec file.
+    ///
+    pub def routeSpec(
+        ep: Endpoint[inp, out],
+        h: Unit -> a \ ef1,
+        router: Router[ef2]
+    ): Router[ef1 + ef2] with IntoResponse[a] = {
+        let m = Endpoint.meta(ep);
+        routeWithMeta(Endpoint.metaMethod(m), Endpoint.metaPattern(m), m, h, router)
+    }
 
     ///
     /// Registers a route matching any HTTP method.
     ///
     pub def any(pattern: String, h: Unit -> a \ ef1, router: Router[ef2]): Router[ef1 + ef2] with IntoResponse[a] =
-        addEntry(None, pattern, () -> IntoResponse.intoResponse(h()), router)
+        addEntry(None, Url.normalizePath(pattern), None, () -> IntoResponse.intoResponse(h()), router)
 
     pub def get(pattern: String, h: Unit -> a \ ef1, r: Router[ef2]): Router[ef1 + ef2] with IntoResponse[a] =
         route(Method.Get, pattern, h, r)
@@ -98,14 +145,21 @@ pub mod Weft.Router {
         Router.Router(List.append(w1, w2))
 
     ///
-    /// Prefixes every route in `sub` with `prefix` (e.g. `"/api/v1"`).
+    /// Merges a `ContractRouter` directly into `base`, preserving all its `EndpointMeta` contracts.
+    ///
+    pub def mergeContract(cr: ContractRouter[ef2], base: Router[ef1]): Router[ef1 + ef2] =
+        merge(ContractRouter.router(cr), base)
+
+    ///
+    /// Prefixes every route (and its `EndpointMeta`) in `sub` with `prefix` (e.g. `"/api/v1"`).
     ///
     pub def prefix(p: String, sub: Router[ef]): Router[ef] =
         let Router.Router(rs) = sub;
         let prefixed = List.map(r -> {
-            let Route.Route(m, pat, _, h) = r;
+            let Route.Route(m, pat, _, metaOpt, h) = r;
             let full = Url.joinPaths(p, pat);
-            Route.Route(m, full, compilePattern(full), h)
+            let nextMeta = Option.map(Endpoint.prefixMeta(p), metaOpt);
+            Route.Route(m, full, compilePattern(full), nextMeta, h)
         }, rs);
         Router.Router(prefixed)
 
@@ -131,8 +185,8 @@ pub mod Weft.Router {
     pub def withMiddleware(mw: Handler[ef1] -> Handler[ef2], router: Router[ef1]): Router[ef2] =
         let Router.Router(rs) = router;
         let mapped = List.map(r -> {
-            let Route.Route(m, pat, segs, h) = r;
-            Route.Route(m, pat, segs, mw(h))
+            let Route.Route(m, pat, segs, metaOpt, h) = r;
+            Route.Route(m, pat, segs, metaOpt, mw(h))
         }, rs);
         Router.Router(mapped)
 
@@ -143,13 +197,32 @@ pub mod Weft.Router {
     pub def describe(router: Router[ef]): List[(String, String)] =
         let Router.Router(rs) = router;
         List.map(r -> {
-            let Route.Route(m, pat, _, _) = r;
+            let Route.Route(m, pat, _, _, _) = r;
             let label = match m {
                 case Some(meth) => "${meth}"
                 case None       => "*"
             };
             (label, pat)
         }, rs)
+
+    ///
+    /// Extracts all `EndpointMeta` contracts registered on `router` (including routes implemented
+    /// via `Router.implement` / `Router.routeSpec` and synthesized metadata for plain `Router.get`/`post`
+    /// routes, with all `Router.prefix` and `Router.scope` prefixes automatically applied).
+    ///
+    pub def endpoints(router: Router[ef]): List[EndpointMeta] = {
+        let Router.Router(rs) = router;
+        List.filterMap(r -> {
+            let Route.Route(_, _, _, metaOpt, _) = r;
+            metaOpt
+        }, rs)
+    }
+
+    ///
+    /// Derives an OpenAPI 3.1 specification directly from `router`.
+    ///
+    pub def toOpenApi(title: String, version: String, router: Router[ef]): OpenApi =
+        Endpoint.toOpenApi(title, version, endpoints(router))
 
     // --- Compiled Prefix / Radix Trie ---
 
@@ -206,7 +279,7 @@ pub mod Weft.Router {
 
     def buildTrie(routes: List[Route[ef]]): TrieNode[ef] =
         List.foldLeft((acc, r) -> {
-            let Route.Route(mOpt, _, segs, h) = r;
+            let Route.Route(mOpt, _, segs, _, h) = r;
             insertIntoTrie(segs, mOpt, h, acc)
         }, emptyNode(), routes)
 
@@ -271,17 +344,22 @@ pub mod Weft.Router {
 
     // --- Internal Helpers ---
 
-    def addEntry(m: Option[Method], pattern: String, h: Handler[ef1], router: Router[ef2]): Router[ef1 + ef2] =
+    def addEntry(
+        m: Option[Method],
+        normalized: String,
+        metaOpt: Option[EndpointMeta],
+        h: Handler[ef1],
+        router: Router[ef2]
+    ): Router[ef1 + ef2] =
         let Router.Router(existing) = router;
-        let normalized = Url.normalizePath(pattern);
         let segs = compilePattern(normalized);
-        let newRoute: Route[ef1 + ef2] = Route.Route(m, normalized, segs, () -> checked_ecast(h()));
+        let newRoute: Route[ef1 + ef2] = Route.Route(m, normalized, segs, metaOpt, () -> checked_ecast(h()));
         let widened = List.map(widenRoute, existing);
         Router.Router(List.append(widened, newRoute :: Nil))
 
     def widenRoute(r: Route[ef1]): Route[ef1 + ef2] =
-        let Route.Route(m, pat, segs, h) = r;
-        Route.Route(m, pat, segs, () -> checked_ecast(h()))
+        let Route.Route(m, pat, segs, metaOpt, h) = r;
+        Route.Route(m, pat, segs, metaOpt, () -> checked_ecast(h()))
 
     def compilePattern(pattern: String): List[PathSegment] =
         Url.splitPattern(pattern) |> List.map(seg -> {
