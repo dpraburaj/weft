@@ -79,7 +79,7 @@ pub mod Features.Checkout.OrderStore {
         seedOrders: List[Order],
         seedItems: List[OrderItem],
         f: Unit -> a \ ef
-    ): a \ (ef - OrderStore) + {PaymentGateway, Features.Catalog.ProductExtrasStore} =
+    ): a \ (ef - OrderStore) + {PaymentGateway, Features.Catalog.ProductExtrasStore, Features.Catalog.InventoryStore} =
         OrderStorePure.runPure(seedOrders, seedItems, f)
 
     pub def runWithDb(

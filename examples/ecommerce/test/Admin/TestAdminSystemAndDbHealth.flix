@@ -1,0 +1,154 @@
+mod Tests.Admin.SystemAndDbHealth {
+    use Assert.{assertEq, assertTrue}
+    use Shared.TableCodecs
+    use Support.DbHarness
+    use Support.E2EHarness
+    use Support.E2EHarness.E2EContext
+    use Time.Clock
+    use weft::Weft.Cache
+    use weft::Weft.ClientRequest
+    use weft::Weft.Db.Sqlite
+    use weft::Weft.DbError
+    use weft::Weft.Email
+    use weft::Weft.Health
+    use weft::Weft.JobStore
+    use weft::Weft.RateLimiter
+    use weft::Weft.Response
+    use weft::Weft.Scheduler
+    use weft::Weft.ScheduleStore
+    use weft::Weft.SessionStore
+    use weft::Weft.Sql.TableCodec
+    use weft::Weft.TestAssert
+    use weft::Weft.TestClient
+    use weft::Weft.TestSession
+
+    /// Flush storefront cache, reindex a single indexer, and reindex all indexers.
+    @Test
+    pub def testAdminFlushesStorefrontCacheAndReindexesCatalogIndexers(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin flushes storefront cache and reindexes catalog indexers", (_ctx, app) -> region rc {
+            let admin = TestSession.make(rc);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+            let sysPg = TestSession.get("/admin/system", app, admin);
+            TestAssert.ok(sysPg);
+            TestAssert.bodyContains("catalog_product_price", sysPg);
+            TestAssert.bodyContains("inventory_stock_ledger", sysPg);
+
+            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/cache/flush", Nil, app, admin));
+            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/reindex/catalog_product_price", Nil, app, admin));
+            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/reindex-all", Nil, app, admin));
+            let sysAfter = TestSession.get("/admin/system", app, admin);
+            TestAssert.bodyContains("Successfully reindexed", sysAfter)
+        })
+
+    /// Observability & storefront public JSON API: /healthz, /metrics, /api/products, /api/collections, SSE.
+    @Test
+    pub def testHealthzMetricsStorefrontJsonApiAndCatalogSseRespondOk(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Healthz metrics storefront JSON API and catalog SSE respond ok", (_ctx, app) -> region rc {
+            let client = TestSession.make(rc);
+            TestAssert.ok(TestSession.get("/healthz", app, client));
+            let met = TestSession.get("/metrics", app, client);
+            TestAssert.ok(met);
+            TestAssert.bodyContains("weft_http_requests_total", met);
+
+            let prods = TestSession.get("/api/products", app, client);
+            TestAssert.ok(prods);
+            TestAssert.bodyContains("AUD-DAC-01", prods);
+            TestAssert.ok(TestSession.get("/api/collections", app, client));
+            let sse = TestSession.get("/api/events/catalog", app, client);
+            TestAssert.ok(sse);
+            TestAssert.bodyContains("event: catalog.summary", sse)
+        })
+
+    /// Verifies that all 39 declared SQLite TableCodecs match the live migrated database schema with zero drift.
+    @Test
+    pub def testLiveSqliteSchemaMatchesAllTableCodecs(): Unit \ {IO, Assert} =
+        DbHarness.withTestEnv((db, _app) -> {
+            let checkRes = run {
+                TableCodec.assertAllSqlite(TableCodecs.allTableMetas())
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match checkRes {
+                case Ok(())        => ()
+                case Err((_, msg)) => Assert.fail("Schema verification DB error: ${msg}")
+            }
+        })
+
+    /// Pooled SQLite WAL runtime probes (/health, /readyz drain 503), maintenance scheduler, and outbox email/webhook worker.
+    @Test
+    pub def testPooledWalHealthDrainSchedulerOutboxAndPasswordResetEmail(): Unit \ {IO, Assert} =
+        DbHarness.withPooledWalTestEnv((db, drainState, app) -> {
+            // 1. /healthz, /health, /readyz -> 200; DrainState flips /readyz -> 503
+            TestAssert.ok(TestClient.get("/healthz", app));
+            let h = TestClient.get("/health", app);
+            TestAssert.ok(h);
+            TestAssert.bodyContains("sqlite-wal", h);
+            TestAssert.ok(TestClient.get("/readyz", app));
+
+            Health.markDraining(drainState);
+            assertEq(expected = 503, Response.statusCode(TestClient.get("/readyz", app)));
+
+            // 2. Maintenance scheduler runs all 4 periodic tasks cleanly on pooled SQLite WAL
+            let sched = ShopApp.maintenanceScheduler();
+            let tickRes = run {
+                Scheduler.tick(sched)
+            } with ScheduleStore.runWithDb
+              with SessionStore.runWithDb
+              with Cache.runWithDb
+              with RateLimiter.runWithDb
+              with JobStore.runWithDb
+              with Sqlite.runWith(db)
+              with DbError.runToResult
+              with Clock.runWithIO
+              with Logger.runWithIO;
+            match tickRes {
+                case Ok(ran) => assertEq(expected = 4, List.length(ran))
+                case Err((_, msg)) => Assert.fail("Scheduler failed: ${msg}")
+            };
+
+            // 3. Outbox email & signed webhook delivery + full password reset link roundtrip
+            region rc {
+                let admin = TestSession.make(rc);
+                let _ = DbHarness.loginAs("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/webhooks", app, admin);
+                let _ = TestSession.postFormWithCsrf("/admin/webhooks",
+                    ("topic", "orders/create") ::
+                    ("target_url", "https://erp.example.com/hooks/orders") ::
+                    ("secret", "whsec_live_test_12345") :: Nil, app, admin);
+
+                let ada = TestSession.make(rc);
+                let _ = DbHarness.loginAs("ada@example.com", "tech123", app, ada);
+                let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
+                TestAssert.status(303, chk);
+                let (ordEmails, whReqs) = DbHarness.drainJobsWithHttp(db);
+                assertEq(expected = 1, List.length(ordEmails));
+                assertEq(expected = 1, List.length(whReqs));
+                match (ordEmails, whReqs) {
+                    case (e :: _, r :: _) =>
+                        assertTrue(String.contains({substr = "Confirmed"}, Email.subject(e)));
+                        assertTrue(Option.nonEmpty(ClientRequest.header("X-Weft-Hmac-Sha256", r)))
+                    case _ => Assert.fail("Expected confirmation email and signed webhook")
+                };
+
+                let s = TestSession.make(rc);
+                let _ = TestSession.get("/forgot-password", app, s);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/forgot-password", ("email", "ada@example.com") :: Nil, app, s));
+                let resetEmails = DbHarness.drainJobs(db);
+                assertEq(expected = 1, List.length(resetEmails));
+                let resetLink = match resetEmails {
+                    case e :: _ =>
+                        let txt = Option.getWithDefault("", Email.textBody(e));
+                        match List.last(String.splitOn({substr = "/reset-password/"}, txt)) {
+                            case Some(tok) => "/reset-password/${String.trim(tok)}"
+                            case None      => ""
+                        }
+                    case Nil => ""
+                };
+                assertTrue(String.startsWith({prefix = "/reset-password/"}, resetLink));
+
+                TestAssert.ok(TestSession.get(resetLink, app, s));
+                TestAssert.status(303, TestSession.postFormWithCsrf(resetLink, ("password", "newtech999") :: Nil, app, s));
+                TestAssert.status(422, DbHarness.loginAs("ada@example.com", "tech123", app, s));
+                TestAssert.status(303, DbHarness.loginAs("ada@example.com", "newtech999", app, s))
+            }
+        })
+}

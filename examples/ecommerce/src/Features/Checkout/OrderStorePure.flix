@@ -1,4 +1,5 @@
 pub mod Features.Checkout.OrderStorePure {
+    use Features.Catalog.InventoryStore
     use Features.Catalog.ProductExtrasStore
     use Features.Checkout.OrderStore
     use Features.Payments.PaymentGateway
@@ -18,7 +19,7 @@ pub mod Features.Checkout.OrderStorePure {
         seedOrders: List[Order],
         seedItems: List[OrderItem],
         f: Unit -> a \ ef
-    ): a \ (ef - OrderStore) + {PaymentGateway, ProductExtrasStore} =
+    ): a \ (ef - OrderStore) + {PaymentGateway, ProductExtrasStore, InventoryStore} =
         region rc {
             let ordersRef = Ref.fresh(rc, seedOrders);
             let itemsRef = Ref.fresh(rc, seedItems);
@@ -66,6 +67,15 @@ pub mod Features.Checkout.OrderStorePure {
                             if (List.isEmpty(lines))
                                 k(Err(PlaceOrderError.EmptyCart))
                             else {
+                                let oosOpt = List.find(l -> {
+                                    let liveStock = InventoryStore.findVariantById(l#variantId)
+                                        |> Option.map(v -> v#stock)
+                                        |> Option.getWithDefault(l#stock);
+                                    not ProductExtrasStore.getProductMeta(l#productId)#allowBackorders and liveStock < l#quantity
+                                }, lines);
+                                match oosOpt {
+                                    case Some(l) => k(Err(PlaceOrderError.InsufficientStock("${l#name} (${l#variantTitle})", l#quantity)))
+                                    case None =>
                                 let sum = Domain.summarizeCheckoutWithTaxClasses(
                                     lines, promoOpt, Nil, input#shippingMethod, input#country, input#stateRegion,
                                     gcOpt, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote,
@@ -130,6 +140,7 @@ pub mod Features.Checkout.OrderStorePure {
                                         pushTx(oid, pay#kind, pay#gateway, pay#gatewayRef, sum#totalCents, settings#currencyCode, pay#status, "");
                                         pushEvent(oid, "order_placed", "Order ${orderNum} placed (${finStatus})", email);
                                         k(Ok(ord))
+                                }
                                 }
                             }
                     }

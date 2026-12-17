@@ -62,34 +62,46 @@ examples/ecommerce/
 │       ├── Checkout/                    # Focused domain effects: OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore + Views, Feature & Jobs
 │       ├── Admin/                       # AdminFeature + AdminCatalogHandlers + AdminCommerceHandlers + modular Views & Jobs
 │       └── Api/                         # AdminApiFeature (HS256 JWT + ContractRouter) & GraphQlFeature (/_behaviors powered by Weft.BehaviorUi)
-└── test/
+└── test/                                # Feature-mirrored tests (1-to-1 with src/Features/, no Integration/ silo)
     ├── Support/                         # Shared test infrastructure
     │   ├── Fixtures.flix                # Deterministic pure fixtures, users, orders & webhook secrets
     │   ├── PureHarness.flix             # 100% pure zero-IO full-app harness (`runPureShop`, `runPureFreshStore`)
     │   ├── DbHarness.flix               # Real SQLite WAL + in-memory Storage + JobWorker test harness
     │   └── E2EHarness.flix              # Dual-mode E2E runner + live HTTP behavior recorder (`E2E_MODE=pure|real|both`)
-    ├── E2E/                             # 84 plain-English dual-mode E2E behaviors (de facto living specification)
-    │   ├── TestE2ECatalogAndMerchandising.flix
-    │   ├── TestE2ECustomerAuthAndAccount.flix
-    │   ├── TestE2ECartPromotionsAndPricing.flix
-    │   ├── TestE2ECheckoutPaymentsAndSales.flix
-    │   ├── TestE2EStorefrontContentSeoAndGraphQl.flix
-    │   ├── TestE2EAdminSecurityOpsAndApi.flix
-    │   ├── TestE2EModifiersBundlesAclAndMutations.flix
-    │   └── TestE2ECompleteCommerceParity.flix
-    ├── Unit/                            # Fast zero-IO vertical-slice & domain unit suites
-    │   ├── TestCatalogAndSeo.flix
-    │   ├── TestCartAndPricing.flix
-    │   ├── TestAuthSetupAndWishlist.flix
-    │   ├── TestCheckoutAndPayments.flix
-    │   ├── TestAdminBackoffice.flix
-    │   ├── TestAdminCsvAndImport.flix
-    │   └── TestAdminApi.flix
-    └── Integration/                     # Real SQLite ACID, WAL, Storage, Scheduler, Schema Drift & Behavior Portal suites
-        ├── TestAtomicCheckoutAndWebhooks.flix
-        ├── TestStorageAnalyticsAndReturns.flix
-        ├── TestWalHealthAndScheduler.flix
-        └── TestSchemaDriftVerification.flix
+    ├── Admin/                           # Security/ACL/2FA, branding/analytics/CRM/webhooks, cache/indexers/WAL/schema
+    │   ├── TestAdminSecurityAndAcl.flix
+    │   ├── TestAdminSettingsAnalyticsAndCrm.flix
+    │   └── TestAdminSystemAndDbHealth.flix
+    ├── Api/                             # Admin JWT REST API, Storefront GraphQL queries & mutations, /_behaviors & OpenAPI
+    │   ├── TestAdminRestApi.flix
+    │   ├── TestStorefrontGraphQl.flix
+    │   └── TestBehaviorPortalAndOpenApi.flix
+    ├── Auth/                            # First-run setup, registration/login/429, account/wishlist, digital downloads/reorder
+    │   ├── TestSetupAndAuthentication.flix
+    │   ├── TestAccountAddressesAndWishlist.flix
+    │   └── TestDigitalDownloadsAndReorder.flix
+    ├── Cart/                            # HTMX cart CRUD/CSRF/stock/merge, promos/gift cards/BOGO/admin discounts
+    │   ├── TestCartOperations.flix
+    │   └── TestPromosGiftCardsAndBogo.flix
+    ├── Catalog/                         # Products/variants, categories/collections, EAV/modifiers/bundles, reviews/compare, inventory/gallery/CSV
+    │   ├── TestProductsAndVariants.flix
+    │   ├── TestCategoriesAndCollections.flix
+    │   ├── TestSpecsModifiersAndBundles.flix
+    │   ├── TestMerchandisingAndReviews.flix
+    │   └── TestInventoryMediaAndCsv.flix
+    ├── Checkout/                        # Guest/EU multi-currency/billing/digital checkout, sales docs/fulfillment/hold, drafts/RMA/rollbacks
+    │   ├── TestGuestAndMultiCurrencyCheckout.flix
+    │   ├── TestOrderFulfillmentAndSalesDocs.flix
+    │   └── TestDraftOrdersReturnsAndRollbacks.flix
+    ├── Payments/                        # Authorize & capture, pluggable payment driver protocol, multi-provider webhooks
+    │   ├── TestCardAuthorizationAndDrivers.flix
+    │   └── TestPaymentWebhooks.flix
+    ├── Pricing/                         # Volume tier pricing, catalog rules, wholesale tax exemption, tax classes & table-rate shipping
+    │   ├── TestTierPricingAndCatalogRules.flix
+    │   └── TestTaxClassesAndTableShipping.flix
+    └── StoreViews/                      # Multi-store views & CMS blocks/pages, 301/302 URL rewrites, search synonyms, newsletter & SEO
+        ├── TestStoreViewsAndCms.flix
+        └── TestSeoRewritesSearchAndNewsletter.flix
 ```
 
 ## Running & Deploying
@@ -99,7 +111,7 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all unit, integration & dual-mode E2E behaviors (default E2E_MODE=both: runs every E2E test purely AND against real SQLite, generating build/behaviors/*.json for /_behaviors!)
+# Run all 100 feature-mirrored tests (91 dual-mode E2E behaviors + 9 contract/unit checks; default E2E_MODE=both generates build/behaviors/*.json for /_behaviors!)
 flix test
 
 # Run E2E behaviors in pure zero-IO mode or real SQLite handler mode:

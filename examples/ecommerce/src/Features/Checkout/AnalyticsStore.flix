@@ -31,11 +31,36 @@ pub mod Features.Checkout.AnalyticsStore {
                 let net = Int64.max(0i64, List.foldLeft((a, o) -> a + o#totalCents, 0i64, os) - refs);
                 let cnt = Int32.toInt64(List.length(os));
                 let aov = if (cnt == 0i64) 0i64 else net / cnt;
+                let activeOrders = List.filter(o -> o#financialStatus != "voided", os);
+                let allItems = List.flatMap(o -> OrderStore.listOrderItems(o#id), activeOrders);
+                let grouped = List.foldLeft((acc, it) ->
+                    match Map.get(it#productId, acc) {
+                        case Some((nm, u, rev)) => Map.insert(it#productId, (nm, u + Int32.toInt64(it#quantity), rev + it#lineTotalCents), acc)
+                        case None              => Map.insert(it#productId, (it#productName, Int32.toInt64(it#quantity), it#lineTotalCents), acc)
+                    }
+                , Map.empty(), allItems);
+                let sortedProds = Map.toList(grouped)
+                    |> List.sortWith((a, b) -> {
+                        let (_, (_, _, revA)) = a;
+                        let (_, (_, _, revB)) = b;
+                        revB <=> revA
+                    })
+                    |> List.take(8);
+                let (topProductsRev, _, _) = List.foldLeft((st, entry) -> {
+                    let (acc, rank, runTot) = st;
+                    let (pid, (nm, units, rev)) = entry;
+                    let nextRun = runTot + rev;
+                    let rec = {
+                        rank = rank, productId = pid, productName = nm, category = "",
+                        unitsSold = units, revenueCents = rev, runningTotal = nextRun
+                    };
+                    (rec :: acc, rank + 1i64, nextRun)
+                }, (Nil, 1i64, 0i64), sortedProds);
                 k({
                     grossSalesCents = gross, discountsCents = disc, refundsCents = refs,
                     netSalesCents = net, taxCollectedCents = tax, orderCount = cnt,
                     aovCents = aov, customerCount = 1i64, returningCustomers = 0i64,
-                    topProducts = Nil, byCategory = Nil
+                    topProducts = List.reverse(topProductsRev), byCategory = Nil
                 })
             }
         }

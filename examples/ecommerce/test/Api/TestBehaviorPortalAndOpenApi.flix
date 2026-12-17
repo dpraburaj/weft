@@ -1,38 +1,18 @@
-mod Integration.TestSchemaDriftVerification {
-    use Assert.assertEq
-    use Assert.assertTrue
-    use Shared.TableCodecs
+mod Tests.Api.BehaviorPortalAndOpenApi {
+    use Assert.{assertEq, assertTrue}
     use Support.DbHarness
     use weft::Weft.Behavior
     use weft::Weft.BehaviorUi
-    use weft::Weft.Db.Sqlite
-    use weft::Weft.DbError
     use weft::Weft.Request
     use weft::Weft.Response
-    use weft::Weft.Sql.TableCodec
 
     import java.io.{File => JFile}
     import java.lang.System
 
-    /// Verifies that all 39 declared SQLite TableCodecs match the live migrated database schema with zero drift.
-    @Test
-    pub def testLiveSqliteSchemaMatchesAllTableCodecs(): Unit \ {IO, Assert} =
-        DbHarness.withTestEnv((db, _app) -> {
-            let checkRes = run {
-                TableCodec.assertAllSqlite(TableCodecs.allTableMetas())
-            } with Sqlite.runWith(db)
-              with DbError.runToResult;
-            match checkRes {
-                case Ok(())        => ()
-                case Err((_, msg)) => Assert.fail("Schema verification DB error: ${msg}")
-            }
-        })
-
-    /// Verifies the framework Living E2E Behavior Portal (/_behaviors, filters, Markdown, JSON) and Admin OpenAPI/Swagger UI (/_docs/swagger).
+    /// Verifies the Living E2E Behavior Portal (/_behaviors, filters, Markdown, JSON) and Admin OpenAPI/Swagger UI (/_docs/swagger).
     @Test
     pub def testBehaviorPortalAndOpenApiDocsRenderForPmQaAndEngineering(): Unit \ {IO, Assert} =
         DbHarness.withTestEnv((_db, app) -> {
-            // 1. Live mounted routes on the real app
             let portalRes = app(Request.get("/_behaviors"));
             assertEq(expected = 200, Response.statusCode(portalRes));
             assertTrue(String.contains({substr = "Verified Behaviors"}, Response.body(portalRes)));
@@ -53,7 +33,6 @@ mod Integration.TestSchemaDriftVerification {
             assertEq(expected = 200, Response.statusCode(swaggerRes));
             assertTrue(String.contains({substr = "/_docs/openapi.json"}, Response.body(swaggerRes)));
 
-            // 2. Deterministic filter + journey rendering check on an isolated temp behavior directory
             let tmpDir = "${System.getProperty("java.io.tmpdir")}/weft-behaviors-test-${System.nanoTime()}";
             let rec1 = {
                 id = "test-shopper-applies-bogo-promo",
@@ -100,7 +79,6 @@ mod Integration.TestSchemaDriftVerification {
             assertTrue(String.contains({substr = "POST /cart/add"}, isoMd));
             assertTrue(String.contains({substr = "Restricted staff cannot open denied admin modules"}, isoMd));
 
-            // Clean up temp files
             let _ = (new JFile("${tmpDir}/test-shopper-applies-bogo-promo.json")).delete();
             let _ = (new JFile("${tmpDir}/test-admin-enforces-acl-permissions.json")).delete();
             let _ = (new JFile(tmpDir)).delete();
