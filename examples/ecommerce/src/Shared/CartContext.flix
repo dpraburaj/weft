@@ -1,13 +1,14 @@
 pub mod Shared.CartContext {
     use Features.Cart.CartStore
     use weft::Weft.Auth
+    use weft::Weft.Htmx
     use weft::Weft.OptionalAuth
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Session
 
     pub def isHtmx(): Bool \ Req =
-        Req.header("HX-Request") == Some("true")
+        Htmx.wantsFragment()
 
     pub def authOwner(): String \ Auth =
         "user:${Auth.userId()}"

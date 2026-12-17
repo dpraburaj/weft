@@ -1,167 +1,302 @@
 pub mod Features.Admin.AdminFeature {
+    use Features.Admin.AdminCatalogHandlers
+    use Features.Admin.AdminCommerceHandlers
     use Features.Admin.AdminViews
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
+    use Features.Catalog.CollectionStore
+    use Features.Catalog.InventoryStore
+    use Features.Catalog.ReviewStore
+    use Features.Catalog.ShippingTaxStore
+    use Features.Catalog.StoreSettingsStore
+    use Features.Checkout.AnalyticsStore
+    use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
-    use Shared.Domain.{NewProduct, ProductImage}
+    use Features.Checkout.ReturnStore
+    use Features.Checkout.WebhookStore
+    use Shared.Csv
+    use Shared.Domain.{DraftOrderError, FulfillError, RefundError}
+    use Shared.Money
+    use Time.Clock
     use weft::Weft.Auth
     use weft::Weft.Cache
     use weft::Weft.CsrfConfig
     use weft::Weft.HtmlDoc
+    use weft::Weft.Htmx
     use weft::Weft.HttpError
-    use weft::Weft.IntoResponse
     use weft::Weft.Middleware
-    use weft::Weft.MultipartForm
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Session
-    use weft::Weft.UploadedFile
-    use weft::Weft.Validate
-    use weft::Weft.ValidationErrors
 
-    // --- Slice Route Builder (mounted under `/admin`) ---
-    //
-    // Dedicated merchant workspace pages:
-    // - `GET  /admin`                    Overview dashboard (KPIs, pending fulfillment, low stock alerts)
-    // - `GET  /admin/orders`             Orders & fulfillment queue (`?status=paid|roasted|shipped|delivered`)
-    // - `GET  /admin/products`           Products & inventory manager (`?category=...&stock=low|out`)
-    // - `GET  /admin/products/new`       Add Product 2-column composer
-    // - `POST /admin/products`           Create product (multipart image upload)
-    // - `POST /admin/products/:id/stock` Inline HTMX stock adjustment
-    // - `POST /admin/orders/:id/status`  Inline HTMX fulfillment stage update
+    // --- Full Production Merchant Admin Routes (mounted under `/admin`) ---
 
-    pub def routes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, Cache, CatalogStore, OrderStore, CartStore, UserStore}] = {
-        let base: Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, OrderStore, CartStore}] =
+    pub def ordersRoutes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore}] =
+        Router.empty()
+            |> Router.get("/", overviewPage)
+            |> Router.get("/orders", ordersPage)
+            |> Router.get("/orders/export.csv", exportOrdersCsv)
+            |> Router.get("/orders/:id", orderDetailPage)
+            |> Router.post("/orders/:id/status", updateOrderStatus)
+            |> Router.post("/orders/:id/capture", captureOrderPayment)
+            |> Router.post("/orders/:id/fulfill", fulfillOrder)
+            |> Router.post("/orders/:id/refund", refundOrder)
+            |> Router.post("/orders/:id/cancel", cancelOrder)
+            |> Router.post("/orders/:id/note", addOrderNote)
+            |> Router.get("/returns", returnsPage)
+            |> Router.post("/returns/:id/resolve", resolveReturn)
+            |> Router.get("/draft-orders", draftOrdersPage)
+            |> Router.post("/draft-orders", createDraftOrder)
+            |> Router.post("/draft-orders/:id/invoice", sendDraftInvoice)
+            |> Router.post("/draft-orders/:id/complete", completeDraftOrder)
+
+    pub def routes(
+        csrfCfg: CsrfConfig,
+        jwtSecret: String
+    ): Router[{Req, HttpError, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] = {
+        let base: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
             Router.empty()
-                |> Router.get("/", overviewPage)
-                |> Router.get("/orders", ordersPage)
-                |> Router.get("/products", productsPage)
-                |> Router.get("/products/new", newProductPage)
-                |> Router.post("/products", createProduct)
-                |> Router.post("/products/:id/stock", updateStock)
-                |> Router.post("/orders/:id/status", updateOrderStatus);
-        let withRole: Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, OrderStore, CartStore}] =
+                |> Router.merge(ordersRoutes())
+                |> Router.merge(AdminCatalogHandlers.routes())
+                |> Router.merge(AdminCommerceHandlers.routes(jwtSecret));
+
+        let withRole: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
             base |> Router.withMiddleware(Middleware.requireRole("admin"));
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, OrderStore, CartStore}] =
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
             withRole |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
 
-    // --- Page Handlers (Zero SQL / Zero `Db` / Zero `JobQueue` coupling) ---
+    // =========================================================================
+    // Overview, Orders, Payments, Fulfillments, Refunds, Returns & Drafts
+    // =========================================================================
 
-    pub def overviewPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, OrderStore} = {
+    pub def overviewPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, DraftOrderStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
-        let flashOk = Session.takeFlash("ok");
-        let flashErr = Session.takeFlash("err");
-        AdminViews.overviewPage(Some(Auth.current()), prods, orders, flashOk, flashErr)
+        let drafts = DraftOrderStore.listDraftOrders();
+        AdminViews.overviewPage(settings, Some(Auth.current()), prods, orders, drafts, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def ordersPage(): HtmlDoc \ {Req, Auth, Session, Random, CatalogStore, OrderStore} = {
+    pub def ordersPage(): HtmlDoc \ {Req, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
         let statusFilter = Req.queryParam("status") |> Option.filter(s -> not String.isEmpty(String.trim(s)));
-        let flashOk = Session.takeFlash("ok");
-        let flashErr = Session.takeFlash("err");
-        AdminViews.ordersPage(Some(Auth.current()), prods, orders, statusFilter, flashOk, flashErr)
+        AdminViews.ordersPage(settings, Some(Auth.current()), prods, orders, statusFilter, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def productsPage(): HtmlDoc \ {Req, Auth, Session, Random, CatalogStore, OrderStore} = {
+    pub def exportOrdersCsv(): Response \ {OrderStore} = {
+        let orders = OrderStore.listAllOrders();
+        let headers = "order_number" :: "created_at" :: "customer_email" :: "shipping_name" ::
+            "city" :: "region" :: "country" :: "currency" :: "payment_method" ::
+            "financial_status" :: "fulfillment_status" :: "subtotal_cents" ::
+            "discount_cents" :: "shipping_cents" :: "tax_cents" :: "gift_card_cents" ::
+            "total_cents" :: "refunded_cents" :: Nil;
+        let rows = List.map(o ->
+            o#orderNumber :: o#createdAt :: o#customerEmail :: o#shippingName ::
+            o#city :: o#stateRegion :: o#country :: o#currencyCode :: o#paymentMethod ::
+            o#financialStatus :: o#fulfillmentStatus :: "${o#subtotalCents}" ::
+            "${o#discountCents}" :: "${o#shippingCents}" :: "${o#taxCents}" :: "${o#giftCardCents}" ::
+            "${o#totalCents}" :: "${o#refundedCents}" :: Nil
+        , orders);
+        Response.text(Csv.encodeTable(headers, rows))
+            |> Response.withHeader("Content-Type", "text/csv; charset=utf-8")
+            |> Response.withHeader("Content-Disposition", "attachment; filename=\"orders-export.csv\"")
+    }
+
+    pub def orderDetailPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ReturnStore} = {
+        let oid = Req.requireInt64Param("id");
+        let order = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
+        let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
-        let catFilter = Req.queryParam("category") |> Option.filter(s -> not String.isEmpty(String.trim(s)));
-        let stockFilter = Req.queryParam("stock") |> Option.filter(s -> not String.isEmpty(String.trim(s)));
-        let flashOk = Session.takeFlash("ok");
-        let flashErr = Session.takeFlash("err");
-        AdminViews.productsPage(Some(Auth.current()), prods, orders, catFilter, stockFilter, flashOk, flashErr)
-    }
-
-    pub def newProductPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, OrderStore} = {
-        let prods = CatalogStore.listAllProducts();
-        let orders = OrderStore.listAllOrders();
-        let flashOk = Session.takeFlash("ok");
-        let flashErr = Session.takeFlash("err");
-        AdminViews.newProductPage(Some(Auth.current()), prods, orders, flashOk, flashErr)
-    }
-
-    // --- Mutation Handlers ---
-
-    pub def createProduct(): Response \ {Req, HttpError, Session, Cache, CatalogStore} = {
-        let mp = Req.multipartForm();
-        let res = Validate.toResult(() -> {
-            let sku = Validate.requireNonEmpty("sku", MultipartForm.field("sku", mp))
-                |> String.toUpperCase;
-            let name = Validate.requireNonEmpty("name", MultipartForm.field("name", mp))
-                |> Validate.minLength("name", 2);
-            let cat = Validate.requireNonEmpty("category", MultipartForm.field("category", mp))
-                |> Validate.oneOf("category", List.map(fst, Shared.Money.categories()));
-            let desc = Validate.requireNonEmpty("description", MultipartForm.field("description", mp));
-            let price = Validate.requireInt64("price_cents", MultipartForm.field("price_cents", mp))
-                |> Validate.positiveInt64("price_cents");
-            let stock = Validate.requireInt("stock", MultipartForm.field("stock", mp))
-                |> Validate.minInt("stock", 0);
-            (sku, name, cat, desc, price, stock)
-        });
-        match res {
-            case Err(errs) =>
-                Session.putFlash("err", "Product validation failed: ${ValidationErrors.summary(errs)}");
-                Response.seeOther("/admin/products/new")
-            case Ok((sku, name, cat, desc, price, stock)) =>
-                let imgOpt: Option[ProductImage] = MultipartForm.file("image", mp)
-                    |> Option.filter(f -> UploadedFile.size(f) > 0)
-                    |> Option.map(f -> {
-                        mime = UploadedFile.contentType(f),
-                        data = UploadedFile.data(f)
-                    });
-                let spec: NewProduct = {
-                    sku         = sku,
-                    slug        = Shared.Money.slugify(name),
-                    name        = name,
-                    category    = cat,
-                    description = desc,
-                    priceCents  = price,
-                    stock       = stock,
-                    image       = imgOpt
-                };
-                let newId = CatalogStore.createProduct(spec);
-                Cache.clear();
-                Session.putFlash("ok", "Created product #${newId} (${name}).");
-                Response.seeOther("/admin/products")
-        }
-    }
-
-    pub def updateStock(): Response \ {Req, HttpError, Session, Random, Cache, CatalogStore} = {
-        let pid = Req.requireInt64Param("id");
-        let newStock = Req.requireIntFormField("stock");
-        let _ = CatalogStore.updateStock(pid, newStock);
-        Cache.clear();
-        let prod = CatalogStore.findById(pid)
-            |> HttpError.orNotFound("Product #${pid} not found");
-        if (Shared.CartContext.isHtmx())
-            IntoResponse.intoResponse(AdminViews.stockFormPartial(prod))
-        else {
-            Session.putFlash("ok", "Updated stock for ${prod#name} to ${prod#stock}.");
-            Response.seeOther("/admin/products")
-        }
+        let items = OrderStore.listOrderItems(oid);
+        let txs = OrderStore.listPaymentTransactions(oid);
+        let fuls = OrderStore.listFulfillments(oid);
+        let refs = OrderStore.listRefunds(oid);
+        let evs = OrderStore.listOrderEvents(oid);
+        AdminViews.orderDetailPage(settings, Some(Auth.current()), prods, orders, order, items, txs, fuls, refs, evs, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
     pub def updateOrderStatus(): Response \ {Req, HttpError, Session, Random, OrderStore} = {
         let orderId = Req.requireInt64Param("id");
         let newStatus = Req.requireNonEmptyFormField("status");
-        if (not List.memberOf(newStatus, Shared.Money.orderStatuses()))
+        if (not List.memberOf(newStatus, Money.orderStatuses()))
             HttpError.badRequest("Invalid order status '${newStatus}'")
         else {
             let updated = OrderStore.updateOrderStatus(orderId, newStatus)
                 |> HttpError.orNotFound("Order #${orderId} not found");
-            if (Shared.CartContext.isHtmx())
-                IntoResponse.intoResponse(AdminViews.orderRowPartial(updated))
+            if (Htmx.wantsFragment())
+                Htmx.fragment(AdminViews.orderRowPartial(updated))
             else {
                 Session.putFlash("ok", "Updated order ${updated#orderNumber} to '${updated#status}'.");
                 Response.seeOther("/admin/orders")
             }
+        }
+    }
+
+    pub def captureOrderPayment(): Response \ {Req, HttpError, Auth, Session, StoreSettingsStore, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        match OrderStore.captureOrderPayment(oid, Auth.userName()) {
+            case Ok(order) =>
+                StoreSettingsStore.recordAudit(Auth.userName(), "order.capture", "order:${oid}", "Captured payment for ${order#orderNumber}");
+                Session.putFlash("ok", "Payment captured for ${order#orderNumber}!");
+                Response.seeOther("/admin/orders/${oid}")
+            case Err(msg) =>
+                Session.putFlash("err", msg);
+                Response.seeOther("/admin/orders/${oid}")
+        }
+    }
+
+    pub def fulfillOrder(): Response \ {Req, HttpError, Auth, Session, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        let carrier = Req.optionalFormField("carrier") |> Option.getWithDefault("UPS") |> String.trim;
+        let tracking = Req.optionalFormField("tracking_number") |> Option.getWithDefault("") |> String.trim;
+        let qtyOpt = Req.optionalIntFormField("quantity");
+        if (String.length(tracking) < 3) {
+            Session.putFlash("err", "Tracking number must be at least 3 characters.");
+            Response.seeOther("/admin/orders/${oid}")
+        } else {
+            match OrderStore.createFulfillment(oid, carrier, tracking, qtyOpt, Auth.userName()) {
+                case Ok((order, ful)) =>
+                    Session.putFlash("ok", "Fulfilled ${ful#itemCount} unit(s) for ${order#orderNumber} via ${ful#carrier} (${ful#trackingNumber}).");
+                    Response.seeOther("/admin/orders/${oid}")
+                case Err(FulfillError.OrderNotFound(_))      => HttpError.notFound("Order #${oid} not found")
+                case Err(FulfillError.OrderCancelled)        => HttpError.conflict("Cannot fulfill a cancelled order")
+                case Err(FulfillError.AlreadyFulfilled)      => HttpError.conflict("Order is already fully fulfilled")
+                case Err(FulfillError.InvalidFulfillment(m)) => HttpError.badRequest(m)
+            }
+        }
+    }
+
+    pub def refundOrder(): Response \ {Req, HttpError, Auth, Session, Cache, StoreSettingsStore, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        let amt = Req.requireInt64FormField("amount_cents");
+        let restockType = Req.optionalFormField("restock_type") |> Option.getWithDefault("no_restock");
+        let reason = Req.optionalFormField("reason") |> Option.getWithDefault("Merchant refund") |> String.trim;
+        let safeReason = if (String.isEmpty(reason)) "Merchant refund" else reason;
+        match OrderStore.createRefund(oid, amt, restockType, safeReason, Auth.userName()) {
+            case Ok((order, ref)) =>
+                Cache.clear();
+                StoreSettingsStore.recordAudit(Auth.userName(), "order.refund", "order:${oid}", "Refunded ${Money.formatCents(ref#amountCents)} (${ref#restockType})");
+                Session.putFlash("ok", "Refunded ${Money.formatCents(ref#amountCents)} on ${order#orderNumber} (${ref#restockType}).");
+                Response.seeOther("/admin/orders/${oid}")
+            case Err(RefundError.OrderNotFound(_))            => HttpError.notFound("Order #${oid} not found")
+            case Err(RefundError.InvalidAmount(m))            => HttpError.badRequest(m)
+            case Err(RefundError.ExceedsRefundableBalance(r)) => HttpError.conflict("Refund exceeds remaining refundable balance (${Money.formatCents(r)})")
+            case Err(RefundError.AlreadyRefunded)             => HttpError.conflict("Order is already fully refunded")
+        }
+    }
+
+    pub def cancelOrder(): Response \ {Req, HttpError, Auth, Session, Cache, StoreSettingsStore, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        let restock = Req.optionalFormField("restock") != Some("0");
+        let reason = Req.optionalFormField("reason") |> Option.getWithDefault("Cancelled by merchant");
+        match OrderStore.cancelOrder(oid, restock, reason, Auth.userName()) {
+            case Ok(order) =>
+                Cache.clear();
+                StoreSettingsStore.recordAudit(Auth.userName(), "order.cancel", "order:${oid}", "Cancelled ${order#orderNumber}");
+                Session.putFlash("ok", "Order ${order#orderNumber} cancelled.");
+                Response.seeOther("/admin/orders/${oid}")
+            case Err(msg) => HttpError.conflict(msg)
+        }
+    }
+
+    pub def addOrderNote(): Response \ {Req, HttpError, Auth, Session, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        let note = Req.optionalFormField("note") |> Option.getWithDefault("") |> String.trim;
+        if (not String.isEmpty(note)) {
+            let _ = OrderStore.addOrderNote(oid, note, Auth.userName())
+                |> HttpError.orNotFound("Order #${oid} not found");
+            Session.putFlash("ok", "Timeline note posted.")
+        } else ();
+        Response.seeOther("/admin/orders/${oid}")
+    }
+
+    // --- Returns / RMA ---
+
+    pub def returnsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ReturnStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        let prods = CatalogStore.listAllProducts();
+        let orders = OrderStore.listAllOrders();
+        let returns = ReturnStore.listReturns();
+        AdminViews.returnsPage(settings, Some(Auth.current()), prods, orders, returns, Session.takeFlash("ok"), Session.takeFlash("err"))
+    }
+
+    pub def resolveReturn(): Response \ {Req, HttpError, Auth, Session, Cache, StoreSettingsStore, ReturnStore} = {
+        let rid = Req.requireInt64Param("id");
+        let decision = Req.optionalFormField("decision") |> Option.getWithDefault("approve");
+        let refundCents = Req.optionalInt64FormField("refund_cents") |> Option.getWithDefault(0i64);
+        let restock = Req.optionalFormField("restock") != Some("0");
+        let note = Req.optionalFormField("resolution_note") |> Option.getWithDefault("Processed by merchant");
+        match ReturnStore.resolveReturn(rid, decision, Int64.max(0i64, refundCents), restock, note, Auth.userName()) {
+            case Ok(rr) =>
+                Cache.clear();
+                StoreSettingsStore.recordAudit(Auth.userName(), "return.resolve", "return:${rid}", "Return #${rid} -> ${rr#status}");
+                Session.putFlash("ok", "Return #${rid} updated to '${rr#status}'.");
+                Response.seeOther("/admin/returns")
+            case Err(msg) =>
+                Session.putFlash("err", msg);
+                Response.seeOther("/admin/returns")
+        }
+    }
+
+    // --- Draft Orders ---
+
+    pub def draftOrdersPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, DraftOrderStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        let prods = CatalogStore.listAllProducts();
+        let orders = OrderStore.listAllOrders();
+        let drafts = DraftOrderStore.listDraftOrders();
+        let variants = InventoryStore.listAllVariants()
+            |> List.filterMap(v -> List.find(p -> p#id == v#productId, prods) |> Option.map(p -> (p, v)));
+        AdminViews.draftOrdersPage(settings, Some(Auth.current()), prods, orders, drafts, variants, Session.takeFlash("ok"), Session.takeFlash("err"))
+    }
+
+    pub def createDraftOrder(): Response \ {Req, HttpError, Session, DraftOrderStore} = {
+        let name = Req.optionalFormField("customer_name") |> Option.getWithDefault("") |> String.trim;
+        let email = Req.optionalFormField("customer_email") |> Option.getWithDefault("") |> String.trim;
+        let vid = Req.requireInt64FormField("variant_id");
+        let qty = Req.optionalIntFormField("quantity") |> Option.getWithDefault(1) |> Int32.max(1);
+        let note = Req.optionalFormField("note") |> Option.getWithDefault("") |> String.trim;
+        if (String.isEmpty(name) or String.isEmpty(email)) {
+            Session.putFlash("err", "Customer name and email are required.");
+            Response.seeOther("/admin/draft-orders")
+        } else {
+            match DraftOrderStore.createDraftOrder(email, name, vid, qty, note) {
+                case Ok(d) =>
+                    Session.putFlash("ok", "Created draft order ${d#draftNumber} (${Money.formatCents(d#totalCents)}).");
+                    Response.seeOther("/admin/draft-orders")
+                case Err(e) =>
+                    Session.putFlash("err", e);
+                    Response.seeOther("/admin/draft-orders")
+            }
+        }
+    }
+
+    pub def sendDraftInvoice(): Response \ {Req, HttpError, Session, DraftOrderStore} = {
+        let did = Req.requireInt64Param("id");
+        let d = DraftOrderStore.sendDraftInvoice(did) |> HttpError.orNotFound("Draft order #${did} not found");
+        Session.putFlash("ok", "Invoice email queued for ${d#draftNumber} (${d#customerEmail}).");
+        Response.seeOther("/admin/draft-orders")
+    }
+
+    pub def completeDraftOrder(): Response \ {Req, HttpError, Auth, Session, Cache, DraftOrderStore} = {
+        let did = Req.requireInt64Param("id");
+        match DraftOrderStore.completeDraftOrderAtomic(did, Auth.userName()) {
+            case Ok(order) =>
+                Cache.clear();
+                Session.putFlash("ok", "Draft converted to Order ${order#orderNumber}!");
+                Response.seeOther("/admin/orders/${order#id}")
+            case Err(DraftOrderError.DraftNotFound(_))         => HttpError.notFound("Draft order #${did} not found")
+            case Err(DraftOrderError.AlreadyCompleted)         => HttpError.conflict("Draft order already completed")
+            case Err(DraftOrderError.EmptyDraft)               => HttpError.badRequest("Draft order has no line items")
+            case Err(DraftOrderError.InsufficientStock(nm, q)) => HttpError.conflict("Insufficient stock for '${nm}' (requested ${q})")
         }
     }
 

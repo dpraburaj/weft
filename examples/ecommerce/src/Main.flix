@@ -2,7 +2,24 @@ mod LiveServer {
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
+    use Features.Catalog.CollectionStore
+    use Features.Catalog.InventoryStore
+    use Features.Catalog.ReviewStore
+    use Features.Catalog.ShippingTaxStore
+    use Features.Catalog.StoreSettingsStore
+    use Features.Checkout.AnalyticsStore
+    use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
+    use Features.Checkout.ReturnStore
+    use Features.Checkout.WebhookStore
+    use Features.Payments.Drivers.GenericHttpDriver
+    use Features.Payments.Drivers.RazorpayDriver
+    use Features.Payments.Drivers.SandboxDriver
+    use Features.Payments.Drivers.StripeDriver
+    use Features.Payments.PaymentGateway
+    use Shared.Config
+    use Shared.Config.{MailerProvider, PaymentProvider, StorageBackend, StoreConfig}
+    use Specs.ShopSpec
     use Time.Clock
     use weft::Weft.App
     use weft::Weft.Cache
@@ -11,50 +28,196 @@ mod LiveServer {
     use weft::Weft.Db.Sqlite
     use weft::Weft.Db.SqliteDb
     use weft::Weft.DbError
+    use weft::Weft.Health
+    use weft::Weft.Health.DrainState
+    use weft::Weft.HealthReport
+    use weft::Weft.HttpClient
+    use weft::Weft.HttpClient.JdkHttpClient
     use weft::Weft.HttpError
+    use weft::Weft.InMemoryMetrics
+    use weft::Weft.InMemoryPubSub
+    use weft::Weft.JobError
     use weft::Weft.JobQueue
+    use weft::Weft.JobRegistry
+    use weft::Weft.JobStore
+    use weft::Weft.JobWorker
     use weft::Weft.Json
     use weft::Weft.Layer
+    use weft::Weft.Mailer
+    use weft::Weft.Metrics
     use weft::Weft.Method
+    use weft::Weft.PubSub
     use weft::Weft.Random
     use weft::Weft.RateLimiter
     use weft::Weft.Request
     use weft::Weft.Response
+    use weft::Weft.S3Storage
+    use weft::Weft.ScheduleStore
+    use weft::Weft.Scheduler
     use weft::Weft.SessionStore
     use weft::Weft.SpecUi
     use weft::Weft.StaticStore
     use weft::Weft.Status
+    use weft::Weft.Storage
+    use weft::Weft.StorageError
+    use weft::Weft.Tracing
+    use weft::Weft.WorkerConfig
 
     ///
-    /// Composition boundary that binds all domain store effects (`CatalogStore`, `CartStore`,
-    /// `UserStore`, `OrderStore`) and Weft infrastructure effects (`SessionStore`, `JobQueue`,
-    /// `Cache`, `RateLimiter`, `StaticStore`) to pooled WAL SQLite and the local filesystem,
-    /// plus exposes a live `/health` endpoint reporting DB liveness and WAL reader pool stats.
+    /// Composition boundary binding all domain stores, pluggable `PaymentGateway` drivers
+    /// (Stripe / Razorpay / Generic HTTP / Manual / Sandbox), `Storage` (LocalDir / S3-R2-MinIO),
+    /// SQLite WAL, PubSub, Metrics, Tracing & SpecUi.
     ///
-    pub def wire(db: SqliteDb, publicDir: String, app: App[ShopApp.ShopEffects]): App[IO] = {
-        let wiredShopApp: App[IO] = app
-            |> Layer.provide(CatalogStore.runWithDb)
-            |> Layer.provide(CartStore.runWithDb)
-            |> Layer.provide(UserStore.runWithDb)
-            |> Layer.provide(OrderStore.runWithDb)
-            |> Layer.provide(SessionStore.runWithDb)
-            |> Layer.provide(JobQueue.runWithDb)
-            |> Layer.provide(Cache.runWithDb)
-            |> Layer.provide(RateLimiter.runWithDb)
-            |> Layer.provide(StaticStore.runFromDir(publicDir))
-            |> Layer.provide(Sqlite.runWith(db))
-            |> Layer.provide(DbError.runToHttpErrorSafe)
-            |> Layer.provide(HttpError.runAsHtml)
-            |> Layer.provide(Random.runWithSecureRandom)
-            |> Layer.provide(Clock.runWithIO)
-            |> Layer.provide(Logger.runWithIO);
-        let baseIoApp: App[IO] = req ->
-            if (Request.method(req) == Method.Get and Request.path(req) == "/health")
+    def runConfiguredPayment(
+        cfg: StoreConfig,
+        jdkHttpClient: JdkHttpClient,
+        f: Unit -> a \ ef
+    ): a \ (ef - PaymentGateway) + IO =
+        match cfg#paymentProvider {
+            case PaymentProvider.Stripe(apiKey, whSec) =>
+                HttpClient.runWithJdkClient(jdkHttpClient, () -> StripeDriver.runGateway(apiKey, whSec, f))
+            case PaymentProvider.Razorpay(keyId, keySec, whSec) =>
+                HttpClient.runWithJdkClient(jdkHttpClient, () -> RazorpayDriver.runGateway(keyId, keySec, whSec, f))
+            case PaymentProvider.GenericHttp(slug, baseUrl, apiKey, whSec) =>
+                HttpClient.runWithJdkClient(jdkHttpClient, () -> GenericHttpDriver.runGateway(slug, baseUrl, apiKey, whSec, f))
+            case PaymentProvider.Manual(whSec) =>
+                PaymentGateway.runManual(whSec, f)
+            case PaymentProvider.Sandbox(whSec) =>
+                SandboxDriver.runGateway(whSec, f)
+        }
+
+    def runConfiguredStorage(
+        cfg: StoreConfig,
+        jdkHttpClient: JdkHttpClient,
+        f: Unit -> a \ ef
+    ): a \ (ef - Storage) + {Clock, IO} =
+        match cfg#storageBackend {
+            case StorageBackend.LocalDir(dir) => Storage.runLocalDir(dir, f)
+            case StorageBackend.S3(s3Cfg) =>
+                HttpClient.runWithJdkClient(jdkHttpClient, () -> S3Storage.runWithS3(s3Cfg, f))
+        }
+
+    pub def wire(
+        cfg: StoreConfig,
+        db: SqliteDb,
+        jdkHttpClient: JdkHttpClient,
+        metricsStore: InMemoryMetrics,
+        pubsubBroker: InMemoryPubSub,
+        drainState: DrainState,
+        app: App[ShopApp.ShopEffects]
+    ): App[IO] = {
+        let catalogWired: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
+            app
+                |> Layer.provide(CatalogStore.runWithDb)
+                |> Layer.provide(InventoryStore.runWithDb)
+                |> Layer.provide(CollectionStore.runWithDb)
+                |> Layer.provide(ReviewStore.runWithDb)
+                |> Layer.provide(ShippingTaxStore.runWithDb)
+                |> Layer.provide(StoreSettingsStore.runWithDb);
+
+        let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
+            catalogWired
+                |> Layer.provide(CartStore.runWithDb)
+                |> Layer.provide(UserStore.runWithDb)
+                |> Layer.provide(OrderStore.runWithDb)
+                |> Layer.provide(ReturnStore.runWithDb)
+                |> Layer.provide(DraftOrderStore.runWithDb)
+                |> Layer.provide(AnalyticsStore.runWithDb)
+                |> Layer.provide(WebhookStore.runWithDb);
+
+        let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
+            commerceWired
+                |> Layer.provide(runConfiguredPayment(cfg, jdkHttpClient))
+                |> Layer.provide(runConfiguredStorage(cfg, jdkHttpClient))
+                |> Layer.provide(SessionStore.runWithDb)
+                |> Layer.provide(JobQueue.runWithDb)
+                |> Layer.provide(Cache.runWithDb)
+                |> Layer.provide(RateLimiter.runWithDb)
+                |> Layer.provide(StorageError.runToHttpError)
+                |> Layer.provide(PubSub.runInMemory(pubsubBroker))
+                |> Layer.provide(Metrics.runInMemory(metricsStore))
+                |> Layer.provide(Tracing.runLogging)
+                |> Layer.provide(StaticStore.runFromDir(cfg#publicDir));
+
+        let wiredShopApp: App[IO] =
+            infraWired
+                |> Layer.provide(Sqlite.runWith(db))
+                |> Layer.provide(DbError.runToHttpErrorSafe)
+                |> Layer.provide(HttpError.runAsHtml)
+                |> Layer.provide(Random.runWithSecureRandom)
+                |> Layer.provide(Clock.runWithIO)
+                |> Layer.provide(Logger.runWithIO);
+
+        let readinessChecks = Health.empty() |> Health.checkSqlite("sqlite-wal", db);
+
+        let baseIoApp: App[IO] = req -> {
+            let m = Request.method(req);
+            let p = Request.path(req);
+            if (m == Method.Get and p == "/health")
                 healthResponse(db)
+            else if (m == Method.Get and p == "/readyz")
+                readyzResponse(drainState, readinessChecks)
             else
-                wiredShopApp(req);
+                wiredShopApp(req)
+        };
         SpecUi.serveDevAt("/_specs", "build", ShopSpec.portalUi(), baseIoApp)
     }
+
+    pub def runWorkerStep(
+        cfg: StoreConfig,
+        db: SqliteDb,
+        jdkHttpClient: JdkHttpClient,
+        workerCfg: WorkerConfig,
+        jobReg: JobRegistry[{Mailer, HttpClient, WebhookStore, Clock, JobError}]
+    ): Bool \ IO = {
+        let step1 = () ->
+            match cfg#mailerProvider {
+                case MailerProvider.Resend(apiKey) => Mailer.runWithResend(apiKey, () -> JobWorker.runNext(workerCfg, jobReg))
+                case MailerProvider.Logging        => Mailer.runLogging(() -> JobWorker.runNext(workerCfg, jobReg))
+            };
+        let stepRes = run {
+            step1()
+        } with WebhookStore.runWithDb
+          with JobStore.runWithDb
+          with Sqlite.runWith(db)
+          with DbError.runToResult
+          with HttpClient.runWithJdkClient(jdkHttpClient)
+          with Clock.runWithIO
+          with Logger.runWithIO;
+        match stepRes {
+            case Ok(didWork) => didWork
+            case Err(_)      => false
+        }
+    }
+
+    pub def runSchedulerTick(
+        db: SqliteDb,
+        sched: Scheduler[{SessionStore, Cache, RateLimiter, JobStore, Clock}]
+    ): List[String] \ IO = {
+        let tickRes = run {
+            Scheduler.tick(sched)
+        } with ScheduleStore.runWithDb
+          with SessionStore.runWithDb
+          with Cache.runWithDb
+          with RateLimiter.runWithDb
+          with JobStore.runWithDb
+          with Sqlite.runWith(db)
+          with DbError.runToResult
+          with Clock.runWithIO
+          with Logger.runWithIO;
+        match tickRes {
+            case Ok(ran) => ran
+            case Err(_)  => Nil
+        }
+    }
+
+    pub def readyzResponse(drainState: DrainState, checks: Health[IO]): Response \ IO =
+        if (Health.isDraining(drainState)) {
+            HealthReport.make(false, true, Nil) |> HealthReport.toResponse
+        } else {
+            let report = Clock.runWithIO(() -> Health.evaluate(checks));
+            HealthReport.toResponse(report)
+        }
 
     pub def healthResponse(db: SqliteDb): Response \ IO = {
         let pingRes = Sqlite.ping(db);
@@ -86,6 +249,10 @@ mod LiveServer {
 }
 
 def main(): Unit \ IO = {
+    use Features.Checkout.OrderStore;
+    use Features.Payments.PaymentGateway;
+    use Shared.Config;
+    use Shared.Config.{MailerProvider, PaymentProvider, StorageBackend};
     use Shared.Schema;
     use Time.Clock;
     use weft::Weft.Cache;
@@ -95,10 +262,15 @@ def main(): Unit \ IO = {
     use weft::Weft.Db.SqliteConfig;
     use weft::Weft.DbError;
     use weft::Weft.Env;
+    use weft::Weft.Health;
     use weft::Weft.HttpClient;
+    use weft::Weft.HttpClient.JdkHttpClient;
+    use weft::Weft.JobQueue;
     use weft::Weft.JobStore;
     use weft::Weft.JobWorker;
     use weft::Weft.Mailer;
+    use weft::Weft.Metrics;
+    use weft::Weft.PubSub;
     use weft::Weft.Random;
     use weft::Weft.RateLimiter;
     use weft::Weft.Scheduler;
@@ -106,130 +278,92 @@ def main(): Unit \ IO = {
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
     use weft::Weft.SessionStore;
+    use weft::Weft.Tracing;
     use weft::Weft.WorkerConfig;
     use weft::Weft.WorkerHandle;
 
-    let (port, dbPath, readPoolSize, secret, publicDir, resendKeyOpt) = Env.runWithSystem(() -> (
-        Env.getIntOrDefault("PORT", 8080),
-        Env.getOrDefault("DB_PATH", "weft_roasters.db"),
-        Env.getIntOrDefault("DB_READ_POOL_SIZE", 4),
-        Env.getOrDefault("SESSION_SECRET", "dev-only-change-me-in-production"),
-        Env.getOrDefault("PUBLIC_DIR", "public"),
-        Env.get("RESEND_API_KEY") |> Option.filter(s -> not String.isEmpty(String.trim(s)))
-    ));
-
-    let sqliteCfg = SqliteConfig.file(dbPath)
-        |> SqliteConfig.withReadPoolSize(readPoolSize);
-
-    match Sqlite.open(sqliteCfg) {
+    let cfg = Env.runWithSystem(() -> Config.loadFromEnv());
+    match Config.validateForStartup(cfg) {
         case Err(msg) =>
-            println("Failed to open SQLite database '${dbPath}': ${msg}")
-        case Ok(db) =>
-            let initRes = run {
-                Schema.initAndSeed(Crypto.defaultPasswordIterations())
-            } with Sqlite.runWith(db)
-              with DbError.runToResult
-              with Random.runWithSecureRandom;
+            println("Configuration error: ${msg}")
+        case Ok(()) =>
+            let sqliteCfg = SqliteConfig.file(cfg#dbPath)
+                |> SqliteConfig.withReadPoolSize(cfg#dbReadPoolSize);
+            match Sqlite.open(sqliteCfg) {
+                case Err(msg) =>
+                    println("Failed to open SQLite database '${cfg#dbPath}': ${msg}")
+                case Ok(db) =>
+                    let initRes = run {
+                        if (cfg#seedDemo) Schema.initAndSeed(Crypto.defaultPasswordIterations())
+                        else Schema.initSchemaOnly()
+                    } with Sqlite.runWith(db)
+                      with DbError.runToResult
+                      with Random.runWithSecureRandom;
 
-            match initRes {
-                case Err((kind, msg)) =>
-                    println("Database initialization failed (${kind}): ${msg}");
-                    Sqlite.close(db)
-                case Ok(()) =>
-                    // 1. Start virtual-thread background job worker (using Weft.Mailer: Resend or Logger)
-                    let jobReg = ShopApp.jobRegistry();
-                    let workerCfg = WorkerConfig.default() |> WorkerConfig.withConcurrency(2);
-                    let workerHandle = JobWorker.startBackground(workerCfg, () -> {
-                        let stepRes = match resendKeyOpt {
-                            case Some(apiKey) =>
-                                run {
-                                    JobWorker.runNext(workerCfg, jobReg)
-                                } with JobStore.runWithDb
-                                  with Sqlite.runWith(db)
-                                  with DbError.runToResult
-                                  with Mailer.runWithResend(apiKey)
-                                  with HttpClient.runWithJdk
-                                  with Clock.runWithIO
-                                  with Logger.runWithIO
-                            case None =>
-                                run {
-                                    JobWorker.runNext(workerCfg, jobReg)
-                                } with JobStore.runWithDb
-                                  with Sqlite.runWith(db)
-                                  with DbError.runToResult
-                                  with Mailer.runLogging
-                                  with Clock.runWithIO
-                                  with Logger.runWithIO
-                        };
-                        match stepRes {
-                            case Ok(didWork) => didWork
-                            case Err(_)      => false
-                        }
-                    });
-
-                    // 2. Start virtual-thread maintenance scheduler (session/cache/rate-limit pruning + stale job recovery)
-                    let sched = ShopApp.maintenanceScheduler();
-                    let schedulerHandle = Scheduler.startBackground(60000i64, () -> {
-                        let tickRes = run {
-                            Scheduler.tick(sched)
-                        } with ScheduleStore.runWithDb
-                          with SessionStore.runWithDb
-                          with Cache.runWithDb
-                          with RateLimiter.runWithDb
-                          with JobStore.runWithDb
-                          with Sqlite.runWith(db)
-                          with DbError.runToResult
-                          with Clock.runWithIO
-                          with Logger.runWithIO;
-                        match tickRes {
-                            case Ok(ran) => ran
-                            case Err(_)  => Nil
-                        }
-                    });
-
-                    let app = ShopApp.build(secret, Crypto.defaultPasswordIterations());
-                    let ioApp = LiveServer.wire(db, publicDir, app);
-                    let srvCfg = ServerConfig.local(port)
-                        |> ServerConfig.withReadTimeoutMs(15000i64)
-                        |> ServerConfig.withHandlerTimeoutMs(30000i64)
-                        |> ServerConfig.withShutdownGraceSeconds(5);
-
-                    let poolDesc = match Sqlite.readerPoolStats(db) {
-                        case Some(st) => "${PoolStats.maxConnections(st)} WAL reader connections"
-                        case None     => "single connection"
-                    };
-                    let mailDesc = match resendKeyOpt {
-                        case Some(_) => "Resend HTTP API"
-                        case None    => "Logger (dev mode)"
-                    };
-
-                    println("Weft Roasters e-commerce server (Weft v0.22.0) running at http://127.0.0.1:${port}");
-                    println("  Database:    ${dbPath} (${poolDesc})");
-                    println("  Mailer:      ${mailDesc}");
-                    println("  Health:      http://127.0.0.1:${port}/health");
-                    println("  Storefront:  http://127.0.0.1:${port}/");
-                    println("  Cart:        http://127.0.0.1:${port}/cart");
-                    println("  Admin:       http://127.0.0.1:${port}/admin  (admin@weftroasters.com / admin123)");
-                    println("  Customer:    ada@example.com / coffee123");
-                    println("  Catalog API: http://127.0.0.1:${port}/api/products");
-                    println("  SSE Stream:  http://127.0.0.1:${port}/api/events/catalog");
-                    println("  Specs UI:    http://127.0.0.1:${port}/_specs");
-                    println("  Swagger UI:  http://127.0.0.1:${port}/_specs/swagger");
-
-                    // 3. Hardened server with coordinated graceful shutdown draining HTTP, Scheduler, Worker & SQLite pool
-                    let shutdownHooks =
-                        (() -> WorkerHandle.stop(schedulerHandle)) ::
-                        (() -> WorkerHandle.stop(workerHandle)) ::
-                        (() -> Sqlite.close(db)) ::
-                        Nil;
-
-                    match Server.serveWithShutdown(srvCfg, shutdownHooks, ioApp) {
-                        case Ok(())   => ()
-                        case Err(msg) =>
-                            println("Server error: ${msg}");
-                            WorkerHandle.stop(schedulerHandle);
-                            WorkerHandle.stop(workerHandle);
+                    match initRes {
+                        case Err((kind, msg)) =>
+                            println("Database initialization failed (${kind}): ${msg}");
                             Sqlite.close(db)
+                        case Ok(()) =>
+                            let metricsStore = Metrics.makeInMemory();
+                            let pubsubBroker = PubSub.makeInMemory();
+                            let drainState = Health.makeDrainState();
+                            let jdkHttpClient = HttpClient.makeJdk();
+
+                            let jobReg = ShopApp.jobRegistry(cfg#baseUrl);
+                            let workerCfg = WorkerConfig.default() |> WorkerConfig.withConcurrency(2);
+                            let workerHandle = JobWorker.startBackground(workerCfg, () ->
+                                LiveServer.runWorkerStep(cfg, db, jdkHttpClient, workerCfg, jobReg)
+                            );
+
+                            let sched = ShopApp.maintenanceScheduler();
+                            let schedulerHandle = Scheduler.startBackground(60000i64, () ->
+                                LiveServer.runSchedulerTick(db, sched)
+                            );
+
+                            let app = ShopApp.buildWithBaseUrl(cfg#sessionSecret, Crypto.defaultPasswordIterations(), cfg#baseUrl);
+                            let ioApp = LiveServer.wire(cfg, db, jdkHttpClient, metricsStore, pubsubBroker, drainState, app);
+                            let srvCfg = ServerConfig.local(cfg#port)
+                                |> ServerConfig.withReadTimeoutMs(15000i64)
+                                |> ServerConfig.withHandlerTimeoutMs(30000i64)
+                                |> ServerConfig.withShutdownGraceSeconds(5);
+
+                            let poolDesc = match Sqlite.readerPoolStats(db) {
+                                case Some(st) => "${PoolStats.maxConnections(st)} WAL reader connections"
+                                case None     => "single connection"
+                            };
+                            let storageDesc = match cfg#storageBackend {
+                                case StorageBackend.LocalDir(d) => "local:${d}/"
+                                case StorageBackend.S3(_)       => "s3-compatible"
+                            };
+                            let payDesc = Config.paymentProviderLabel(cfg#paymentProvider);
+
+                            println("Weft Commerce Platform (${cfg#appEnv}) at ${cfg#baseUrl}");
+                            println("  Database:    ${cfg#dbPath} (${poolDesc}) · Demo seed: ${cfg#seedDemo}");
+                            println("  Storage:     ${storageDesc} · Payments: ${payDesc}");
+                            println("  Storefront:  ${cfg#baseUrl}/  (Setup wizard at /setup when no admin exists)");
+                            println("  Track Order: ${cfg#baseUrl}/track  ·  Sitemap: ${cfg#baseUrl}/sitemap.xml");
+                            println("  Admin:       ${cfg#baseUrl}/admin");
+                            println("  Specs & API: ${cfg#baseUrl}/_specs  &  /_specs/swagger");
+
+                            let shutdownHooks =
+                                (() -> Health.markDraining(drainState)) ::
+                                (() -> WorkerHandle.stop(schedulerHandle)) ::
+                                (() -> WorkerHandle.stop(workerHandle)) ::
+                                (() -> HttpClient.closeJdk(jdkHttpClient)) ::
+                                (() -> Sqlite.close(db)) ::
+                                Nil;
+
+                            match Server.serveWithShutdown(srvCfg, shutdownHooks, ioApp) {
+                                case Ok(())   => ()
+                                case Err(msg) =>
+                                    println("Server error: ${msg}");
+                                    Health.markDraining(drainState);
+                                    WorkerHandle.stop(schedulerHandle);
+                                    WorkerHandle.stop(workerHandle);
+                                    HttpClient.closeJdk(jdkHttpClient);
+                                    Sqlite.close(db)
+                            }
                     }
             }
     }

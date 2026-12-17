@@ -2,131 +2,373 @@ pub mod Features.Checkout.CheckoutFeature {
     use Features.Auth.UserStore
     use Features.Cart
     use Features.Cart.CartStore
+    use Features.Catalog.ShippingTaxStore
+    use Features.Catalog.StoreSettingsStore
     use Features.Checkout.CheckoutViews
     use Features.Checkout.OrderStore
-    use Shared.Domain.{CheckoutInput, PlaceOrderError}
+    use Features.Checkout.ReturnStore
+    use Shared.Codecs
+    use Shared.Domain.{CheckoutInput, PlaceOrderError, User}
     use weft::Weft.Auth
+    use weft::Weft.Codec
     use weft::Weft.CsrfConfig
+    use weft::Weft.FormView
     use weft::Weft.HtmlDoc
+    use weft::Weft.Htmx
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
     use weft::Weft.Middleware
+    use weft::Weft.OptionalAuth
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Session
     use weft::Weft.Status
-    use weft::Weft.Validate
     use weft::Weft.ValidationErrors
 
-    // --- Slice Route Builder ---
+    // --- Slice Route Builders ---
 
-    pub def routes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, OrderStore, CartStore, UserStore}] = {
-        let base: Router[{Req, HttpError, Auth, Session, Random, OrderStore, CartStore, UserStore}] =
+    ///
+    /// Guest + Authenticated checkout, public order tracking (`/track`), and tokenized guest receipt routes.
+    ///
+    pub def publicCheckoutRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] = {
+        let base: Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] =
             Router.empty()
                 |> Router.get("/checkout", checkoutPage)
+                |> Router.get("/checkout/summary", checkoutSummaryPartial)
                 |> Router.post("/checkout", checkoutPost)
+                |> Router.get("/track", trackPage)
+                |> Router.post("/track", trackPost)
+                |> Router.get("/orders/t/:token", guestOrderDetail)
+                |> Router.get("/orders/t/:token/invoice", guestOrderInvoice)
+                |> Router.post("/orders/t/:token/return", guestOrderReturnPost);
+        let withCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] =
+            base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+        withCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr))
+    }
+
+    ///
+    /// Authenticated customer order history, receipt, invoice & return request routes.
+    ///
+    pub def authOrderRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, UserStore}] = {
+        let base: Router[{Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore}] =
+            Router.empty()
                 |> Router.get("/orders", ordersList)
-                |> Router.get("/orders/:id", orderDetail);
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, OrderStore, CartStore, UserStore}] =
+                |> Router.get("/orders/:id", orderDetail)
+                |> Router.get("/orders/:id/invoice", orderInvoice)
+                |> Router.post("/orders/:id/return", orderReturnPost);
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
 
-    // --- Handlers (Zero SQL / Zero `Db` / Zero `JobQueue` coupling) ---
+    // --- Checkout Handlers (Guest + Signed-In) ---
 
-    pub def checkoutPage(): Response \ {Auth, Session, Random, CartStore} = {
-        let owner = Shared.CartContext.authOwner();
-        let summary = Cart.summaryForOwner(owner);
-        if (List.isEmpty(summary#lines)) {
-            Session.putFlash("err", "Add at least one item to your cart before checking out.");
-            Response.seeOther("/cart")
+    pub def checkoutPage(): Response \ {HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore, UserStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        let userOpt = loadOptionalUser();
+        if (Option.isEmpty(userOpt) and not settings#guestCheckoutEnabled) {
+            Session.putFlash("err", "Please sign in to complete checkout.");
+            Response.seeOther("/login")
         } else {
-            let defaults: CheckoutInput = {
-                shippingName = Auth.userName(),
-                address      = "",
-                city         = "",
-                postalCode   = "",
-                country      = "United States"
+            let owner = Shared.CartContext.ensureOwner();
+            let shipRates = ShippingTaxStore.listShippingRates(true);
+            let taxRules = ShippingTaxStore.listTaxRules(true);
+            let defaultAddrOpt = Option.flatMap(u -> UserStore.findDefaultAddress(u#id), userOpt);
+            let shipMethod = Cart.activeShippingMethod();
+            let idemKey = Random.tokenHex(12);
+            let defaults: CheckoutInput = match (userOpt, defaultAddrOpt) {
+                case (Some(u), Some(a)) => {
+                    customerEmail  = u#email,
+                    shippingName   = a#shippingName,
+                    address        = a#address,
+                    city           = a#city,
+                    stateRegion    = a#stateRegion,
+                    postalCode     = a#postalCode,
+                    country        = a#country,
+                    shippingMethod = shipMethod,
+                    paymentMethod  = if (settings#paymentMode == "manual") "manual" else "card",
+                    paymentToken   = "tok_visa_ok",
+                    idempotencyKey = Some(idemKey),
+                    customerNote   = Cart.activeCartNote()
+                }
+                case (Some(u), None) => {
+                    customerEmail  = u#email,
+                    shippingName   = u#name,
+                    address        = "",
+                    city           = "",
+                    stateRegion    = "",
+                    postalCode     = "",
+                    country        = "United States",
+                    shippingMethod = shipMethod,
+                    paymentMethod  = if (settings#paymentMode == "manual") "manual" else "card",
+                    paymentToken   = "tok_visa_ok",
+                    idempotencyKey = Some(idemKey),
+                    customerNote   = Cart.activeCartNote()
+                }
+                case (None, _) => {
+                    customerEmail  = "",
+                    shippingName   = "",
+                    address        = "",
+                    city           = "",
+                    stateRegion    = "",
+                    postalCode     = "",
+                    country        = "United States",
+                    shippingMethod = shipMethod,
+                    paymentMethod  = if (settings#paymentMode == "manual") "manual" else "card",
+                    paymentToken   = "tok_visa_ok",
+                    idempotencyKey = Some(idemKey),
+                    customerNote   = Cart.activeCartNote()
+                }
             };
-            IntoResponse.intoResponse(
-                CheckoutViews.checkoutPage(Some(Auth.current()), summary, defaults, ValidationErrors.empty(), None)
-            )
+            let summary = Cart.summaryForOwnerWithRates(
+                owner, defaults#shippingMethod, defaults#country, defaults#stateRegion,
+                settings#freeShipThresholdCents, shipRates, taxRules
+            );
+            if (List.isEmpty(summary#lines)) {
+                Session.putFlash("err", "Add at least one item to your cart before checking out.");
+                Response.seeOther("/cart")
+            } else {
+                let fv = FormView.fromValue(Codecs.checkoutInputCodec(), defaults, ValidationErrors.empty())
+                    |> FormView.withSessionCsrf
+                    |> FormView.withIdPrefix("chk-");
+                IntoResponse.intoResponse(
+                    CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), shipRates, summary, fv, None)
+                )
+            }
         }
     }
 
-    pub def checkoutPost(): Response \ {Req, HttpError, Auth, Session, Random, OrderStore, CartStore, UserStore} = {
-        let form = Req.formParams();
-        let owner = Shared.CartContext.authOwner();
-        let summary = Cart.summaryForOwner(owner);
-        if (List.isEmpty(summary#lines)) {
-            Session.putFlash("err", "Your cart is empty.");
-            Response.seeOther("/cart")
-        } else {
-            let (input, errs) = Validate.collect(() -> {
-                let sName = Validate.requireNonEmpty("shipping_name", Map.get("shipping_name", form))
-                    |> Validate.minLength("shipping_name", 2);
-                let addr = Validate.requireNonEmpty("address", Map.get("address", form))
-                    |> Validate.minLength("address", 4);
-                let city = Validate.requireNonEmpty("city", Map.get("city", form));
-                let zip = Validate.requireNonEmpty("postal_code", Map.get("postal_code", form))
-                    |> Validate.minLength("postal_code", 3);
-                let country = Validate.requireNonEmpty("country", Map.get("country", form));
-                { shippingName = sName, address = addr, city = city, postalCode = zip, country = country }
-            });
+    pub def checkoutSummaryPartial(): Response \ {Req, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+        let owner = Shared.CartContext.ensureOwner();
+        let settings = StoreSettingsStore.getStoreSettings();
+        let shipRates = ShippingTaxStore.listShippingRates(true);
+        let taxRules = ShippingTaxStore.listTaxRules(true);
+        let shipMethod = Req.queryParam("shipping_method") |> Option.getWithDefault(Cart.activeShippingMethod());
+        let country = Req.queryParam("country") |> Option.getWithDefault("");
+        let stateRegion = Req.queryParam("region") |> Option.getWithDefault("");
+        let summary = Cart.summaryForOwnerWithRates(owner, shipMethod, country, stateRegion, settings#freeShipThresholdCents, shipRates, taxRules);
+        Htmx.fragment(CheckoutViews.checkoutSummaryPartial(settings, summary))
+    }
 
-            if (not ValidationErrors.isEmpty(errs)) {
-                let rawInput: CheckoutInput = {
-                    shippingName = Map.getWithDefault("shipping_name", "", form),
-                    address      = Map.getWithDefault("address", "", form),
-                    city         = Map.getWithDefault("city", "", form),
-                    postalCode   = Map.getWithDefault("postal_code", "", form),
-                    country      = Map.getWithDefault("country", "", form)
-                };
-                let doc = CheckoutViews.checkoutPage(Some(Auth.current()), summary, rawInput, errs, None);
-                IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
+    pub def checkoutPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, CartStore, UserStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        let userOpt = loadOptionalUser();
+        if (Option.isEmpty(userOpt) and not settings#guestCheckoutEnabled) {
+            Response.seeOther("/login")
+        } else {
+            let rawForm = Req.formParams();
+            let owner = Shared.CartContext.ensureOwner();
+            let shipRates = ShippingTaxStore.listShippingRates(true);
+            let taxRules = ShippingTaxStore.listTaxRules(true);
+            let shipMethodRaw = Map.getWithDefault("shipping_method", Cart.activeShippingMethod(), rawForm);
+            let countryRaw = Map.getWithDefault("country", "", rawForm);
+            let regionRaw = Map.getWithDefault("region", "", rawForm);
+            let summary = Cart.summaryForOwnerWithRates(owner, shipMethodRaw, countryRaw, regionRaw, settings#freeShipThresholdCents, shipRates, taxRules);
+            if (List.isEmpty(summary#lines)) {
+                Session.putFlash("err", "Your cart is empty.");
+                Response.seeOther("/cart")
             } else {
-                let uid = Int64.fromString(Auth.userId())
-                    |> HttpError.orUnauthorized("Invalid user session");
-                let user = UserStore.findById(uid)
-                    |> HttpError.orUnauthorized("User account no longer exists");
-                let promoOpt = Cart.activePromo();
-                match OrderStore.placeOrderAtomic(user, owner, input, promoOpt) {
-                    case Err(PlaceOrderError.EmptyCart) =>
-                        HttpError.badRequest("Your cart is empty")
-                    case Err(PlaceOrderError.InsufficientStock(itemName, requested)) =>
-                        HttpError.conflict("Insufficient stock for '${itemName}' (requested ${requested})")
-                    case Err(PlaceOrderError.OrderReloadFailed(oid)) =>
-                        HttpError.raise(Status.internalServerError(), "Failed to reload created order #${oid}")
-                    case Ok(order) =>
-                        Session.remove("promo_code");
-                        Session.putFlash("ok", "Order ${order#orderNumber} confirmed! A confirmation email is on its way.");
-                        Response.seeOther("/orders/${order#id}")
+                let codec = Codecs.checkoutInputCodec();
+                match Codec.decodeFormMap(codec, rawForm) {
+                    case Err(errs) =>
+                        let fv = FormView.fromMap(codec, rawForm, errs)
+                            |> FormView.withSessionCsrf
+                            |> FormView.withIdPrefix("chk-");
+                        let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), shipRates, summary, fv, None);
+                        IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
+                    case Ok(input) =>
+                        let guestEmailBad = Option.isEmpty(userOpt) and (String.isEmpty(String.trim(input#customerEmail)) or not String.contains({substr = "@"}, input#customerEmail));
+                        if (guestEmailBad) {
+                            let errs = ValidationErrors.add("customer_email", "A valid email address is required for guest order confirmation & tracking", ValidationErrors.empty());
+                            let fv = FormView.fromMap(codec, rawForm, errs)
+                                |> FormView.withSessionCsrf
+                                |> FormView.withIdPrefix("chk-");
+                            let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), true, shipRates, summary, fv, None);
+                            IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
+                        } else {
+                            let promoOpt = Cart.activePromo();
+                            let gcOpt = Cart.activeGiftCard();
+                            let cartLines = CartStore.getLines(owner);
+                            match OrderStore.placeOrderAtomic(userOpt, owner, input, promoOpt, gcOpt, settings, shipRates, taxRules, cartLines) {
+                                case Err(PlaceOrderError.EmptyCart) =>
+                                    HttpError.badRequest("Your cart is empty")
+                                case Err(PlaceOrderError.InsufficientStock(itemName, requested)) =>
+                                    HttpError.conflict("Insufficient stock for '${itemName}' (requested ${requested})")
+                                case Err(PlaceOrderError.InsufficientGiftCardBalance(code)) =>
+                                    HttpError.conflict("Gift card '${code}' balance changed during checkout")
+                                case Err(PlaceOrderError.PaymentDeclined(reason)) =>
+                                    let fv = FormView.fromMap(codec, rawForm, ValidationErrors.empty())
+                                        |> FormView.withSessionCsrf
+                                        |> FormView.withIdPrefix("chk-");
+                                    let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), shipRates, summary, fv, Some("Payment declined: ${reason}"));
+                                    IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
+                                case Err(PlaceOrderError.OrderReloadFailed(oid)) =>
+                                    HttpError.raise(Status.internalServerError(), "Failed to reload created order #${oid}")
+                                case Ok(order) =>
+                                    CartStore.clear(owner);
+                                    Session.remove("promo_code");
+                                    Session.remove("gift_card_code");
+                                    Session.remove("cart_note");
+                                    Session.putFlash("ok", "Order ${order#orderNumber} confirmed! A confirmation email is on its way.");
+                                    match userOpt {
+                                        case Some(_) => Response.seeOther("/orders/${order#id}")
+                                        case None    => Response.seeOther("/orders/t/${order#accessToken}")
+                                    }
+                            }
+                        }
                 }
             }
         }
     }
 
-    pub def ordersList(): HtmlDoc \ {HttpError, Auth, Session, Random, OrderStore, CartStore} = {
-        let uid = Int64.fromString(Auth.userId())
-            |> HttpError.orUnauthorized("Invalid user session");
-        let orders = OrderStore.listOrdersForUser(uid);
-        CheckoutViews.ordersHistoryPage(Some(Auth.current()), Shared.CartContext.authCount(), orders)
+    // --- Public Order Tracking & Tokenized Guest Order Portal ---
+
+    pub def trackPage(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        CheckoutViews.trackOrderPage(settings, OptionalAuth.current(), Shared.CartContext.currentCount(), "", "", None, Session.takeFlash("err"))
     }
 
-    pub def orderDetail(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, OrderStore, CartStore} = {
+    pub def trackPost(): Response \ {Req, OptionalAuth, Session, Random, StoreSettingsStore, OrderStore, CartStore, HttpError} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        let num = Req.optionalFormField("order_number") |> Option.getWithDefault("") |> String.trim;
+        let email = Req.optionalFormField("email") |> Option.getWithDefault("") |> String.trim;
+        match OrderStore.findOrderByNumberAndEmail(num, email) {
+            case Some(order) =>
+                Response.seeOther("/orders/t/${order#accessToken}")
+            case None =>
+                let doc = CheckoutViews.trackOrderPage(
+                    settings, OptionalAuth.current(), Shared.CartContext.currentCount(), num, email,
+                    Some("No order found matching '${num}' and '${email}'. Please double-check your confirmation email."),
+                    None
+                );
+                IntoResponse.intoResponse(doc) |> Response.withStatus(Status.notFound())
+        }
+    }
+
+    pub def guestOrderDetail(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore} = {
+        let tok = Req.requireParam("token");
+        let order = OrderStore.findOrderByToken(tok) |> HttpError.orNotFound("Order link not found");
+        let settings = StoreSettingsStore.getStoreSettings();
+        let items = OrderStore.listOrderItems(order#id);
+        let fulfillments = OrderStore.listFulfillments(order#id);
+        let refunds = OrderStore.listRefunds(order#id);
+        let returns = ReturnStore.listReturnsForOrder(order#id);
+        let events = OrderStore.listOrderEvents(order#id);
+        let flashOk = Session.takeFlash("ok");
+        let flashErr = Session.takeFlash("err");
+        CheckoutViews.orderReceiptPage(
+            settings, OptionalAuth.current(), Shared.CartContext.currentCount(),
+            order, items, fulfillments, refunds, returns, events,
+            Some("/orders/t/${tok}"), flashOk, flashErr
+        )
+    }
+
+    pub def guestOrderInvoice(): HtmlDoc \ {Req, HttpError, StoreSettingsStore, OrderStore} = {
+        let tok = Req.requireParam("token");
+        let order = OrderStore.findOrderByToken(tok) |> HttpError.orNotFound("Order invoice not found");
+        let settings = StoreSettingsStore.getStoreSettings();
+        let items = OrderStore.listOrderItems(order#id);
+        CheckoutViews.invoicePage(settings, order, items)
+    }
+
+    pub def guestOrderReturnPost(): Response \ {Req, HttpError, Session, OrderStore, ReturnStore} = {
+        let tok = Req.requireParam("token");
+        let order = OrderStore.findOrderByToken(tok) |> HttpError.orNotFound("Order not found");
+        let reason = Req.optionalFormField("reason") |> Option.getWithDefault("") |> String.trim;
+        if (String.length(reason) < 4) {
+            Session.putFlash("err", "Please describe your return reason (at least 4 characters).");
+            Response.seeOther("/orders/t/${tok}")
+        } else {
+            match ReturnStore.requestReturn(order#id, order#customerEmail, reason) {
+                case Ok(rr) =>
+                    Session.putFlash("ok", "Return request #${rr#id} submitted! Our team will review it shortly.");
+                    Response.seeOther("/orders/t/${tok}")
+                case Err(e) =>
+                    Session.putFlash("err", e);
+                    Response.seeOther("/orders/t/${tok}")
+            }
+        }
+    }
+
+    // --- Authenticated Customer Order History, Receipt, Invoice & Return ---
+
+    pub def ordersList(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, CartStore} = {
+        let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid user session");
+        let settings = StoreSettingsStore.getStoreSettings();
+        let orders = OrderStore.listOrdersForUser(uid);
+        CheckoutViews.ordersHistoryPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), orders)
+    }
+
+    pub def orderDetail(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore} = {
         let orderId = Req.requireInt64Param("id");
-        let order = OrderStore.findOrderById(orderId)
-            |> HttpError.orNotFound("Order #${orderId} not found");
-        let isOwner = "${order#userId}" == Auth.userId();
+        let order = OrderStore.findOrderById(orderId) |> HttpError.orNotFound("Order #${orderId} not found");
+        let isOwner = match order#userId {
+            case Some(uid) => "${uid}" == Auth.userId()
+            case None      => false
+        };
         if (not isOwner and not Auth.hasRole("admin"))
             HttpError.forbidden("You do not have permission to view order #${orderId}")
         else {
+            let settings = StoreSettingsStore.getStoreSettings();
             let items = OrderStore.listOrderItems(orderId);
-            let flashOk = Session.takeFlash("ok");
-            CheckoutViews.orderReceiptPage(Some(Auth.current()), Shared.CartContext.authCount(), order, items, flashOk)
+            let fulfillments = OrderStore.listFulfillments(orderId);
+            let refunds = OrderStore.listRefunds(orderId);
+            let returns = ReturnStore.listReturnsForOrder(orderId);
+            let events = OrderStore.listOrderEvents(orderId);
+            CheckoutViews.orderReceiptPage(
+                settings, Some(Auth.current()), Shared.CartContext.authCount(),
+                order, items, fulfillments, refunds, returns, events,
+                None, Session.takeFlash("ok"), Session.takeFlash("err")
+            )
         }
     }
+
+    pub def orderInvoice(): HtmlDoc \ {Req, HttpError, Auth, StoreSettingsStore, OrderStore} = {
+        let orderId = Req.requireInt64Param("id");
+        let order = OrderStore.findOrderById(orderId) |> HttpError.orNotFound("Order #${orderId} not found");
+        let isOwner = match order#userId {
+            case Some(uid) => "${uid}" == Auth.userId()
+            case None      => false
+        };
+        if (not isOwner and not Auth.hasRole("admin"))
+            HttpError.forbidden("You do not have permission to view invoice #${orderId}")
+        else {
+            let settings = StoreSettingsStore.getStoreSettings();
+            let items = OrderStore.listOrderItems(orderId);
+            CheckoutViews.invoicePage(settings, order, items)
+        }
+    }
+
+    pub def orderReturnPost(): Response \ {Req, HttpError, Auth, Session, OrderStore, ReturnStore} = {
+        let orderId = Req.requireInt64Param("id");
+        let order = OrderStore.findOrderById(orderId) |> HttpError.orNotFound("Order #${orderId} not found");
+        let isOwner = match order#userId {
+            case Some(uid) => "${uid}" == Auth.userId()
+            case None      => false
+        };
+        if (not isOwner and not Auth.hasRole("admin"))
+            HttpError.forbidden("You do not have permission to request a return for order #${orderId}")
+        else {
+            let reason = Req.optionalFormField("reason") |> Option.getWithDefault("") |> String.trim;
+            if (String.length(reason) < 4) {
+                Session.putFlash("err", "Please describe why you are returning this order.");
+                Response.seeOther("/orders/${orderId}")
+            } else {
+                match ReturnStore.requestReturn(orderId, order#customerEmail, reason) {
+                    case Ok(rr) =>
+                        Session.putFlash("ok", "Return request #${rr#id} submitted!");
+                        Response.seeOther("/orders/${orderId}")
+                    case Err(e) =>
+                        Session.putFlash("err", e);
+                        Response.seeOther("/orders/${orderId}")
+                }
+            }
+        }
+    }
+
+    def loadOptionalUser(): Option[User] \ {OptionalAuth, UserStore} =
+        Option.flatMap(uidStr -> Option.flatMap(UserStore.findById, Int64.fromString(uidStr)), OptionalAuth.userId())
 
 }

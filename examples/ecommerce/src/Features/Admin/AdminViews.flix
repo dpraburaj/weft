@@ -1,6 +1,10 @@
 mod Features.Admin.AdminViews {
-    use Shared.Artwork
-    use Shared.Domain.{Order, Product}
+    use Shared.Domain.{
+        DraftOrder, Fulfillment, Order, OrderEvent, OrderItem,
+        PaymentTransaction, Product, ProductVariant, Refund, ReturnRequest,
+        StoreSettings
+    }
+    use Shared.Money
     use weft::Weft.Csrf
     use weft::Weft.HtmlDoc
     use weft::Weft.Principal
@@ -9,54 +13,121 @@ mod Features.Admin.AdminViews {
     use weft::Weft.View
     use weft::Weft.View.{
         a, action, attr, button, cls, clsIf, div, each, for_, form, frag,
-        h1Text, h2Text, h3Text, href, hxPost, hxSwap, hxTarget, id, img, input,
-        label, link, method, name, option, p, rows, section, select_, selected,
-        span, spanText, table, tbody, td, text, textarea, th, thText, thead,
-        tr, type_, value, when, whenSome
+        h1Text, h2Text, h3Text, href, hxPost, hxSwap, hxTarget, id, input,
+        label, link, method, name, option, p, placeholder, select_, selected,
+        span, spanText, strongText, table, tbody, td, tdText, text, textarea,
+        thText, thead, tr, type_, value, when, whenSome
     }
 
+    pub def countPendingOrders(orders: List[Order]): Int32 =
+        List.count(o -> o#fulfillmentStatus == "unfulfilled" or o#fulfillmentStatus == "partially_fulfilled", orders)
+
+    pub def countLowStock(products: List[Product]): Int32 =
+        List.count(p -> p#stock <= 5, products)
+
     // =========================================================================
-    // 1. GET /admin — Overview
+    // 1. Overview Dashboard
     // =========================================================================
 
     pub def overviewPage(
+        settings: StoreSettings,
         userOpt: Option[Principal],
         products: List[Product],
         orders: List[Order],
+        drafts: List[DraftOrder],
         flashOk: Option[String],
         flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        let pendingOrders = List.filter(o -> o#status == "paid" or o#status == "roasted", orders);
-        let lowStockProducts = List.filter(p -> p#stock <= 5, products);
-        let pendingCount = List.length(pendingOrders);
-        let lowStockCount = List.length(lowStockProducts);
-
+        let sym = settings#currencySymbol;
+        let revenue = List.foldLeft((acc, o) -> acc + (if (o#financialStatus != "voided") o#totalCents - o#refundedCents else 0i64), 0i64, orders);
+        let pendingCount = countPendingOrders(orders);
+        let lowStockCount = countLowStock(products);
+        let openDrafts = List.count(d -> d#status != "completed", drafts);
         let bodyView = frag(Vector#{
-            div(Vector#{ cls("admin-page-head"), h1Text("Overview") }),
-            renderMetricStrip(products, orders, pendingCount, lowStockCount),
-            renderOverviewWorkspaces(csrfTok, pendingOrders, orders, lowStockProducts)
+            div(Vector#{
+                cls("admin-page-head"),
+                div(Vector#{
+                    h1Text("Store Overview"),
+                    p(Vector#{ cls("muted"), text("${settings#storeName} (${settings#currencyCode} · Payment mode: ${settings#paymentMode})") })
+                }),
+                div(Vector#{
+                    cls("admin-head-actions"),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/analytics"), text("Analytics") }),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/shipping"), text("Shipping & Tax") }),
+                    a(Vector#{ cls("admin-btn-primary"), href("/admin/products/new"), text("Add product") })
+                })
+            }),
+            div(Vector#{
+                cls("admin-kpi-grid"),
+                kpiCard("Net revenue", Money.formatCentsIn(sym, revenue), "${List.length(orders)} total orders", false),
+                kpiCard("Open fulfillments", "${pendingCount}", "Orders awaiting shipment", pendingCount > 0),
+                kpiCard("Open draft orders", "${openDrafts}", "Custom quotes / B2B", false),
+                kpiCard("Low stock SKUs", "${lowStockCount}", "5 or fewer units", lowStockCount > 0)
+            }),
+            div(Vector#{
+                cls("admin-grid-2"),
+                div(Vector#{
+                    cls("admin-card"),
+                    div(Vector#{
+                        cls("admin-card-head"),
+                        h2Text("Recent Orders"),
+                        link("/admin/orders", "View all →")
+                    }),
+                    if (List.isEmpty(orders)) {
+                        p(Vector#{ cls("muted"), text("No orders placed yet.") })
+                    } else {
+                        table(Vector#{
+                            thead(Vector#{ tr(Vector#{ thText("Order"), thText("Customer"), thText("Total"), thText("Payment"), thText("Fulfillment") }) }),
+                            tbody(Vector#{
+                                each(List.take(8, orders), o ->
+                                    tr(Vector#{
+                                        td(Vector#{ link("/admin/orders/${o#id}", o#orderNumber) }),
+                                        tdText(o#customerEmail),
+                                        td(Vector#{ cls("tabular"), text(Money.formatCentsIn(Money.currencySymbolFor(o#currencyCode), o#totalCents)) }),
+                                        td(Vector#{ Shared.Layout.statusChip(o#financialStatus) }),
+                                        td(Vector#{ Shared.Layout.statusChip(o#fulfillmentStatus) })
+                                    })
+                                )
+                            })
+                        })
+                    }
+                }),
+                div(Vector#{
+                    cls("admin-card"),
+                    div(Vector#{
+                        cls("admin-card-head"),
+                        h2Text("Low Stock Alerts"),
+                        link("/admin/inventory", "Inventory →")
+                    }),
+                    if (lowStockCount == 0) {
+                        p(Vector#{ cls("muted"), text("All catalog products have healthy inventory levels.") })
+                    } else {
+                        table(Vector#{
+                            thead(Vector#{ tr(Vector#{ thText("Product"), thText("SKU"), thText("Stock") }) }),
+                            tbody(Vector#{
+                                each(List.filter(p -> p#stock <= 5, products), p ->
+                                    tr(Vector#{
+                                        td(Vector#{ link("/admin/products/${p#id}/edit", p#name) }),
+                                        td(Vector#{ cls("mono-meta"), text(p#sku) }),
+                                        td(Vector#{ strongText("${p#stock}") })
+                                    })
+                                )
+                            })
+                        })
+                    }
+                })
+            })
         });
-
-        Shared.Layout.renderAdminShell(
-            "Overview",
-            "overview",
-            csrfTok,
-            userOpt,
-            List.length(products),
-            pendingCount,
-            lowStockCount,
-            flashOk,
-            flashErr,
-            bodyView
-        )
+        Shared.Layout.renderAdminShellWithSettings(settings, "Home", "overview", csrfTok, userOpt, List.length(products), pendingCount, lowStockCount, flashOk, flashErr, bodyView)
     }
 
     // =========================================================================
-    // 2. GET /admin/orders — Orders & Fulfillment
+    // 2. Orders List & Order Row HTMX Partial
     // =========================================================================
 
     pub def ordersPage(
+        settings: StoreSettings,
         userOpt: Option[Principal],
         products: List[Product],
         allOrders: List[Order],
@@ -65,336 +136,67 @@ mod Features.Admin.AdminViews {
         flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        let pendingCount = List.count(o -> o#status == "paid" or o#status == "roasted", allOrders);
-        let lowStockCount = List.count(p -> p#stock <= 5, products);
-        let filtered = match statusFilter {
+        let pendingCount = countPendingOrders(allOrders);
+        let lowStockCount = countLowStock(products);
+        let shown = match statusFilter {
+            case Some(st) => List.filter(o -> o#fulfillmentStatus == st or o#status == st or o#financialStatus == st, allOrders)
             case None     => allOrders
-            case Some(st) => List.filter(o -> o#status == st, allOrders)
         };
-
+        let curF = Option.getWithDefault("", statusFilter);
         let bodyView = frag(Vector#{
             div(Vector#{
                 cls("admin-page-head"),
-                h1Text("Orders"),
-                span(Vector#{ cls("admin-head-meta"), text("${List.length(allOrders)} total · ${pendingCount} awaiting fulfillment") })
-            }),
-            renderOrdersTableCard(csrfTok, allOrders, filtered, statusFilter)
-        });
-
-        Shared.Layout.renderAdminShell(
-            "Orders",
-            "orders",
-            csrfTok,
-            userOpt,
-            List.length(products),
-            pendingCount,
-            lowStockCount,
-            flashOk,
-            flashErr,
-            bodyView
-        )
-    }
-
-    // =========================================================================
-    // 3. GET /admin/products — Products & Inventory
-    // =========================================================================
-
-    pub def productsPage(
-        userOpt: Option[Principal],
-        allProducts: List[Product],
-        orders: List[Order],
-        catFilter: Option[String],
-        stockFilter: Option[String],
-        flashOk: Option[String],
-        flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
-        let csrfTok = Csrf.token();
-        let pendingCount = List.count(o -> o#status == "paid" or o#status == "roasted", orders);
-        let lowStockCount = List.count(p -> p#stock <= 5, allProducts);
-
-        let byCat = match catFilter {
-            case None    => allProducts
-            case Some(c) => List.filter(p -> p#category == c, allProducts)
-        };
-        let filtered = match stockFilter {
-            case Some("low") => List.filter(p -> p#stock <= 5, byCat)
-            case Some("out") => List.filter(p -> p#stock == 0, byCat)
-            case _           => byCat
-        };
-        let activeNav = if (stockFilter == Some("low")) "low-stock" else "products";
-
-        let bodyView = frag(Vector#{
-            div(Vector#{
-                cls("admin-page-head"),
-                h1Text("Products"),
-                a(Vector#{ cls("admin-btn-primary"), href("/admin/products/new"), text("Add product") })
-            }),
-            renderInventoryTableCard(csrfTok, allProducts, filtered, catFilter, stockFilter)
-        });
-
-        Shared.Layout.renderAdminShell(
-            "Products",
-            activeNav,
-            csrfTok,
-            userOpt,
-            List.length(allProducts),
-            pendingCount,
-            lowStockCount,
-            flashOk,
-            flashErr,
-            bodyView
-        )
-    }
-
-    // =========================================================================
-    // 4. GET /admin/products/new — Add Product
-    // =========================================================================
-
-    pub def newProductPage(
-        userOpt: Option[Principal],
-        products: List[Product],
-        orders: List[Order],
-        flashOk: Option[String],
-        flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
-        let csrfTok = Csrf.token();
-        let pendingCount = List.count(o -> o#status == "paid" or o#status == "roasted", orders);
-        let lowStockCount = List.count(p -> p#stock <= 5, products);
-
-        let bodyView = frag(Vector#{
-            div(Vector#{
-                cls("admin-page-head"),
+                div(Vector#{ h1Text("Orders"), p(Vector#{ cls("muted"), text("Manage payments, split fulfillments, refunds, cancellations, and CSV accounting exports.") }) }),
                 div(Vector#{
-                    a(Vector#{ cls("admin-back-link"), href("/admin/products"), text("← Products") }),
-                    h1Text("Add product")
+                    cls("admin-head-actions"),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/orders/export.csv"), text("Export CSV") }),
+                    a(Vector#{ cls("admin-btn-primary"), href("/admin/draft-orders"), text("Create draft order") })
                 })
             }),
-            renderCreateProductCard(csrfTok)
-        });
-
-        Shared.Layout.renderAdminShell(
-            "Add product",
-            "new-product",
-            csrfTok,
-            userOpt,
-            List.length(products),
-            pendingCount,
-            lowStockCount,
-            flashOk,
-            flashErr,
-            bodyView
-        )
-    }
-
-    // --- HTMX Partials ---
-
-    pub def stockFormPartial(prod: Product): HtmlDoc \ {Session, Random} = {
-        let csrfTok = Csrf.token();
-        View.render(renderStockForm(csrfTok, prod))
-    }
-
-    pub def orderRowPartial(order: Order): HtmlDoc \ {Session, Random} = {
-        let csrfTok = Csrf.token();
-        View.render(renderOrderRow(csrfTok, order))
-    }
-
-    // =========================================================================
-    // Calm, High-Density Merchant Components
-    // =========================================================================
-
-    def renderMetricStrip(
-        products: List[Product],
-        orders: List[Order],
-        pendingCount: Int32,
-        lowStockCount: Int32
-    ): View = {
-        let gmvCents = List.foldLeft((acc, o) -> acc + o#totalCents, 0i64, orders);
-        let orderCount = List.length(orders);
-        let aovCents = if (orderCount == 0) 0i64 else gmvCents / Int32.toInt64(orderCount);
-        let totalUnits = List.foldLeft((acc, p) -> acc + p#stock, 0, products);
-
-        div(Vector#{
-            cls("metric-strip"),
-            metricCell("Gross sales", Shared.Money.formatCents(gmvCents), "AOV ${Shared.Money.formatCents(aovCents)}", "/admin/orders", false),
-            metricCell("Unfulfilled", "${pendingCount}", "of ${orderCount} total orders", "/admin/orders?status=paid", pendingCount > 0),
-            metricCell("On hand", "${totalUnits}", "${List.length(products)} active SKUs", "/admin/products", false),
-            metricCell("Low stock", "${lowStockCount}", "SKUs at 5 units or fewer", "/admin/products?stock=low", lowStockCount > 0)
-        })
-    }
-
-    def metricCell(labelStr: String, valStr: String, subStr: String, destHref: String, highlight: Bool): View =
-        a(Vector#{
-            cls("metric-cell"),
-            href(destHref),
-            div(Vector#{ cls("metric-label"), text(labelStr) }),
             div(Vector#{
-                cls("metric-val tabular"),
-                clsIf(highlight, "attention"),
-                text(valStr)
+                cls("admin-filter-pills"),
+                orderFilterPill("", "All (${List.length(allOrders)})", curF),
+                orderFilterPill("unfulfilled", "Unfulfilled", curF),
+                orderFilterPill("fulfilled", "Fulfilled", curF),
+                orderFilterPill("pending", "Pending Payment", curF),
+                orderFilterPill("partially_refunded", "Partially Refunded", curF),
+                orderFilterPill("cancelled", "Cancelled", curF)
             }),
-            div(Vector#{ cls("metric-sub"), text(subStr) })
-        })
-
-    def renderOverviewWorkspaces(
-        csrfTok: String,
-        pendingOrders: List[Order],
-        allOrders: List[Order],
-        lowStockProducts: List[Product]
-    ): View = {
-        let previewOrders = List.take(6, if (List.isEmpty(pendingOrders)) allOrders else pendingOrders);
-        div(Vector#{
-            cls("admin-overview-grid"),
-            section(Vector#{
+            div(Vector#{
                 cls("admin-card"),
-                div(Vector#{
-                    cls("admin-card-header"),
-                    h2Text("Recent orders"),
-                    a(Vector#{ cls("admin-inline-link"), href("/admin/orders"), text("View all") })
-                }),
-                if (List.isEmpty(previewOrders)) {
-                    div(Vector#{
-                        cls("admin-empty-state"),
-                        p(Vector#{ cls("muted"), text("No orders have been placed yet.") })
-                    })
+                if (List.isEmpty(shown)) {
+                    p(Vector#{ cls("muted"), text("No orders match this filter.") })
                 } else {
-                    div(Vector#{
-                        cls("table-scroll"),
-                        table(Vector#{
-                            cls("admin-table"),
-                            thead(Vector#{ tr(Vector#{
-                                thText("Order"),
-                                thText("Customer"),
-                                th(Vector#{ cls("num-col"), text("Total") }),
-                                thText("Status")
-                            }) }),
-                            tbody(Vector#{
-                                each(previewOrders, o ->
-                                    tr(Vector#{
-                                        td(Vector#{ div(Vector#{ cls("order-num-cell"), link("/orders/${o#id}", o#orderNumber) }) }),
-                                        td(Vector#{
-                                            div(Vector#{ cls("cell-primary"), text(o#shippingName) }),
-                                            div(Vector#{ cls("cell-sub"), text(o#customerEmail) })
-                                        }),
-                                        td(Vector#{ cls("num-col cell-primary tabular"), text(Shared.Money.formatCents(o#totalCents)) }),
-                                        td(Vector#{ Shared.Layout.statusChip(o#status) })
-                                    })
-                                )
-                            })
-                        })
-                    })
-                }
-            }),
-            section(Vector#{
-                cls("admin-card"),
-                div(Vector#{
-                    cls("admin-card-header"),
-                    h2Text("Inventory needing restock"),
-                    a(Vector#{ cls("admin-inline-link"), href("/admin/products"), text("All products") })
-                }),
-                if (List.isEmpty(lowStockProducts)) {
-                    div(Vector#{
-                        cls("admin-empty-state"),
-                        p(Vector#{ cls("muted"), text("All SKUs are above the 5-unit threshold.") })
-                    })
-                } else {
-                    div(Vector#{
-                        cls("low-stock-list"),
-                        each(lowStockProducts, prod ->
-                            div(Vector#{
-                                cls("low-stock-item"),
-                                div(Vector#{
-                                    div(Vector#{ cls("cell-primary"), link("/products/${prod#slug}", prod#name) }),
-                                    div(Vector#{
-                                        cls("cell-sub mono"),
-                                        text("${prod#sku} · ${prod#stock} left")
-                                    })
-                                }),
-                                renderStockForm(csrfTok, prod)
-                            })
-                        )
+                    table(Vector#{
+                        thead(Vector#{ tr(Vector#{
+                            thText("Order"), thText("Customer"), thText("Total"),
+                            thText("Payment"), thText("Fulfillment"), thText("Stage"), thText("Action")
+                        }) }),
+                        tbody(Vector#{ each(shown, o -> renderOrderRow(csrfTok, o)) })
                     })
                 }
             })
-        })
+        });
+        Shared.Layout.renderAdminShellWithSettings(settings, "Orders", "orders", csrfTok, userOpt, List.length(products), pendingCount, lowStockCount, flashOk, flashErr, bodyView)
     }
 
-    // --- Orders Table ---
-
-    def renderOrdersTableCard(
-        csrfTok: String,
-        allOrders: List[Order],
-        filteredOrders: List[Order],
-        activeStatus: Option[String]
-    ): View = {
-        let paidN = List.count(o -> o#status == "paid", allOrders);
-        let roastedN = List.count(o -> o#status == "roasted", allOrders);
-        let shippedN = List.count(o -> o#status == "shipped", allOrders);
-        let deliveredN = List.count(o -> o#status == "delivered", allOrders);
-
-        section(Vector#{
-            cls("admin-card"),
-            div(Vector#{
-                cls("admin-filter-tabs"),
-                filterTab("All", List.length(allOrders), "/admin/orders", Option.isEmpty(activeStatus)),
-                filterTab("Paid", paidN, "/admin/orders?status=paid", activeStatus == Some("paid")),
-                filterTab("Roasted", roastedN, "/admin/orders?status=roasted", activeStatus == Some("roasted")),
-                filterTab("Shipped", shippedN, "/admin/orders?status=shipped", activeStatus == Some("shipped")),
-                filterTab("Delivered", deliveredN, "/admin/orders?status=delivered", activeStatus == Some("delivered"))
-            }),
-            if (List.isEmpty(filteredOrders)) {
-                div(Vector#{
-                    cls("admin-empty-state"),
-                    p(Vector#{ cls("muted"), text("No orders in this status.") })
-                })
-            } else {
-                div(Vector#{
-                    cls("table-scroll"),
-                    table(Vector#{
-                        cls("admin-table"),
-                        thead(Vector#{ tr(Vector#{
-                            thText("Order"),
-                            thText("Date"),
-                            thText("Customer"),
-                            th(Vector#{ cls("num-col"), text("Total") }),
-                            thText("Status"),
-                            thText("Fulfillment")
-                        }) }),
-                        tbody(Vector#{ each(filteredOrders, o -> renderOrderRow(csrfTok, o)) })
-                    })
-                })
-            }
-        })
+    pub def orderRowPartial(order: Order): View \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        renderOrderRow(csrfTok, order)
     }
 
-    def filterTab(labelStr: String, count: Int32, destHref: String, isActive: Bool): View =
-        a(Vector#{
-            cls("admin-tab"),
-            clsIf(isActive, "active"),
-            href(destHref),
-            spanText(labelStr),
-            span(Vector#{ cls("admin-tab-count"), text("${count}") })
-        })
-
-    def renderOrderRow(csrfTok: String, order: Order): View =
+    def renderOrderRow(csrfTok: String, order: Order): View = {
+        let sym = Money.currencySymbolFor(order#currencyCode);
         tr(Vector#{
             id("order-row-${order#id}"),
-            td(Vector#{ div(Vector#{ cls("order-num-cell"), link("/orders/${order#id}", order#orderNumber) }) }),
-            td(Vector#{ span(Vector#{ cls("cell-sub mono"), text(order#createdAt) }) }),
-            td(Vector#{
-                div(Vector#{ cls("cell-primary"), text(order#shippingName) }),
-                div(Vector#{ cls("cell-sub"), text(order#customerEmail) })
-            }),
-            td(Vector#{
-                cls("num-col"),
-                div(Vector#{ cls("cell-primary tabular"), text(Shared.Money.formatCents(order#totalCents)) }),
-                whenSome(order#promoCode, code ->
-                    span(Vector#{ cls("promo-tag"), text(code) })
-                )
-            }),
-            td(Vector#{ Shared.Layout.statusChip(order#status) }),
+            td(Vector#{ strongText(order#orderNumber), div(Vector#{ cls("mono-meta"), text(order#createdAt) }) }),
+            td(Vector#{ text(order#shippingName), div(Vector#{ cls("mono-meta"), text(order#customerEmail) }) }),
+            td(Vector#{ cls("tabular"), strongText(Money.formatCentsIn(sym, order#totalCents)) }),
+            td(Vector#{ Shared.Layout.statusChip(order#financialStatus) }),
+            td(Vector#{ Shared.Layout.statusChip(order#fulfillmentStatus) }),
             td(Vector#{
                 form(Vector#{
-                    cls("inline-action-form"),
+                    cls("inline-form"),
                     method("post"),
                     action("/admin/orders/${order#id}/status"),
                     hxPost("/admin/orders/${order#id}/status"),
@@ -402,209 +204,440 @@ mod Features.Admin.AdminViews {
                     hxSwap("outerHTML"),
                     Shared.Layout.csrfInput(csrfTok),
                     select_(Vector#{
-                        cls("compact-select"),
                         name("status"),
-                        each(Shared.Money.orderStatuses(), st ->
-                            option(Vector#{
-                                value(st),
-                                when(order#status == st, selected()),
-                                text(st)
-                            })
+                        each(Money.orderStatuses(), st ->
+                            option(Vector#{ value(st), when(order#status == st, selected()), text(st) })
                         )
                     }),
-                    button(Vector#{ cls("admin-btn-secondary"), type_("submit"), text("Update") })
-                })
-            })
-        })
-
-    // --- Products & Inventory Table ---
-
-    def renderInventoryTableCard(
-        csrfTok: String,
-        allProducts: List[Product],
-        filteredProducts: List[Product],
-        catFilter: Option[String],
-        stockFilter: Option[String]
-    ): View = {
-        let lowCount = List.count(p -> p#stock <= 5, allProducts);
-        let outCount = List.count(p -> p#stock == 0, allProducts);
-
-        section(Vector#{
-            cls("admin-card"),
-            div(Vector#{
-                cls("admin-filter-tabs"),
-                filterTab("All", List.length(allProducts), "/admin/products", Option.isEmpty(catFilter) and Option.isEmpty(stockFilter)),
-                filterTab("Low stock", lowCount, "/admin/products?stock=low", stockFilter == Some("low")),
-                filterTab("Out of stock", outCount, "/admin/products?stock=out", stockFilter == Some("out")),
-                each(Shared.Money.categories(), match (slug, title) -> {
-                    let cnt = List.count(p -> p#category == slug, allProducts);
-                    filterTab(title, cnt, "/admin/products?category=${slug}", catFilter == Some(slug) and Option.isEmpty(stockFilter))
+                    button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Save") })
                 })
             }),
-            if (List.isEmpty(filteredProducts)) {
-                div(Vector#{
-                    cls("admin-empty-state"),
-                    p(Vector#{ cls("muted"), text("No products match this view.") })
-                })
-            } else {
-                div(Vector#{
-                    cls("table-scroll"),
-                    table(Vector#{
-                        cls("admin-table"),
-                        thead(Vector#{ tr(Vector#{
-                            thText("Product"),
-                            thText("SKU"),
-                            thText("Category"),
-                            th(Vector#{ cls("num-col"), text("Price") }),
-                            thText("Inventory"),
-                            thText("On hand")
-                        }) }),
-                        tbody(Vector#{
-                            each(filteredProducts, prod ->
-                                tr(Vector#{
-                                    td(Vector#{
-                                        div(Vector#{
-                                            cls("prod-cell"),
-                                            div(Vector#{
-                                                cls("prod-thumb-sm"),
-                                                if (prod#hasImage)
-                                                    a(Vector#{ href("/media/products/${prod#id}"), img("/media/products/${prod#id}", prod#name) })
-                                                else
-                                                    Artwork.productIllustration(prod)
-                                            }),
-                                            div(Vector#{
-                                                div(Vector#{ cls("cell-primary"), link("/products/${prod#slug}", prod#name) }),
-                                                when(prod#hasImage,
-                                                    div(Vector#{ cls("cell-sub"), link("/media/products/${prod#id}", "Custom photo") })
-                                                )
-                                            })
-                                        })
-                                    }),
-                                    td(Vector#{ span(Vector#{ cls("sku-code"), text(prod#sku) }) }),
-                                    td(Vector#{ span(Vector#{ cls("cell-sub"), text(prod#category) }) }),
-                                    td(Vector#{
-                                        cls("num-col cell-primary tabular"),
-                                        text(Shared.Money.formatCents(prod#priceCents))
-                                    }),
-                                    td(Vector#{ renderStockStatus(prod#stock) }),
-                                    td(Vector#{ renderStockForm(csrfTok, prod) })
-                                })
-                            )
-                        })
-                    })
-                })
-            }
+            td(Vector#{ a(Vector#{ cls("btn btn-secondary btn-sm"), href("/admin/orders/${order#id}"), text("Manage") }) })
         })
     }
 
-    def renderStockStatus(stock: Int32): View =
-        if (stock <= 0)
-            span(Vector#{ cls("inv-state out"), text("Out of stock") })
-        else if (stock <= 5)
-            span(Vector#{ cls("inv-state low"), text("Low · ${stock} left") })
-        else
-            span(Vector#{ cls("inv-state ok"), text("In stock") })
-
-    def renderStockForm(csrfTok: String, prod: Product): View =
-        form(Vector#{
-            id("stock-form-${prod#id}"),
-            cls("inline-action-form"),
-            method("post"),
-            action("/admin/products/${prod#id}/stock"),
-            hxPost("/admin/products/${prod#id}/stock"),
-            hxTarget("#stock-form-${prod#id}"),
-            hxSwap("outerHTML"),
-            Shared.Layout.csrfInput(csrfTok),
-            input(Vector#{
-                cls("stock-input tabular"),
-                type_("number"),
-                name("stock"),
-                value("${prod#stock}"),
-                attr("min", "0")
-            }),
-            button(Vector#{ cls("admin-btn-secondary"), type_("submit"), text("Save") })
+    def orderFilterPill(code: String, lbl: String, cur: String): View =
+        a(Vector#{
+            cls("filter-pill"),
+            clsIf(cur == code, "active"),
+            href(if (String.isEmpty(code)) "/admin/orders" else "/admin/orders?status=${code}"),
+            text(lbl)
         })
 
-    // --- Add Product Composer ---
+    // =========================================================================
+    // 3. Order Detail (Payment Transactions, Capture, Split Fulfill, Refund, Cancel, Timeline)
+    // =========================================================================
 
-    def renderCreateProductCard(csrfTok: String): View =
-        form(Vector#{
-            method("post"),
-            action("/admin/products"),
-            attr("enctype", "multipart/form-data"),
-            Shared.Layout.csrfInput(csrfTok),
+    pub def orderDetailPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        products: List[Product],
+        allOrders: List[Order],
+        order: Order,
+        items: List[OrderItem],
+        txs: List[PaymentTransaction],
+        fulfillments: List[Fulfillment],
+        refunds: List[Refund],
+        events: List[OrderEvent],
+        flashOk: Option[String],
+        flashErr: Option[String]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let sym = Money.currencySymbolFor(order#currencyCode);
+        let remainingRefundable = Int64.max(0i64, order#totalCents - order#refundedCents);
+        let pendingCount = countPendingOrders(allOrders);
+        let lowStockCount = countLowStock(products);
+        let bodyView = frag(Vector#{
             div(Vector#{
-                cls("composer-grid"),
+                cls("admin-page-head"),
                 div(Vector#{
-                    cls("composer-main"),
+                    div(Vector#{ cls("mono-meta"), link("/admin/orders", "← Orders") }),
+                    h1Text("Order ${order#orderNumber}"),
                     div(Vector#{
-                        cls("admin-card composer-pad"),
-                        h3Text("Product information"),
-                        div(Vector#{
-                            cls("form-group"),
-                            label(Vector#{ for_("name"), text("Title") }),
-                            input(Vector#{ id("name"), type_("text"), name("name"), attr("placeholder", "Kenya AA Nyeri Washed") })
-                        }),
-                        div(Vector#{
-                            cls("form-group"),
-                            attr("style", "margin-bottom:0"),
-                            label(Vector#{ for_("description"), text("Description") }),
-                            textarea(Vector#{ id("description"), name("description"), rows(4), attr("placeholder", "Tasting notes, origin, elevation, and recommended brew method.") })
-                        })
-                    }),
-                    div(Vector#{
-                        cls("admin-card composer-pad"),
-                        h3Text("Media"),
-                        div(Vector#{
-                            cls("upload-zone"),
-                            label(Vector#{ for_("image"), cls("upload-label"), text("Product photo") }),
-                            input(Vector#{ id("image"), type_("file"), name("image"), attr("accept", "image/*") }),
-                            p(Vector#{ cls("upload-hint"), text("PNG, JPG, or WebP. Optional — products without photos display a roastery label.") })
-                        })
+                        cls("status-chip-group"),
+                        Shared.Layout.statusChip(order#financialStatus),
+                        Shared.Layout.statusChip(order#fulfillmentStatus),
+                        Shared.Layout.statusChip(order#status)
                     })
                 }),
                 div(Vector#{
-                    cls("composer-side"),
+                    cls("admin-head-actions"),
+                    when(order#financialStatus == "authorized" or order#financialStatus == "pending",
+                        form(Vector#{
+                            method("post"),
+                            action("/admin/orders/${order#id}/capture"),
+                            Shared.Layout.csrfInput(csrfTok),
+                            button(Vector#{ cls("admin-btn-primary"), type_("submit"), text("Capture Payment (${Money.formatCentsIn(sym, order#totalCents)})") })
+                        })
+                    ),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/orders/t/${order#accessToken}/invoice"), text("Printable Invoice") })
+                })
+            }),
+            div(Vector#{
+                cls("admin-grid-2"),
+                div(Vector#{
                     div(Vector#{
-                        cls("admin-card composer-pad"),
-                        h3Text("Pricing & inventory"),
-                        div(Vector#{
-                            cls("form-group"),
-                            label(Vector#{ for_("sku"), text("SKU") }),
-                            input(Vector#{ id("sku"), type_("text"), name("sku"), attr("placeholder", "COF-KEN-05") })
-                        }),
-                        div(Vector#{
-                            cls("form-group"),
-                            label(Vector#{ for_("category"), text("Category") }),
-                            select_(Vector#{
-                                id("category"),
-                                name("category"),
-                                each(Shared.Money.categories(), match (slug, title) ->
-                                    option(Vector#{ value(slug), text(title) })
+                        cls("admin-card"),
+                        h2Text("Line Items"),
+                        table(Vector#{
+                            thead(Vector#{ tr(Vector#{ thText("Product"), thText("SKU"), thText("Qty"), thText("Fulfilled"), thText("Total") }) }),
+                            tbody(Vector#{
+                                each(items, it ->
+                                    tr(Vector#{
+                                        tdText("${it#productName} (${it#variantTitle})"),
+                                        td(Vector#{ cls("mono-meta"), text(it#sku) }),
+                                        tdText("${it#quantity}"),
+                                        tdText("${it#fulfilledQuantity}/${it#quantity}"),
+                                        td(Vector#{ cls("tabular"), text(Money.formatCentsIn(sym, it#lineTotalCents)) })
+                                    })
                                 )
                             })
                         }),
                         div(Vector#{
-                            cls("form-row"),
+                            attr("style", "margin-top:0.85rem;border-top:1px solid var(--border);padding-top:0.65rem"),
+                            div(Vector#{ cls("summary-line"), spanText("Subtotal"), spanText(Money.formatCentsIn(sym, order#subtotalCents)) }),
+                            when(order#discountCents > 0i64, div(Vector#{ cls("summary-line"), spanText("Discount"), spanText("-${Money.formatCentsIn(sym, order#discountCents)}") })),
+                            div(Vector#{ cls("summary-line"), spanText("Shipping (${order#shippingMethod})"), spanText(Money.formatCentsIn(sym, order#shippingCents)) }),
+                            when(order#taxCents > 0i64, div(Vector#{ cls("summary-line"), spanText("Tax"), spanText(Money.formatCentsIn(sym, order#taxCents)) })),
+                            when(order#giftCardCents > 0i64, div(Vector#{ cls("summary-line"), spanText("Gift Card"), spanText("-${Money.formatCentsIn(sym, order#giftCardCents)}") })),
+                            div(Vector#{ cls("summary-line summary-total"), spanText("Total"), spanText(Money.formatCentsIn(sym, order#totalCents)) }),
+                            when(order#refundedCents > 0i64, div(Vector#{ cls("summary-line"), spanText("Refunded"), spanText("-${Money.formatCentsIn(sym, order#refundedCents)}") }))
+                        })
+                    }),
+                    div(Vector#{
+                        cls("admin-card"),
+                        attr("style", "margin-top:1rem"),
+                        h2Text("Payment Transactions Ledger"),
+                        if (List.isEmpty(txs)) {
+                            p(Vector#{ cls("muted"), text("No gateway transactions recorded.") })
+                        } else {
+                            table(Vector#{
+                                thead(Vector#{ tr(Vector#{ thText("Kind"), thText("Gateway"), thText("Reference"), thText("Amount"), thText("Status") }) }),
+                                tbody(Vector#{
+                                    each(txs, t ->
+                                        tr(Vector#{
+                                            tdText(t#kind),
+                                            tdText(t#gateway),
+                                            td(Vector#{ cls("mono-meta"), text(t#gatewayRef) }),
+                                            td(Vector#{ cls("tabular"), text(Money.formatCentsIn(Money.currencySymbolFor(t#currencyCode), t#amountCents)) }),
+                                            td(Vector#{ Shared.Layout.statusChip(t#status) })
+                                        })
+                                    )
+                                })
+                            })
+                        }
+                    }),
+                    div(Vector#{
+                        cls("admin-card"),
+                        attr("style", "margin-top:1rem"),
+                        h2Text("Fulfillments & Tracking"),
+                        when(not List.isEmpty(fulfillments),
+                            table(Vector#{
+                                thead(Vector#{ tr(Vector#{ thText("Carrier"), thText("Tracking"), thText("Units"), thText("Date") }) }),
+                                tbody(Vector#{
+                                    each(fulfillments, f ->
+                                        tr(Vector#{
+                                            tdText(f#carrier),
+                                            td(Vector#{ cls("mono-meta"), text(f#trackingNumber) }),
+                                            tdText("${f#itemCount}"),
+                                            tdText(f#createdAt)
+                                        })
+                                    )
+                                })
+                            })
+                        ),
+                        when(order#fulfillmentStatus != "fulfilled" and order#fulfillmentStatus != "cancelled",
+                            form(Vector#{
+                                method("post"),
+                                action("/admin/orders/${order#id}/fulfill"),
+                                attr("style", "margin-top:0.85rem"),
+                                Shared.Layout.csrfInput(csrfTok),
+                                div(Vector#{
+                                    cls("form-row"),
+                                    div(Vector#{
+                                        cls("form-group"),
+                                        label(Vector#{ for_("ful-car"), text("Carrier") }),
+                                        select_(Vector#{ id("ful-car"), name("carrier"), each(Money.carriers(), c -> option(Vector#{ value(c), text(c) })) })
+                                    }),
+                                    div(Vector#{
+                                        cls("form-group"),
+                                        label(Vector#{ for_("ful-trk"), text("Tracking Number") }),
+                                        input(Vector#{ id("ful-trk"), type_("text"), name("tracking_number"), placeholder("1Z999AA101"), attr("required", "required") })
+                                    }),
+                                    div(Vector#{
+                                        cls("form-group"),
+                                        label(Vector#{ for_("ful-qty"), text("Qty (blank = all)") }),
+                                        input(Vector#{ id("ful-qty"), type_("number"), name("quantity"), attr("min", "1") })
+                                    })
+                                }),
+                                button(Vector#{ cls("btn-sm"), type_("submit"), text("Create Fulfillment & Notify Buyer") })
+                            })
+                        )
+                    }),
+                    div(Vector#{
+                        cls("admin-card"),
+                        attr("style", "margin-top:1rem"),
+                        h2Text("Activity Timeline & Internal Notes"),
+                        form(Vector#{
+                            method("post"),
+                            action("/admin/orders/${order#id}/note"),
+                            attr("style", "display:flex;gap:0.5rem;margin-bottom:0.85rem"),
+                            Shared.Layout.csrfInput(csrfTok),
+                            input(Vector#{ type_("text"), name("note"), placeholder("Add internal note to order timeline…"), attr("style", "flex:1") }),
+                            button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Post Note") })
+                        }),
+                        each(events, ev ->
                             div(Vector#{
-                                cls("form-group"),
-                                label(Vector#{ for_("price_cents"), text("Price (cents)") }),
-                                input(Vector#{ id("price_cents"), type_("number"), name("price_cents"), value("2400") })
-                            }),
+                                cls("timeline-row"),
+                                span(Vector#{ cls("mono-meta"), text("${ev#createdAt} · ${ev#actor}") }),
+                                spanText(ev#message)
+                            })
+                        )
+                    })
+                }),
+                div(Vector#{
+                    div(Vector#{
+                        cls("admin-card"),
+                        h2Text("Customer & Shipping"),
+                        p(Vector#{ strongText(order#shippingName) }),
+                        p(Vector#{ cls("muted"), text(order#customerEmail) }),
+                        p(Vector#{ text("${order#address}, ${order#city} ${order#stateRegion} ${order#postalCode}, ${order#country}") }),
+                        when(not String.isEmpty(order#customerNote),
+                            p(Vector#{ cls("note-callout"), strongText("Customer Note: "), spanText(order#customerNote) })
+                        )
+                    }),
+                    div(Vector#{
+                        cls("admin-card"),
+                        attr("style", "margin-top:1rem"),
+                        h2Text("Issue Refund"),
+                        when(not List.isEmpty(refunds),
                             div(Vector#{
-                                cls("form-group"),
-                                label(Vector#{ for_("stock"), text("Quantity") }),
-                                input(Vector#{ id("stock"), type_("number"), name("stock"), value("15") })
+                                attr("style", "margin-bottom:0.75rem"),
+                                each(refunds, r ->
+                                    div(Vector#{ cls("mono-meta"), text("Refunded ${Money.formatCentsIn(sym, r#amountCents)} (${r#restockType}) — ${r#reason}") })
+                                )
+                            })
+                        ),
+                        if (remainingRefundable <= 0i64) {
+                            p(Vector#{ cls("muted"), text("This order has been fully refunded.") })
+                        } else {
+                            form(Vector#{
+                                method("post"),
+                                action("/admin/orders/${order#id}/refund"),
+                                Shared.Layout.csrfInput(csrfTok),
+                                div(Vector#{
+                                    cls("form-group"),
+                                    label(Vector#{ for_("ref-amt"), text("Refund Amount (cents, max ${remainingRefundable})") }),
+                                    input(Vector#{ id("ref-amt"), type_("number"), name("amount_cents"), value("${remainingRefundable}"), attr("min", "1"), attr("max", "${remainingRefundable}") })
+                                }),
+                                div(Vector#{
+                                    cls("form-group"),
+                                    label(Vector#{ for_("ref-rst"), text("Inventory Restock Policy") }),
+                                    select_(Vector#{
+                                        id("ref-rst"), name("restock_type"),
+                                        each(Money.restockTypes(), match (code, lbl) -> option(Vector#{ value(code), text(lbl) }))
+                                    })
+                                }),
+                                div(Vector#{
+                                    cls("form-group"),
+                                    label(Vector#{ for_("ref-rsn"), text("Reason") }),
+                                    input(Vector#{ id("ref-rsn"), type_("text"), name("reason"), value("Customer request") })
+                                }),
+                                button(Vector#{ cls("btn-danger btn-sm"), type_("submit"), text("Process Refund") })
+                            })
+                        }
+                    }),
+                    when(order#fulfillmentStatus != "fulfilled" and order#fulfillmentStatus != "cancelled",
+                        div(Vector#{
+                            cls("admin-card"),
+                            attr("style", "margin-top:1rem"),
+                            h2Text("Cancel Order"),
+                            form(Vector#{
+                                method("post"),
+                                action("/admin/orders/${order#id}/cancel"),
+                                Shared.Layout.csrfInput(csrfTok),
+                                div(Vector#{
+                                    cls("form-group"),
+                                    label(Vector#{ for_("can-rsn"), text("Cancellation Reason") }),
+                                    input(Vector#{ id("can-rsn"), type_("text"), name("reason"), value("Cancelled by customer") })
+                                }),
+                                button(Vector#{ cls("btn-danger btn-sm"), type_("submit"), text("Cancel Order & Restock Items") })
+                            })
+                        })
+                    )
+                })
+            })
+        });
+        Shared.Layout.renderAdminShellWithSettings(settings, "Order ${order#orderNumber}", "orders", csrfTok, userOpt, List.length(products), pendingCount, lowStockCount, flashOk, flashErr, bodyView)
+    }
+
+    // =========================================================================
+    // 4. Returns / RMA Queue
+    // =========================================================================
+
+    pub def returnsPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        products: List[Product],
+        orders: List[Order],
+        returns: List[ReturnRequest],
+        flashOk: Option[String],
+        flashErr: Option[String]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let sym = settings#currencySymbol;
+        let bodyView = frag(Vector#{
+            div(Vector#{
+                cls("admin-page-head"),
+                div(Vector#{ h1Text("Returns & RMA Queue"), p(Vector#{ cls("muted"), text("Review customer return requests, approve with optional inventory restock & refund, or reject.") }) })
+            }),
+            div(Vector#{
+                cls("admin-card"),
+                if (List.isEmpty(returns)) {
+                    p(Vector#{ cls("muted"), text("No return requests submitted yet.") })
+                } else {
+                    table(Vector#{
+                        thead(Vector#{ tr(Vector#{ thText("RMA"), thText("Order"), thText("Customer"), thText("Reason"), thText("Status"), thText("Resolve") }) }),
+                        tbody(Vector#{
+                            each(returns, rr ->
+                                tr(Vector#{
+                                    tdText("#${rr#id}"),
+                                    td(Vector#{ link("/admin/orders/${rr#orderId}", rr#orderNumber) }),
+                                    tdText(rr#customerEmail),
+                                    tdText(rr#reason),
+                                    td(Vector#{ Shared.Layout.statusChip(rr#status), when(rr#refundCents > 0i64, div(Vector#{ cls("mono-meta"), text("Refunded ${Money.formatCentsIn(sym, rr#refundCents)}") })) }),
+                                    td(Vector#{
+                                        if (rr#status == "requested") {
+                                            form(Vector#{
+                                                cls("inline-form"),
+                                                method("post"),
+                                                action("/admin/returns/${rr#id}/resolve"),
+                                                Shared.Layout.csrfInput(csrfTok),
+                                                select_(Vector#{
+                                                    name("decision"),
+                                                    option(Vector#{ value("approve"), text("Approve") }),
+                                                    option(Vector#{ value("reject"), text("Reject") })
+                                                }),
+                                                input(Vector#{ type_("number"), name("refund_cents"), placeholder("Refund cents"), value("0"), attr("style", "width:100px") }),
+                                                input(Vector#{ type_("text"), name("resolution_note"), placeholder("Note"), value("Return processed"), attr("style", "width:130px") }),
+                                                button(Vector#{ cls("btn-sm"), type_("submit"), text("Submit") })
+                                            })
+                                        } else {
+                                            span(Vector#{ cls("muted"), text(rr#resolutionNote) })
+                                        }
+                                    })
+                                })
+                            )
+                        })
+                    })
+                }
+            })
+        });
+        Shared.Layout.renderAdminShellWithSettings(settings, "Returns / RMA", "returns", csrfTok, userOpt, List.length(products), countPendingOrders(orders), countLowStock(products), flashOk, flashErr, bodyView)
+    }
+
+    // =========================================================================
+    // 5. Draft Orders
+    // =========================================================================
+
+    pub def draftOrdersPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        products: List[Product],
+        orders: List[Order],
+        drafts: List[DraftOrder],
+        variants: List[(Product, ProductVariant)],
+        flashOk: Option[String],
+        flashErr: Option[String]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let sym = settings#currencySymbol;
+        let bodyView = frag(Vector#{
+            div(Vector#{
+                cls("admin-page-head"),
+                div(Vector#{ h1Text("Draft Orders"), p(Vector#{ cls("muted"), text("Create custom B2B or wholesale invoices and convert them atomically into paid orders.") }) })
+            }),
+            div(Vector#{
+                cls("admin-grid-2"),
+                div(Vector#{
+                    cls("admin-card"),
+                    h2Text("All Drafts"),
+                    if (List.isEmpty(drafts)) {
+                        p(Vector#{ cls("muted"), text("No draft orders yet.") })
+                    } else {
+                        table(Vector#{
+                            thead(Vector#{ tr(Vector#{ thText("Draft"), thText("Customer"), thText("Total"), thText("Status"), thText("Actions") }) }),
+                            tbody(Vector#{
+                                each(drafts, d ->
+                                    tr(Vector#{
+                                        td(Vector#{ strongText(d#draftNumber) }),
+                                        td(Vector#{ text(d#customerName), div(Vector#{ cls("mono-meta"), text(d#customerEmail) }) }),
+                                        td(Vector#{ cls("tabular"), text(Money.formatCentsIn(sym, d#totalCents)) }),
+                                        td(Vector#{ Shared.Layout.statusChip(d#status) }),
+                                        td(Vector#{
+                                            if (d#status == "completed") {
+                                                match d#convertedOrderId {
+                                                    case Some(oid) => link("/admin/orders/${oid}", "Order #${oid} →")
+                                                    case None      => spanText("Completed")
+                                                }
+                                            } else {
+                                                div(Vector#{
+                                                    cls("inline-form"),
+                                                    form(Vector#{
+                                                        method("post"), action("/admin/draft-orders/${d#id}/invoice"),
+                                                        Shared.Layout.csrfInput(csrfTok),
+                                                        button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Email Invoice") })
+                                                    }),
+                                                    form(Vector#{
+                                                        method("post"), action("/admin/draft-orders/${d#id}/complete"),
+                                                        Shared.Layout.csrfInput(csrfTok),
+                                                        button(Vector#{ cls("btn-sm"), type_("submit"), text("Mark Paid") })
+                                                    })
+                                                })
+                                            }
+                                        })
+                                    })
+                                )
+                            })
+                        })
+                    }
+                }),
+                div(Vector#{
+                    cls("admin-card"),
+                    h2Text("Create Draft Order"),
+                    form(Vector#{
+                        method("post"),
+                        action("/admin/draft-orders"),
+                        Shared.Layout.csrfInput(csrfTok),
+                        div(Vector#{ cls("form-group"), label(Vector#{ for_("dr-name"), text("Customer Name") }), input(Vector#{ id("dr-name"), type_("text"), name("customer_name"), attr("required", "required") }) }),
+                        div(Vector#{ cls("form-group"), label(Vector#{ for_("dr-email"), text("Customer Email") }), input(Vector#{ id("dr-email"), type_("email"), name("customer_email"), attr("required", "required") }) }),
+                        div(Vector#{
+                            cls("form-group"),
+                            label(Vector#{ for_("dr-var"), text("Product Variant") }),
+                            select_(Vector#{
+                                id("dr-var"), name("variant_id"),
+                                each(variants, match (p, v) ->
+                                    option(Vector#{ value("${v#id}"), text("${p#name} — ${v#title} (${Money.formatCentsIn(sym, v#priceCents)})") })
+                                )
                             })
                         }),
-                        div(Vector#{
-                            cls("composer-actions"),
-                            button(Vector#{ cls("admin-btn-primary btn-full"), type_("submit"), text("Create Product") }),
-                            a(Vector#{ cls("admin-btn-ghost btn-full"), href("/admin/products"), text("Discard") })
-                        })
+                        div(Vector#{ cls("form-group"), label(Vector#{ for_("dr-qty"), text("Quantity") }), input(Vector#{ id("dr-qty"), type_("number"), name("quantity"), value("1"), attr("min", "1") }) }),
+                        div(Vector#{ cls("form-group"), label(Vector#{ for_("dr-note"), text("Invoice Note") }), textarea(Vector#{ id("dr-note"), name("note"), attr("rows", "2") }) }),
+                        button(Vector#{ cls("btn-sm"), type_("submit"), text("Create Draft") })
                     })
                 })
             })
+        });
+        Shared.Layout.renderAdminShellWithSettings(settings, "Draft Orders", "draft-orders", csrfTok, userOpt, List.length(products), countPendingOrders(orders), countLowStock(products), flashOk, flashErr, bodyView)
+    }
+
+    pub def kpiCard(title: String, valStr: String, subStr: String, alert: Bool): View =
+        div(Vector#{
+            cls("admin-kpi"),
+            clsIf(alert, "alert"),
+            div(Vector#{ cls("admin-kpi-label"), text(title) }),
+            div(Vector#{ cls("admin-kpi-val tabular"), text(valStr) }),
+            div(Vector#{ cls("admin-kpi-sub"), text(subStr) })
         })
 
 }

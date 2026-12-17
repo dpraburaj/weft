@@ -1,187 +1,543 @@
 mod Features.Checkout.CheckoutViews {
-    use Shared.Domain.{CartSummary, CheckoutInput, Order, OrderItem}
+    use Shared.Domain.{
+        CartSummary, CheckoutInput, Fulfillment, Order, OrderEvent, OrderItem,
+        Refund, ReturnRequest, ShippingRate, StoreSettings
+    }
+    use Shared.Money
     use weft::Weft.Csrf
+    use weft::Weft.FormView
     use weft::Weft.HtmlDoc
     use weft::Weft.Principal
     use weft::Weft.Random
     use weft::Weft.Session
-    use weft::Weft.ValidationErrors
     use weft::Weft.View
     use weft::Weft.View.{
-        a, action, attr, button, cls, div, each, form, frag, h1Text, h2Text,
-        h3, href, link, method, p, pText, spanText, strongText, table, tbody,
-        td, tdText, text, thText, thead, tr, type_, when, whenSome
+        a, action, attr, button, cls, div, each, for_, form, frag, h1Text,
+        h2Text, h3, h3Text, href, hxGet, hxInclude, hxTarget, hxTrigger, id,
+        input, label, link, method, name, option, p, pText, select_, selected,
+        span, spanText, strongText, table, tbody, td, tdText, text, textarea,
+        thText, thead, tr, type_, value, when, whenSome
     }
 
     pub def checkoutPage(
+        settings: StoreSettings,
         userOpt: Option[Principal],
+        isGuest: Bool,
+        shippingRates: List[ShippingRate],
         summary: CartSummary,
-        inputVals: CheckoutInput,
-        errs: ValidationErrors,
+        checkoutForm: FormView[CheckoutInput],
         conflictErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
-            h1Text("Checkout"),
+            div(Vector#{
+                attr("style", "display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem"),
+                h1Text(if (isGuest) "Express Guest Checkout" else "Checkout"),
+                when(isGuest,
+                    span(Vector#{ cls("muted"), text("Already have an account? "), link("/login", "Sign in for saved addresses") })
+                )
+            }),
             whenSome(conflictErr, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
             div(Vector#{
                 cls("two-col"),
-                renderCheckoutForm(csrfTok, summary#totalCents, inputVals, errs),
-                renderCheckoutSummary(summary)
+                renderCheckoutForm(settings, isGuest, shippingRates, summary#totalCents, checkoutForm),
+                div(Vector#{
+                    id("checkout-summary-panel"),
+                    renderCheckoutSummary(settings, summary)
+                })
             })
         });
-        Shared.Layout.renderShell("Checkout", csrfTok, userOpt, summary#itemCount, None, None, bodyView)
+        Shared.Layout.renderShellWithSettings(settings, "Checkout", csrfTok, userOpt, summary#itemCount, None, None, bodyView)
+    }
+
+    pub def checkoutSummaryPartial(settings: StoreSettings, summary: CartSummary): View =
+        renderCheckoutSummary(settings, summary)
+
+    pub def trackOrderPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        orderNumVal: String,
+        emailVal: String,
+        errOpt: Option[String],
+        flashErr: Option[String]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let bodyView = div(Vector#{
+            cls("panel"),
+            attr("style", "max-width:520px;margin:1.5rem auto"),
+            div(Vector#{ cls("masthead-kicker"), text("ORDER TRACKING") }),
+            h1Text("Track Your Order"),
+            p(Vector#{ cls("muted"), text("Enter the order number and email from your confirmation receipt to check live fulfillment, tracking numbers, or request a return.") }),
+            whenSome(errOpt, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
+            form(Vector#{
+                method("post"),
+                action("/track"),
+                Shared.Layout.csrfInput(csrfTok),
+                div(Vector#{
+                    cls("form-group"),
+                    label(Vector#{ for_("trk-num"), text("Order Number") }),
+                    input(Vector#{ id("trk-num"), type_("text"), name("order_number"), value(orderNumVal), attr("placeholder", "WR-A1B2C3D4"), attr("required", "required") })
+                }),
+                div(Vector#{
+                    cls("form-group"),
+                    label(Vector#{ for_("trk-email"), text("Email Address") }),
+                    input(Vector#{ id("trk-email"), type_("email"), name("email"), value(emailVal), attr("placeholder", "you@example.com"), attr("required", "required") })
+                }),
+                button(Vector#{ type_("submit"), attr("style", "width:100%"), text("Look Up Order") })
+            })
+        });
+        Shared.Layout.renderShellWithSettings(settings, "Track Order", csrfTok, userOpt, cartCount, None, flashErr, bodyView)
     }
 
     pub def orderReceiptPage(
+        settings: StoreSettings,
         userOpt: Option[Principal],
         cartCount: Int32,
         order: Order,
         items: List[OrderItem],
-        flashOk: Option[String]
+        fulfillments: List[Fulfillment],
+        refunds: List[Refund],
+        returns: List[ReturnRequest],
+        events: List[OrderEvent],
+        guestBasePathOpt: Option[String],
+        flashOk: Option[String],
+        flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        Shared.Layout.renderShell("Order ${order#orderNumber}", csrfTok, userOpt, cartCount, flashOk, None, renderReceiptBody(order, items))
+        Shared.Layout.renderShellWithSettings(
+            settings,
+            "Order ${order#orderNumber}",
+            csrfTok,
+            userOpt,
+            cartCount,
+            flashOk,
+            flashErr,
+            renderReceiptBody(settings, csrfTok, order, items, fulfillments, refunds, returns, events, guestBasePathOpt)
+        )
+    }
+
+    pub def invoicePage(settings: StoreSettings, order: Order, items: List[OrderItem]): HtmlDoc = {
+        let sym = Money.currencySymbolFor(order#currencyCode);
+        View.page(
+            "Invoice ${order#orderNumber} — ${settings#storeName}",
+            div(Vector#{
+                cls("invoice-sheet"),
+                div(Vector#{
+                    cls("invoice-head"),
+                    div(Vector#{
+                        h1Text(settings#storeName),
+                        p(Vector#{ cls("muted"), text(if (String.isEmpty(settings#storeAddress)) settings#supportEmail else "${settings#storeAddress} · ${settings#supportEmail}") })
+                    }),
+                    div(Vector#{
+                        cls("invoice-meta"),
+                        h2Text("INVOICE"),
+                        div(Vector#{ text("Order: ${order#orderNumber}") }),
+                        div(Vector#{ text("Date: ${order#createdAt}") }),
+                        div(Vector#{ text("Payment: ${order#financialStatus} (${order#paymentMethod})") })
+                    })
+                }),
+                div(Vector#{
+                    cls("invoice-bill-to"),
+                    strongText("Ship To: "),
+                    spanText("${order#shippingName}, ${order#address}, ${order#city} ${order#stateRegion} ${order#postalCode}, ${order#country}")
+                }),
+                table(Vector#{
+                    cls("invoice-table"),
+                    thead(Vector#{ tr(Vector#{ thText("Item"), thText("SKU"), thText("Qty"), thText("Unit"), thText("Total") }) }),
+                    tbody(Vector#{
+                        each(items, it ->
+                            tr(Vector#{
+                                tdText("${it#productName} (${it#variantTitle})"),
+                                tdText(it#sku),
+                                tdText("${it#quantity}"),
+                                tdText(Money.formatCentsIn(sym, it#unitCents)),
+                                tdText(Money.formatCentsIn(sym, it#lineTotalCents))
+                            })
+                        )
+                    })
+                }),
+                div(Vector#{
+                    cls("invoice-totals"),
+                    div(Vector#{ cls("summary-line"), spanText("Subtotal"), spanText(Money.formatCentsIn(sym, order#subtotalCents)) }),
+                    when(order#discountCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Discount"), spanText("-${Money.formatCentsIn(sym, order#discountCents)}") })
+                    ),
+                    div(Vector#{ cls("summary-line"), spanText("Shipping (${order#shippingMethod})"), spanText(Money.formatCentsIn(sym, order#shippingCents)) }),
+                    when(order#taxCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Tax"), spanText(Money.formatCentsIn(sym, order#taxCents)) })
+                    ),
+                    when(order#giftCardCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Gift Card"), spanText("-${Money.formatCentsIn(sym, order#giftCardCents)}") })
+                    ),
+                    div(Vector#{ cls("summary-line summary-total"), spanText("Total"), spanText(Money.formatCentsIn(sym, order#totalCents)) }),
+                    when(order#refundedCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Refunded"), spanText("-${Money.formatCentsIn(sym, order#refundedCents)}") })
+                    )
+                })
+            })
+        )
     }
 
     pub def ordersHistoryPage(
+        settings: StoreSettings,
         userOpt: Option[Principal],
         cartCount: Int32,
         orders: List[Order]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        Shared.Layout.renderShell("Your Orders", csrfTok, userOpt, cartCount, None, None, renderOrdersHistoryBody(orders))
+        Shared.Layout.renderShellWithSettings(settings, "Your Orders", csrfTok, userOpt, cartCount, None, None, renderOrdersHistoryBody(orders))
     }
 
     // --- Pure View Sections ---
 
     def renderCheckoutForm(
-        csrfTok: String,
+        settings: StoreSettings,
+        isGuest: Bool,
+        shippingRates: List[ShippingRate],
         totalCents: Int64,
-        inputVals: CheckoutInput,
-        errs: ValidationErrors
-    ): View =
+        fv: FormView[CheckoutInput]
+    ): View = {
+        let sym = settings#currencySymbol;
+        let rates = if (List.isEmpty(shippingRates)) Shared.Domain.defaultShippingRates(settings#freeShipThresholdCents) else shippingRates;
+        let curMethod = FormView.valueOf("shipping_method", fv);
+        let curPayMethod = FormView.valueOf("payment_method", fv);
         div(Vector#{
             cls("panel"),
-            h2Text("Shipping Address"),
+            h2Text("Contact, Shipping & Payment"),
+            FormView.errorSummary(fv),
             form(Vector#{
+                id("checkout-form"),
                 method("post"),
                 action("/checkout"),
-                Shared.Layout.csrfInput(csrfTok),
-                Shared.Layout.textField("shipping_name", "Full Name", inputVals#shippingName, errs),
-                Shared.Layout.textField("address", "Street Address", inputVals#address, errs),
+                FormView.csrfInput(fv),
+                input(Vector#{ type_("hidden"), name("idempotency_key"), value(FormView.valueOf("idempotency_key", fv)) }),
+                when(isGuest,
+                    FormView.inputField("customer_email", "Contact Email (for receipt & order tracking)", "email", Vector#{ attr("required", "required"), attr("placeholder", "you@example.com") }, fv)
+                ),
+                FormView.textField("shipping_name", "Full Name", fv),
+                FormView.textField("address", "Street Address", fv),
                 div(Vector#{
                     cls("form-row"),
-                    Shared.Layout.textField("city", "City", inputVals#city, errs),
-                    Shared.Layout.textField("postal_code", "Postal Code", inputVals#postalCode, errs)
+                    FormView.textField("city", "City", fv),
+                    FormView.inputField(
+                        "region",
+                        "State / Region (Tax)",
+                        "text",
+                        Vector#{
+                            attr("placeholder", "OR, CA, NY…"),
+                            hxGet("/checkout/summary"),
+                            hxTrigger("change, keyup changed delay:350ms"),
+                            hxTarget("#checkout-summary-panel"),
+                            hxInclude("#checkout-form")
+                        },
+                        fv
+                    )
                 }),
-                Shared.Layout.textField("country", "Country", inputVals#country, errs),
+                div(Vector#{
+                    cls("form-row"),
+                    FormView.textField("postal_code", "Postal Code", fv),
+                    FormView.inputField(
+                        "country",
+                        "Country",
+                        "text",
+                        Vector#{
+                            hxGet("/checkout/summary"),
+                            hxTrigger("change, keyup changed delay:350ms"),
+                            hxTarget("#checkout-summary-panel"),
+                            hxInclude("#checkout-form")
+                        },
+                        fv
+                    )
+                }),
+                div(Vector#{
+                    cls("form-group"),
+                    label(Vector#{ for_("chk-shipping_method"), text("Shipping Method") }),
+                    select_(Vector#{
+                        id("chk-shipping_method"),
+                        name("shipping_method"),
+                        hxGet("/checkout/summary"),
+                        hxTrigger("change"),
+                        hxTarget("#checkout-summary-panel"),
+                        hxInclude("#checkout-form"),
+                        each(rates, r -> {
+                            let priceLbl = if (r#priceCents == 0i64) "FREE" else Money.formatCentsIn(sym, r#priceCents);
+                            option(Vector#{
+                                value(r#code),
+                                when(curMethod == r#code, selected()),
+                                text("${r#name} (${priceLbl}) — ${r#description}")
+                            })
+                        })
+                    })
+                }),
+                div(Vector#{
+                    cls("payment-box"),
+                    h3Text("Payment Method"),
+                    div(Vector#{
+                        cls("form-row"),
+                        div(Vector#{
+                            cls("form-group"),
+                            label(Vector#{ for_("chk-payment_method"), text("Method") }),
+                            select_(Vector#{
+                                id("chk-payment_method"),
+                                name("payment_method"),
+                                option(Vector#{ value("card"), when(curPayMethod != "manual", selected()), text("Credit / Debit Card (${settings#paymentMode})") }),
+                                option(Vector#{ value("manual"), when(curPayMethod == "manual", selected()), text("Bank Transfer / Pay on Delivery (Manual)") })
+                            })
+                        }),
+                        div(Vector#{
+                            cls("form-group"),
+                            label(Vector#{ for_("chk-payment_token"), text("Payment Token (Gateway / Test Card)") }),
+                            input(Vector#{
+                                id("chk-payment_token"),
+                                type_("text"),
+                                name("payment_token"),
+                                value(if (String.isEmpty(FormView.valueOf("payment_token", fv))) "tok_visa_ok" else FormView.valueOf("payment_token", fv))
+                            })
+                        })
+                    }),
+                    p(Vector#{ cls("muted"), attr("style", "font-size:0.78rem;margin:0"), text("Sandbox test tokens: tok_visa_ok (approve), tok_authorize_only (manual capture), tok_declined (decline).") })
+                }),
+                FormView.textareaField("customer_note", "Order Note / Gift Message (Optional)", 2, fv),
                 button(Vector#{
                     type_("submit"),
-                    attr("style", "width:100%;margin-top:0.5rem"),
-                    text("Place Order · ${Shared.Money.formatCents(totalCents)}")
+                    attr("style", "width:100%;margin-top:0.75rem"),
+                    text("Place Order · ${Money.formatCentsIn(sym, totalCents)}")
                 })
             })
         })
+    }
 
-    def renderCheckoutSummary(summary: CartSummary): View =
+    def renderCheckoutSummary(settings: StoreSettings, summary: CartSummary): View = {
+        let sym = settings#currencySymbol;
         div(Vector#{
             cls("panel"),
             h2Text("Order Summary"),
             each(summary#lines, line ->
                 div(Vector#{
                     cls("summary-line"),
-                    spanText("${line#quantity}× ${line#name}"),
-                    spanText(Shared.Money.formatCents(line#lineTotalCents))
+                    spanText("${line#quantity}× ${line#name} (${line#variantTitle})"),
+                    spanText(Money.formatCentsIn(sym, line#lineTotalCents))
                 })
             ),
             div(Vector#{
                 cls("summary-line"),
                 attr("style", "border-top:1px solid var(--border);padding-top:0.65rem;margin-top:0.65rem"),
                 spanText("Subtotal"),
-                spanText(Shared.Money.formatCents(summary#subtotalCents))
+                spanText(Money.formatCentsIn(sym, summary#subtotalCents))
             }),
             when(summary#discountCents > 0i64,
                 div(Vector#{
                     cls("summary-line"),
-                    spanText("Discount"),
-                    spanText("-" + Shared.Money.formatCents(summary#discountCents))
+                    spanText(match summary#autoDiscountLabel {
+                        case Some(lbl) => "Auto Discount (${lbl})"
+                        case None      => "Discount"
+                    }),
+                    spanText("-" + Money.formatCentsIn(sym, summary#discountCents))
                 })
             ),
             div(Vector#{
                 cls("summary-line"),
-                spanText("Shipping"),
-                spanText(if (summary#shippingCents == 0i64) "FREE" else Shared.Money.formatCents(summary#shippingCents))
+                spanText("Shipping (${summary#shippingMethod})"),
+                spanText(if (summary#shippingCents == 0i64) "FREE" else Money.formatCentsIn(sym, summary#shippingCents))
             }),
+            when(summary#taxCents > 0i64,
+                div(Vector#{
+                    cls("summary-line"),
+                    spanText("Estimated Tax"),
+                    spanText(Money.formatCentsIn(sym, summary#taxCents))
+                })
+            ),
+            when(summary#giftCardCents > 0i64,
+                div(Vector#{
+                    cls("summary-line"),
+                    spanText("Gift Card (${Option.getWithDefault("", summary#giftCardCode)})"),
+                    spanText("-" + Money.formatCentsIn(sym, summary#giftCardCents))
+                })
+            ),
             div(Vector#{
                 cls("summary-line summary-total"),
                 spanText("Total"),
-                spanText(Shared.Money.formatCents(summary#totalCents))
+                spanText(Money.formatCentsIn(sym, summary#totalCents))
             })
         })
+    }
 
-    def renderReceiptBody(order: Order, items: List[OrderItem]): View =
+    def renderReceiptBody(
+        settings: StoreSettings,
+        csrfTok: String,
+        order: Order,
+        items: List[OrderItem],
+        fulfillments: List[Fulfillment],
+        refunds: List[Refund],
+        returns: List[ReturnRequest],
+        events: List[OrderEvent],
+        guestBasePathOpt: Option[String]
+    ): View = {
+        let sym = Money.currencySymbolFor(order#currencyCode);
+        let invoiceUrl = match guestBasePathOpt {
+            case Some(bp) => "${bp}/invoice"
+            case None     => "/orders/${order#id}/invoice"
+        };
+        let returnAction = match guestBasePathOpt {
+            case Some(bp) => "${bp}/return"
+            case None     => "/orders/${order#id}/return"
+        };
+        let _ = settings;
         frag(Vector#{
-            p(Vector#{ link("/orders", "← Back to Order History") }),
+            div(Vector#{
+                cls("receipt-nav"),
+                match guestBasePathOpt {
+                    case Some(_) => link("/track", "← Track Another Order")
+                    case None    => link("/orders", "← Back to Order History")
+                },
+                a(Vector#{ cls("btn btn-secondary btn-sm"), href(invoiceUrl), text("Printable Invoice") })
+            }),
             div(Vector#{
                 cls("panel"),
                 div(Vector#{
                     attr("style", "display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem"),
                     h1Text("Order ${order#orderNumber}"),
-                    Shared.Layout.statusChip(order#status)
+                    div(Vector#{
+                        cls("status-chip-group"),
+                        Shared.Layout.statusChip(order#financialStatus),
+                        Shared.Layout.statusChip(order#fulfillmentStatus),
+                        Shared.Layout.statusChip(order#status)
+                    })
                 }),
                 p(Vector#{
                     cls("muted"),
-                    text("Placed on ${order#createdAt} · Shipping to ${order#shippingName}, ${order#address}, ${order#city} ${order#postalCode}, ${order#country}")
+                    text("Placed on ${order#createdAt} · ${order#customerEmail} · Shipping (${order#shippingMethod}) to ${order#shippingName}, ${order#address}, ${order#city} ${order#stateRegion} ${order#postalCode}, ${order#country}")
                 }),
+                when(not String.isEmpty(order#customerNote),
+                    p(Vector#{ cls("note-callout"), strongText("Note: "), spanText(order#customerNote) })
+                ),
                 table(Vector#{
                     thead(Vector#{ tr(Vector#{
                         thText("Item"),
                         thText("SKU"),
                         thText("Qty"),
+                        thText("Fulfilled"),
                         thText("Unit"),
                         thText("Line Total")
                     }) }),
                     tbody(Vector#{
                         each(items, it ->
                             tr(Vector#{
-                                tdText(it#productName),
+                                tdText("${it#productName} (${it#variantTitle})"),
                                 tdText(it#sku),
                                 tdText("${it#quantity}"),
-                                tdText(Shared.Money.formatCents(it#unitCents)),
-                                td(Vector#{ strongText(Shared.Money.formatCents(it#lineTotalCents)) })
+                                tdText("${it#fulfilledQuantity} / ${it#quantity}"),
+                                tdText(Money.formatCentsIn(sym, it#unitCents)),
+                                tdText(Money.formatCentsIn(sym, it#lineTotalCents))
                             })
                         )
                     })
                 }),
                 div(Vector#{
-                    attr("style", "max-width:320px;margin-left:auto;margin-top:1.25rem"),
-                    div(Vector#{ cls("summary-line"), spanText("Subtotal"), spanText(Shared.Money.formatCents(order#subtotalCents)) }),
+                    attr("style", "max-width:340px;margin-left:auto;margin-top:1rem"),
+                    div(Vector#{ cls("summary-line"), spanText("Subtotal"), spanText(Money.formatCentsIn(sym, order#subtotalCents)) }),
                     when(order#discountCents > 0i64,
-                        div(Vector#{ cls("summary-line"), spanText("Discount"), spanText("-" + Shared.Money.formatCents(order#discountCents)) })
+                        div(Vector#{ cls("summary-line"), spanText("Discount"), spanText("-${Money.formatCentsIn(sym, order#discountCents)}") })
                     ),
-                    div(Vector#{
-                        cls("summary-line"),
-                        spanText("Shipping"),
-                        spanText(if (order#shippingCents == 0i64) "FREE" else Shared.Money.formatCents(order#shippingCents))
-                    }),
-                    div(Vector#{
-                        cls("summary-line summary-total"),
-                        spanText("Total Paid"),
-                        spanText(Shared.Money.formatCents(order#totalCents))
-                    })
+                    div(Vector#{ cls("summary-line"), spanText("Shipping"), spanText(if (order#shippingCents == 0i64) "FREE" else Money.formatCentsIn(sym, order#shippingCents)) }),
+                    when(order#taxCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Tax"), spanText(Money.formatCentsIn(sym, order#taxCents)) })
+                    ),
+                    when(order#giftCardCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Gift Card"), spanText("-${Money.formatCentsIn(sym, order#giftCardCents)}") })
+                    ),
+                    div(Vector#{ cls("summary-line summary-total"), spanText("Total"), spanText(Money.formatCentsIn(sym, order#totalCents)) }),
+                    when(order#refundedCents > 0i64,
+                        div(Vector#{ cls("summary-line"), spanText("Refunded"), spanText("-${Money.formatCentsIn(sym, order#refundedCents)}") })
+                    )
                 })
-            })
+            }),
+            when(not List.isEmpty(fulfillments),
+                div(Vector#{
+                    cls("panel"),
+                    attr("style", "margin-top:1.25rem"),
+                    h2Text("Shipments & Tracking"),
+                    each(fulfillments, f ->
+                        div(Vector#{
+                            cls("shipment-row"),
+                            strongText("${f#carrier} · ${f#trackingNumber}"),
+                            span(Vector#{ cls("muted"), text("${f#itemCount} item(s) · Dispatched ${f#createdAt}") })
+                        })
+                    )
+                })
+            ),
+            when(not List.isEmpty(refunds),
+                div(Vector#{
+                    cls("panel"),
+                    attr("style", "margin-top:1.25rem"),
+                    h2Text("Refunds Issued"),
+                    each(refunds, r ->
+                        div(Vector#{
+                            cls("shipment-row"),
+                            strongText(Money.formatCentsIn(sym, r#amountCents)),
+                            span(Vector#{ cls("muted"), text("${r#reason} (${r#restockType}) · ${r#createdAt}") })
+                        })
+                    )
+                })
+            ),
+            div(Vector#{
+                cls("panel"),
+                attr("style", "margin-top:1.25rem"),
+                h2Text("Returns & Exchanges (RMA)"),
+                when(not List.isEmpty(returns),
+                    div(Vector#{
+                        attr("style", "margin-bottom:1rem"),
+                        each(returns, rr ->
+                            div(Vector#{
+                                cls("shipment-row"),
+                                div(Vector#{
+                                    strongText("Return #${rr#id} "),
+                                    Shared.Layout.statusChip(rr#status)
+                                }),
+                                span(Vector#{ cls("muted"), text("${rr#reason}${if (String.isEmpty(rr#resolutionNote)) "" else " · Resolution: ${rr#resolutionNote}"}") })
+                            })
+                        )
+                    })
+                ),
+                when(order#financialStatus != "refunded" and order#fulfillmentStatus != "cancelled",
+                    form(Vector#{
+                        method("post"),
+                        action(returnAction),
+                        Shared.Layout.csrfInput(csrfTok),
+                        div(Vector#{
+                            cls("form-group"),
+                            label(Vector#{ for_("ret-reason"), text("Request a Return") }),
+                            textarea(Vector#{ id("ret-reason"), name("reason"), attr("rows", "2"), attr("placeholder", "Tell us which item(s) you'd like to return and why…"), attr("required", "required") })
+                        }),
+                        button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Submit Return Request") })
+                    })
+                )
+            }),
+            when(not List.isEmpty(events),
+                div(Vector#{
+                    cls("panel"),
+                    attr("style", "margin-top:1.25rem"),
+                    h2Text("Order Activity"),
+                    each(events, ev ->
+                        div(Vector#{
+                            cls("timeline-row"),
+                            span(Vector#{ cls("mono-meta"), text(ev#createdAt) }),
+                            spanText(ev#message)
+                        })
+                    )
+                })
+            )
         })
+    }
 
     def renderOrdersHistoryBody(orders: List[Order]): View =
         frag(Vector#{
-            h1Text("Order History"),
+            h1Text("Your Order History"),
             if (List.isEmpty(orders)) {
                 div(Vector#{
                     cls("panel"),
-                    h3(Vector#{ text("No orders yet") }),
-                    pText("When you place an order, your receipts and shipping status will appear here."),
+                    p(Vector#{ cls("muted"), text("You have not placed any orders yet.") }),
                     a(Vector#{ cls("btn"), href("/"), text("Start Shopping") })
                 })
             } else {
@@ -189,22 +545,29 @@ mod Features.Checkout.CheckoutViews {
                     cls("panel"),
                     table(Vector#{
                         thead(Vector#{ tr(Vector#{
-                            thText("Order #"),
+                            thText("Order"),
                             thText("Date"),
-                            thText("Status"),
+                            thText("Payment"),
+                            thText("Fulfillment"),
                             thText("Total"),
                             thText("")
                         }) }),
                         tbody(Vector#{
-                            each(orders, o ->
+                            each(orders, o -> {
+                                let sym = Money.currencySymbolFor(o#currencyCode);
                                 tr(Vector#{
                                     td(Vector#{ strongText(o#orderNumber) }),
                                     tdText(o#createdAt),
-                                    td(Vector#{ Shared.Layout.statusChip(o#status) }),
-                                    tdText(Shared.Money.formatCents(o#totalCents)),
-                                    td(Vector#{ link("/orders/${o#id}", "View Receipt →") })
+                                    td(Vector#{ Shared.Layout.statusChip(o#financialStatus) }),
+                                    td(Vector#{ Shared.Layout.statusChip(o#fulfillmentStatus) }),
+                                    tdText(Money.formatCentsIn(sym, o#totalCents)),
+                                    td(Vector#{
+                                        a(Vector#{ cls("btn btn-secondary btn-sm"), href("/orders/${o#id}"), text("View") }),
+                                        text(" "),
+                                        a(Vector#{ cls("btn btn-secondary btn-sm"), href("/orders/${o#id}/invoice"), text("Invoice") })
+                                    })
                                 })
-                            )
+                            })
                         })
                     })
                 })

@@ -1,25 +1,40 @@
 mod ShopApp {
     use Features.Admin.AdminFeature
     use Features.Admin.AdminJobs
+    use Features.Api.AdminApiFeature
     use Features.Auth.AuthFeature
     use Features.Auth.UserStore
     use Features.Cart.CartFeature
     use Features.Cart.CartStore
     use Features.Catalog.CatalogFeature
     use Features.Catalog.CatalogStore
+    use Features.Catalog.CollectionStore
+    use Features.Catalog.InventoryStore
+    use Features.Catalog.ReviewStore
+    use Features.Catalog.ShippingTaxStore
+    use Features.Catalog.StoreSettingsStore
+    use Features.Checkout.AnalyticsStore
     use Features.Checkout.CheckoutFeature
     use Features.Checkout.CheckoutJobs
+    use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
+    use Features.Checkout.ReturnStore
+    use Features.Checkout.WebhookStore
+    use Features.Payments.PaymentWebhookFeature
     use Time.Clock
     use weft::Weft.App
     use weft::Weft.Cache
+    use weft::Weft.CorsConfig
     use weft::Weft.CsrfConfig
+    use weft::Weft.Health
+    use weft::Weft.HttpClient
     use weft::Weft.HttpError
     use weft::Weft.JobError
     use weft::Weft.JobRegistry
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
     use weft::Weft.Mailer
+    use weft::Weft.Metrics
     use weft::Weft.Middleware
     use weft::Weft.OptionalAuth
     use weft::Weft.Random
@@ -34,31 +49,31 @@ mod ShopApp {
     use weft::Weft.StaticConfig
     use weft::Weft.StaticFiles
     use weft::Weft.StaticStore
+    use weft::Weft.Tracing
 
     ///
-    /// Application-level capabilities: high-level domain stores + Weft infrastructure effects.
-    /// Completely decoupled from SQLite, `Db`, `DbError`, and raw SQL.
+    /// Focused domain effects — each store owns a single bounded context rather than a god-effect.
     ///
-    pub type alias ShopEffects = {
-        CatalogStore, CartStore, UserStore, OrderStore,
-        SessionStore, Cache, RateLimiter, Random, Clock, StaticStore, Logger
+    pub type alias DomainEffects = {
+        CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore,
+        CartStore, UserStore,
+        OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore
     }
 
     ///
-    /// Composes all vertical-slice background job handlers into a single registry
-    /// backed by Weft's built-in `Weft.Mailer` effect.
+    /// Application-level capabilities: focused domain stores + Weft infrastructure effects.
+    /// Completely decoupled from SQLite, `Db`, `DbError`, `Storage`, `PaymentGateway`, `HttpClient`, and raw SQL.
     ///
-    pub def jobRegistry(): JobRegistry[{Mailer, JobError}] = {
-        let reg1: JobRegistry[{Mailer, JobError}] =
-            JobRegistry.empty() |> CheckoutJobs.register;
+    pub type alias ShopEffects = DomainEffects + {
+        SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger
+    }
+
+    pub def jobRegistry(baseUrl: String): JobRegistry[{Mailer, HttpClient, WebhookStore, Clock, JobError}] = {
+        let reg1: JobRegistry[{Mailer, HttpClient, WebhookStore, Clock, JobError}] =
+            JobRegistry.empty() |> CheckoutJobs.register(baseUrl);
         reg1 |> AdminJobs.register
     }
 
-    ///
-    /// Periodic maintenance scheduler running on a Java 21 virtual thread via `Weft.Scheduler`:
-    /// - Reclaims stale/crashed background jobs every 5 minutes
-    /// - Prunes expired sessions, cache entries, and rate-limit buckets every 15 minutes
-    ///
     pub def maintenanceScheduler(): Scheduler[{SessionStore, Cache, RateLimiter, JobStore, Clock}] =
         Scheduler.empty()
             |> Scheduler.task("reclaim_stale_jobs", Schedule.everyMinutes(5), () -> {
@@ -78,67 +93,94 @@ mod ShopApp {
                 ()
             })
 
-    ///
-    /// Composes the Weft Roasters e-commerce application from independent vertical feature slices:
-    /// - `Features.Catalog`  (`/`, `/products/grid`, `/products/:slug`, `/media/products/:id`, `/api/products*`, `/api/events/catalog`)
-    /// - `Features.Cart`     (`/cart`, `/cart/items*`, `/cart/promo`)
-    /// - `Features.Auth`     (`/login`, `/register`, `/logout` — rate-limited via `Weft.RateLimiter`)
-    /// - `Features.Checkout` (`/checkout`, `/orders`, `/orders/:id`)
-    /// - `Features.Admin`    (`/admin/*`)
-    /// - Static assets       (`/static/*` — with `ETag`, `304`, and `206` Range support)
-    ///
-    pub def build(sessionSecret: String, passwordIterations: Int32): App[ShopEffects] = {
+    pub def build(sessionSecret: String, passwordIterations: Int32): App[ShopEffects] =
+        buildWithBaseUrl(sessionSecret, passwordIterations, "http://127.0.0.1:8080")
+
+    pub def buildWithBaseUrl(sessionSecret: String, passwordIterations: Int32, baseUrl: String): App[ShopEffects] = {
         let sessionCfg = SessionConfig.default(sessionSecret)
             |> SessionConfig.withCookieName("weft_shop_session")
             |> SessionConfig.withTtlSeconds(86400 * 7);
         let csrfCfg = CsrfConfig.default();
 
-        // 1. Public Storefront, Cart, and Auth read routes (`OptionalAuth`)
-        let publicReadBase: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CartStore}] =
+        // 1. Public Storefront, SEO, Collections, CMS, Cart, Setup Wizard & Auth read routes
+        let publicReadBase: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore}] =
             Router.empty()
-                |> Router.merge(CatalogFeature.publicReadRoutes())
+                |> Router.merge(CatalogFeature.publicReadRoutes(baseUrl))
                 |> Router.merge(CartFeature.readRoutes())
                 |> Router.merge(AuthFeature.readRoutes());
-        let publicReadRouter: Router[{Req, HttpError, Session, Random, CatalogStore, CartStore, UserStore}] =
+        let publicReadRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore}] =
             publicReadBase |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
 
-        // 2. Public CSRF-protected mutations (Cart HTMX + Rate-limited Auth)
-        let publicMutBase: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, CartStore, UserStore}] =
+        // 2a. Storefront CSRF mutations (Cart HTMX + Reviews)
+        let storeMutBase: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore}] =
             Router.empty()
-                |> Router.merge(CartFeature.mutationRoutes())
-                |> Router.merge(AuthFeature.mutationRoutes(passwordIterations));
-        let publicMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, CartStore, UserStore}] =
-            publicMutBase |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        let publicMutRouter: Router[{Req, HttpError, Session, Random, RateLimiter, Clock, CatalogStore, CartStore, UserStore}] =
-            publicMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
+                |> Router.merge(CatalogFeature.publicMutationRoutes())
+                |> Router.merge(CartFeature.mutationRoutes());
+        let storeMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore}] =
+            storeMutBase |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+        let storeMutRouter: Router[{Req, HttpError, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore}] =
+            storeMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
 
-        // 3. Slice-owned authenticated routers & cached JSON / SSE API
-        let checkoutRouter: Router[{Req, HttpError, Session, Random, OrderStore, CartStore, UserStore}] =
-            CheckoutFeature.routes(csrfCfg);
-        let adminRouter: Router[{Req, HttpError, Session, Random, Cache, CatalogStore, OrderStore, CartStore, UserStore}] =
-            AdminFeature.routes(csrfCfg);
-        let apiRouter: Router[{Req, CatalogStore, Cache, Clock}] =
+        // 2b. Rate-limited Auth, Setup Wizard & Password Reset CSRF mutations
+        let authMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore}] =
+            AuthFeature.mutationRoutes(passwordIterations) |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+        let authMutRouter: Router[{Req, HttpError, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore}] =
+            authMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
+
+        // 3. Authenticated Customer, Checkout/Tracking, Merchant Admin, APIs & Gateway-Agnostic Payment Webhooks
+        let accountRouter: Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore}] =
+            AuthFeature.accountRoutes(csrfCfg);
+        let checkoutRouter: Router[{Req, HttpError, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] =
+            Router.empty()
+                |> Router.merge(CheckoutFeature.publicCheckoutRoutes(csrfCfg))
+                |> Router.merge(CheckoutFeature.authOrderRoutes(csrfCfg));
+        let adminRouter: Router[{Req, HttpError, Session, Random, Clock, Cache} + DomainEffects] =
+            AdminFeature.routes(csrfCfg, sessionSecret);
+        let storefrontApiRouter: Router[{Req, CatalogStore, InventoryStore, CollectionStore, Cache, Clock}] =
             CatalogFeature.apiRoutes();
+        let adminApiRouter: Router[{Req, Cache, Clock, RateLimiter, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore, UserStore}] =
+            AdminApiFeature.routes(sessionSecret);
+        let paymentWebhookRouter: Router[{Req, OrderStore}] =
+            PaymentWebhookFeature.routes();
 
-        // 4. Compose full application router
-        let fullRouter = Router.empty()
-            |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
-            |> Router.merge(CatalogFeature.mediaRoutes())
-            |> Router.merge(publicReadRouter)
-            |> Router.merge(publicMutRouter)
-            |> Router.merge(checkoutRouter)
-            |> Router.scope("/admin", adminRouter)
-            |> Router.scope("/api", apiRouter);
-        let routed: App[{CatalogStore, CartStore, UserStore, OrderStore, Cache, RateLimiter, HttpError, Session, Random, Clock, StaticStore}] =
+        // 4. Compose full application router in concrete groups (keeps effect inference O(1))
+        let infraAndPublicRouter: Router[{Req, HttpError, Session, Random, Clock, RateLimiter, Metrics, StaticStore, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, CartStore, UserStore}] =
+            Router.empty()
+                |> Router.merge(Health.livenessRoute("/healthz"))
+                |> Router.merge(Metrics.routes("/metrics"))
+                |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
+                |> Router.merge(CatalogFeature.mediaRoutes())
+                |> Router.merge(paymentWebhookRouter)
+                |> Router.merge(publicReadRouter)
+                |> Router.merge(storeMutRouter)
+                |> Router.merge(authMutRouter);
+
+        let memberAndApiRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
+            Router.empty()
+                |> Router.merge(accountRouter)
+                |> Router.merge(checkoutRouter)
+                |> Router.merge(adminApiRouter)
+                |> Router.scope("/api", storefrontApiRouter);
+
+        let fullRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, Metrics, StaticStore} + DomainEffects] =
+            Router.empty()
+                |> Router.merge(infraAndPublicRouter)
+                |> Router.merge(memberAndApiRouter)
+                |> Router.scope("/admin", adminRouter);
+
+        let routed: App[DomainEffects + {Cache, RateLimiter, Metrics, HttpError, Session, Random, Clock, StaticStore}] =
             fullRouter |> Router.toApp;
 
-        let withErr: App[{CatalogStore, CartStore, UserStore, OrderStore, Cache, RateLimiter, Session, Random, Clock, StaticStore}] =
+        let withErr: App[DomainEffects + {Cache, RateLimiter, Metrics, Session, Random, Clock, StaticStore}] =
             routed |> Middleware.errorNegotiated;
-        let withSession: App[{CatalogStore, CartStore, UserStore, OrderStore, SessionStore, Cache, RateLimiter, Random, Clock, StaticStore}] =
+        let withSession: App[DomainEffects + {SessionStore, Cache, RateLimiter, Metrics, Random, Clock, StaticStore}] =
             withErr |> Middleware.session(sessionCfg);
         withSession
+            |> Middleware.cors(CorsConfig.permissive())
             |> Middleware.compress
             |> Middleware.securityHeaders
+            |> Middleware.metrics
+            |> Middleware.tracing
             |> Middleware.timingHeader
             |> Middleware.requestLogger
     }

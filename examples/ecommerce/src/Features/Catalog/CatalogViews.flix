@@ -1,7 +1,13 @@
-mod Features.Catalog.CatalogViews {
+pub mod Features.Catalog.CatalogViews {
     use Shared.Artwork
-    use Shared.Domain.{CatalogFilter, Product}
+    use Shared.Codecs.ReviewFormInput
+    use Shared.Domain.{
+        CatalogFilter, Category, CmsPage, Collection, Product, ProductImageMeta,
+        ProductReview, ProductVariant, StoreSettings
+    }
+    use Shared.Money
     use weft::Weft.Csrf
+    use weft::Weft.FormView
     use weft::Weft.HtmlDoc
     use weft::Weft.Page
     use weft::Weft.Principal
@@ -11,80 +17,234 @@ mod Features.Catalog.CatalogViews {
     use weft::Weft.View
     use weft::Weft.View.{
         a, action, attr, attrIf, button, cls, clsIf, disabled, div, each, form,
-        frag, h1, h2Text, h3, href, hxGet, hxPost, hxSwap, hxTarget, hxTrigger,
-        id, img, input, label, link, method, name, option, p, placeholder,
-        section, select_, selected, span, spanText, strongText, text, type_,
-        value, when
+        frag, h1, h1Text, h2Text, h3, h3Text, href, hxGet, hxPost, hxSwap,
+        hxTarget, hxTrigger, id, img, input, label, link, method, name, option,
+        p, pText, placeholder, section, select_, selected, span, spanText,
+        strongText, text, type_, value, when, whenSome
     }
 
     pub def catalogPage(
+        settings: StoreSettings,
+        categories: List[Category],
         userOpt: Option[Principal],
         cartCount: Int32,
         filter: CatalogFilter,
+        collections: List[Collection],
         pg: Page[Product],
         flashOk: Option[String],
         flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
-            renderEditorialMasthead(),
-            renderFilterBar(filter),
+            renderEditorialMasthead(settings),
+            when(not List.isEmpty(collections), renderCollectionsStrip(collections)),
+            renderFilterBar(categories, filter),
             div(Vector#{
                 id("product-grid-container"),
-                renderProductGridInner(csrfTok, filter, pg)
+                renderProductGridInner(settings, csrfTok, filter, pg)
             })
         });
-        Shared.Layout.renderShell("Coffee & Brewing Equipment", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
+        Shared.Layout.renderShellWithSettings(settings, "Shop", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
     }
 
-    pub def productGridPartial(filter: CatalogFilter, pg: Page[Product]): HtmlDoc \ {Session, Random} = {
+    pub def productGridPartial(settings: StoreSettings, filter: CatalogFilter, pg: Page[Product]): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        View.render(renderProductGridInner(csrfTok, filter, pg))
+        renderProductGridInner(settings, csrfTok, filter, pg)
     }
 
     pub def productDetailPage(
+        settings: StoreSettings,
         userOpt: Option[Principal],
         cartCount: Int32,
         prod: Product,
+        variants: List[ProductVariant],
+        selectedVariant: ProductVariant,
+        gallery: List[ProductImageMeta],
+        selectedImgId: Option[Int64],
+        isWishlisted: Bool,
+        reviews: List[ProductReview],
+        relatedProducts: List[Product],
+        reviewForm: FormView[ReviewFormInput],
+        jsonLd: String,
         flashOk: Option[String],
         flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        Shared.Layout.renderShell(
-            prod#name,
+        let seoTitle = if (String.isEmpty(prod#metaTitle)) prod#name else prod#metaTitle;
+        let seoDesc = if (String.isEmpty(prod#metaDescription)) prod#description else prod#metaDescription;
+        let ldScript = "<script type=\"application/ld+json\">${jsonLd}</script>";
+        Shared.Layout.renderShellWithSeo(
+            settings,
+            seoTitle,
+            Some(seoDesc),
+            Some(ldScript),
             csrfTok,
             userOpt,
             cartCount,
             flashOk,
             flashErr,
-            renderProductDetailBody(csrfTok, prod)
+            renderProductDetailBody(settings, csrfTok, userOpt, prod, variants, selectedVariant, gallery, selectedImgId, isWishlisted, reviews, relatedProducts, reviewForm)
         )
     }
 
-    // --- Editorial Masthead ---
+    pub def variantBuyPanelPartial(
+        settings: StoreSettings,
+        prod: Product,
+        variants: List[ProductVariant],
+        selectedVariant: ProductVariant
+    ): View \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        renderVariantBuyPanel(settings, csrfTok, prod, variants, selectedVariant)
+    }
 
-    def renderEditorialMasthead(): View =
+    pub def reviewsSectionPartial(
+        prod: Product,
+        reviews: List[ProductReview],
+        reviewForm: FormView[ReviewFormInput],
+        noticeOk: Option[String]
+    ): View =
+        renderReviewsSection(prod, reviews, reviewForm, noticeOk)
+
+    pub def collectionsIndexPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        collections: List[Collection]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let bodyView = frag(Vector#{
+            div(Vector#{
+                cls("page-intro"),
+                div(Vector#{ cls("masthead-kicker"), text("CURATED & AUTOMATED COLLECTIONS") }),
+                h1Text("Collections"),
+                p(Vector#{ cls("muted"), text("Browse smart collections updated automatically from tags and pricing, plus manual picks curated by our team.") })
+            }),
+            div(Vector#{
+                cls("collections-grid"),
+                each(collections, c ->
+                    a(Vector#{
+                        cls("collection-card"),
+                        href("/collections/${c#handle}"),
+                        div(Vector#{
+                            cls("collection-card-top"),
+                            span(Vector#{ cls("collection-badge"), text(if (c#collectionType == "smart") "Automated" else "Curated") }),
+                            span(Vector#{ cls("mono-meta"), text("${c#productCount} items") })
+                        }),
+                        h2Text(c#title),
+                        p(Vector#{ cls("muted"), text(c#description) }),
+                        span(Vector#{ cls("collection-cta"), text("Explore collection →") })
+                    })
+                )
+            })
+        });
+        Shared.Layout.renderShellWithSettings(settings, "Collections", csrfTok, userOpt, cartCount, None, None, bodyView)
+    }
+
+    pub def collectionDetailPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        col: Collection,
+        products: List[Product]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let bodyView = frag(Vector#{
+            div(Vector#{
+                cls("breadcrumb-bar"),
+                link("/", "Shop"),
+                span(Vector#{ cls("crumb-sep"), text("/") }),
+                link("/collections", "Collections"),
+                span(Vector#{ cls("crumb-sep"), text("/") }),
+                span(Vector#{ cls("muted"), text(col#title) })
+            }),
+            div(Vector#{
+                cls("page-intro"),
+                span(Vector#{ cls("collection-badge"), text(if (col#collectionType == "smart") "Automated Collection" else "Curated Collection") }),
+                h1Text(col#title),
+                p(Vector#{ cls("muted"), text(col#description) })
+            }),
+            if (List.isEmpty(products)) {
+                div(Vector#{
+                    cls("empty-catalog"),
+                    h3Text("No products in this collection yet"),
+                    a(Vector#{ cls("btn btn-secondary btn-sm"), href("/"), text("Browse full catalog") })
+                })
+            } else {
+                div(Vector#{
+                    cls("product-grid"),
+                    each(products, p -> renderProductCard(settings, csrfTok, p))
+                })
+            }
+        });
+        Shared.Layout.renderShellWithSettings(settings, col#title, csrfTok, userOpt, cartCount, None, None, bodyView)
+    }
+
+    pub def cmsPageView(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        page: CmsPage
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let bodyView = div(Vector#{
+            cls("cms-article"),
+            div(Vector#{
+                cls("breadcrumb-bar"),
+                link("/", "Shop"),
+                span(Vector#{ cls("crumb-sep"), text("/") }),
+                span(Vector#{ cls("muted"), text(page#title) })
+            }),
+            div(Vector#{ cls("masthead-kicker"), text(settings#storeName) }),
+            h1Text(page#title),
+            div(Vector#{
+                cls("cms-body"),
+                pText(page#body)
+            }),
+            div(Vector#{
+                cls("cms-footer"),
+                span(Vector#{ cls("mono-meta"), text("Last updated: ${page#updatedAt}") }),
+                a(Vector#{ cls("btn btn-secondary btn-sm"), href("/"), text("← Back to Shop") })
+            })
+        });
+        Shared.Layout.renderShellWithSettings(settings, page#title, csrfTok, userOpt, cartCount, None, None, bodyView)
+    }
+
+    // --- White-Label Editorial Masthead & Collections Strip ---
+
+    def renderEditorialMasthead(settings: StoreSettings): View =
         section(Vector#{
             cls("masthead"),
             div(Vector#{
                 cls("masthead-copy"),
-                div(Vector#{ cls("masthead-kicker"), text("AUTUMN HARVEST · ISSUE 04") }),
-                h1(Vector#{
-                    text("Seasonal single-origin coffee & "),
-                    span(Vector#{ cls("serif-italic"), text("precision brew ware.") })
-                }),
-                p(Vector#{
-                    cls("masthead-lead"),
-                    text("Washed and honey-processed micro-lots roasted every Tuesday and Friday, alongside tools built for quiet morning rituals.")
-                })
+                div(Vector#{ cls("masthead-kicker"), text(settings#heroKicker) }),
+                h1(Vector#{ text(settings#heroTitle) }),
+                p(Vector#{ cls("masthead-lead"), text(settings#heroSubtitle) })
             }),
             div(Vector#{
                 cls("harvest-ledger"),
-                div(Vector#{ cls("ledger-title"), text("ROASTERY LEDGER") }),
-                ledgerRow("Roast schedule", "Tue & Fri · Shipped 24h"),
-                ledgerRow("Featured lot", "Yirgacheffe Washed"),
-                ledgerRow("Promo codes", "WELCOME10 · FREESHIP"),
-                ledgerRow("Complimentary shipping", "Orders $75+")
+                div(Vector#{ cls("ledger-title"), text("STORE DETAILS") }),
+                ledgerRow("Storefront", settings#storeName),
+                ledgerRow("Currency", "${settings#currencyCode} (${settings#currencySymbol})"),
+                ledgerRow("Free shipping", "Orders ${Money.formatCentsIn(settings#currencySymbol, settings#freeShipThresholdCents)}+"),
+                ledgerRow("Checkout", if (settings#guestCheckoutEnabled) "Guest & Account" else "Account Checkout"),
+                ledgerRow("Support", settings#supportEmail)
+            })
+        })
+
+    def renderCollectionsStrip(collections: List[Collection]): View =
+        div(Vector#{
+            cls("collections-strip"),
+            span(Vector#{ cls("strip-label"), text("COLLECTIONS") }),
+            div(Vector#{
+                cls("strip-links"),
+                each(collections, c ->
+                    a(Vector#{
+                        cls("strip-chip"),
+                        href("/collections/${c#handle}"),
+                        spanText(c#title),
+                        span(Vector#{ cls("strip-count"), text("${c#productCount}") })
+                    })
+                )
             })
         })
 
@@ -95,11 +255,13 @@ mod Features.Catalog.CatalogViews {
             span(Vector#{ cls("ledger-val"), text(v) })
         })
 
-    // --- Underline Category Tabs & Search ---
+    // --- Dynamic Category Tabs, Search & Faceted Price/Stock Controls ---
 
-    def renderFilterBar(filter: CatalogFilter): View = {
+    def renderFilterBar(categories: List[Category], filter: CatalogFilter): View = {
         let curCat = Option.getWithDefault("", filter#category);
         let curQ = Option.getWithDefault("", filter#search);
+        let minVal = Option.map(c -> "${c / 100i64}", filter#minPriceCents) |> Option.getWithDefault("");
+        let maxVal = Option.map(c -> "${c / 100i64}", filter#maxPriceCents) |> Option.getWithDefault("");
         form(Vector#{
             cls("filters-bar"),
             id("catalog-filters"),
@@ -108,28 +270,61 @@ mod Features.Catalog.CatalogViews {
             div(Vector#{
                 cls("category-tabs"),
                 renderCategoryTab("", "All", curCat, filter),
-                each(Shared.Money.categories(), match (slug, title) ->
-                    renderCategoryTab(slug, title, curCat, filter)
+                each(categories, cat ->
+                    renderCategoryTab(cat#slug, cat#name, curCat, filter)
                 )
             }),
             div(Vector#{
                 cls("search-controls"),
-                input(Vector#{
-                    type_("hidden"),
-                    name("category"),
-                    id("filter-category"),
-                    value(curCat)
-                }),
+                input(Vector#{ type_("hidden"), name("category"), id("filter-category"), value(curCat) }),
                 input(Vector#{
                     cls("search-input"),
                     type_("search"),
                     name("q"),
                     value(curQ),
-                    placeholder("Search origin, gear, SKU…"),
+                    placeholder("Search products, SKU, tag…"),
                     hxGet("/products/grid"),
                     hxTrigger("keyup changed delay:250ms, search"),
                     hxTarget("#product-grid-container"),
                     attr("hx-include", "#catalog-filters")
+                }),
+                input(Vector#{
+                    cls("facet-price-input"),
+                    type_("number"),
+                    name("min_price"),
+                    value(minVal),
+                    placeholder("Min $"),
+                    attr("min", "0"),
+                    hxGet("/products/grid"),
+                    hxTrigger("change"),
+                    hxTarget("#product-grid-container"),
+                    attr("hx-include", "#catalog-filters")
+                }),
+                input(Vector#{
+                    cls("facet-price-input"),
+                    type_("number"),
+                    name("max_price"),
+                    value(maxVal),
+                    placeholder("Max $"),
+                    attr("min", "0"),
+                    hxGet("/products/grid"),
+                    hxTrigger("change"),
+                    hxTarget("#product-grid-container"),
+                    attr("hx-include", "#catalog-filters")
+                }),
+                label(Vector#{
+                    cls("facet-check"),
+                    input(Vector#{
+                        type_("checkbox"),
+                        name("in_stock"),
+                        value("1"),
+                        attrIf(filter#inStockOnly, "checked", "checked"),
+                        hxGet("/products/grid"),
+                        hxTrigger("change"),
+                        hxTarget("#product-grid-container"),
+                        attr("hx-include", "#catalog-filters")
+                    }),
+                    spanText("In stock")
                 }),
                 select_(Vector#{
                     cls("sort-select"),
@@ -141,7 +336,8 @@ mod Features.Catalog.CatalogViews {
                     sortOption("featured", "Featured", filter#sort),
                     sortOption("price_asc", "Price: Low to High", filter#sort),
                     sortOption("price_desc", "Price: High to Low", filter#sort),
-                    sortOption("name_asc", "Alphabetical", filter#sort)
+                    sortOption("newest", "Newest", filter#sort),
+                    sortOption("name", "Alphabetical", filter#sort)
                 }),
                 button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Apply") })
             })
@@ -149,12 +345,7 @@ mod Features.Catalog.CatalogViews {
     }
 
     def renderCategoryTab(slug: String, title: String, curCat: String, filter: CatalogFilter): View = {
-        let qs = buildGridQuery(
-            filter#search,
-            if (String.isEmpty(slug)) None else Some(slug),
-            filter#sort,
-            1
-        );
+        let qs = buildGridQuery(filter#search, if (String.isEmpty(slug)) None else Some(slug), filter#sort, 1);
         a(Vector#{
             cls("cat-tab"),
             clsIf(curCat == slug, "active"),
@@ -166,15 +357,11 @@ mod Features.Catalog.CatalogViews {
     }
 
     def sortOption(valStr: String, labelText: String, activeSort: String): View =
-        option(Vector#{
-            value(valStr),
-            when(activeSort == valStr, selected()),
-            text(labelText)
-        })
+        option(Vector#{ value(valStr), when(activeSort == valStr, selected()), text(labelText) })
 
     // --- Gallery Product Grid ---
 
-    def renderProductGridInner(csrfTok: String, filter: CatalogFilter, pg: Page[Product]): View = {
+    def renderProductGridInner(settings: StoreSettings, csrfTok: String, filter: CatalogFilter, pg: Page[Product]): View = {
         let items = Page.items(pg);
         frag(Vector#{
             div(Vector#{
@@ -185,14 +372,14 @@ mod Features.Catalog.CatalogViews {
                 div(Vector#{
                     cls("empty-catalog"),
                     h3(Vector#{ text("No products match those filters") }),
-                    p(Vector#{ cls("muted"), text("Clear your search term or browse another category.") }),
+                    p(Vector#{ cls("muted"), text("Clear your search or price filters to browse the catalog.") }),
                     a(Vector#{ cls("btn btn-secondary btn-sm"), href("/"), text("Reset catalog") })
                 })
             } else {
                 frag(Vector#{
                     div(Vector#{
                         cls("product-grid"),
-                        each(items, prod -> renderProductCard(csrfTok, prod))
+                        each(items, prod -> renderProductCard(settings, csrfTok, prod))
                     }),
                     when(Page.totalPages(pg) > 1, renderPagination(filter, pg))
                 })
@@ -200,33 +387,40 @@ mod Features.Catalog.CatalogViews {
         })
     }
 
-    def renderProductCard(csrfTok: String, prod: Product): View =
+    pub def renderProductCard(settings: StoreSettings, csrfTok: String, prod: Product): View = {
+        let sym = settings#currencySymbol;
         div(Vector#{
             cls("product-card"),
             a(Vector#{
                 cls("product-media"),
                 href("/products/${prod#slug}"),
-                if (prod#hasImage)
-                    img("/media/products/${prod#id}", prod#name)
-                else
-                    Artwork.productIllustration(prod)
+                whenSome(prod#compareAtPriceCents, cmp ->
+                    when(cmp > prod#priceCents, span(Vector#{ cls("sale-badge"), text("Sale") }))
+                ),
+                if (prod#hasImage) img("/media/products/${prod#id}", prod#name)
+                else Artwork.productIllustration(prod)
             }),
             div(Vector#{
                 cls("product-body"),
                 div(Vector#{
                     cls("product-meta-row"),
-                    span(Vector#{ cls("product-cat"), text(prod#category) }),
-                    span(Vector#{ cls("product-sku"), text(prod#sku) })
+                    span(Vector#{ cls("product-cat"), text("${prod#vendor} · ${prod#category}") }),
+                    span(Vector#{ cls("product-sku"), text(if (prod#variantCount > 1) "${prod#variantCount} options" else prod#sku) })
                 }),
-                h3(Vector#{
-                    cls("product-title"),
-                    link("/products/${prod#slug}", prod#name)
-                }),
+                h3(Vector#{ cls("product-title"), link("/products/${prod#slug}", prod#name) }),
                 p(Vector#{ cls("product-desc"), text(prod#description) }),
                 div(Vector#{
                     cls("product-foot"),
                     div(Vector#{
-                        span(Vector#{ cls("price tabular"), text(Shared.Money.formatCents(prod#priceCents)) }),
+                        div(Vector#{
+                            cls("price-stack"),
+                            span(Vector#{ cls("price tabular"), text(Money.formatCentsIn(sym, prod#priceCents)) }),
+                            whenSome(prod#compareAtPriceCents, cmp ->
+                                when(cmp > prod#priceCents,
+                                    span(Vector#{ cls("compare-price tabular"), text(Money.formatCentsIn(sym, cmp)) })
+                                )
+                            )
+                        }),
                         renderStockLine(prod#stock)
                     }),
                     form(Vector#{
@@ -237,6 +431,7 @@ mod Features.Catalog.CatalogViews {
                         hxSwap("outerHTML"),
                         Shared.Layout.csrfInput(csrfTok),
                         input(Vector#{ type_("hidden"), name("product_id"), value("${prod#id}") }),
+                        input(Vector#{ type_("hidden"), name("variant_id"), value("${prod#defaultVariantId}") }),
                         input(Vector#{ type_("hidden"), name("quantity"), value("1") }),
                         button(Vector#{
                             type_("submit"),
@@ -248,14 +443,12 @@ mod Features.Catalog.CatalogViews {
                 })
             })
         })
+    }
 
     def renderStockLine(stock: Int32): View =
-        if (stock <= 0)
-            div(Vector#{ cls("stock-line out"), text("Out of stock") })
-        else if (stock <= 5)
-            div(Vector#{ cls("stock-line low"), text("Only ${stock} remaining") })
-        else
-            div(Vector#{ cls("stock-line ok"), text("In stock") })
+        if (stock <= 0) div(Vector#{ cls("stock-line out"), text("Out of stock") })
+        else if (stock <= 5) div(Vector#{ cls("stock-line low"), text("Only ${stock} remaining") })
+        else div(Vector#{ cls("stock-line ok"), text("In stock") })
 
     def renderPagination(filter: CatalogFilter, pg: Page[Product]): View = {
         let cur = Page.page(pg);
@@ -264,102 +457,279 @@ mod Features.Catalog.CatalogViews {
             cls("pagination"),
             when(Page.hasPrev(pg), {
                 let prevQs = buildGridQuery(filter#search, filter#category, filter#sort, cur - 1);
-                a(Vector#{
-                    cls("btn btn-secondary btn-sm"),
-                    href("/" + prevQs),
-                    hxGet("/products/grid" + prevQs),
-                    hxTarget("#product-grid-container"),
-                    text("← Previous")
-                })
+                a(Vector#{ cls("btn btn-secondary btn-sm"), href("/" + prevQs), hxGet("/products/grid" + prevQs), hxTarget("#product-grid-container"), text("← Previous") })
             }),
             span(Vector#{ cls("mono-meta"), text("Page ${cur} / ${tot}") }),
             when(Page.hasNext(pg), {
                 let nextQs = buildGridQuery(filter#search, filter#category, filter#sort, cur + 1);
-                a(Vector#{
-                    cls("btn btn-secondary btn-sm"),
-                    href("/" + nextQs),
-                    hxGet("/products/grid" + nextQs),
-                    hxTarget("#product-grid-container"),
-                    text("Next →")
-                })
+                a(Vector#{ cls("btn btn-secondary btn-sm"), href("/" + nextQs), hxGet("/products/grid" + nextQs), hxTarget("#product-grid-container"), text("Next →") })
             })
         })
     }
 
-    // --- Editorial Product Detail Page ---
+    // --- Editorial Product Detail Page (Multi-Image Gallery + Variant Picker + Wishlist + Related) ---
 
-    def renderProductDetailBody(csrfTok: String, prod: Product): View =
+    def renderProductDetailBody(
+        settings: StoreSettings,
+        csrfTok: String,
+        userOpt: Option[Principal],
+        prod: Product,
+        variants: List[ProductVariant],
+        selectedVariant: ProductVariant,
+        gallery: List[ProductImageMeta],
+        selectedImgId: Option[Int64],
+        isWishlisted: Bool,
+        reviews: List[ProductReview],
+        relatedProducts: List[Product],
+        reviewForm: FormView[ReviewFormInput]
+    ): View = {
+        let tags = Money.parseTags(prod#tags);
+        let mainImgView = match selectedImgId {
+            case Some(iid) => img("/media/images/${iid}", prod#name)
+            case None =>
+                if (prod#hasImage) img("/media/products/${prod#id}", prod#name)
+                else Artwork.productIllustration(prod)
+        };
         frag(Vector#{
             div(Vector#{
                 cls("breadcrumb-bar"),
                 link("/", "Shop"),
+                span(Vector#{ cls("crumb-sep"), text("/") }),
+                link("/?category=${prod#category}", prod#category),
                 span(Vector#{ cls("crumb-sep"), text("/") }),
                 span(Vector#{ cls("muted"), text(prod#name) })
             }),
             div(Vector#{
                 cls("detail-layout"),
                 div(Vector#{
-                    cls("detail-media"),
-                    if (prod#hasImage)
-                        img("/media/products/${prod#id}", prod#name)
-                    else
-                        Artwork.productIllustration(prod)
+                    div(Vector#{ cls("detail-media"), mainImgView }),
+                    when(not List.isEmpty(gallery),
+                        div(Vector#{
+                            cls("gallery-thumbs"),
+                            each(gallery, g ->
+                                a(Vector#{
+                                    cls("gallery-thumb"),
+                                    clsIf(selectedImgId == Some(g#id), "active"),
+                                    href("/products/${prod#slug}?variant=${selectedVariant#id}&img=${g#id}"),
+                                    img("/media/images/${g#id}", if (String.isEmpty(g#altText)) prod#name else g#altText)
+                                })
+                            )
+                        })
+                    )
                 }),
                 div(Vector#{
                     cls("detail-info"),
                     div(Vector#{
                         cls("product-meta-row"),
-                        span(Vector#{ cls("product-cat"), text(prod#category) }),
-                        span(Vector#{ cls("product-sku"), text(prod#sku) })
+                        span(Vector#{ cls("product-cat"), text("${prod#vendor} · ${prod#category}") }),
+                        span(Vector#{ cls("product-sku"), text(selectedVariant#sku) })
                     }),
-                    h1(Vector#{ cls("detail-title"), text(prod#name) }),
                     div(Vector#{
-                        cls("detail-price-row"),
-                        h2Text(Shared.Money.formatCents(prod#priceCents)),
-                        renderStockLine(prod#stock)
+                        attr("style", "display:flex;justify-content:space-between;align-items:flex-start;gap:1rem"),
+                        h1(Vector#{ cls("detail-title"), text(prod#name) }),
+                        whenSome(userOpt, _ ->
+                            form(Vector#{
+                                method("post"),
+                                action("/wishlist/toggle"),
+                                Shared.Layout.csrfInput(csrfTok),
+                                input(Vector#{ type_("hidden"), name("product_id"), value("${prod#id}") }),
+                                input(Vector#{ type_("hidden"), name("return_to"), value("/products/${prod#slug}") }),
+                                button(Vector#{
+                                    cls(if (isWishlisted) "btn-sm wishlist-btn active" else "btn-secondary btn-sm wishlist-btn"),
+                                    type_("submit"),
+                                    text(if (isWishlisted) "♥ Saved" else "♡ Save")
+                                })
+                            })
+                        )
                     }),
                     p(Vector#{ cls("detail-desc"), text(prod#description) }),
-                    form(Vector#{
-                        cls("detail-form"),
-                        method("post"),
-                        action("/cart/items"),
-                        hxPost("/cart/items"),
-                        hxTarget("#cart-badge"),
-                        hxSwap("outerHTML"),
-                        Shared.Layout.csrfInput(csrfTok),
-                        input(Vector#{ type_("hidden"), name("product_id"), value("${prod#id}") }),
+                    when(not List.isEmpty(tags),
                         div(Vector#{
-                            cls("detail-buy-row"),
-                            div(Vector#{
-                                cls("form-group"),
-                                attr("style", "margin:0;width:96px"),
-                                label(Vector#{ attr("for", "qty"), text("Qty") }),
-                                input(Vector#{
-                                    id("qty"),
-                                    type_("number"),
-                                    name("quantity"),
-                                    value("1"),
-                                    attr("min", "1"),
-                                    attrIf(prod#stock > 0, "max", "${prod#stock}")
-                                })
-                            }),
-                            button(Vector#{
-                                cls("btn-buy"),
-                                type_("submit"),
-                                when(prod#stock <= 0, disabled()),
-                                text(if (prod#stock > 0) "Add to Bag" else "Sold Out")
+                            cls("tag-row"),
+                            each(tags, t -> a(Vector#{ cls("tag-pill"), href("/?q=${t}"), text("#${t}") }))
+                        })
+                    ),
+                    renderVariantBuyPanel(settings, csrfTok, prod, variants, selectedVariant)
+                })
+            }),
+            renderReviewsSection(prod, reviews, reviewForm, None),
+            when(not List.isEmpty(relatedProducts),
+                section(Vector#{
+                    cls("related-section"),
+                    h2Text("You may also like"),
+                    div(Vector#{
+                        cls("product-grid"),
+                        each(relatedProducts, rp -> renderProductCard(settings, csrfTok, rp))
+                    })
+                })
+            )
+        })
+    }
+
+    def renderVariantBuyPanel(
+        settings: StoreSettings,
+        csrfTok: String,
+        prod: Product,
+        variants: List[ProductVariant],
+        selectedVariant: ProductVariant
+    ): View = {
+        let sym = settings#currencySymbol;
+        let canBuy = selectedVariant#stock > 0 or not selectedVariant#trackInventory;
+        div(Vector#{
+            id("variant-buy-panel"),
+            div(Vector#{
+                cls("detail-price-row"),
+                div(Vector#{
+                    cls("price-stack"),
+                    h2Text(Money.formatCentsIn(sym, selectedVariant#priceCents)),
+                    whenSome(selectedVariant#compareAtPriceCents, cmp ->
+                        when(cmp > selectedVariant#priceCents,
+                            span(Vector#{ cls("compare-price detail-compare tabular"), text(Money.formatCentsIn(sym, cmp)) })
+                        )
+                    )
+                }),
+                if (not selectedVariant#trackInventory)
+                    div(Vector#{ cls("stock-line ok"), text("Available (made to order)") })
+                else
+                    renderStockLine(selectedVariant#stock)
+            }),
+            when(List.length(variants) > 1,
+                div(Vector#{
+                    cls("variant-picker"),
+                    div(Vector#{ cls("variant-picker-label"), text("Option: ${selectedVariant#title}") }),
+                    div(Vector#{
+                        cls("variant-pills"),
+                        each(variants, v ->
+                            a(Vector#{
+                                cls("variant-pill"),
+                                clsIf(v#id == selectedVariant#id, "active"),
+                                clsIf(v#trackInventory and v#stock <= 0, "soldout"),
+                                href("/products/${prod#slug}?variant=${v#id}"),
+                                hxGet("/products/${prod#slug}/variant?variant_id=${v#id}"),
+                                hxTarget("#variant-buy-panel"),
+                                hxSwap("outerHTML"),
+                                spanText(v#title),
+                                span(Vector#{ cls("variant-pill-price tabular"), text(Money.formatCentsIn(sym, v#priceCents)) })
                             })
+                        )
+                    })
+                })
+            ),
+            form(Vector#{
+                cls("detail-form"),
+                method("post"),
+                action("/cart/items"),
+                hxPost("/cart/items"),
+                hxTarget("#cart-badge"),
+                hxSwap("outerHTML"),
+                Shared.Layout.csrfInput(csrfTok),
+                input(Vector#{ type_("hidden"), name("product_id"), value("${prod#id}") }),
+                input(Vector#{ type_("hidden"), name("variant_id"), value("${selectedVariant#id}") }),
+                div(Vector#{
+                    cls("detail-buy-row"),
+                    div(Vector#{
+                        cls("form-group"),
+                        attr("style", "margin:0;width:96px"),
+                        label(Vector#{ attr("for", "qty"), text("Qty") }),
+                        input(Vector#{
+                            id("qty"), type_("number"), name("quantity"), value("1"), attr("min", "1"),
+                            attrIf(selectedVariant#trackInventory and selectedVariant#stock > 0, "max", "${selectedVariant#stock}")
                         })
                     }),
-                    div(Vector#{
-                        cls("detail-specs"),
-                        div(Vector#{ cls("spec-row"), spanText("SKU"), strongText(prod#sku) }),
-                        div(Vector#{ cls("spec-row"), spanText("Availability"), strongText("${prod#stock} units ready") }),
-                        div(Vector#{ cls("spec-row"), spanText("Shipping"), strongText("Free over $75 · $8 flat") })
+                    button(Vector#{
+                        cls("btn-buy"),
+                        type_("submit"),
+                        when(not canBuy, disabled()),
+                        text(if (canBuy) "Add to Bag · ${Money.formatCentsIn(sym, selectedVariant#priceCents)}" else "Sold Out")
+                    })
+                })
+            }),
+            div(Vector#{
+                cls("detail-specs"),
+                div(Vector#{ cls("spec-row"), spanText("SKU"), strongText(selectedVariant#sku) }),
+                div(Vector#{ cls("spec-row"), spanText("Variant"), strongText(selectedVariant#title) }),
+                div(Vector#{ cls("spec-row"), spanText("Weight"), strongText("${selectedVariant#weightGrams}g") }),
+                div(Vector#{ cls("spec-row"), spanText("Availability"), strongText(if (selectedVariant#trackInventory) "${selectedVariant#stock} units ready" else "Unlimited / digital") }),
+                div(Vector#{ cls("spec-row"), spanText("Shipping"), strongText("Free Standard over ${Money.formatCentsIn(sym, settings#freeShipThresholdCents)}") })
+            })
+        })
+    }
+
+    def renderReviewsSection(
+        prod: Product,
+        reviews: List[ProductReview],
+        reviewForm: FormView[ReviewFormInput],
+        noticeOk: Option[String]
+    ): View = {
+        let revCount = List.length(reviews);
+        let avgText = if (revCount == 0) "No reviews yet"
+            else {
+                let sum = List.foldLeft((acc, r) -> acc + r#rating, 0, reviews);
+                let tenths = (sum * 10) / revCount;
+                "${tenths / 10}.${Int32.modulo(tenths, 10)} / 5 (${revCount} reviews)"
+            };
+        section(Vector#{
+            id("reviews-section"),
+            cls("reviews-section"),
+            div(Vector#{
+                cls("reviews-header"),
+                div(Vector#{
+                    h2Text("Customer Reviews"),
+                    span(Vector#{ cls("mono-meta"), text(avgText) })
+                })
+            }),
+            whenSome(noticeOk, msg -> div(Vector#{ cls("flash flash-ok"), text(msg) })),
+            div(Vector#{
+                cls("reviews-grid"),
+                div(Vector#{
+                    cls("reviews-list"),
+                    if (List.isEmpty(reviews)) {
+                        div(Vector#{
+                            cls("panel"),
+                            p(Vector#{ cls("muted"), text("Be the first to share a review for ${prod#name}.") })
+                        })
+                    } else {
+                        each(reviews, r ->
+                            div(Vector#{
+                                cls("review-card"),
+                                div(Vector#{
+                                    cls("review-card-top"),
+                                    Shared.Layout.starsView(r#rating),
+                                    when(r#verifiedBuyer, span(Vector#{ cls("verified-badge"), text("Verified Buyer") }))
+                                }),
+                                h3Text(r#title),
+                                pText(r#body),
+                                div(Vector#{ cls("mono-meta"), text("${r#authorName} · ${r#createdAt}") })
+                            })
+                        )
+                    }
+                }),
+                div(Vector#{
+                    cls("panel review-form-panel"),
+                    h3Text("Write a Review"),
+                    FormView.errorSummary(reviewForm),
+                    form(Vector#{
+                        method("post"),
+                        action("/products/${prod#slug}/reviews"),
+                        hxPost("/products/${prod#slug}/reviews"),
+                        hxTarget("#reviews-section"),
+                        hxSwap("outerHTML"),
+                        FormView.csrfInput(reviewForm),
+                        FormView.textField("author_name", "Your Name", reviewForm),
+                        FormView.selectField(
+                            "rating",
+                            "Rating",
+                            ("5", "5 — Exceptional") :: ("4", "4 — Great") :: ("3", "3 — Good") :: ("2", "2 — Fair") :: ("1", "1 — Poor") :: Nil,
+                            reviewForm
+                        ),
+                        FormView.textField("title", "Review Headline", reviewForm),
+                        FormView.textareaField("body", "Your Review", 3, reviewForm),
+                        button(Vector#{ cls("btn-sm"), type_("submit"), text("Submit Review") })
                     })
                 })
             })
         })
+    }
 
     def buildGridQuery(q: Option[String], cat: Option[String], sort: String, pageNum: Int32): String = {
         let p1 = match q {

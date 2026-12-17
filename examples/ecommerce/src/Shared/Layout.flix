@@ -1,38 +1,128 @@
 pub mod Shared.Layout {
     use Shared.Artwork
+    use Shared.Domain.StoreSettings
     use weft::Weft.Csrf
     use weft::Weft.HtmlDoc
+    use weft::Weft.Htmx
     use weft::Weft.Principal
     use weft::Weft.ValidationErrors
     use weft::Weft.View
     use weft::Weft.View.{
-        a, action, aside, attr, attrIf, button, cls, clsIf, div, empty, footer,
-        for_, form, frag, header, href, id, img, input, label, link, main_,
-        meta, method, name, nav, raw, script, scriptSrc, span, spanText,
-        strongText, stylesheet, text, type_, value, when, whenSome
+        a, action, aside, attr, attrIf, body, button, cls, clsIf, div, footer,
+        for_, form, frag, head, header, href, html, id, img, input, label,
+        link, main_, metaCharset, metaViewport, method, name, nav, raw,
+        scriptSrc, span, spanText, strongText, stylesheet, text, titleText,
+        type_, value, when, whenSome
     }
 
     pub def csrfInput(tok: String): View =
         Csrf.hiddenInputForToken(tok)
 
-    def sharedHead(csrfTok: String): View =
-        frag(Vector#{
-            raw("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"),
-            stylesheet("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"),
-            stylesheet("/static/styles.css"),
-            Csrf.metaTagForToken(csrfTok),
-            scriptSrc("https://unpkg.com/htmx.org@2.0.4"),
-            script(Vector#{ raw(
-                "document.addEventListener('htmx:configRequest',function(e){" +
-                "var m=document.querySelector('meta[name=\"csrf-token\"]');" +
-                "if(m){e.detail.headers['X-CSRF-Token']=m.getAttribute('content');}" +
-                "});"
-            ) })
-        })
+    def sanitizeColor(raw: String): String = {
+        let s = String.trim(raw);
+        if (String.startsWith({prefix = "#"}, s) and (String.length(s) == 4 or String.length(s) == 7))
+            s
+        else
+            "#9a4b26"
+    }
+
+    def renderHtmlDocumentWithMeta(
+        fullTitle: String,
+        csrfTok: String,
+        accentColor: String,
+        metaDescOpt: Option[String],
+        extraHeadOpt: Option[String],
+        bodyContent: View
+    ): HtmlDoc = {
+        let safeAccent = sanitizeColor(accentColor);
+        let accentStyle = "<style>:root{--accent:${safeAccent};}</style>";
+        View.document(
+            html(Vector#{
+                attr("lang", "en"),
+                head(Vector#{
+                    metaCharset("utf-8"),
+                    metaViewport(),
+                    titleText(fullTitle),
+                    whenSome(metaDescOpt, d -> raw("<meta name=\"description\" content=\"${escapeAttr(d)}\"><meta property=\"og:title\" content=\"${escapeAttr(fullTitle)}\"><meta property=\"og:description\" content=\"${escapeAttr(d)}\"><meta property=\"og:type\" content=\"website\">")),
+                    raw("<link rel=\"preconnect\" href=\"https://fonts.googleapis.com\"><link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>"),
+                    stylesheet("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"),
+                    stylesheet("/static/styles.css"),
+                    raw(accentStyle),
+                    whenSome(extraHeadOpt, h -> raw(h)),
+                    Csrf.metaTagForToken(csrfTok),
+                    scriptSrc("https://unpkg.com/htmx.org@2.0.4")
+                }),
+                body(Vector#{
+                    Htmx.csrfHeadersAttr(csrfTok),
+                    bodyContent
+                })
+            })
+        )
+    }
+
+    def escapeAttr(s: String): String =
+        s
+            |> String.replace({src = "&"}, {dst = "&amp;"})
+            |> String.replace({src = "\""}, {dst = "&quot;"})
+            |> String.replace({src = "<"}, {dst = "&lt;"})
+            |> String.replace({src = ">"}, {dst = "&gt;"})
 
     ///
-    /// Editorial specialty coffee storefront page shell (single-pass pure `Weft.View`).
+    /// White-label storefront shell driven by `StoreSettings` (currency, brand, accent color, SEO).
     ///
+    pub def renderShellWithSeo(
+        settings: StoreSettings,
+        pageTitle: String,
+        metaDescOpt: Option[String],
+        extraHeadOpt: Option[String],
+        csrfTok: String,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        flashOk: Option[String],
+        flashErr: Option[String],
+        bodyView: View
+    ): HtmlDoc =
+        renderHtmlDocumentWithMeta(
+            "${pageTitle} — ${settings#storeName}",
+            csrfTok,
+            settings#accentColor,
+            metaDescOpt,
+            extraHeadOpt,
+            frag(Vector#{
+                when(not String.isEmpty(String.trim(settings#announcementText)),
+                    div(Vector#{
+                        cls("announcement-bar"),
+                        div(Vector#{
+                            cls("container"),
+                            text(settings#announcementText)
+                        })
+                    })
+                ),
+                siteHeader(settings#storeName, csrfTok, userOpt, cartCount),
+                main_(Vector#{
+                    div(Vector#{
+                        cls("container"),
+                        whenSome(flashOk, msg -> div(Vector#{ cls("flash flash-ok"), text(msg) })),
+                        whenSome(flashErr, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
+                        bodyView
+                    })
+                }),
+                siteFooter(settings)
+            })
+        )
+
+    pub def renderShellWithSettings(
+        settings: StoreSettings,
+        pageTitle: String,
+        csrfTok: String,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        flashOk: Option[String],
+        flashErr: Option[String],
+        bodyView: View
+    ): HtmlDoc =
+        renderShellWithSeo(settings, pageTitle, Some(settings#tagline), None, csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
+
     pub def renderShell(
         pageTitle: String,
         csrfTok: String,
@@ -42,33 +132,74 @@ pub mod Shared.Layout {
         flashErr: Option[String],
         bodyView: View
     ): HtmlDoc =
-        View.pageWithHead(
-            "${pageTitle} — Weft Roasters",
-            sharedHead(csrfTok),
-            frag(Vector#{
+        renderShellWithSettings(
+            Shared.Domain.defaultStoreSettings(),
+            pageTitle,
+            csrfTok,
+            userOpt,
+            cartCount,
+            flashOk,
+            flashErr,
+            bodyView
+        )
+
+    ///
+    /// Clean setup wizard / standalone centered shell.
+    ///
+    pub def renderSetupShell(pageTitle: String, csrfTok: String, bodyView: View): HtmlDoc =
+        renderHtmlDocumentWithMeta(
+            "${pageTitle} — Store Setup",
+            csrfTok,
+            "#9a4b26",
+            None,
+            None,
+            main_(Vector#{
                 div(Vector#{
-                    cls("announcement-bar"),
-                    div(Vector#{
-                        cls("container"),
-                        text("ROASTED TO ORDER IN SMALL LOTS  ·  FREE SHIPPING OVER $75  ·  CODE WELCOME10 FOR 10% OFF")
-                    })
-                }),
-                siteHeader(csrfTok, userOpt, cartCount),
-                main_(Vector#{
-                    div(Vector#{
-                        cls("container"),
-                        whenSome(flashOk, msg -> div(Vector#{ cls("flash flash-ok"), text(msg) })),
-                        whenSome(flashErr, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
-                        bodyView
-                    })
-                }),
-                siteFooter()
+                    cls("container"),
+                    attr("style", "max-width:640px;padding:3rem 1rem"),
+                    bodyView
+                })
             })
         )
 
     ///
-    /// Calm, high-density light-neutral merchant backoffice shell (single-pass pure `Weft.View`).
+    /// High-density merchant backoffice shell.
     ///
+    pub def renderAdminShellWithSettings(
+        settings: StoreSettings,
+        pageTitle: String,
+        activeNav: String,
+        csrfTok: String,
+        userOpt: Option[Principal],
+        productCount: Int32,
+        pendingOrderCount: Int32,
+        lowStockCount: Int32,
+        flashOk: Option[String],
+        flashErr: Option[String],
+        bodyView: View
+    ): HtmlDoc =
+        renderHtmlDocumentWithMeta(
+            "${pageTitle} — ${settings#storeName} Admin",
+            csrfTok,
+            settings#accentColor,
+            None,
+            None,
+            div(Vector#{
+                cls("admin-shell"),
+                adminSidebar(settings#storeName, activeNav, csrfTok, userOpt, productCount, pendingOrderCount, lowStockCount),
+                div(Vector#{
+                    cls("admin-workspace"),
+                    adminTopbar(settings#storeName, pageTitle),
+                    main_(Vector#{
+                        cls("admin-main"),
+                        whenSome(flashOk, msg -> div(Vector#{ cls("flash flash-ok"), text(msg) })),
+                        whenSome(flashErr, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
+                        bodyView
+                    })
+                })
+            })
+        )
+
     pub def renderAdminShell(
         pageTitle: String,
         activeNav: String,
@@ -81,26 +212,15 @@ pub mod Shared.Layout {
         flashErr: Option[String],
         bodyView: View
     ): HtmlDoc =
-        View.pageWithHead(
-            "${pageTitle} — Weft Roasters Admin",
-            sharedHead(csrfTok),
-            div(Vector#{
-                cls("admin-shell"),
-                adminSidebar(activeNav, csrfTok, userOpt, productCount, pendingOrderCount, lowStockCount),
-                div(Vector#{
-                    cls("admin-workspace"),
-                    adminTopbar(pageTitle),
-                    main_(Vector#{
-                        cls("admin-main"),
-                        whenSome(flashOk, msg -> div(Vector#{ cls("flash flash-ok"), text(msg) })),
-                        whenSome(flashErr, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
-                        bodyView
-                    })
-                })
-            })
+        renderAdminShellWithSettings(
+            Shared.Domain.defaultStoreSettings(),
+            pageTitle, activeNav, csrfTok, userOpt,
+            productCount, pendingOrderCount, lowStockCount,
+            flashOk, flashErr, bodyView
         )
 
     def adminSidebar(
+        storeName: String,
         activeNav: String,
         csrfTok: String,
         userOpt: Option[Principal],
@@ -115,64 +235,41 @@ pub mod Shared.Layout {
                 a(Vector#{
                     cls("admin-brand"),
                     href("/admin"),
-                    img("/static/brand-mark.svg", "Weft Roasters"),
+                    img("/static/brand-mark.svg", storeName),
                     div(Vector#{
-                        div(Vector#{ cls("admin-brand-name"), text("Weft Roasters") }),
-                        div(Vector#{ cls("admin-brand-sub"), text("Merchant Backoffice") })
+                        div(Vector#{ cls("admin-brand-name"), text(storeName) }),
+                        div(Vector#{ cls("admin-brand-sub"), text("Merchant Admin") })
                     })
                 })
             }),
             nav(Vector#{
                 cls("admin-nav"),
-                div(Vector#{ cls("admin-nav-section"), text("Store") }),
-                a(Vector#{
-                    cls("admin-nav-item"),
-                    clsIf(activeNav == "overview", "active"),
-                    href("/admin"),
-                    div(Vector#{ cls("admin-nav-label"), Artwork.iconHome(), spanText("Overview") })
-                }),
-                a(Vector#{
-                    cls("admin-nav-item"),
-                    clsIf(activeNav == "orders", "active"),
-                    href("/admin/orders"),
-                    div(Vector#{ cls("admin-nav-label"), Artwork.iconOrders(), spanText("Orders") }),
-                    when(pendingOrderCount > 0,
-                        span(Vector#{ cls("admin-nav-count"), text("${pendingOrderCount}") })
-                    )
-                }),
-                a(Vector#{
-                    cls("admin-nav-item"),
-                    clsIf(activeNav == "products", "active"),
-                    href("/admin/products"),
-                    div(Vector#{ cls("admin-nav-label"), Artwork.iconBox(), spanText("Products") }),
-                    span(Vector#{ cls("admin-nav-count"), text("${productCount}") })
-                }),
-                a(Vector#{
-                    cls("admin-nav-item"),
-                    clsIf(activeNav == "new-product", "active"),
-                    href("/admin/products/new"),
-                    div(Vector#{ cls("admin-nav-label"), Artwork.iconPlus(), spanText("Add product") })
-                }),
-                when(lowStockCount > 0,
-                    a(Vector#{
-                        cls("admin-nav-item"),
-                        clsIf(activeNav == "low-stock", "active"),
-                        href("/admin/products?stock=low"),
-                        div(Vector#{ cls("admin-nav-label"), Artwork.iconAlert(), spanText("Low stock") }),
-                        span(Vector#{ cls("admin-nav-count alert"), text("${lowStockCount}") })
-                    })
-                ),
-                div(Vector#{ cls("admin-nav-section"), text("Channels") }),
-                a(Vector#{
-                    cls("admin-nav-item"),
-                    href("/"),
-                    div(Vector#{ cls("admin-nav-label"), Artwork.iconStore(), spanText("Online store") })
-                }),
-                a(Vector#{
-                    cls("admin-nav-item"),
-                    href("/health"),
-                    div(Vector#{ cls("admin-nav-label"), Artwork.iconActivity(), spanText("System status") })
-                })
+                div(Vector#{ cls("admin-nav-section"), text("Commerce") }),
+                adminNavItem("overview", activeNav, "/admin", Artwork.iconHome(), "Home", None, false),
+                adminNavItem("orders", activeNav, "/admin/orders", Artwork.iconOrders(), "Orders",
+                    if (pendingOrderCount > 0) Some("${pendingOrderCount}") else None, false),
+                adminNavItem("draft-orders", activeNav, "/admin/draft-orders", Artwork.iconDraft(), "Drafts", None, false),
+                adminNavItem("returns", activeNav, "/admin/returns", Artwork.iconOrders(), "Returns / RMA", None, false),
+                adminNavItem("products", activeNav, "/admin/products", Artwork.iconBox(), "Products", Some("${productCount}"), false),
+                adminNavItem("categories", activeNav, "/admin/categories", Artwork.iconTag(), "Categories", None, false),
+                adminNavItem("collections", activeNav, "/admin/collections", Artwork.iconLayers(), "Collections", None, false),
+                adminNavItem("inventory", activeNav, "/admin/inventory", Artwork.iconWarehouse(), "Inventory",
+                    if (lowStockCount > 0) Some("${lowStockCount}") else None, lowStockCount > 0),
+                adminNavItem("reviews", activeNav, "/admin/reviews", Artwork.iconPage(), "Reviews", None, false),
+                adminNavItem("customers", activeNav, "/admin/customers", Artwork.iconUsers(), "Customers", None, false),
+                div(Vector#{ cls("admin-nav-section"), text("Promotions & Insights") }),
+                adminNavItem("discounts", activeNav, "/admin/discounts", Artwork.iconTag(), "Discounts", None, false),
+                adminNavItem("gift-cards", activeNav, "/admin/gift-cards", Artwork.iconGift(), "Gift cards", None, false),
+                adminNavItem("analytics", activeNav, "/admin/analytics", Artwork.iconChart(), "Analytics", None, false),
+                div(Vector#{ cls("admin-nav-section"), text("Store Configuration") }),
+                adminNavItem("pages", activeNav, "/admin/pages", Artwork.iconPage(), "CMS Pages", None, false),
+                adminNavItem("shipping", activeNav, "/admin/shipping", Artwork.iconWarehouse(), "Shipping & Tax", None, false),
+                adminNavItem("settings", activeNav, "/admin/settings", Artwork.iconSettings(), "Settings & Staff", None, false),
+                adminNavItem("webhooks", activeNav, "/admin/webhooks", Artwork.iconWebhook(), "Webhooks", None, false),
+                div(Vector#{ cls("admin-nav-section"), text("Channels & Ops") }),
+                adminNavItem("storefront", activeNav, "/", Artwork.iconStore(), "View storefront", None, false),
+                adminNavItem("specs", activeNav, "/_specs", Artwork.iconActivity(), "Specs & API", None, false),
+                adminNavItem("metrics", activeNav, "/metrics", Artwork.iconChart(), "Prometheus", None, false)
             }),
             div(Vector#{
                 cls("admin-sidebar-footer"),
@@ -182,7 +279,7 @@ pub mod Shared.Layout {
                         div(Vector#{
                             cls("admin-user-meta"),
                             div(Vector#{ cls("admin-user-name"), text(Principal.name(p)) }),
-                            div(Vector#{ cls("admin-user-role"), text("Administrator") })
+                            div(Vector#{ cls("admin-user-role"), text("Store Admin") })
                         }),
                         form(Vector#{
                             method("post"),
@@ -195,23 +292,44 @@ pub mod Shared.Layout {
             })
         })
 
-    def adminTopbar(pageTitle: String): View =
+    def adminNavItem(
+        key: String,
+        activeNav: String,
+        destHref: String,
+        iconView: View,
+        labelStr: String,
+        badgeOpt: Option[String],
+        isAlert: Bool
+    ): View =
+        a(Vector#{
+            cls("admin-nav-item"),
+            clsIf(activeNav == key, "active"),
+            href(destHref),
+            div(Vector#{ cls("admin-nav-label"), iconView, spanText(labelStr) }),
+            whenSome(badgeOpt, b ->
+                span(Vector#{ cls("admin-nav-count"), clsIf(isAlert, "alert"), text(b) })
+            )
+        })
+
+    def adminTopbar(storeName: String, pageTitle: String): View =
         header(Vector#{
             cls("admin-topbar"),
             div(Vector#{
                 cls("admin-topbar-left"),
-                a(Vector#{ cls("admin-crumb"), href("/admin"), text("Weft Roasters") }),
+                a(Vector#{ cls("admin-crumb"), href("/admin"), text(storeName) }),
                 span(Vector#{ cls("admin-crumb-sep"), text("/") }),
                 strongText(pageTitle)
             }),
             div(Vector#{
                 cls("admin-topbar-actions"),
+                a(Vector#{ cls("admin-btn-ghost"), href("/admin/orders/export.csv"), text("Export Orders CSV") }),
+                a(Vector#{ cls("admin-btn-ghost"), href("/admin/draft-orders"), text("Create draft") }),
                 a(Vector#{ cls("admin-btn-ghost"), href("/"), text("View store") }),
                 a(Vector#{ cls("admin-btn-primary"), href("/admin/products/new"), text("Add product") })
             })
         })
 
-    def siteHeader(csrfTok: String, userOpt: Option[Principal], cartCount: Int32): View =
+    def siteHeader(storeName: String, csrfTok: String, userOpt: Option[Principal], cartCount: Int32): View =
         header(Vector#{
             cls("site-header"),
             div(Vector#{
@@ -219,15 +337,20 @@ pub mod Shared.Layout {
                 a(Vector#{
                     cls("brand"),
                     href("/"),
-                    img("/static/brand-mark.svg", "Weft Roasters"),
-                    span(Vector#{ cls("brand-wordmark"), text("Weft Roasters") })
+                    img("/static/brand-mark.svg", storeName),
+                    span(Vector#{ cls("brand-wordmark"), text(storeName) })
                 }),
                 nav(Vector#{
                     cls("nav-links"),
                     link("/", "Shop"),
+                    link("/collections", "Collections"),
+                    link("/track", "Track Order"),
+                    link("/pages/our-story", "About"),
                     match userOpt {
                         case Some(p) =>
                             frag(Vector#{
+                                link("/wishlist", "Wishlist"),
+                                link("/account", "Account"),
                                 link("/orders", "Orders"),
                                 when(Principal.hasRole("admin", p), link("/admin", "Admin")),
                                 span(Vector#{ cls("nav-user"), text("Hi, ${Principal.name(p)}") }),
@@ -255,53 +378,96 @@ pub mod Shared.Layout {
             })
         })
 
-    def siteFooter(): View =
+    def siteFooter(settings: StoreSettings): View =
         footer(Vector#{
             cls("site-footer"),
             div(Vector#{
                 cls("container footer-inner"),
                 div(Vector#{
                     cls("footer-brand"),
-                    strongText("Weft Roasters"),
-                    span(Vector#{ cls("muted"), text(" · Portland & Copenhagen · Small-batch coffee & precision brew ware.") })
+                    strongText(settings#storeName),
+                    span(Vector#{ cls("muted"), text(" · ${settings#tagline}") })
                 }),
                 div(Vector#{
                     cls("footer-links"),
-                    link("/", "Catalog"),
-                    link("/cart", "Bag"),
-                    link("/api/products", "Catalog API"),
-                    link("/health", "Status")
+                    link("/collections", "Collections"),
+                    link("/track", "Track Order"),
+                    link("/pages/shipping-policy", "Shipping & Returns"),
+                    link("/sitemap.xml", "Sitemap"),
+                    link("/api/products", "Storefront API"),
+                    link("/_specs", "Specs & API Docs")
                 })
             })
         })
 
-    ///
-    /// Renders the live navbar cart count badge (optionally as an HTMX Out-Of-Band swap).
-    ///
     pub def cartBadgeSpan(count: Int32, oob: Bool): View =
         span(Vector#{
             id("cart-badge"),
-            cls("badge"),
-            clsIf(count == 0, "empty"),
+            cls("cart-badge"),
             attrIf(oob, "hx-swap-oob", "true"),
             text("${count}")
         })
 
-    pub def cartBadgePartial(count: Int32): HtmlDoc =
-        View.render(cartBadgeSpan(count, false))
+    pub def statusChip(status: String): View = {
+        let chipCls = match status {
+            case "paid"                => "chip chip-paid"
+            case "authorized"          => "chip chip-roasted"
+            case "pending"             => "chip chip-roasted"
+            case "fulfilled"           => "chip chip-delivered"
+            case "delivered"           => "chip chip-delivered"
+            case "shipped"             => "chip chip-shipped"
+            case "partially_fulfilled" => "chip chip-shipped"
+            case "in_progress"         => "chip chip-roasted"
+            case "roasted"             => "chip chip-roasted"
+            case "unfulfilled"         => "chip chip-unfulfilled"
+            case "partially_refunded"  => "chip chip-warn"
+            case "refunded"            => "chip chip-cancelled"
+            case "voided"              => "chip chip-cancelled"
+            case "cancelled"           => "chip chip-cancelled"
+            case "active"              => "chip chip-delivered"
+            case "published"           => "chip chip-delivered"
+            case "approved"            => "chip chip-delivered"
+            case "requested"           => "chip chip-warn"
+            case "rejected"            => "chip chip-cancelled"
+            case "hidden"              => "chip chip-cancelled"
+            case "draft"               => "chip chip-roasted"
+            case "archived"            => "chip chip-cancelled"
+            case "invoice_sent"        => "chip chip-shipped"
+            case "completed"           => "chip chip-delivered"
+            case _                     => "chip"
+        };
+        span(Vector#{ cls(chipCls), text(status) })
+    }
 
-    pub def textField(fieldName: String, labelText: String, fieldVal: String, errs: ValidationErrors): View =
+    pub def fieldGroup(
+        fieldName: String,
+        labelText: String,
+        inputType: String,
+        currentVal: String,
+        placeholderStr: String,
+        errs: ValidationErrors
+    ): View = {
+        let fieldErr = ValidationErrors.firstForField(fieldName, errs);
         div(Vector#{
             cls("form-group"),
             label(Vector#{ for_(fieldName), text(labelText) }),
-            input(Vector#{ id(fieldName), type_("text"), name(fieldName), value(fieldVal) }),
-            ValidationErrors.fieldError(fieldName, errs)
+            input(Vector#{
+                id(fieldName),
+                name(fieldName),
+                type_(inputType),
+                value(currentVal),
+                attrIf(not String.isEmpty(placeholderStr), "placeholder", placeholderStr),
+                clsIf(Option.nonEmpty(fieldErr), "input-err")
+            }),
+            whenSome(fieldErr, e -> span(Vector#{ cls("field-err"), text(e) }))
         })
+    }
 
-    pub def statusChip(st: String): View =
-        span(Vector#{
-            cls("status-chip status-${st}"),
-            text(st)
-        })
+    pub def starsView(rating: Int32): View = {
+        let clamped = Int32.min(5, Int32.max(0, rating));
+        let filled = String.repeat(clamped, "★");
+        let empty = String.repeat(5 - clamped, "☆");
+        span(Vector#{ cls("stars"), text("${filled}${empty}") })
+    }
 
 }
