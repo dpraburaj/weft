@@ -63,8 +63,8 @@ mod Integration.TestSchemaDriftVerification {
                 pureRan = true, purePassed = true, pureMs = 3i64,
                 realRan = true, realPassed = true, realMs = 11i64,
                 steps =
-                    { method = "POST", path = "/cart/add", status = 303, durationMs = 2i64 } ::
-                    { method = "GET",  path = "/cart",     status = 200, durationMs = 4i64 } :: Nil,
+                    { method = "POST", path = "/cart/add", status = 303, durationMs = 2i64, reqBody = "product_id=1&qty=2", resContentType = "text/plain", resLocation = "/cart", resBody = "" } ::
+                    { method = "GET",  path = "/cart",     status = 200, durationMs = 4i64, reqBody = "", resContentType = "text/html", resLocation = "", resBody = "<div>BOGO Applied</div>" } :: Nil,
                 updatedAtMs = 1700000000000i64
             };
             let rec2 = {
@@ -74,7 +74,7 @@ mod Integration.TestSchemaDriftVerification {
                 title = "Restricted staff cannot open denied admin modules",
                 pureRan = true, purePassed = true, pureMs = 2i64,
                 realRan = true, realPassed = true, realMs = 9i64,
-                steps = { method = "GET", path = "/admin/system", status = 403, durationMs = 1i64 } :: Nil,
+                steps = { method = "GET", path = "/admin/system", status = 403, durationMs = 1i64, reqBody = "", resContentType = "text/html", resLocation = "", resBody = "Forbidden" } :: Nil,
                 updatedAtMs = 1700000000000i64
             };
             Behavior.writeBehavior(tmpDir, rec1);
@@ -83,11 +83,14 @@ mod Integration.TestSchemaDriftVerification {
             let isoUi = LiveServer.behaviorPortalUi() |> BehaviorUi.withBehaviorsDir(tmpDir);
             let isolatedApp = BehaviorUi.serve(isoUi, app);
             let allHtml = Response.body(isolatedApp(Request.get("/_behaviors")));
+            assertTrue(String.contains({substr = "beh-sidebar"}, allHtml));
             assertTrue(String.contains({substr = "2 / 2"}, allHtml));
             assertTrue(String.contains({substr = "Pure ✓ 3ms"}, allHtml));
             assertTrue(String.contains({substr = "Real ✓ 11ms"}, allHtml));
             assertTrue(String.contains({substr = "Verified User Journey (2 HTTP steps)"}, allHtml));
             assertTrue(String.contains({substr = "/cart/add"}, allHtml));
+            assertTrue(String.contains({substr = "product_id=1&amp;qty=2"}, allHtml));
+            assertTrue(String.contains({substr = "BOGO Applied"}, allHtml));
 
             let filteredHtml = Response.body(isolatedApp(Request.get("/_behaviors?persona=Admin&q=acl")));
             assertTrue(String.contains({substr = "Restricted staff cannot open denied admin modules"}, filteredHtml));

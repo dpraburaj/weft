@@ -16,13 +16,18 @@ pub mod Weft.Behavior {
     import java.util.ArrayList
 
     ///
-    /// A single live HTTP request/response exchange captured during an E2E behavior test.
+    /// A single live HTTP request/response exchange captured during an E2E behavior test,
+    /// including request payload, redirect location, content type, and truncated response body.
     ///
     pub type alias BehaviorStep = {
-        method     = String,
-        path       = String,
-        status     = Int32,
-        durationMs = Int64
+        method         = String,
+        path           = String,
+        status         = Int32,
+        durationMs     = Int64,
+        reqBody        = String,
+        resContentType = String,
+        resLocation    = String,
+        resBody        = String
     }
 
     ///
@@ -31,7 +36,7 @@ pub mod Weft.Behavior {
     /// Serves all three audiences from one source of truth:
     /// - **Product Managers**: business `area`, `persona`, and plain-English `title`
     /// - **QA**: dual-backend verification badges (`purePassed`, `realPassed`) and live HTTP `steps`
-    /// - **Engineering**: stable behavior `id`, latency timings (`pureMs`, `realMs`), and JSON/Markdown exports
+    /// - **Engineering**: stable behavior `id`, latency timings (`pureMs`, `realMs`), and request/response payloads
     ///
     pub type alias BehaviorRecord = {
         id          = String,
@@ -46,6 +51,20 @@ pub mod Weft.Behavior {
         realMs      = Int64,
         steps       = List[BehaviorStep],
         updatedAtMs = Int64
+    }
+
+    ///
+    /// Convenience constructor for a `BehaviorStep` without payload fields.
+    ///
+    pub def step(method: String, path: String, status: Int32, durationMs: Int64): BehaviorStep = {
+        method         = method,
+        path           = path,
+        status         = status,
+        durationMs     = durationMs,
+        reqBody        = "",
+        resContentType = "",
+        resLocation    = "",
+        resBody        = ""
     }
 
     ///
@@ -99,22 +118,52 @@ pub mod Weft.Behavior {
         if (String.endsWith({suffix = "-"}, out)) String.dropRight(1, out) else out
     }
 
+    def truncateBody(maxLen: Int32, s: String): String =
+        if (String.length(s) <= maxLen) s
+        else String.sliceLeft({end = maxLen}, s) + "\n… [truncated]"
+
+    def isBinaryContentType(ct: String): Bool = {
+        let lower = String.toLowerCase(ct);
+        String.startsWith({prefix = "image/"}, lower) or
+        String.startsWith({prefix = "audio/"}, lower) or
+        String.startsWith({prefix = "video/"}, lower) or
+        String.startsWith({prefix = "application/octet-stream"}, lower) or
+        String.startsWith({prefix = "application/pdf"}, lower) or
+        String.startsWith({prefix = "application/zip"}, lower)
+    }
+
     // =========================================================================
     // Live HTTP Step Recording & E2E Entrypoints
     // =========================================================================
 
     ///
-    /// Wraps any `App[ef]` so every HTTP request/response is transparently captured as a `BehaviorStep`.
+    /// Wraps any `App[ef]` so every HTTP request/response (including query string, request body,
+    /// redirect location, content type, and truncated response body) is transparently captured.
     ///
     pub def wrapRecording(stepsList: ArrayList[JObject], inner: App[ef]): App[ef + IO] = req -> {
         let t0 = System.currentTimeMillis();
         let resp = inner(req);
         let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
+        let rawQ = Request.rawQuery(req);
+        let fullPath = if (String.isEmpty(rawQ)) Request.path(req) else "${Request.path(req)}?${rawQ}";
+        let reqCt = Request.header("Content-Type", req) |> Option.getWithDefault("");
+        let reqBodyStr =
+            if (isBinaryContentType(reqCt)) "[binary ${reqCt}]"
+            else truncateBody(1500, Request.body(req));
+        let resCt = Response.header("Content-Type", resp) |> Option.getWithDefault("");
+        let resLoc = Response.header("Location", resp) |> Option.getWithDefault("");
+        let resBodyStr =
+            if (isBinaryContentType(resCt)) "[binary ${resCt}]"
+            else truncateBody(2400, Response.body(resp));
         let st: BehaviorStep = {
-            method     = "${Request.method(req)}",
-            path       = Request.path(req),
-            status     = Status.code(Response.status(resp)),
-            durationMs = dt
+            method         = "${Request.method(req)}",
+            path           = fullPath,
+            status         = Status.code(Response.status(resp)),
+            durationMs     = dt,
+            reqBody        = reqBodyStr,
+            resContentType = resCt,
+            resLocation    = resLoc,
+            resBody        = resBodyStr
         };
         let _ = stepsList.add(unchecked_cast(st as JObject));
         resp
@@ -265,10 +314,14 @@ pub mod Weft.Behavior {
 
     pub def stepToJson(s: BehaviorStep): Json =
         Json.obj(
-            ("method",     Json.str(s#method)) ::
-            ("path",       Json.str(s#path)) ::
-            ("status",     Json.int(s#status)) ::
-            ("durationMs", Json.int64(s#durationMs)) ::
+            ("method",         Json.str(s#method)) ::
+            ("path",           Json.str(s#path)) ::
+            ("status",         Json.int(s#status)) ::
+            ("durationMs",     Json.int64(s#durationMs)) ::
+            ("reqBody",        Json.str(s#reqBody)) ::
+            ("resContentType", Json.str(s#resContentType)) ::
+            ("resLocation",    Json.str(s#resLocation)) ::
+            ("resBody",        Json.str(s#resBody)) ::
             Nil
         )
 
@@ -281,10 +334,14 @@ pub mod Weft.Behavior {
         ) {
             case (Some(Json.JString(m)), Some(Json.JString(p)), Some(Json.JInt(st)), Some(Json.JInt(ms))) =>
                 Some({
-                    method     = m,
-                    path       = p,
-                    status     = Int64.clampToInt32(min = 0, max = 999, st),
-                    durationMs = ms
+                    method         = m,
+                    path           = p,
+                    status         = Int64.clampToInt32(min = 0, max = 999, st),
+                    durationMs     = ms,
+                    reqBody        = getStr("reqBody", j),
+                    resContentType = getStr("resContentType", j),
+                    resLocation    = getStr("resLocation", j),
+                    resBody        = getStr("resBody", j)
                 })
             case _ => None
         }
@@ -445,8 +502,10 @@ pub mod Weft.Behavior {
             let rows = List.map(r -> {
                 let pBadge = if (r#pureRan) (if (r#purePassed) "Pure ✓ (${r#pureMs}ms)" else "Pure ✗") else "Pure —";
                 let rBadge = if (r#realRan) (if (r#realPassed) "Real ✓ (${r#realMs}ms)" else "Real ✗") else "Real —";
-                let stepList = List.map(st -> "  - `${st#method} ${st#path}` → **${st#status}** (${st#durationMs}ms)", r#steps)
-                    |> String.intercalate("\n");
+                let stepList = List.map(st -> {
+                    let locPart = if (String.isEmpty(st#resLocation)) "" else " → `${st#resLocation}`";
+                    "  - `${st#method} ${st#path}` → **${st#status}**${locPart} (${st#durationMs}ms)"
+                }, r#steps) |> String.intercalate("\n");
                 "### ${r#title}\n- **Persona:** ${r#persona} · **Verification:** ${pBadge} · ${rBadge} · **Behavior ID:** `${r#id}`\n${stepList}\n"
             }, items) |> String.intercalate("\n");
             "## ${area} (${List.length(items)})\n\n${rows}\n"

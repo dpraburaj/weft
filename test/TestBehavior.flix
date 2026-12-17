@@ -40,7 +40,11 @@ mod TestBehavior {
             realRan     = true,
             realPassed  = true,
             realMs      = 12i64,
-            steps       = { method = "POST", path = "/checkout", status = 303, durationMs = 5i64 } :: Nil,
+            steps       = {
+                method = "POST", path = "/checkout", status = 303, durationMs = 5i64,
+                reqBody = "email=ada@example.com", resContentType = "text/plain",
+                resLocation = "/orders/1", resBody = ""
+            } :: Nil,
             updatedAtMs = 1700000000000i64
         };
         let encoded = Json.encode(Behavior.recordToJson(rec));
@@ -56,7 +60,13 @@ mod TestBehavior {
                         assertEq(expected = rec#title, decoded#title);
                         assertEq(expected = true, decoded#purePassed);
                         assertEq(expected = true, decoded#realPassed);
-                        assertEq(expected = 1, List.length(decoded#steps))
+                        assertEq(expected = 1, List.length(decoded#steps));
+                        match decoded#steps {
+                            case st :: Nil =>
+                                assertEq(expected = "email=ada@example.com", st#reqBody);
+                                assertEq(expected = "/orders/1", st#resLocation)
+                            case _ => Assert.fail("Expected 1 step")
+                        }
                 }
         }
     }
@@ -85,7 +95,7 @@ mod TestBehavior {
                 let sess = TestSession.make(rc);
                 let r1 = TestSession.get("/api/ping", app, sess);
                 assertEq(expected = 200, Response.statusCode(r1));
-                let r2 = TestSession.postJson("/api/items", Json.obj(Nil), app, sess);
+                let r2 = TestSession.postJson("/api/items", Json.obj(("sku", Json.str("ETH-01")) :: Nil), app, sess);
                 assertEq(expected = 201, Response.statusCode(r2))
             }
         );
@@ -113,14 +123,18 @@ mod TestBehavior {
             |> BehaviorUi.withNavLink("Home", "/");
         let served = BehaviorUi.serve(ui, innerApp);
 
-        // 1. Portal HTML
+        // 1. Portal HTML (Admin-style left sidebar + toggleable request/response payloads)
         let portalRes = served(Request.get("/_behaviors"));
         assertEq(expected = 200, Response.statusCode(portalRes));
         let html = Response.body(portalRes);
+        assertTrue(String.contains({substr = "beh-sidebar"}, html));
         assertTrue(String.contains({substr = "2 / 2"}, html));
         assertTrue(String.contains({substr = "Client pings health endpoint and creates item"}, html));
         assertTrue(String.contains({substr = "Verified User Journey (2 HTTP steps)"}, html));
         assertTrue(String.contains({substr = "/api/items"}, html));
+        assertTrue(String.contains({substr = "payload-details"}, html));
+        assertTrue(String.contains({substr = "ETH-01"}, html));
+        assertTrue(String.contains({substr = "created"}, html));
 
         // 2. Filtering by persona & query
         let filteredHtml = Response.body(served(Request.get("/_behaviors?persona=Admin&q=ping")));

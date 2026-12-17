@@ -170,9 +170,9 @@ mod TestFrameworkUpgrades {
             pureRan = true, purePassed = true, pureMs = 2i64,
             realRan = false, realPassed = false, realMs = 0i64,
             steps =
-                { method = "GET", path = "/api/v1/items/7", status = 200, durationMs = 1i64 } ::
-                { method = "GET", path = "/api/v1/items/99", status = 404, durationMs = 1i64 } ::
-                { method = "GET", path = "/api/v1/ping", status = 200, durationMs = 0i64 } :: Nil,
+                Behavior.step("GET", "/api/v1/items/7", 200, 1i64) ::
+                Behavior.step("GET", "/api/v1/items/99", 404, 1i64) ::
+                Behavior.step("GET", "/api/v1/ping", 200, 0i64) :: Nil,
             updatedAtMs = 1700000000000i64
         };
         let ui = BehaviorUi.make("Unified Router", "1.0.0") |> BehaviorUi.withRouter(router);
