@@ -182,22 +182,40 @@ mod Features.Auth.AuthViews {
                     a(Vector#{ cls("btn btn-secondary btn-sm"), href("/"), text("Browse Catalog") })
                 })
             } else {
-                div(Vector#{
-                    cls("product-grid"),
-                    each(products, p ->
-                        div(Vector#{
-                            CatalogViews.renderProductCard(settings, csrfTok, p),
-                            form(Vector#{
-                                method("post"),
-                                action("/wishlist/toggle"),
-                                attr("style", "margin-top:0.4rem"),
-                                Shared.Layout.csrfInput(csrfTok),
-                                input(Vector#{ type_("hidden"), name("product_id"), value("${p#id}") }),
-                                input(Vector#{ type_("hidden"), name("return_to"), value("/wishlist") }),
-                                button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), attr("style", "width:100%"), text("Remove from Wishlist") })
-                            })
+                frag(Vector#{
+                    div(Vector#{
+                        attr("style", "margin-bottom:1rem;display:flex;justify-content:flex-end"),
+                        form(Vector#{
+                            method("post"),
+                            action("/wishlist/add-all-to-cart"),
+                            Shared.Layout.csrfInput(csrfTok),
+                            button(Vector#{ cls("btn btn-sm"), type_("submit"), text("Add All to Bag") })
                         })
-                    )
+                    }),
+                    div(Vector#{
+                        cls("product-grid"),
+                        each(products, p ->
+                            div(Vector#{
+                                CatalogViews.renderProductCard(settings, csrfTok, p),
+                                form(Vector#{
+                                    method("post"),
+                                    action("/wishlist/${p#id}/move-to-cart"),
+                                    attr("style", "margin-top:0.4rem"),
+                                    Shared.Layout.csrfInput(csrfTok),
+                                    button(Vector#{ cls("btn btn-sm"), type_("submit"), attr("style", "width:100%"), text("Move to Bag") })
+                                }),
+                                form(Vector#{
+                                    method("post"),
+                                    action("/wishlist/toggle"),
+                                    attr("style", "margin-top:0.4rem"),
+                                    Shared.Layout.csrfInput(csrfTok),
+                                    input(Vector#{ type_("hidden"), name("product_id"), value("${p#id}") }),
+                                    input(Vector#{ type_("hidden"), name("return_to"), value("/wishlist") }),
+                                    button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), attr("style", "width:100%"), text("Remove from Wishlist") })
+                                })
+                            })
+                        )
+                    })
                 })
             }
         });
@@ -285,6 +303,20 @@ mod Features.Auth.AuthViews {
                                 FormView.textField("country", "Country", addressForm)
                             }),
                             button(Vector#{ type_("submit"), cls("btn-sm"), text("Save Address") })
+                        })
+                    }),
+                    div(Vector#{
+                        cls("panel"),
+                        attr("style", "margin-top:1.25rem"),
+                        h2Text("Change Password"),
+                        form(Vector#{
+                            method("post"),
+                            action("/account/password"),
+                            Shared.Layout.csrfInput(csrfTok),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Current Password") }), input(Vector#{ type_("password"), name("current_password"), attr("required", "required") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("New Password (min 8 characters)") }), input(Vector#{ type_("password"), name("new_password"), attr("minlength", "8"), attr("required", "required") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Confirm New Password") }), input(Vector#{ type_("password"), name("confirm_password"), attr("minlength", "8"), attr("required", "required") }) }),
+                            button(Vector#{ type_("submit"), cls("btn-sm"), text("Update Password") })
                         })
                     })
                 }),

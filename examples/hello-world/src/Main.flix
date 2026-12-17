@@ -117,9 +117,9 @@ mod HelloApp {
 def main(): Unit \ IO = {
     use Time.Clock;
     use weft::Weft.App;
+    use weft::Weft.BehaviorUi;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
-    use weft::Weft.SpecUi;
 
     let app = HelloApp.buildApp();
     let baseIoApp: App[IO] = req ->
@@ -127,12 +127,12 @@ def main(): Unit \ IO = {
             app(req)
         } with Logger.runWithIO
           with Clock.runWithIO;
-    let portal = SpecUi.make("Hello World API", "1.0.0")
-        |> SpecUi.withEndpoints(HelloApp.endpointSpecs());
-    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
+    let portal = BehaviorUi.make("Hello World API", "1.0.0")
+        |> BehaviorUi.withEndpoints(HelloApp.endpointSpecs());
+    let ioApp = BehaviorUi.serve(portal, baseIoApp);
 
     println("Starting Weft Hello World server on http://127.0.0.1:8080");
-    println("  Specs UI: http://127.0.0.1:8080/_specs");
+    println("  Behaviors: http://127.0.0.1:8080/_behaviors  ·  API Docs: http://127.0.0.1:8080/_docs/swagger");
     println("Try:");
     println("  curl http://127.0.0.1:8080/health");
     println("  curl 'http://127.0.0.1:8080/hello/Flix?loud=true'");

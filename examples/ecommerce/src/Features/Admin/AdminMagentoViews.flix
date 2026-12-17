@@ -863,6 +863,20 @@ pub mod Features.Admin.AdminMagentoViews {
                             option(Vector#{ value("exempt"), when(meta#taxClass == "exempt", selected()), text("Tax Exempt (0%)") })
                         }),
                         button(Vector#{ cls("admin-btn-primary"), type_("submit"), text("Update Type & Tax") })
+                    }),
+                    form(Vector#{
+                        cls("admin-inline-form"),
+                        attr("style", "margin-top:0.75rem"),
+                        method("post"), action("/admin/products/${prod#id}/inventory-policy"),
+                        Shared.Layout.csrfInput(csrfTok),
+                        select_(Vector#{
+                            name("allow_backorders"),
+                            option(Vector#{ value("0"), when(not meta#allowBackorders, selected()), text("Backorders: Disabled") }),
+                            option(Vector#{ value("1"), when(meta#allowBackorders, selected()), text("Backorders: Allowed") })
+                        }),
+                        input(Vector#{ type_("number"), name("min_sale_qty"), value("${meta#minSaleQty}"), attr("min", "1"), placeholder("Min Qty") }),
+                        input(Vector#{ type_("number"), name("max_sale_qty"), value("${meta#maxSaleQty}"), attr("min", "1"), placeholder("Max Qty") }),
+                        button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Save Backorder & Qty Rules") })
                     })
                 }),
                 div(Vector#{

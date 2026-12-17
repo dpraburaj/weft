@@ -20,8 +20,11 @@ pub mod Features.Catalog.ProductExtrasStore {
     pub eff ProductExtrasStore {
         def getProductMeta(productId: Int64): ProductMetaInfo
         def setProductMeta(productId: Int64, productType: String, taxClass: String): Unit
+        def setProductInventoryPolicy(productId: Int64, allowBackorders: Bool, minSaleQty: Int32, maxSaleQty: Int32): Unit
 
         def listAttributes(productId: Int64): List[ProductAttribute]
+        def listAllAttributeFacets(): List[(String, String, String, Int32)]
+        def findProductIdsByAttribute(attrCode: String, attrValue: String): List[Int64]
         def saveAttribute(productId: Int64, attrCode: String, attrLabel: String, attrValue: String): Int64
         def deleteAttribute(id: Int64): Bool
 
@@ -45,14 +48,16 @@ pub mod Features.Catalog.ProductExtrasStore {
     pub def runPure(f: Unit -> a \ ef): a \ (ef - ProductExtrasStore) =
         region rc {
             let metaRef = Ref.fresh(rc, Map#{
-                11i64 => { productId = 11i64, productType = "downloadable", taxClass = "exempt" },
-                12i64 => { productId = 12i64, productType = "bundle",       taxClass = "taxable" },
-                13i64 => { productId = 13i64, productType = "grouped",      taxClass = "taxable" }
+                11i64 => { productId = 11i64, productType = "downloadable", taxClass = "exempt",  allowBackorders = false, minSaleQty = 1, maxSaleQty = 99 },
+                12i64 => { productId = 12i64, productType = "bundle",       taxClass = "taxable", allowBackorders = false, minSaleQty = 1, maxSaleQty = 99 },
+                13i64 => { productId = 13i64, productType = "grouped",      taxClass = "taxable", allowBackorders = false, minSaleQty = 1, maxSaleQty = 99 }
             });
             let attrsRef = Ref.fresh(rc,
-                { id = 1i64, productId = 1i64, attrCode = "origin", attrLabel = "Origin", attrValue = "Gedeb, Yirgacheffe, Ethiopia" } ::
+                { id = 1i64, productId = 1i64, attrCode = "origin",    attrLabel = "Origin",    attrValue = "Gedeb, Yirgacheffe, Ethiopia" } ::
                 { id = 2i64, productId = 1i64, attrCode = "elevation", attrLabel = "Elevation", attrValue = "2,050m" } ::
-                { id = 3i64, productId = 2i64, attrCode = "origin", attrLabel = "Origin", attrValue = "Huila, Colombia" } ::
+                { id = 3i64, productId = 1i64, attrCode = "process",   attrLabel = "Process",   attrValue = "Washed" } ::
+                { id = 4i64, productId = 2i64, attrCode = "origin",    attrLabel = "Origin",    attrValue = "Huila, Colombia" } ::
+                { id = 5i64, productId = 2i64, attrCode = "process",   attrLabel = "Process",   attrValue = "Washed Pink Bourbon" } ::
                 Nil
             );
             let linksRef = Ref.fresh(rc,
@@ -75,12 +80,47 @@ pub mod Features.Catalog.ProductExtrasStore {
                 f()
             } with handler ProductExtrasStore {
                 def getProductMeta(pid, k) =
-                    k(Map.get(pid, Ref.get(metaRef)) |> Option.getWithDefault({ productId = pid, productType = "simple", taxClass = "taxable" }))
+                    k(Map.get(pid, Ref.get(metaRef)) |> Option.getWithDefault({
+                        productId = pid, productType = "simple", taxClass = "taxable",
+                        allowBackorders = false, minSaleQty = 1, maxSaleQty = 99
+                    }))
                 def setProductMeta(pid, pt, tc, k) = {
-                    Ref.transform(m -> Map.insert(pid, { productId = pid, productType = pt, taxClass = tc }, m), metaRef);
+                    let cur = Map.get(pid, Ref.get(metaRef)) |> Option.getWithDefault({
+                        productId = pid, productType = "simple", taxClass = "taxable",
+                        allowBackorders = false, minSaleQty = 1, maxSaleQty = 99
+                    });
+                    Ref.transform(m -> Map.insert(pid, { productType = pt, taxClass = tc | cur }, m), metaRef);
+                    k()
+                }
+                def setProductInventoryPolicy(pid, allowBo, minQ, maxQ, k) = {
+                    let cur = Map.get(pid, Ref.get(metaRef)) |> Option.getWithDefault({
+                        productId = pid, productType = "simple", taxClass = "taxable",
+                        allowBackorders = false, minSaleQty = 1, maxSaleQty = 99
+                    });
+                    let lo = Int32.max(1, minQ);
+                    let hi = Int32.max(lo, maxQ);
+                    Ref.transform(m -> Map.insert(pid, { allowBackorders = allowBo, minSaleQty = lo, maxSaleQty = hi | cur }, m), metaRef);
                     k()
                 }
                 def listAttributes(pid, k) = k(List.filter(a -> a#productId == pid, Ref.get(attrsRef)))
+                def listAllAttributeFacets(k) = {
+                    let all = Ref.get(attrsRef);
+                    let counts = List.foldLeft((acc, a) -> {
+                        let key = "${a#attrCode}::${a#attrValue}";
+                        match Map.get(key, acc) {
+                            case Some((c, l, v, n)) => Map.insert(key, (c, l, v, n + 1), acc)
+                            case None               => Map.insert(key, (a#attrCode, a#attrLabel, a#attrValue, 1), acc)
+                        }
+                    }, Map.empty(), all);
+                    k(Map.valuesOf(counts))
+                }
+                def findProductIdsByAttribute(code, value, k) = {
+                    let normC = String.toLowerCase(String.trim(code));
+                    let normV = String.toLowerCase(String.trim(value));
+                    k(Ref.get(attrsRef)
+                        |> List.filter(a -> String.toLowerCase(a#attrCode) == normC and String.toLowerCase(a#attrValue) == normV)
+                        |> List.map(a -> a#productId))
+                }
                 def saveAttribute(pid, code, label, value, k) = {
                     let norm = Shared.Money.slugify(code);
                     match List.find(a -> a#productId == pid and a#attrCode == norm, Ref.get(attrsRef)) {
@@ -190,7 +230,10 @@ pub mod Features.Catalog.ProductExtrasStore {
         } with handler ProductExtrasStore {
             def getProductMeta(pid, k)               = k(dbGetProductMeta(pid))
             def setProductMeta(pid, pt, tc, k)       = { dbSetProductMeta(pid, pt, tc); k() }
+            def setProductInventoryPolicy(p, bo, mn, mx, k) = { dbSetProductInventoryPolicy(p, bo, mn, mx); k() }
             def listAttributes(pid, k)               = k(dbListAttributes(pid))
+            def listAllAttributeFacets(k)            = k(dbListAllAttributeFacets())
+            def findProductIdsByAttribute(c, v, k)   = k(dbFindProductIdsByAttribute(c, v))
             def saveAttribute(p, c, l, v, k)         = k(dbSaveAttribute(p, c, l, v))
             def deleteAttribute(id, k)               = k(dbDeleteAttribute(id))
 
@@ -213,14 +256,20 @@ pub mod Features.Catalog.ProductExtrasStore {
 
     def dbGetProductMeta(pid: Int64): ProductMetaInfo \ {Db, DbError} =
         Query.table("products")
-            |> Query.columns("id" :: "product_type" :: "tax_class" :: Nil)
+            |> Query.columns("id" :: "product_type" :: "tax_class" :: "allow_backorders" :: "min_sale_qty" :: "max_sale_qty" :: Nil)
             |> Query.whereEq("id", pid)
             |> Query.fetchOneWith(r -> {
-                productId   = Row.requireInt64("id", r),
-                productType = Row.requireString("product_type", r),
-                taxClass    = Row.requireString("tax_class", r)
+                productId       = Row.requireInt64("id", r),
+                productType     = Row.requireString("product_type", r),
+                taxClass        = Row.requireString("tax_class", r),
+                allowBackorders = Row.requireInt("allow_backorders", r) != 0,
+                minSaleQty      = Int32.max(1, Row.requireInt("min_sale_qty", r)),
+                maxSaleQty      = Int32.max(1, Row.requireInt("max_sale_qty", r))
             })
-            |> Option.getWithDefault({ productId = pid, productType = "simple", taxClass = "taxable" })
+            |> Option.getWithDefault({
+                productId = pid, productType = "simple", taxClass = "taxable",
+                allowBackorders = false, minSaleQty = 1, maxSaleQty = 99
+            })
 
     def dbSetProductMeta(pid: Int64, pt: String, tc: String): Unit \ {Db, DbError} = {
         let _ = Update.table("products")
@@ -229,6 +278,54 @@ pub mod Features.Catalog.ProductExtrasStore {
             |> Update.whereEq("id", pid)
             |> Update.execute;
         ()
+    }
+
+    def dbSetProductInventoryPolicy(pid: Int64, allowBo: Bool, minQ: Int32, maxQ: Int32): Unit \ {Db, DbError} = {
+        let lo = Int32.max(1, minQ);
+        let hi = Int32.max(lo, maxQ);
+        let _ = Update.table("products")
+            |> Update.set("allow_backorders", if (allowBo) 1 else 0)
+            |> Update.set("min_sale_qty", lo)
+            |> Update.set("max_sale_qty", hi)
+            |> Update.whereEq("id", pid)
+            |> Update.execute;
+        ()
+    }
+
+    def dbListAllAttributeFacets(): List[(String, String, String, Int32)] \ {Db, DbError} = {
+        let all = Query.table("product_attributes")
+            |> Query.columns("attr_code" :: "attr_label" :: "attr_value" :: Nil)
+            |> Query.orderByAsc("attr_code")
+            |> Query.fetchAllWith(r -> (
+                Row.requireString("attr_code", r),
+                Row.requireString("attr_label", r),
+                Row.requireString("attr_value", r)
+            ));
+        let counts = List.foldLeft((acc, tup) -> {
+            let (c, l, v) = tup;
+            let key = "${c}::${v}";
+            match Map.get(key, acc) {
+                case Some((cc, ll, vv, n)) => Map.insert(key, (cc, ll, vv, n + 1), acc)
+                case None                  => Map.insert(key, (c, l, v, 1), acc)
+            }
+        }, Map.empty(), all);
+        Map.valuesOf(counts)
+    }
+
+    def dbFindProductIdsByAttribute(code: String, value: String): List[Int64] \ {Db, DbError} = {
+        let normC = String.toLowerCase(String.trim(code));
+        let normV = String.toLowerCase(String.trim(value));
+        Query.table("product_attributes")
+            |> Query.columns("product_id" :: "attr_code" :: "attr_value" :: Nil)
+            |> Query.fetchAllWith(r -> (
+                Row.requireInt64("product_id", r),
+                Row.requireString("attr_code", r),
+                Row.requireString("attr_value", r)
+            ))
+            |> List.filterMap(tup -> {
+                let (pid, c, v) = tup;
+                if (String.toLowerCase(c) == normC and String.toLowerCase(v) == normV) Some(pid) else None
+            })
     }
 
     def dbListAttributes(pid: Int64): List[ProductAttribute] \ {Db, DbError} =

@@ -1,19 +1,25 @@
 pub mod Features.Api.GraphQlFeature {
+    use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
     use Features.Catalog.CollectionStore
     use Features.Catalog.InventoryStore
     use Features.Catalog.ModifierStore
     use Features.Catalog.ProductExtrasStore
+    use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Checkout.OrderStore
     use Features.Pricing.PricingRuleStore
     use Features.StoreViews.StoreViewStore
     use Shared.Domain
-    use Shared.Domain.{CartLine, CatalogFilter, Product}
+    use Shared.Domain.{CartLine, CatalogFilter, CheckoutInput, PlaceOrderError, Product}
     use Shared.GraphQl
     use Shared.GraphQl.GqlField
     use Shared.ModifierEngine
+    use Time.Clock
+    use weft::Weft.Crypto
     use weft::Weft.Json
+    use weft::Weft.Jwt
     use weft::Weft.Page
     use weft::Weft.Random
     use weft::Weft.Req
@@ -23,17 +29,17 @@ pub mod Features.Api.GraphQlFeature {
 
     ///
     /// Magento CE-compatible Storefront GraphQL endpoint (`POST /graphql` and `GET /graphql`)
-    /// supporting both read queries and cart/newsletter mutations.
+    /// supporting read queries, cart/checkout/newsletter mutations, and customer JWT tokens.
     ///
-    pub def routes(): Router[{Req, Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore}] =
+    pub def routes(jwtSecret: String): Router[{Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore}] =
         Router.empty()
-            |> Router.post("/graphql", executeGraphQlPost)
-            |> Router.get("/graphql", executeGraphQlGet)
+            |> Router.post("/graphql", () -> executeGraphQlPost(jwtSecret))
+            |> Router.get("/graphql", () -> executeGraphQlGet(jwtSecret))
 
-    pub def executeGraphQlGet(): Response \ {Req, Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore} =
+    pub def executeGraphQlGet(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} =
         match Req.queryParam("query") {
             case Some(q) if not String.isEmpty(String.trim(q)) =>
-                executeQueryStr(q)
+                executeQueryStr(jwtSecret, q)
             case _ =>
                 Json.toResponse(Json.obj(
                     ("endpoint", Json.str("/graphql")) ::
@@ -48,12 +54,17 @@ pub mod Features.Api.GraphQlFeature {
                         Json.str("cmsPage(handle: \"our-story\") { handle title body }") ::
                         Json.str("searchTerms { queryText synonymFor hits }") ::
                         Json.str("cart(cartId: \"...\") { cartId itemCount subtotalCents items }") ::
+                        Json.str("customer(token: \"...\") { id email name role orders }") ::
                         Nil
                     )) ::
                     ("mutations", Json.arr(
                         Json.str("mutation { createEmptyCart }") ::
                         Json.str("mutation { addSimpleProductsToCart(cartId: \"...\", sku: \"COF-ETH-01\", quantity: 1, optionIds: \"3,4\") { cartId itemCount subtotalCents items } }") ::
+                        Json.str("mutation { updateCartItems(cartId: \"...\", lineId: 1, quantity: 2) { cartId itemCount subtotalCents items } }") ::
+                        Json.str("mutation { removeItemFromCart(cartId: \"...\", lineId: 1) { cartId itemCount subtotalCents items } }") ::
                         Json.str("mutation { applyCouponToCart(cartId: \"...\", couponCode: \"WELCOME10\") { cartId couponCode discountCents totalCents } }") ::
+                        Json.str("mutation { placeOrder(cartId: \"...\", email: \"buyer@example.com\", name: \"Buyer\", address: \"10 Main\", city: \"Portland\", region: \"OR\", postalCode: \"97209\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }") ::
+                        Json.str("mutation { generateCustomerToken(email: \"ada@example.com\", password: \"coffee123\") { token userId email name } }") ::
                         Json.str("mutation { subscribeEmailToNewsletter(email: \"user@example.com\") { email status } }") ::
                         Nil
                     )) ::
@@ -61,7 +72,7 @@ pub mod Features.Api.GraphQlFeature {
                 ))
         }
 
-    pub def executeGraphQlPost(): Response \ {Req, Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore} = {
+    pub def executeGraphQlPost(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} = {
         let rawBody = Req.body();
         match GraphQl.parseRequest(rawBody) {
             case Err(msg) =>
@@ -70,11 +81,11 @@ pub mod Features.Api.GraphQlFeature {
                     Nil
                 )) |> Response.withStatus(Status.badRequest())
             case Ok(doc) =>
-                executeDoc(doc)
+                executeDoc(jwtSecret, doc)
         }
     }
 
-    def executeQueryStr(q: String): Response \ {Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore} =
+    def executeQueryStr(jwtSecret: String, q: String): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} =
         match GraphQl.parseQuery(q) {
             case Err(msg) =>
                 Json.toResponse(Json.obj(
@@ -82,12 +93,13 @@ pub mod Features.Api.GraphQlFeature {
                     Nil
                 )) |> Response.withStatus(Status.badRequest())
             case Ok(doc) =>
-                executeDoc(doc)
+                executeDoc(jwtSecret, doc)
         }
 
-    def executeDoc(doc: GraphQl.GqlDocument): Response \ {Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore} = {
-        let resolver = if (doc#operation == "mutation") resolveMutationField else resolveQueryField;
-        let resolved = List.map(resolver, doc#fields);
+    def executeDoc(jwtSecret: String, doc: GraphQl.GqlDocument): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} = {
+        let resolved =
+            if (doc#operation == "mutation") List.map(f -> resolveMutationField(jwtSecret, f), doc#fields)
+            else List.map(f -> resolveQueryField(jwtSecret, f), doc#fields);
         let errs = List.filterMap(r -> match r { case Err(m) => Some(m) case Ok(_) => None }, resolved);
         let pairs = List.filterMap(r -> match r { case Ok(p) => Some(p) case Err(_) => None }, resolved);
         let body = if (List.isEmpty(errs))
@@ -101,83 +113,197 @@ pub mod Features.Api.GraphQlFeature {
         Json.toResponse(body)
     }
 
-    def resolveMutationField(f: GqlField): Result[String, (String, Json)] \ {Random, CatalogStore, InventoryStore, StoreSettingsStore, StoreViewStore, ModifierStore, CartStore} =
+    def resolveMutationField(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Random, Clock, CatalogStore, InventoryStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ModifierStore, CartStore, OrderStore, UserStore} =
         match f#name {
-            case "createEmptyCart" =>
-                let cartId = "gql-${Random.tokenHex(8)}";
-                Ok(("createEmptyCart", Json.str(cartId)))
+            case "createEmptyCart"            => Ok(("createEmptyCart", Json.str("gql-${Random.tokenHex(8)}")))
+            case "addSimpleProductsToCart"    => mutAddSimpleProducts(f)
+            case "applyCouponToCart"          => mutApplyCoupon(f)
+            case "updateCartItems"            => mutUpdateCartItems(f)
+            case "removeItemFromCart"         => mutRemoveItemFromCart(f)
+            case "placeOrder"                 => mutPlaceOrder(f)
+            case "generateCustomerToken"      => mutGenerateCustomerToken(jwtSecret, f)
+            case "subscribeEmailToNewsletter" => mutSubscribeNewsletter(f)
+            case unknown                      => Err("Unknown GraphQL mutation '${unknown}'")
+        }
 
-            case "addSimpleProductsToCart" =>
-                let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
-                let sku    = Map.get("sku", f#args) |> Option.getWithDefault("") |> String.trim;
-                let qty    = Map.get("quantity", f#args) |> Option.flatMap(Int32.fromString) |> Option.getWithDefault(1) |> Int32.max(1);
-                let optCsv = Map.get("optionIds", f#args) |> Option.getWithDefault("");
-                let optIds = String.splitOn({substr = ","}, optCsv) |> List.filterMap(s -> Int64.fromString(String.trim(s)));
-                if (String.isEmpty(cartId) or String.isEmpty(sku))
-                    Err("addSimpleProductsToCart requires 'cartId' and 'sku'")
-                else {
-                    let allProds = CatalogStore.listAllProducts();
-                    match List.find(p -> String.toUpperCase(p#sku) == String.toUpperCase(sku) or p#slug == sku, allProds) {
-                        case None => Err("Product with sku/slug '${sku}' not found")
-                        case Some(prod) =>
-                            match InventoryStore.findDefaultVariant(prod#id) {
-                                case None => Err("No variant found for '${sku}'")
-                                case Some(v) if v#trackInventory and v#stock < qty =>
-                                    Err("Insufficient stock for '${sku}' (available: ${v#stock})")
-                                case Some(v) =>
-                                    let settings = StoreSettingsStore.getStoreSettings();
-                                    let modGroups = ModifierStore.listModifierGroupsForProduct(prod#id);
-                                    match ModifierEngine.validateAndPriceModifiers(modGroups, optIds, settings#currencySymbol) {
-                                        case Err(modErr) => Err(modErr)
-                                        case Ok((sig, sum, delta)) =>
-                                            let owner = "gql:${cartId}";
-                                            CartStore.addVariantItemWithModifiers(owner, v#id, prod#id, qty, sig, sum, delta);
-                                            let cartJson = buildCartJson(cartId, CartStore.getLines(owner));
-                                            Ok(("addSimpleProductsToCart", GraphQl.projectObject(f#selections, cartJson)))
-                                    }
+    def mutAddSimpleProducts(f: GqlField): Result[String, (String, Json)] \ {CatalogStore, InventoryStore, StoreSettingsStore, ModifierStore, CartStore} = {
+        let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
+        let sku    = Map.get("sku", f#args) |> Option.getWithDefault("") |> String.trim;
+        let qty    = Map.get("quantity", f#args) |> Option.flatMap(Int32.fromString) |> Option.getWithDefault(1) |> Int32.max(1);
+        let optCsv = Map.get("optionIds", f#args) |> Option.getWithDefault("");
+        let optIds = String.splitOn({substr = ","}, optCsv) |> List.filterMap(s -> Int64.fromString(String.trim(s)));
+        if (String.isEmpty(cartId) or String.isEmpty(sku))
+            Err("addSimpleProductsToCart requires 'cartId' and 'sku'")
+        else {
+            let allProds = CatalogStore.listAllProducts();
+            match List.find(p -> String.toUpperCase(p#sku) == String.toUpperCase(sku) or p#slug == sku, allProds) {
+                case None => Err("Product with sku/slug '${sku}' not found")
+                case Some(prod) =>
+                    match InventoryStore.findDefaultVariant(prod#id) {
+                        case None => Err("No variant found for '${sku}'")
+                        case Some(v) if v#trackInventory and v#stock < qty =>
+                            Err("Insufficient stock for '${sku}' (available: ${v#stock})")
+                        case Some(v) =>
+                            let settings = StoreSettingsStore.getStoreSettings();
+                            let modGroups = ModifierStore.listModifierGroupsForProduct(prod#id);
+                            match ModifierEngine.validateAndPriceModifiers(modGroups, optIds, settings#currencySymbol) {
+                                case Err(modErr) => Err(modErr)
+                                case Ok((sig, sum, delta)) =>
+                                    let owner = "gql:${cartId}";
+                                    CartStore.addVariantItemWithModifiers(owner, v#id, prod#id, qty, sig, sum, delta);
+                                    let cartJson = buildCartJson(cartId, CartStore.getLines(owner));
+                                    Ok(("addSimpleProductsToCart", GraphQl.projectObject(f#selections, cartJson)))
                             }
                     }
-                }
+            }
+        }
+    }
 
-            case "applyCouponToCart" =>
-                let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
-                let code   = Map.get("couponCode", f#args) |> Option.getWithDefault("") |> String.trim;
-                if (String.isEmpty(cartId) or String.isEmpty(code))
-                    Err("applyCouponToCart requires 'cartId' and 'couponCode'")
-                else match CartStore.findPromo(code) {
-                    case None => Err("Unknown or inactive coupon '${code}'")
-                    case Some(promo) =>
-                        let lines = CartStore.getLines("gql:${cartId}");
-                        let sum = Domain.summarizeCheckout(lines, Some(promo), Nil, "pickup", "", "", None, 7500i64, "");
-                        let obj = Json.obj(
-                            ("cartId",        Json.str(cartId)) ::
-                            ("couponCode",    Json.str(promo#code)) ::
-                            ("subtotalCents", Json.int64(sum#subtotalCents)) ::
-                            ("discountCents", Json.int64(sum#discountCents)) ::
-                            ("totalCents",    Json.int64(sum#totalCents)) ::
-                            Nil
-                        );
-                        Ok(("applyCouponToCart", GraphQl.projectObject(f#selections, obj)))
-                }
+    def mutApplyCoupon(f: GqlField): Result[String, (String, Json)] \ {CartStore} = {
+        let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
+        let code   = Map.get("couponCode", f#args) |> Option.getWithDefault("") |> String.trim;
+        if (String.isEmpty(cartId) or String.isEmpty(code))
+            Err("applyCouponToCart requires 'cartId' and 'couponCode'")
+        else match CartStore.findPromo(code) {
+            case None => Err("Unknown or inactive coupon '${code}'")
+            case Some(promo) =>
+                let lines = CartStore.getLines("gql:${cartId}");
+                let sum = Domain.summarizeCheckout(lines, Some(promo), Nil, "pickup", "", "", None, 7500i64, "");
+                let obj = Json.obj(
+                    ("cartId",        Json.str(cartId)) ::
+                    ("couponCode",    Json.str(promo#code)) ::
+                    ("subtotalCents", Json.int64(sum#subtotalCents)) ::
+                    ("discountCents", Json.int64(sum#discountCents)) ::
+                    ("totalCents",    Json.int64(sum#totalCents)) ::
+                    Nil
+                );
+                Ok(("applyCouponToCart", GraphQl.projectObject(f#selections, obj)))
+        }
+    }
 
-            case "subscribeEmailToNewsletter" =>
-                let email = Map.get("email", f#args) |> Option.getWithDefault("") |> String.trim;
-                let name  = Map.get("name", f#args) |> Option.getWithDefault("") |> String.trim;
-                if (String.isEmpty(email) or not String.contains({substr = "@"}, email))
-                    Err("Valid 'email' is required")
-                else {
-                    let sub = StoreViewStore.subscribeNewsletter(email, name, Random.tokenHex(16));
+    def mutUpdateCartItems(f: GqlField): Result[String, (String, Json)] \ {CartStore} = {
+        let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
+        let lineId = Map.get("lineId", f#args) |> Option.flatMap(Int64.fromString) |> Option.getWithDefault(0i64);
+        let qty    = Map.get("quantity", f#args) |> Option.flatMap(Int32.fromString) |> Option.getWithDefault(1);
+        if (String.isEmpty(cartId) or lineId <= 0i64)
+            Err("updateCartItems requires 'cartId' and 'lineId'")
+        else {
+            let owner = "gql:${cartId}";
+            if (qty <= 0) CartStore.removeItem(owner, lineId)
+            else CartStore.setQuantity(owner, lineId, qty);
+            let cartJson = buildCartJson(cartId, CartStore.getLines(owner));
+            Ok(("updateCartItems", GraphQl.projectObject(f#selections, cartJson)))
+        }
+    }
+
+    def mutRemoveItemFromCart(f: GqlField): Result[String, (String, Json)] \ {CartStore} = {
+        let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
+        let lineId = Map.get("lineId", f#args) |> Option.flatMap(Int64.fromString) |> Option.getWithDefault(0i64);
+        if (String.isEmpty(cartId) or lineId <= 0i64)
+            Err("removeItemFromCart requires 'cartId' and 'lineId'")
+        else {
+            let owner = "gql:${cartId}";
+            CartStore.removeItem(owner, lineId);
+            let cartJson = buildCartJson(cartId, CartStore.getLines(owner));
+            Ok(("removeItemFromCart", GraphQl.projectObject(f#selections, cartJson)))
+        }
+    }
+
+    def mutPlaceOrder(f: GqlField): Result[String, (String, Json)] \ {ShippingTaxStore, StoreSettingsStore, CartStore, OrderStore, UserStore} = {
+        let cartId = Map.get("cartId", f#args) |> Option.getWithDefault("");
+        let email  = Map.get("email", f#args) |> Option.getWithDefault("") |> String.trim;
+        let name   = Map.get("name", f#args) |> Option.getWithDefault("GraphQL Customer") |> String.trim;
+        let addr   = Map.get("address", f#args) |> Option.getWithDefault("100 Headless Way") |> String.trim;
+        let city   = Map.get("city", f#args) |> Option.getWithDefault("Portland") |> String.trim;
+        let reg    = Map.get("region", f#args) |> Option.getWithDefault("OR") |> String.trim;
+        let postal = Map.get("postalCode", f#args) |> Option.getWithDefault("97209") |> String.trim;
+        let ctry   = Map.get("country", f#args) |> Option.getWithDefault("United States") |> String.trim;
+        let shipM  = Map.get("shippingMethod", f#args) |> Option.getWithDefault("pickup") |> String.trim;
+        let payTok = Map.get("paymentToken", f#args) |> Option.getWithDefault("tok_visa_ok") |> String.trim;
+        let coupOpt = Map.get("couponCode", f#args) |> Option.flatMap(c -> CartStore.findPromo(c));
+        if (String.isEmpty(cartId) or String.isEmpty(email))
+            Err("placeOrder requires 'cartId' and 'email'")
+        else {
+            let owner = "gql:${cartId}";
+            let lines = CartStore.getLines(owner);
+            let settings = StoreSettingsStore.getStoreSettings();
+            let rates = ShippingTaxStore.listShippingRates(true);
+            let taxes = ShippingTaxStore.listTaxRules(true);
+            let userOpt = UserStore.findByEmail(email);
+            let inp: CheckoutInput = {
+                customerEmail  = email,
+                shippingName   = name,
+                address        = addr,
+                city           = city,
+                stateRegion    = reg,
+                postalCode     = postal,
+                country        = ctry,
+                shippingMethod = shipM,
+                paymentMethod  = "card",
+                paymentToken   = payTok,
+                idempotencyKey = Some("gql-${cartId}"),
+                customerNote   = "Placed via GraphQL"
+            };
+            match OrderStore.placeOrderAtomic(userOpt, owner, inp, coupOpt, None, settings, rates, taxes, lines) {
+                case Err(PlaceOrderError.EmptyCart) => Err("Cannot place order with an empty cart")
+                case Err(PlaceOrderError.InsufficientStock(nm, q)) => Err("Insufficient stock for '${nm}' (requested ${q})")
+                case Err(PlaceOrderError.PaymentDeclined(rsn)) => Err("Payment declined: ${rsn}")
+                case Err(_) => Err("Order placement failed")
+                case Ok(ord) =>
+                    CartStore.clear(owner);
                     let obj = Json.obj(
-                        ("email",  Json.str(sub#email)) ::
-                        ("status", Json.str(sub#status)) ::
+                        ("orderId",     Json.int64(ord#id)) ::
+                        ("orderNumber", Json.str(ord#orderNumber)) ::
+                        ("status",      Json.str(ord#status)) ::
+                        ("totalCents",  Json.int64(ord#totalCents)) ::
+                        ("accessToken", Json.str(ord#accessToken)) ::
                         Nil
                     );
-                    Ok(("subscribeEmailToNewsletter", GraphQl.projectObject(f#selections, obj)))
-                }
-
-            case unknown =>
-                Err("Unknown GraphQL mutation '${unknown}'")
+                    Ok(("placeOrder", GraphQl.projectObject(f#selections, obj)))
+            }
         }
+    }
+
+    def mutGenerateCustomerToken(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Clock, UserStore} = {
+        let email = Map.get("email", f#args) |> Option.getWithDefault("") |> String.trim;
+        let pass  = Map.get("password", f#args) |> Option.getWithDefault("");
+        match UserStore.findByEmail(email) {
+            case Some(u) if Crypto.verifyPassword(pass, u#passwordHash) =>
+                let nowSec = Clock.now() / 1000i64;
+                let claims = Jwt.claims()
+                    |> Jwt.withSubject("${u#id}")
+                    |> Jwt.withIssuer("weft-roasters-customer")
+                    |> Jwt.withIssuedAt(nowSec)
+                    |> Jwt.withExpiresAt(nowSec + 86400i64);
+                let tok = Jwt.signHs256(jwtSecret, claims);
+                let obj = Json.obj(
+                    ("token",  Json.str(tok)) ::
+                    ("userId", Json.int64(u#id)) ::
+                    ("email",  Json.str(u#email)) ::
+                    ("name",   Json.str(u#name)) ::
+                    Nil
+                );
+                Ok(("generateCustomerToken", GraphQl.projectObject(f#selections, obj)))
+            case _ =>
+                Err("Invalid customer email or password")
+        }
+    }
+
+    def mutSubscribeNewsletter(f: GqlField): Result[String, (String, Json)] \ {Random, StoreViewStore} = {
+        let email = Map.get("email", f#args) |> Option.getWithDefault("") |> String.trim;
+        let name  = Map.get("name", f#args) |> Option.getWithDefault("") |> String.trim;
+        if (String.isEmpty(email) or not String.contains({substr = "@"}, email))
+            Err("Valid 'email' is required")
+        else {
+            let sub = StoreViewStore.subscribeNewsletter(email, name, Random.tokenHex(16));
+            let obj = Json.obj(
+                ("email",  Json.str(sub#email)) ::
+                ("status", Json.str(sub#status)) ::
+                Nil
+            );
+            Ok(("subscribeEmailToNewsletter", GraphQl.projectObject(f#selections, obj)))
+        }
+    }
 
     def buildCartJson(cartId: String, lines: List[CartLine]): Json = {
         let itemCount = List.foldLeft((a, l) -> a + l#quantity, 0, lines);
@@ -201,7 +327,7 @@ pub mod Features.Api.GraphQlFeature {
         )
     }
 
-    def resolveQueryField(f: GqlField): Result[String, (String, Json)] \ {CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore} =
+    def resolveQueryField(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Clock, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} =
         match f#name {
             case "storeConfig" =>
                 let s = StoreSettingsStore.getStoreSettings();
@@ -375,6 +501,34 @@ pub mod Features.Api.GraphQlFeature {
                     Nil
                 )), terms);
                 Ok(("searchTerms", Json.arr(arr)))
+
+            case "customer" =>
+                let tok = Map.get("token", f#args) |> Option.getWithDefault("");
+                let validation = Jwt.defaultValidation() |> Jwt.withExpectedIssuer("weft-roasters-customer");
+                match Jwt.verifyHs256(jwtSecret, validation, tok) {
+                    case Err(e) => Err("Unauthorized customer token: ${e}")
+                    case Ok(claims) =>
+                        match Jwt.subject(claims) |> Option.flatMap(Int64.fromString) |> Option.flatMap(UserStore.findById) {
+                            case None => Err("Customer not found")
+                            case Some(u) =>
+                                let orders = OrderStore.listOrdersForUser(u#id);
+                                let obj = Json.obj(
+                                    ("id",     Json.int64(u#id)) ::
+                                    ("email",  Json.str(u#email)) ::
+                                    ("name",   Json.str(u#name)) ::
+                                    ("role",   Json.str(u#role)) ::
+                                    ("orders", Json.arr(List.map(o -> Json.obj(
+                                        ("id",          Json.int64(o#id)) ::
+                                        ("orderNumber", Json.str(o#orderNumber)) ::
+                                        ("status",      Json.str(o#status)) ::
+                                        ("totalCents",  Json.int64(o#totalCents)) ::
+                                        Nil
+                                    ), orders))) ::
+                                    Nil
+                                );
+                                Ok(("customer", GraphQl.projectObject(f#selections, obj)))
+                        }
+                }
 
             case unknown =>
                 Err("Unknown GraphQL field '${unknown}'")

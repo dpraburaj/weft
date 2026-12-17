@@ -43,7 +43,7 @@ pub mod Features.Admin.AdminFeature {
 
     // --- Full Production Merchant Admin Routes (mounted under `/admin`) ---
 
-    pub def ordersRoutes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore}] =
+    pub def ordersRoutes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, SalesDocStore}] =
         Router.empty()
             |> Router.get("/", overviewPage)
             |> Router.get("/orders", ordersPage)
@@ -54,6 +54,8 @@ pub mod Features.Admin.AdminFeature {
             |> Router.post("/orders/:id/fulfill", fulfillOrder)
             |> Router.post("/orders/:id/refund", refundOrder)
             |> Router.post("/orders/:id/cancel", cancelOrder)
+            |> Router.post("/orders/:id/hold", holdOrder)
+            |> Router.post("/orders/:id/unhold", unholdOrder)
             |> Router.post("/orders/:id/note", addOrderNote)
             |> Router.get("/returns", returnsPage)
             |> Router.post("/returns/:id/resolve", resolveReturn)
@@ -66,7 +68,7 @@ pub mod Features.Admin.AdminFeature {
         csrfCfg: CsrfConfig,
         jwtSecret: String
     ): Router[{Req, HttpError, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] = {
-        let coreAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
+        let coreAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, SalesDocStore}] =
             Router.empty()
                 |> Router.merge(ordersRoutes())
                 |> Router.merge(AdminCatalogHandlers.routes())
@@ -278,13 +280,45 @@ pub mod Features.Admin.AdminFeature {
         }
     }
 
-    pub def addOrderNote(): Response \ {Req, HttpError, Auth, Session, OrderStore} = {
+    pub def holdOrder(): Response \ {Req, HttpError, Auth, Session, StoreSettingsStore, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        let ord = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
+        if (ord#fulfillmentStatus == "cancelled" or ord#fulfillmentStatus == "fulfilled")
+            HttpError.conflict("Cannot put a ${ord#fulfillmentStatus} order on hold")
+        else {
+            let _ = OrderStore.updateOrderStatus(oid, "on_hold");
+            let _ = OrderStore.addOrderNote(oid, "Order placed on hold by ${Auth.userName()}", Auth.userName());
+            StoreSettingsStore.recordAudit(Auth.userName(), "order.hold", "order:${oid}", "Placed ${ord#orderNumber} on hold");
+            Session.putFlash("ok", "Order ${ord#orderNumber} placed on hold.");
+            Response.seeOther("/admin/orders/${oid}")
+        }
+    }
+
+    pub def unholdOrder(): Response \ {Req, HttpError, Auth, Session, StoreSettingsStore, OrderStore} = {
+        let oid = Req.requireInt64Param("id");
+        let ord = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
+        let restored = if (ord#financialStatus == "paid") "paid" else "pending";
+        let _ = OrderStore.updateOrderStatus(oid, restored);
+        let _ = OrderStore.addOrderNote(oid, "Order released from hold by ${Auth.userName()}", Auth.userName());
+        StoreSettingsStore.recordAudit(Auth.userName(), "order.unhold", "order:${oid}", "Released ${ord#orderNumber} from hold");
+        Session.putFlash("ok", "Order ${ord#orderNumber} released from hold.");
+        Response.seeOther("/admin/orders/${oid}")
+    }
+
+    pub def addOrderNote(): Response \ {Req, HttpError, Auth, Session, OrderStore, SalesDocStore} = {
         let oid = Req.requireInt64Param("id");
         let note = Req.optionalFormField("note") |> Option.getWithDefault("") |> String.trim;
+        let visToCust = Req.optionalFormField("visible_to_customer") == Some("1");
         if (not String.isEmpty(note)) {
-            let _ = OrderStore.addOrderNote(oid, note, Auth.userName())
-                |> HttpError.orNotFound("Order #${oid} not found");
-            Session.putFlash("ok", "Timeline note posted.")
+            if (visToCust) {
+                let _ = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
+                SalesDocStore.addCustomerOrderComment(oid, Auth.userName(), note, true);
+                Session.putFlash("ok", "Customer-visible order update posted.")
+            } else {
+                let _ = OrderStore.addOrderNote(oid, note, Auth.userName())
+                    |> HttpError.orNotFound("Order #${oid} not found");
+                Session.putFlash("ok", "Timeline note posted.")
+            }
         } else ();
         Response.seeOther("/admin/orders/${oid}")
     }

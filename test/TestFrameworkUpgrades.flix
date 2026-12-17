@@ -20,8 +20,8 @@ mod TestFrameworkUpgrades {
     use Weft.Request
     use Weft.Response
     use Weft.Router
-    use Weft.Spec
-    use Weft.SpecUi
+    use Weft.Behavior
+    use Weft.BehaviorUi
     use Weft.Sql.Dialect
     use Weft.Sql.Insert
     use Weft.Sql.Table
@@ -155,31 +155,30 @@ mod TestFrameworkUpgrades {
             |> Middleware.validationErrorJson
             |> Middleware.errorJson;
 
-        let j = Spec.clause("Catalog", "Fetches existing item and rejects unknown item", () -> region rc {
-            let sess = TestSession.make(rc);
-            let (okRes, missRes, pingRes) = Spec.whenStep("Query catalog & ping endpoints", sess, () -> {
-                let r1 = TestSession.get("/api/v1/items/7", app, sess);
-                let r2 = TestSession.get("/api/v1/items/99", app, sess);
-                let r3 = TestSession.get("/api/v1/ping", app, sess);
-                (r1, r2, r3)
-            });
-            Spec.expectEq("Found item status", Status.ok(), Response.status(okRes));
-            Spec.expectEq("Missing item status", Status.notFound(), Response.status(missRes));
-            Spec.expectEq("Ping response", "pong", Response.body(pingRes))
-        });
+        let okRes = app(Request.get("/api/v1/items/7"));
+        let missRes = app(Request.get("/api/v1/items/99"));
+        let pingRes = app(Request.get("/api/v1/ping"));
+        assertEq(expected = Status.ok(), Response.status(okRes));
+        assertEq(expected = Status.notFound(), Response.status(missRes));
+        assertEq(expected = "pong", Response.body(pingRes));
 
-        let rep = Spec.report("Unified Router", "1.0.0", j :: Nil)
-            |> Spec.withRouterCoverage(router);
-        Spec.assertAll(rep);
-        assertEq(expected = 100, Spec.coveragePercent(rep));
-
-        let uiHtml = HtmlDoc.toHtmlString(
-            SpecUi.make("Unified Router", "1.0.0")
-                |> SpecUi.withRouter(router)
-                |> SpecUi.withReport(rep)
-                |> SpecUi.renderHtml
-        );
-        assertTrue(String.contains({substr = "Fetches existing item"}, uiHtml))
+        let sampleRec = {
+            id = "catalog-fetches-existing-item",
+            area = "Catalog",
+            persona = "API Client",
+            title = "Fetches existing item and rejects unknown item",
+            pureRan = true, purePassed = true, pureMs = 2i64,
+            realRan = false, realPassed = false, realMs = 0i64,
+            steps =
+                { method = "GET", path = "/api/v1/items/7", status = 200, durationMs = 1i64 } ::
+                { method = "GET", path = "/api/v1/items/99", status = 404, durationMs = 1i64 } ::
+                { method = "GET", path = "/api/v1/ping", status = 200, durationMs = 0i64 } :: Nil,
+            updatedAtMs = 1700000000000i64
+        };
+        let ui = BehaviorUi.make("Unified Router", "1.0.0") |> BehaviorUi.withRouter(router);
+        let uiHtml = HtmlDoc.toHtmlString(BehaviorUi.renderPage(ui, sampleRec :: Nil, "", "", ""));
+        assertTrue(String.contains({substr = "Fetches existing item"}, uiHtml));
+        assertTrue(String.contains({substr = "/_docs/swagger"}, uiHtml))
     }
 
     // =========================================================================

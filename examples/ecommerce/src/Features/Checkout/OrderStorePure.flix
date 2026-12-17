@@ -1,4 +1,5 @@
 pub mod Features.Checkout.OrderStorePure {
+    use Features.Catalog.ProductExtrasStore
     use Features.Checkout.OrderStore
     use Features.Payments.PaymentGateway
     use Features.Payments.PaymentGateway.PaymentWebhookEventKind
@@ -17,7 +18,7 @@ pub mod Features.Checkout.OrderStorePure {
         seedOrders: List[Order],
         seedItems: List[OrderItem],
         f: Unit -> a \ ef
-    ): a \ (ef - OrderStore) + PaymentGateway =
+    ): a \ (ef - OrderStore) + {PaymentGateway, ProductExtrasStore} =
         region rc {
             let ordersRef = Ref.fresh(rc, seedOrders);
             let itemsRef = Ref.fresh(rc, seedItems);
@@ -65,9 +66,10 @@ pub mod Features.Checkout.OrderStorePure {
                             if (List.isEmpty(lines))
                                 k(Err(PlaceOrderError.EmptyCart))
                             else {
-                                let sum = Domain.summarizeCheckoutWithRates(
+                                let sum = Domain.summarizeCheckoutWithTaxClasses(
                                     lines, promoOpt, Nil, input#shippingMethod, input#country, input#stateRegion,
-                                    gcOpt, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote
+                                    gcOpt, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote,
+                                    pid -> ProductExtrasStore.getProductMeta(pid)#taxClass
                                 );
                                 let email = match userOpt {
                                     case Some(u) => if (String.isEmpty(String.trim(input#customerEmail))) u#email else String.trim(input#customerEmail)

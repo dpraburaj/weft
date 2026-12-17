@@ -484,7 +484,30 @@ pub mod Shared.Domain {
         shippingRates: List[ShippingRate],
         taxRules: List[TaxRule],
         note: String
-    ): CartSummary = {
+    ): CartSummary =
+        summarizeCheckoutWithTaxClasses(
+            lines, promoOpt, autoDiscounts, shippingMethod, country, stateRegion,
+            giftCardOpt, freeShipThresholdCents, shippingRates, taxRules, note, _ -> "taxable"
+        )
+
+    ///
+    /// Pure checkout pricing calculation with per-product tax classes (`taxable` = 100%, `reduced` = 50%, `exempt` = 0%),
+    /// merchant-configured shipping rates, regional tax rules, promo codes, automatic discounts, and gift cards.
+    ///
+    pub def summarizeCheckoutWithTaxClasses(
+        lines: List[CartLine],
+        promoOpt: Option[PromoCode],
+        autoDiscounts: List[PromoCode],
+        shippingMethod: String,
+        country: String,
+        stateRegion: String,
+        giftCardOpt: Option[GiftCard],
+        freeShipThresholdCents: Int64,
+        shippingRates: List[ShippingRate],
+        taxRules: List[TaxRule],
+        note: String,
+        taxClassForProduct: Int64 -> String \ ef
+    ): CartSummary \ ef = {
         let itemCount = List.foldLeft((acc, l) -> acc + l#quantity, 0, lines);
         let subtotal = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, lines);
 
@@ -511,9 +534,18 @@ pub mod Shared.Domain {
             if (List.isEmpty(lines)) 0i64
             else resolveShippingCents(shippingMethod, discounted, hasFreeShipPromo, freeShipThresholdCents, shippingRates);
         let taxBps = resolveTaxRateBps(country, stateRegion, taxRules);
+        let rawTaxableBase = List.foldLeft((acc, l) -> {
+            let tc = taxClassForProduct(l#productId);
+            if (tc == "exempt") acc
+            else if (tc == "reduced") acc + (l#lineTotalCents / 2i64)
+            else acc + l#lineTotalCents
+        }, 0i64, lines);
+        let effectiveTaxableBase =
+            if (subtotal <= 0i64 or rawTaxableBase <= 0i64) 0i64
+            else (rawTaxableBase * discounted) / subtotal;
         let tax =
             if (List.isEmpty(lines)) 0i64
-            else Money.calculateTaxFromBps(taxBps, discounted);
+            else Money.calculateTaxFromBps(taxBps, effectiveTaxableBase);
         let preGiftTotal = discounted + shipping + tax;
         let (gcCode, gcApplied) = match giftCardOpt {
             case Some(gc) if gc#active and gc#balanceCents > 0i64 and preGiftTotal > 0i64 =>
@@ -1057,9 +1089,24 @@ pub mod Shared.Domain {
     }
 
     pub type alias ProductMetaInfo = {
-        productId   = Int64,
-        productType = String, // "simple" | "configurable" | "virtual" | "downloadable" | "bundle" | "grouped"
-        taxClass    = String  // "taxable" | "reduced" | "exempt"
+        productId       = Int64,
+        productType     = String, // "simple" | "configurable" | "virtual" | "downloadable" | "bundle" | "grouped"
+        taxClass        = String, // "taxable" | "reduced" | "exempt"
+        allowBackorders = Bool,
+        minSaleQty      = Int32,
+        maxSaleQty      = Int32
+    }
+
+    pub type alias OrderExtras = {
+        orderId           = Int64,
+        currencyCode      = String,
+        exchangeRateBps   = Int64,
+        billingName       = String,
+        billingAddress    = String,
+        billingCity       = String,
+        billingRegion     = String,
+        billingPostalCode = String,
+        billingCountry    = String
     }
 
     pub type alias CmsBlock = {

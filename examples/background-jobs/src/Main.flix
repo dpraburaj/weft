@@ -172,13 +172,13 @@ def main(): Unit \ IO = {
     use OrderJobsApp.Mailer;
     use Time.Clock;
     use weft::Weft.App;
+    use weft::Weft.BehaviorUi;
     use weft::Weft.DbError;
     use weft::Weft.HttpError;
     use weft::Weft.JobBackend;
     use weft::Weft.JobWorker;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
-    use weft::Weft.SpecUi;
     use weft::Weft.WorkerConfig;
     use weft::Weft.WorkerHandle;
 
@@ -218,12 +218,12 @@ def main(): Unit \ IO = {
           with HttpError.runAsJson
           with Logger.runWithIO
           with Clock.runWithIO;
-    let portal = SpecUi.make("Order Jobs API", "1.0.0")
-        |> SpecUi.withEndpoints(OrderJobsApp.endpointSpecs());
-    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
+    let portal = BehaviorUi.make("Order Jobs API", "1.0.0")
+        |> BehaviorUi.withEndpoints(OrderJobsApp.endpointSpecs());
+    let ioApp = BehaviorUi.serve(portal, baseIoApp);
 
     println("Starting Weft Background Jobs server on http://127.0.0.1:8080");
-    println("  Specs UI: http://127.0.0.1:8080/_specs");
+    println("  Behaviors: http://127.0.0.1:8080/_behaviors  ·  API Docs: http://127.0.0.1:8080/_docs/swagger");
     println("Try:");
     println("  curl -X POST http://127.0.0.1:8080/orders \\");
     println("       -H 'Content-Type: application/json' \\");

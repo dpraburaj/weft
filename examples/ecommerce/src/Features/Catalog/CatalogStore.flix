@@ -133,11 +133,31 @@ pub mod Features.Catalog.CatalogStore {
         variantCount        = Row.requireInt("variant_count", r)
     }
 
-    def applyFilters(filter: CatalogFilter, q: Query): Query = {
+    def expandCategorySlugs(selectedSlug: String, cats: List[Category]): List[String] = {
+        let trimmed = String.trim(selectedSlug);
+        match List.find(c -> c#slug == trimmed, cats) {
+            case None => trimmed :: Nil
+            case Some(parent) =>
+                let childSlugs = cats
+                    |> List.filter(c -> c#parentId == Some(parent#id))
+                    |> List.map(c -> c#slug);
+                trimmed :: childSlugs
+        }
+    }
+
+    def categoryInExpr(slugs: List[String]): Expr =
+        match slugs {
+            case Nil          => Col.eq(colCategory(), "")
+            case s :: Nil     => Col.eq(colCategory(), s)
+            case s :: rest    => List.foldLeft((acc, sl) -> Expr.or_(acc, Col.eq(colCategory(), sl)), Col.eq(colCategory(), s), rest)
+        }
+
+    def applyFilters(filter: CatalogFilter, cats: List[Category], q: Query): Query = {
         let q0 = q |> Query.filter(Col.eq(colStatus(), "active"));
         let q1 = match filter#category {
             case Some(cat) if not String.isEmpty(String.trim(cat)) =>
-                q0 |> Query.filter(Col.eq(colCategory(), String.trim(cat)))
+                let slugs = expandCategorySlugs(cat, cats);
+                q0 |> Query.filter(categoryInExpr(slugs))
             case _ => q0
         };
         let q2 = match filter#tag {
@@ -176,7 +196,8 @@ pub mod Features.Catalog.CatalogStore {
 
     def dbListProducts(filter: CatalogFilter): Page[Product] \ {Db, DbError} = {
         let tbl = productsTable();
-        let filtered = Table.read(tbl) |> applyFilters(filter);
+        let cats = dbListCategories();
+        let filtered = Table.read(tbl) |> applyFilters(filter, cats);
         let total = filtered |> Query.count;
         let pg = Page.normalizePage(filter#page);
         let pp = Int32.max(1, filter#perPage);

@@ -55,6 +55,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
             |> Router.get("/newsletter", newsletterPage)
             |> Router.get("/products/:id/extras", productExtrasPage)
             |> Router.post("/products/:id/meta", saveProductMeta)
+            |> Router.post("/products/:id/inventory-policy", saveProductInventoryPolicy)
             |> Router.post("/products/:id/attributes", saveProductAttribute)
             |> Router.post("/products/:id/attributes/:attrId/delete", deleteProductAttribute)
             |> Router.post("/products/:id/links", addProductLink)
@@ -437,6 +438,17 @@ pub mod Features.Admin.AdminMagentoHandlers {
         ProductExtrasStore.setProductMeta(pid, pt, tc);
         Cache.clear();
         Session.putFlash("ok", "Updated product type (${pt}) and tax class (${tc}).");
+        Response.seeOther("/admin/products/${pid}/extras")
+    }
+
+    pub def saveProductInventoryPolicy(): Response \ {Req, HttpError, Session, Cache, ProductExtrasStore} = {
+        let pid = Req.requireInt64Param("id");
+        let allowBo = Req.optionalFormField("allow_backorders") == Some("1");
+        let minQ = Req.optionalFormField("min_sale_qty") |> Option.flatMap(Int32.fromString) |> Option.getWithDefault(1) |> Int32.max(1);
+        let maxQ = Req.optionalFormField("max_sale_qty") |> Option.flatMap(Int32.fromString) |> Option.getWithDefault(99) |> Int32.max(minQ);
+        ProductExtrasStore.setProductInventoryPolicy(pid, allowBo, minQ, maxQ);
+        Cache.clear();
+        Session.putFlash("ok", "Saved inventory policy (backorders=${if (allowBo) "enabled" else "disabled"}, min=${minQ}, max=${maxQ}).");
         Response.seeOther("/admin/products/${pid}/extras")
     }
 

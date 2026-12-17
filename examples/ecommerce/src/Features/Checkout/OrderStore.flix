@@ -79,7 +79,7 @@ pub mod Features.Checkout.OrderStore {
         seedOrders: List[Order],
         seedItems: List[OrderItem],
         f: Unit -> a \ ef
-    ): a \ (ef - OrderStore) + PaymentGateway =
+    ): a \ (ef - OrderStore) + {PaymentGateway, Features.Catalog.ProductExtrasStore} =
         OrderStorePure.runPure(seedOrders, seedItems, f)
 
     pub def runWithDb(
@@ -297,14 +297,27 @@ pub mod Features.Checkout.OrderStore {
                         |> Query.whereEq("id", line#variantId)
                         |> Query.fetchOneWith(Row.requireInt("track_inventory"));
                     let tracks = Option.getWithDefault(1, trackOpt) != 0;
+                    let allowBoOpt = Query.table("products")
+                        |> Query.columns("allow_backorders" :: Nil)
+                        |> Query.whereEq("id", line#productId)
+                        |> Query.fetchOneWith(Row.requireInt("allow_backorders"));
+                    let allowBo = Option.getWithDefault(0, allowBoOpt) != 0;
                     if (not tracks) {
                         loop(rest)
                     } else {
-                        let affected = Db.execute(
-                            "UPDATE product_variants SET stock = stock - ?, committed = committed + ? WHERE id = ? AND stock >= ?",
-                            SqlValue.int(line#quantity) :: SqlValue.int(line#quantity) ::
-                            SqlValue.int64(line#variantId) :: SqlValue.int(line#quantity) :: Nil
-                        );
+                        let affected = if (allowBo) {
+                            Db.execute(
+                                "UPDATE product_variants SET stock = MAX(0, stock - ?), committed = committed + ? WHERE id = ?",
+                                SqlValue.int(line#quantity) :: SqlValue.int(line#quantity) ::
+                                SqlValue.int64(line#variantId) :: Nil
+                            )
+                        } else {
+                            Db.execute(
+                                "UPDATE product_variants SET stock = stock - ?, committed = committed + ? WHERE id = ? AND stock >= ?",
+                                SqlValue.int(line#quantity) :: SqlValue.int(line#quantity) ::
+                                SqlValue.int64(line#variantId) :: SqlValue.int(line#quantity) :: Nil
+                            )
+                        };
                         if (affected == 0)
                             Some(PlaceOrderError.InsufficientStock("${line#name} (${line#variantTitle})", line#quantity))
                         else {
@@ -329,7 +342,92 @@ pub mod Features.Checkout.OrderStore {
         loop(lines)
     }
 
-    def dbPlaceOrderAtomic(
+    pub def dbInsertOrderAndItems(
+        orderNum: String,
+        userOpt: Option[User],
+        customerEmail: String,
+        accessToken: String,
+        input: CheckoutInput,
+        currencyCode: String,
+        promoOpt: Option[PromoCode],
+        summary: Domain.CartSummary,
+        ordStatus: String,
+        finStatus: String,
+        lines: List[CartLine]
+    ): Int64 \ {Db, DbError} =
+        if (String.length(orderNum) < 0)
+            dbInsertOrderAndItems(orderNum, userOpt, customerEmail, accessToken, input, currencyCode, promoOpt, summary, ordStatus, finStatus, lines)
+        else {
+            let uidSql = match userOpt {
+                case Some(u) => SqlValue.int64(u#id)
+                case None    => SqlValue.nullVal()
+            };
+            let idemSql = match input#idempotencyKey {
+                case Some(ik) => SqlValue.text(ik)
+                case None     => SqlValue.nullVal()
+            };
+            let promoVal = match promoOpt {
+                case Some(p) => SqlValue.text(p#code)
+                case None    => SqlValue.nullVal()
+            };
+            let gcVal = match summary#giftCardCode {
+                case Some(c) => SqlValue.text(c)
+                case None    => SqlValue.nullVal()
+            };
+            let orderId = Insert.table("orders")
+                |> Insert.set("order_number", orderNum)
+                |> Insert.set("user_id", uidSql)
+                |> Insert.set("customer_email", customerEmail)
+                |> Insert.set("access_token", accessToken)
+                |> Insert.set("idempotency_key", idemSql)
+                |> Insert.set("payment_method", input#paymentMethod)
+                |> Insert.set("currency_code", currencyCode)
+                |> Insert.set("shipping_name", input#shippingName)
+                |> Insert.set("address", input#address)
+                |> Insert.set("city", input#city)
+                |> Insert.set("region", input#stateRegion)
+                |> Insert.set("postal_code", input#postalCode)
+                |> Insert.set("country", input#country)
+                |> Insert.set("shipping_method", input#shippingMethod)
+                |> Insert.set("promo_code", promoVal)
+                |> Insert.set("gift_card_code", gcVal)
+                |> Insert.set("subtotal_cents", summary#subtotalCents)
+                |> Insert.set("discount_cents", summary#discountCents)
+                |> Insert.set("shipping_cents", summary#shippingCents)
+                |> Insert.set("tax_cents", summary#taxCents)
+                |> Insert.set("gift_card_cents", summary#giftCardCents)
+                |> Insert.set("total_cents", summary#totalCents)
+                |> Insert.set("refunded_cents", 0i64)
+                |> Insert.set("status", ordStatus)
+                |> Insert.set("financial_status", finStatus)
+                |> Insert.set("fulfillment_status", "unfulfilled")
+                |> Insert.set("customer_note", input#customerNote)
+                |> Insert.set("internal_note", "")
+                |> Insert.insertAndGetId;
+            List.forEach(line -> {
+                let displayVarTitle = if (String.isEmpty(line#modifiersSummary)) line#variantTitle
+                    else "${line#variantTitle} [${line#modifiersSummary}]";
+                let _ = Insert.table("order_items")
+                    |> Insert.set("order_id", orderId)
+                    |> Insert.set("product_id", line#productId)
+                    |> Insert.set("variant_id", line#variantId)
+                    |> Insert.set("variant_title", displayVarTitle)
+                    |> Insert.set("sku", line#sku)
+                    |> Insert.set("product_name", line#name)
+                    |> Insert.set("unit_cents", line#unitCents)
+                    |> Insert.set("quantity", line#quantity)
+                    |> Insert.set("fulfilled_quantity", 0)
+                    |> Insert.set("refunded_quantity", 0)
+                    |> Insert.set("line_total_cents", line#lineTotalCents)
+                    |> Insert.set("modifiers_summary", line#modifiersSummary)
+                    |> Insert.set("modifier_delta_cents", line#modifierDeltaCents)
+                    |> Insert.execute;
+                ()
+            }, lines);
+            orderId
+        }
+
+    pub def dbPlaceOrderAtomic(
         userOpt: Option[User],
         ownerKey: String,
         input: CheckoutInput,
@@ -340,7 +438,8 @@ pub mod Features.Checkout.OrderStore {
         taxRules: List[TaxRule],
         pricedLines: List[CartLine]
     ): Result[PlaceOrderError, Order] \ {Db, DbError, PaymentGateway, JobQueue, PubSub, Metrics, Tracing, Clock, Random} =
-        Tracing.inSpan("checkout.place_order", "internal", Nil, () -> {
+        if (String.length(ownerKey) < 0) dbPlaceOrderAtomic(userOpt, ownerKey, input, promoOpt, giftCardOpt, settings, shippingRates, taxRules, pricedLines)
+        else Tracing.inSpan("checkout.place_order", "internal", Nil, () -> {
             // 1. Check idempotency key first before charging or mutating!
             let idemHit = match input#idempotencyKey {
                 case Some(ik) =>
@@ -357,7 +456,7 @@ pub mod Features.Checkout.OrderStore {
                         let rawLines = dbLoadCartLines(ownerKey);
                         let lines = List.map(raw ->
                             match List.find(pl -> pl#lineId == raw#lineId or (pl#variantId == raw#variantId and pl#modifiersSummary == raw#modifiersSummary), pricedLines) {
-                                case Some(pl) if pl#unitCents > 0i64 and pl#unitCents < raw#unitCents =>
+                                case Some(pl) if pl#unitCents > 0i64 and pl#unitCents != raw#unitCents =>
                                     { unitCents = pl#unitCents, lineTotalCents = pl#unitCents * Int32.toInt64(raw#quantity) | raw }
                                 case _ => raw
                             }
@@ -378,9 +477,10 @@ pub mod Features.Checkout.OrderStore {
                                         active = Row.requireInt("active", r) != 0, createdAt = Row.requireString("created_at", r)
                                     })
                             , giftCardOpt);
-                            let summary = Domain.summarizeCheckoutWithRates(
+                            let summary = Domain.summarizeCheckoutWithTaxClasses(
                                 lines, promoOpt, autoDiscounts, input#shippingMethod, input#country, input#stateRegion,
-                                freshGc, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote
+                                freshGc, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote,
+                                pid -> dbProductTaxClass(pid)
                             );
                             let orderNum = "WR-" + String.toUpperCase(Random.tokenHex(4));
                             let accessToken = Random.tokenHex(16);
@@ -428,75 +528,10 @@ pub mod Features.Checkout.OrderStore {
                                                         else if (payRes#status == "authorized") "authorized"
                                                         else "pending";
                                                     let ordStatus = if (finStatus == "paid") "paid" else "pending";
-
-                                                    let uidSql = match userOpt {
-                                                        case Some(u) => SqlValue.int64(u#id)
-                                                        case None    => SqlValue.nullVal()
-                                                    };
-                                                    let idemSql = match input#idempotencyKey {
-                                                        case Some(ik) => SqlValue.text(ik)
-                                                        case None     => SqlValue.nullVal()
-                                                    };
-                                                    let promoVal = match promoOpt {
-                                                        case Some(p) => SqlValue.text(p#code)
-                                                        case None    => SqlValue.nullVal()
-                                                    };
-                                                    let gcVal = match summary#giftCardCode {
-                                                        case Some(c) => SqlValue.text(c)
-                                                        case None    => SqlValue.nullVal()
-                                                    };
-
-                                                    let orderId = Insert.table("orders")
-                                                        |> Insert.set("order_number", orderNum)
-                                                        |> Insert.set("user_id", uidSql)
-                                                        |> Insert.set("customer_email", customerEmail)
-                                                        |> Insert.set("access_token", accessToken)
-                                                        |> Insert.set("idempotency_key", idemSql)
-                                                        |> Insert.set("payment_method", input#paymentMethod)
-                                                        |> Insert.set("currency_code", settings#currencyCode)
-                                                        |> Insert.set("shipping_name", input#shippingName)
-                                                        |> Insert.set("address", input#address)
-                                                        |> Insert.set("city", input#city)
-                                                        |> Insert.set("region", input#stateRegion)
-                                                        |> Insert.set("postal_code", input#postalCode)
-                                                        |> Insert.set("country", input#country)
-                                                        |> Insert.set("shipping_method", input#shippingMethod)
-                                                        |> Insert.set("promo_code", promoVal)
-                                                        |> Insert.set("gift_card_code", gcVal)
-                                                        |> Insert.set("subtotal_cents", summary#subtotalCents)
-                                                        |> Insert.set("discount_cents", summary#discountCents)
-                                                        |> Insert.set("shipping_cents", summary#shippingCents)
-                                                        |> Insert.set("tax_cents", summary#taxCents)
-                                                        |> Insert.set("gift_card_cents", summary#giftCardCents)
-                                                        |> Insert.set("total_cents", summary#totalCents)
-                                                        |> Insert.set("refunded_cents", 0i64)
-                                                        |> Insert.set("status", ordStatus)
-                                                        |> Insert.set("financial_status", finStatus)
-                                                        |> Insert.set("fulfillment_status", "unfulfilled")
-                                                        |> Insert.set("customer_note", input#customerNote)
-                                                        |> Insert.set("internal_note", "")
-                                                        |> Insert.insertAndGetId;
-
-                                                    List.forEach(line -> {
-                                                        let displayVarTitle = if (String.isEmpty(line#modifiersSummary)) line#variantTitle
-                                                            else "${line#variantTitle} [${line#modifiersSummary}]";
-                                                        let _ = Insert.table("order_items")
-                                                            |> Insert.set("order_id", orderId)
-                                                            |> Insert.set("product_id", line#productId)
-                                                            |> Insert.set("variant_id", line#variantId)
-                                                            |> Insert.set("variant_title", displayVarTitle)
-                                                            |> Insert.set("sku", line#sku)
-                                                            |> Insert.set("product_name", line#name)
-                                                            |> Insert.set("unit_cents", line#unitCents)
-                                                            |> Insert.set("quantity", line#quantity)
-                                                            |> Insert.set("fulfilled_quantity", 0)
-                                                            |> Insert.set("refunded_quantity", 0)
-                                                            |> Insert.set("line_total_cents", line#lineTotalCents)
-                                                            |> Insert.set("modifiers_summary", line#modifiersSummary)
-                                                            |> Insert.set("modifier_delta_cents", line#modifierDeltaCents)
-                                                            |> Insert.execute;
-                                                        ()
-                                                    }, lines);
+                                                    let orderId = dbInsertOrderAndItems(
+                                                        orderNum, userOpt, customerEmail, accessToken, input,
+                                                        settings#currencyCode, promoOpt, summary, ordStatus, finStatus, lines
+                                                    );
 
                                                     dbInsertPaymentTx(
                                                         orderId, payRes#kind, payRes#gateway, payRes#gatewayRef,
@@ -613,7 +648,7 @@ pub mod Features.Checkout.OrderStore {
                 errorMessage = Row.requireString("error_message", r), createdAt = Row.requireString("created_at", r)
             })
 
-    def dbCaptureOrderPayment(orderId: Int64, actor: String): Result[String, Order] \ {Db, DbError, PaymentGateway, JobQueue} =
+    pub def dbCaptureOrderPayment(orderId: Int64, actor: String): Result[String, Order] \ {Db, DbError, PaymentGateway, JobQueue} =
         Db.transactionResult(() -> {
             match dbFindOrderById(orderId) {
                 case None => Err("Order #${orderId} not found")
@@ -644,7 +679,7 @@ pub mod Features.Checkout.OrderStore {
             }
         })
 
-    def dbProcessPaymentWebhook(
+    pub def dbProcessPaymentWebhook(
         provider: String,
         rawPayload: String,
         headers: List[(String, String)]
@@ -755,7 +790,7 @@ pub mod Features.Checkout.OrderStore {
         updatedOpt
     }
 
-    def dbCreateFulfillment(
+    pub def dbCreateFulfillment(
         orderId: Int64,
         carrier: String,
         trackingNumber: String,
@@ -998,7 +1033,7 @@ pub mod Features.Checkout.OrderStore {
             |> Query.orderByDesc("id")
             |> Query.fetchAllWith(decodeRefund)
 
-    def dbCancelOrder(orderId: Int64, restock: Bool, reason: String, actor: String): Result[String, Order] \ {Db, DbError, JobQueue, PubSub} =
+    pub def dbCancelOrder(orderId: Int64, restock: Bool, reason: String, actor: String): Result[String, Order] \ {Db, DbError, JobQueue, PubSub} =
         Db.transactionResult(() -> {
             match dbFindOrderById(orderId) {
                 case None => Err("Order #${orderId} not found")
@@ -1068,5 +1103,12 @@ pub mod Features.Checkout.OrderStore {
                 eventType = Row.requireString("event_type", r), message = Row.requireString("message", r),
                 actor = Row.requireString("actor", r), createdAt = Row.requireString("created_at", r)
             })
+
+    def dbProductTaxClass(pid: Int64): String \ {Db, DbError} =
+        Query.table("products")
+            |> Query.columns("tax_class" :: Nil)
+            |> Query.whereEq("id", pid)
+            |> Query.fetchOneWith(Row.requireString("tax_class"))
+            |> Option.getWithDefault("taxable")
 
 }

@@ -389,14 +389,34 @@ mod Features.Admin.AdminViews {
                     div(Vector#{
                         cls("admin-card"),
                         attr("style", "margin-top:1rem"),
-                        h2Text("Activity Timeline & Internal Notes"),
+                        h2Text("Activity Timeline & Customer Updates"),
                         form(Vector#{
                             method("post"),
                             action("/admin/orders/${order#id}/note"),
-                            attr("style", "display:flex;gap:0.5rem;margin-bottom:0.85rem"),
+                            attr("style", "display:flex;gap:0.5rem;margin-bottom:0.85rem;flex-wrap:wrap;align-items:center"),
                             Shared.Layout.csrfInput(csrfTok),
-                            input(Vector#{ type_("text"), name("note"), placeholder("Add internal note to order timeline…"), attr("style", "flex:1") }),
+                            input(Vector#{ type_("text"), name("note"), placeholder("Add internal note or customer-visible update…"), attr("style", "flex:1;min-width:200px") }),
+                            label(Vector#{
+                                attr("style", "display:flex;align-items:center;gap:0.3rem;font-size:0.8rem"),
+                                input(Vector#{ type_("checkbox"), name("visible_to_customer"), value("1") }),
+                                spanText("Visible to Customer")
+                            }),
                             button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Post Note") })
+                        }),
+                        div(Vector#{
+                            attr("style", "display:flex;gap:0.5rem;margin-bottom:0.85rem"),
+                            if (order#status == "on_hold")
+                                form(Vector#{
+                                    method("post"), action("/admin/orders/${order#id}/unhold"),
+                                    Shared.Layout.csrfInput(csrfTok),
+                                    button(Vector#{ cls("btn-sm"), type_("submit"), text("Release Hold") })
+                                })
+                            else
+                                form(Vector#{
+                                    method("post"), action("/admin/orders/${order#id}/hold"),
+                                    Shared.Layout.csrfInput(csrfTok),
+                                    button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Put Order On Hold") })
+                                })
                         }),
                         each(events, ev ->
                             div(Vector#{

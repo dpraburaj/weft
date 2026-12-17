@@ -25,7 +25,7 @@ pub mod Features.Cart.CartFeature {
 
     // --- Slice Route Builders ---
 
-    pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore}] =
+    pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore}] =
         Router.empty()
             |> Router.get("/cart", viewCart)
 
@@ -43,7 +43,7 @@ pub mod Features.Cart.CartFeature {
 
     // --- Handlers ---
 
-    pub def viewCart(): HtmlDoc \ {OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def viewCart(): HtmlDoc \ {OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let baseShipRates = ShippingTaxStore.listShippingRates(true);
         let taxRules = ShippingTaxStore.listTaxRules(true);
@@ -79,7 +79,7 @@ pub mod Features.Cart.CartFeature {
     def dedupInt64(xs: List[Int64]): List[Int64] =
         List.foldLeft((acc, x) -> if (List.memberOf(x, acc)) acc else List.append(acc, x :: Nil), Nil, xs)
 
-    pub def addItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, StoreSettingsStore, CartStore, ModifierStore} = {
+    pub def addItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, StoreSettingsStore, CartStore, ProductExtrasStore, ModifierStore} = {
         let qty = Req.optionalIntFormField("quantity") |> Option.getWithDefault(1) |> Int32.max(1);
         let variantIdOpt = Req.optionalInt64FormField("variant_id") |> Option.filter(id -> id > 0i64);
         let (variant, prodName) = match variantIdOpt {
@@ -98,7 +98,12 @@ pub mod Features.Cart.CartFeature {
                     |> HttpError.orNotFound("No variants available for '${prod#name}'");
                 (v, prod#name)
         };
-        if (variant#trackInventory and variant#stock < qty)
+        let meta = ProductExtrasStore.getProductMeta(variant#productId);
+        if (qty < meta#minSaleQty)
+            Response.text("Minimum order quantity for '${prodName}' is ${meta#minSaleQty}") |> Response.withStatus(Status.unprocessableEntity())
+        else if (qty > meta#maxSaleQty)
+            Response.text("Maximum order quantity for '${prodName}' is ${meta#maxSaleQty}") |> Response.withStatus(Status.unprocessableEntity())
+        else if (variant#trackInventory and not meta#allowBackorders and variant#stock < qty)
             HttpError.conflict("Only ${variant#stock} units of '${prodName} (${variant#title})' are in stock")
         else {
             let settings = StoreSettingsStore.getStoreSettings();
@@ -189,7 +194,12 @@ pub mod Features.Cart.CartFeature {
                 match resolvedVar {
                     case None => (None, Some("Product variant not found."))
                     case Some(v) =>
-                        if (v#trackInventory and qty > v#stock)
+                        let meta = ProductExtrasStore.getProductMeta(v#productId);
+                        if (qty < meta#minSaleQty)
+                            (None, Some("Minimum order quantity for '${v#sku}' is ${meta#minSaleQty}."))
+                        else if (qty > meta#maxSaleQty)
+                            (None, Some("Maximum order quantity for '${v#sku}' is ${meta#maxSaleQty}."))
+                        else if (v#trackInventory and not meta#allowBackorders and qty > v#stock)
                             (None, Some("Only ${v#stock} units of '${v#sku}' available."))
                         else {
                             CartStore.setQuantity(owner, idParam, qty);
@@ -200,14 +210,14 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, okOpt, errOpt)
     }
 
-    pub def removeItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def removeItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let idParam = Req.requireInt64Param("id");
         let owner = Shared.CartContext.ensureOwner();
         CartStore.removeItem(owner, idParam);
         respondCartPanel(owner, Some("Item removed."), None)
     }
 
-    pub def applyPromo(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def applyPromo(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let rawCode = Req.optionalFormField("code") |> Option.getWithDefault("") |> String.trim;
         let owner = Shared.CartContext.ensureOwner();
         let settings = StoreSettingsStore.getStoreSettings();
@@ -228,7 +238,7 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, okOpt, errOpt)
     }
 
-    pub def applyGiftCard(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def applyGiftCard(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let rawCode = Req.optionalFormField("gift_card_code") |> Option.getWithDefault("") |> String.trim;
         let owner = Shared.CartContext.ensureOwner();
         let settings = StoreSettingsStore.getStoreSettings();
@@ -250,7 +260,7 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, okOpt, errOpt)
     }
 
-    pub def updateShippingMethod(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def updateShippingMethod(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let m = Req.optionalFormField("shipping_method") |> Option.getWithDefault("standard") |> String.trim;
         let rates = ShippingTaxStore.listShippingRates(true);
         let valid = List.exists(r -> r#code == m, rates) or m == "standard" or m == "express" or m == "pickup" or m == "tablerate";
@@ -260,7 +270,7 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, Some("Shipping method updated to ${chosen}."), None)
     }
 
-    pub def updateCartNote(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def updateCartNote(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let note = Req.optionalFormField("note") |> Option.getWithDefault("") |> String.trim;
         if (String.isEmpty(note)) Session.remove("cart_note")
         else Session.put("cart_note", note);
@@ -268,7 +278,7 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, Some("Order note saved."), None)
     }
 
-    def respondCartPanel(owner: String, okOpt: Option[String], errOpt: Option[String]): Response \ {Req, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    def respondCartPanel(owner: String, okOpt: Option[String], errOpt: Option[String]): Response \ {Req, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let baseShipRates = ShippingTaxStore.listShippingRates(true);
         let taxRules = ShippingTaxStore.listTaxRules(true);

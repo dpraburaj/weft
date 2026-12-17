@@ -139,9 +139,9 @@ mod ShopApp {
             authMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
 
         // 3. Authenticated Customer, Checkout/Tracking, Merchant Admin, GraphQL, REST APIs & Payment Webhooks
-        let accountRouter: Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
-            AuthFeature.accountRoutes(csrfCfg);
-        let checkoutRouter: Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
+        let accountRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
+            AuthFeature.accountRoutes(csrfCfg, passwordIterations);
+        let checkoutRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(CheckoutFeature.publicCheckoutRoutes(csrfCfg))
                 |> Router.merge(CheckoutFeature.authOrderRoutes(csrfCfg));
@@ -149,8 +149,8 @@ mod ShopApp {
             AdminFeature.routes(csrfCfg, sessionSecret);
         let storefrontApiRouter: Router[{Req, CatalogStore, InventoryStore, CollectionStore, Cache, Clock}] =
             CatalogFeature.apiRoutes();
-        let graphQlRouter: Router[{Req, Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore}] =
-            GraphQlFeature.routes();
+        let graphQlRouter: Router[{Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore}] =
+            GraphQlFeature.routes(sessionSecret);
         let adminApiRouter: Router[{Req, Cache, Clock, RateLimiter, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore, UserStore}] =
             AdminApiFeature.routes(sessionSecret);
         let paymentWebhookRouter: Router[{Req, OrderStore}] =
@@ -169,7 +169,7 @@ mod ShopApp {
                 |> Router.merge(storeMutRouter)
                 |> Router.merge(authMutRouter);
 
-        let memberAndApiRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
+        let memberAndApiRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(accountRouter)
                 |> Router.merge(checkoutRouter)

@@ -634,6 +634,21 @@ pub mod Shared.Schema {
             "ALTER TABLE order_items ADD COLUMN modifiers_summary TEXT NOT NULL DEFAULT '';" +
             "ALTER TABLE order_items ADD COLUMN modifier_delta_cents INTEGER NOT NULL DEFAULT 0;"
         ) ::
+        Migration.make(
+            5,
+            "add_billing_currency_backorders_and_comments",
+            "ALTER TABLE orders ADD COLUMN exchange_rate_bps INTEGER NOT NULL DEFAULT 10000;" +
+            "ALTER TABLE orders ADD COLUMN billing_name TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE orders ADD COLUMN billing_address TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE orders ADD COLUMN billing_city TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE orders ADD COLUMN billing_region TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE orders ADD COLUMN billing_postal_code TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE orders ADD COLUMN billing_country TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE products ADD COLUMN allow_backorders INTEGER NOT NULL DEFAULT 0;" +
+            "ALTER TABLE products ADD COLUMN min_sale_qty INTEGER NOT NULL DEFAULT 1;" +
+            "ALTER TABLE products ADD COLUMN max_sale_qty INTEGER NOT NULL DEFAULT 99;" +
+            "ALTER TABLE order_events ADD COLUMN visible_to_customer INTEGER NOT NULL DEFAULT 0;"
+        ) ::
         Nil
 
     ///

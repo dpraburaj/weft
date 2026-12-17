@@ -1,6 +1,6 @@
 mod Features.Checkout.CheckoutViews {
     use Shared.Domain.{
-        CartSummary, CheckoutInput, Fulfillment, Order, OrderEvent, OrderItem,
+        CartSummary, CheckoutInput, Fulfillment, Order, OrderEvent, OrderExtras, OrderItem,
         Refund, ReturnRequest, ShippingRate, StoreSettings
     }
     use Shared.Money
@@ -100,6 +100,8 @@ mod Features.Checkout.CheckoutViews {
         refunds: List[Refund],
         returns: List[ReturnRequest],
         events: List[OrderEvent],
+        extras: OrderExtras,
+        customerUpdates: List[OrderEvent],
         guestBasePathOpt: Option[String],
         flashOk: Option[String],
         flashErr: Option[String]
@@ -113,7 +115,7 @@ mod Features.Checkout.CheckoutViews {
             cartCount,
             flashOk,
             flashErr,
-            renderReceiptBody(settings, csrfTok, order, items, fulfillments, refunds, returns, events, guestBasePathOpt)
+            renderReceiptBody(settings, csrfTok, order, items, fulfillments, refunds, returns, events, extras, customerUpdates, guestBasePathOpt)
         )
     }
 
@@ -272,6 +274,29 @@ mod Features.Checkout.CheckoutViews {
                 }),
                 div(Vector#{
                     cls("payment-box"),
+                    h3Text("Billing Address"),
+                    label(Vector#{
+                        attr("style", "display:flex;align-items:center;gap:0.45rem;margin-bottom:0.5rem;font-size:0.85rem"),
+                        input(Vector#{ type_("checkbox"), name("billing_same_as_shipping"), value("1"), attr("checked", "checked") }),
+                        spanText("Billing address is the same as shipping address")
+                    }),
+                    div(Vector#{
+                        attr("style", "margin-top:0.5rem"),
+                        p(Vector#{ cls("muted"), attr("style", "font-size:0.8rem;margin:0 0 0.5rem"), text("Optional — leave blank to use your shipping address for billing:") }),
+                        div(Vector#{ cls("form-row"),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Billing Name") }), input(Vector#{ type_("text"), name("billing_name"), attr("placeholder", "Jane Doe / Acme LLC") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Billing Street Address") }), input(Vector#{ type_("text"), name("billing_address"), attr("placeholder", "500 Market St") }) })
+                        }),
+                        div(Vector#{ cls("form-row"),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Billing City") }), input(Vector#{ type_("text"), name("billing_city"), attr("placeholder", "San Francisco") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Billing Region") }), input(Vector#{ type_("text"), name("billing_region"), attr("placeholder", "CA") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Billing Postal") }), input(Vector#{ type_("text"), name("billing_postal_code"), attr("placeholder", "94105") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Billing Country") }), input(Vector#{ type_("text"), name("billing_country"), attr("placeholder", "United States") }) })
+                        })
+                    })
+                }),
+                div(Vector#{
+                    cls("payment-box"),
                     h3Text("Payment Method"),
                     div(Vector#{
                         cls("form-row"),
@@ -372,6 +397,8 @@ mod Features.Checkout.CheckoutViews {
         refunds: List[Refund],
         returns: List[ReturnRequest],
         events: List[OrderEvent],
+        extras: OrderExtras,
+        customerUpdates: List[OrderEvent],
         guestBasePathOpt: Option[String]
     ): View = {
         let sym = Money.currencySymbolFor(order#currencyCode);
@@ -418,8 +445,27 @@ mod Features.Checkout.CheckoutViews {
                 }),
                 p(Vector#{
                     cls("muted"),
-                    text("Placed on ${order#createdAt} · ${order#customerEmail} · Shipping (${order#shippingMethod}) to ${order#shippingName}, ${order#address}, ${order#city} ${order#stateRegion} ${order#postalCode}, ${order#country}")
+                    text("Placed on ${order#createdAt} · ${order#customerEmail} · Currency: ${order#currencyCode} · Shipping (${order#shippingMethod}) to ${order#shippingName}, ${order#address}, ${order#city} ${order#stateRegion} ${order#postalCode}, ${order#country}")
                 }),
+                when(not String.isEmpty(extras#billingAddress),
+                    p(Vector#{
+                        cls("muted"),
+                        strongText("Bill To: "),
+                        spanText("${extras#billingName}, ${extras#billingAddress}, ${extras#billingCity} ${extras#billingRegion} ${extras#billingPostalCode}, ${extras#billingCountry}")
+                    })
+                ),
+                when(extras#exchangeRateBps != 10000i64,
+                    p(Vector#{ cls("muted"), attr("style", "font-size:0.8rem"), text("Store View Currency: ${extras#currencyCode} (exchange rate ${extras#exchangeRateBps} bps)") })
+                ),
+                when(not List.isEmpty(customerUpdates),
+                    div(Vector#{
+                        cls("note-callout"),
+                        strongText("Order Updates from Merchant:"),
+                        each(customerUpdates, ev ->
+                            p(Vector#{ attr("style", "margin:0.35rem 0 0"), text("${ev#createdAt} (${ev#actor}): ${ev#message}") })
+                        )
+                    })
+                ),
                 when(not String.isEmpty(order#customerNote),
                     p(Vector#{ cls("note-callout"), strongText("Note: "), spanText(order#customerNote) })
                 ),

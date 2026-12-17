@@ -60,19 +60,22 @@ pub mod Features.Auth.AuthFeature {
         throttledAuth |> Router.post("/logout", logoutPost)
     }
 
-    pub def accountRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] = {
-        let base: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
+    pub def accountRoutes(csrfCfg: CsrfConfig, passwordIterations: Int32): Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] = {
+        let base: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
             Router.empty()
                 |> Router.get("/account", accountPage)
                 |> Router.get("/account/downloads", downloadsPage)
                 |> Router.post("/account/profile", updateProfilePost)
+                |> Router.post("/account/password", () -> changePasswordPost(passwordIterations))
                 |> Router.post("/account/addresses", addAddressPost)
                 |> Router.post("/account/addresses/:id/default", setDefaultAddressPost)
                 |> Router.post("/account/addresses/:id/delete", deleteAddressPost)
                 |> Router.get("/wishlist", wishlistPage)
                 |> Router.get("/account/wishlist", wishlistPage)
-                |> Router.post("/wishlist/toggle", toggleWishlistPost);
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
+                |> Router.post("/wishlist/toggle", toggleWishlistPost)
+                |> Router.post("/wishlist/:pid/move-to-cart", moveWishlistItemToCartPost)
+                |> Router.post("/wishlist/add-all-to-cart", addAllWishlistToCartPost);
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
@@ -443,6 +446,65 @@ pub mod Features.Auth.AuthFeature {
         let ids = UserStore.listWishlistProductIds(uid);
         let prods = List.filterMap(pid -> CatalogStore.findById(pid), ids);
         AuthViews.wishlistPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), prods, Session.takeFlash("ok"))
+    }
+
+    pub def changePasswordPost(passwordIterations: Int32): Response \ {Req, HttpError, Auth, Session, Random, UserStore} = {
+        let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
+        let user = UserStore.findById(uid) |> HttpError.orUnauthorized("Account not found");
+        let curPass = Req.optionalFormField("current_password") |> Option.getWithDefault("");
+        let newPass = Req.optionalFormField("new_password") |> Option.getWithDefault("");
+        let confPass = Req.optionalFormField("confirm_password") |> Option.getWithDefault("");
+        if (not Crypto.verifyPassword(curPass, user#passwordHash)) {
+            Session.putFlash("err", "Current password is incorrect.");
+            Response.seeOther("/account")
+        } else if (String.length(newPass) < 8) {
+            Session.putFlash("err", "New password must be at least 8 characters.");
+            Response.seeOther("/account")
+        } else if (newPass != confPass) {
+            Session.putFlash("err", "New password and confirmation do not match.");
+            Response.seeOther("/account")
+        } else {
+            let hash = Crypto.hashPasswordWithIterations(passwordIterations, newPass);
+            let _ = UserStore.updatePasswordHash(uid, hash);
+            Session.putFlash("ok", "Your password has been updated.");
+            Response.seeOther("/account")
+        }
+    }
+
+    pub def moveWishlistItemToCartPost(): Response \ {Req, HttpError, Auth, Session, InventoryStore, UserStore, CartStore} = {
+        let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
+        let pid = Req.requireInt64Param("pid");
+        let owner = "user:${uid}";
+        match InventoryStore.findDefaultVariant(pid) {
+            case None =>
+                Session.putFlash("err", "Product #${pid} is unavailable.");
+                Response.seeOther("/wishlist")
+            case Some(v) =>
+                CartStore.addVariantItem(owner, v#id, pid, 1);
+                if (List.memberOf(pid, UserStore.listWishlistProductIds(uid))) {
+                    let _ = UserStore.toggleWishlist(uid, pid);
+                    ()
+                } else ();
+                Session.putFlash("ok", "Moved item from wishlist to your bag.");
+                Response.seeOther("/cart")
+        }
+    }
+
+    pub def addAllWishlistToCartPost(): Response \ {HttpError, Auth, Session, InventoryStore, UserStore, CartStore} = {
+        let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
+        let ids = UserStore.listWishlistProductIds(uid);
+        let owner = "user:${uid}";
+        let moved = List.foldLeft((acc, pid) ->
+            match InventoryStore.findDefaultVariant(pid) {
+                case Some(v) =>
+                    CartStore.addVariantItem(owner, v#id, pid, 1);
+                    let _ = UserStore.toggleWishlist(uid, pid);
+                    acc + 1
+                case None => acc
+            }
+        , 0, ids);
+        Session.putFlash("ok", "Moved ${moved} wishlist item(s) into your bag.");
+        Response.seeOther("/cart")
     }
 
     pub def toggleWishlistPost(): Response \ {Req, HttpError, Auth, Session, UserStore} = {

@@ -37,6 +37,8 @@ pub mod Features.Catalog.CatalogViews {
         cartCount: Int32,
         filter: CatalogFilter,
         collections: List[Collection],
+        facets: List[(String, String, String, Int32)],
+        activeAttrOpt: Option[(String, String)],
         pg: Page[Product],
         flashOk: Option[String],
         flashErr: Option[String]
@@ -48,6 +50,7 @@ pub mod Features.Catalog.CatalogViews {
             StorefrontExtrasViews.cmsStaticBlockBanner(promoBlockOpt),
             when(not List.isEmpty(collections), renderCollectionsStrip(collections)),
             renderFilterBar(categories, filter),
+            when(not List.isEmpty(facets), renderAttributeFacetsBar(facets, activeAttrOpt)),
             div(Vector#{
                 id("product-grid-container"),
                 renderProductGridInner(settings, csrfTok, filter, pg)
@@ -56,6 +59,29 @@ pub mod Features.Catalog.CatalogViews {
         });
         Shared.Layout.renderShellWithSettings(settings, "Shop", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
     }
+
+    def renderAttributeFacetsBar(
+        facets: List[(String, String, String, Int32)],
+        activeAttrOpt: Option[(String, String)]
+    ): View =
+        div(Vector#{
+            cls("panel"),
+            attr("style", "padding:0.65rem 0.9rem;margin-bottom:1rem;display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center"),
+            strongText("Filter by Spec: "),
+            each(facets, tup -> {
+                let (code, lbl, valS, cnt) = tup;
+                let isSel = activeAttrOpt == Some((code, valS));
+                let hrefUrl = "/?attr_code=${code}&attr_value=${valS}";
+                a(Vector#{
+                    href(hrefUrl),
+                    cls(if (isSel) "btn btn-sm" else "btn btn-secondary btn-sm"),
+                    text("${lbl}: ${valS} (${cnt})")
+                })
+            }),
+            when(Option.nonEmpty(activeAttrOpt),
+                a(Vector#{ href("/"), cls("btn btn-secondary btn-sm"), text("Clear Spec Filter ×") })
+            )
+        })
 
     pub def productGridPartial(settings: StoreSettings, filter: CatalogFilter, pg: Page[Product]): View \ {Session, Random} = {
         let csrfTok = Csrf.token();

@@ -15,7 +15,7 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.22.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.23.0", mount = "weft", security = "unrestricted" }
 ```
 
 Requires **Flix 0.80.0+** and **JDK 21+**.
@@ -138,7 +138,7 @@ let createdId = Db.transactionHttp(() ->
 | **Jobs & Scheduling** | `JobQueue`, `JobStore`, `JobBackend`, `JobWorker`, `Scheduler` | Pure/InMemory/SQLite/Postgres (`SKIP LOCKED`) backends, outbox, deduplication, retries, graceful draining, interval & UTC cron |
 | **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 HTTP client |
 | **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + PubSub, Prometheus, W3C tracing, `/healthz`/`/readyz` |
-| **Specs in Code** | `Codec`, `Endpoint`, `ContractRouter`, `Spec`, `SpecUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s with compile-time reverse URLs (`Endpoint.url`), decision tables (`Spec.table`), state lifecycles + native SVG state diagrams (`Spec.transitions`), self-describing fact sheets (`Spec.expect*`), generative contract fuzzing (`Spec.fuzzContracts`), runtime domain invariants (`Spec.withInvariants`), stateful property specs (`Spec.stateMachine`), 100% status-branch coverage, Editorial Monograph HTML (`SpecUi.writeArtifacts`, `SpecUi.serveDevAt`) & diffable `SPEC.md` |
+| **Contracts & Behaviors** | `Codec`, `Endpoint`, `ContractRouter`, `Behavior`, `BehaviorUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s with compile-time reverse URLs (`Endpoint.url`), generative boundary fuzzing (`ContractRouter.fuzz`), and **E2E-as-Spec Living Behaviors** (`Behavior.record`, `Behavior.recordPure`, `Behavior.recordDual` with `E2E_MODE=pure\|real\|both`, plus zero-JS PM/QA/Eng `/_behaviors` portal, Markdown/JSON exports, and `/_docs/swagger`) |
 | **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects` | Stateless & stateful cookie/CSRF/HTMX testing, diagnostic assertions, `runStandard`/`runManualClock`, `Sqlite.withInMemory` |
 
 ## Examples
@@ -150,8 +150,7 @@ Runnable projects live in [`examples/`](examples/README.md):
 - [`sqlite-notes`](examples/sqlite-notes/) — SQLite REST API with typed `Weft.Sql.*`, migrations, `Db.transactionHttp`, `409 Conflict` mapping
 - [`background-jobs`](examples/background-jobs/) — Virtual-thread `JobWorker`, delayed jobs, backoff retries, clock-driven tests
 - [`html-ssr`](examples/html-ssr/) — Pure `Weft.View` server-rendered HTML, forms, `Middleware.errorHtml`
-- [`spec-driven`](examples/spec-driven/) — Specifications in code: decision tables (`Spec.tableUnder`), state lifecycles (`Spec.transitionsUnder`), self-describing fact sheets (`Spec.expect*`), generative `Codec`/`ContractRouter` fuzzing, runtime domain invariants, state-machine property specs, 100% status-branch coverage, and `SpecUi.writeHtml` + `Spec.writeMarkdown` exports
-- [`ecommerce`](examples/ecommerce/) — Full **Weft Roasters** store (Vertical Slices, SSR + HTMX, SQLite WAL, `Weft.Sql.*`, sessions/CSRF/PBKDF2, multipart uploads, outbox jobs, mailer, scheduler, plus domain decision tables, fulfillment state machine, checkout/rollback fact sheets, and 100% status-branch coverage)
+- [`ecommerce`](examples/ecommerce/) — Full **Weft Commerce** platform (Magento CE 2.4.x parity, 19 algebraic-effect domain stores, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable payment drivers, GraphQL, Admin REST API, 84 dual-mode E2E behaviors, and `/_behaviors` Living Behavior Portal)
 
 ```bash
 cd examples/hello-world && flix test && flix run

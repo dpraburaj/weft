@@ -261,6 +261,7 @@ mod NotesApp {
 def main(): Unit \ IO = {
     use Time.Clock;
     use weft::Weft.App;
+    use weft::Weft.BehaviorUi;
     use weft::Weft.Db.Sqlite;
     use weft::Weft.Db.SqliteConfig;
     use weft::Weft.DbError;
@@ -268,7 +269,6 @@ def main(): Unit \ IO = {
     use weft::Weft.Migration;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
-    use weft::Weft.SpecUi;
 
     match Sqlite.open(SqliteConfig.file("notes.db")) {
         case Err(msg) =>
@@ -294,12 +294,12 @@ def main(): Unit \ IO = {
                           with HttpError.runAsJson
                           with Logger.runWithIO
                           with Clock.runWithIO;
-                    let portal = SpecUi.make("SQLite Notes API", "1.0.0")
-                        |> SpecUi.withEndpoints(NotesApp.endpointSpecs());
-                    let ioApp = SpecUi.serveDevAt("/_specs", "build", portal, baseIoApp);
+                    let portal = BehaviorUi.make("SQLite Notes API", "1.0.0")
+                        |> BehaviorUi.withEndpoints(NotesApp.endpointSpecs());
+                    let ioApp = BehaviorUi.serve(portal, baseIoApp);
 
                     println("Starting Weft SQLite Notes server on http://127.0.0.1:8080 (db: notes.db)");
-                    println("  Specs UI: http://127.0.0.1:8080/_specs");
+                    println("  Behaviors: http://127.0.0.1:8080/_behaviors  ·  API Docs: http://127.0.0.1:8080/_docs/swagger");
                     println("Try:");
                     println("  curl -X POST http://127.0.0.1:8080/api/notes \\");
                     println("       -H 'Authorization: Bearer writer-token' \\");

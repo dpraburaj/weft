@@ -1,6 +1,7 @@
 pub mod Features.Cart {
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
+    use Features.Catalog.InventoryStore
     use Features.Catalog.ModifierStore
     use Features.Catalog.ProductExtrasStore
     use Features.Pricing.PricingRuleStore
@@ -60,11 +61,17 @@ pub mod Features.Cart {
         country: String,
         stateRegion: String,
         lines: List[CartLine]
-    ): List[ShippingRate] \ {PricingRuleStore} = {
+    ): List[ShippingRate] \ {InventoryStore, PricingRuleStore} = {
         let tableRules = PricingRuleStore.listTableRates(true);
         if (List.isEmpty(tableRules)) shippingRates
         else {
-            let totalWeight = List.foldLeft((acc, l) -> acc + Int32.toInt64(l#quantity) * 250i64, 0i64, lines);
+            let totalWeight = List.foldLeft((acc, l) -> {
+                let unitGrams = InventoryStore.findVariantById(l#variantId)
+                    |> Option.map(v -> v#weightGrams)
+                    |> Option.filter(w -> w > 0)
+                    |> Option.getWithDefault(250);
+                acc + Int32.toInt64(l#quantity) * Int32.toInt64(unitGrams)
+            }, 0i64, lines);
             let subCents = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, lines);
             match PricingEngine.resolveTableRateShipping(subCents, totalWeight, country, stateRegion, tableRules) {
                 case None => shippingRates
@@ -123,7 +130,7 @@ pub mod Features.Cart {
         freeShipThresholdCents: Int64,
         shippingRates: List[ShippingRate],
         taxRules: List[TaxRule]
-    ): (CartSummary, List[CartLine], List[ShippingRate], Bool, Option[PromoCode]) \ {Session, CatalogStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    ): (CartSummary, List[CartLine], List[ShippingRate], Bool, Option[PromoCode]) \ {Session, CatalogStore, InventoryStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let rawLines = CartStore.getLines(ownerKey);
         let pricedLines = applyMagentoPricingToLines(userIdOpt, rawLines);
         let digitalOnly = isDigitalOnlyCart(pricedLines);
@@ -153,7 +160,7 @@ pub mod Features.Cart {
             case Some(bp) => bp :: baseAutos
             case None     => baseAutos
         };
-        let summary = Domain.summarizeCheckoutWithRates(
+        let summary = Domain.summarizeCheckoutWithTaxClasses(
             pricedLines,
             activePromo(),
             allAutos,
@@ -164,7 +171,8 @@ pub mod Features.Cart {
             freeShipThresholdCents,
             allRates,
             effTaxRules,
-            activeCartNote()
+            activeCartNote(),
+            pid -> ProductExtrasStore.getProductMeta(pid)#taxClass
         );
         (summary, pricedLines, allRates, digitalOnly, bogoPromoOpt)
     }

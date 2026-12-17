@@ -48,7 +48,8 @@ pub mod Features.Pricing.PricingRuleStore {
             let rulesRef = Ref.fresh(rc, Nil);
             let tableRatesRef = Ref.fresh(rc,
                 { id = 1i64, country = "United States", stateRegion = "*", conditionType = "weight", minCondition = 0i64, maxCondition = Some(1000i64), priceCents = 650i64, active = true } ::
-                { id = 2i64, country = "*", stateRegion = "*", conditionType = "weight", minCondition = 0i64, maxCondition = None, priceCents = 1900i64, active = true } ::
+                { id = 2i64, country = "United States", stateRegion = "*", conditionType = "weight", minCondition = 1001i64, maxCondition = None, priceCents = 1200i64, active = true } ::
+                { id = 3i64, country = "*", stateRegion = "*", conditionType = "weight", minCondition = 0i64, maxCondition = None, priceCents = 1900i64, active = true } ::
                 Nil
             );
             let nextId = Ref.fresh(rc, 50i64);

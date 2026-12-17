@@ -22,10 +22,10 @@ pub mod Support.DbHarness {
     use Features.Pricing.PricingRuleStore
     use Features.StoreViews.StoreViewStore
     use Shared.Schema
-    use Specs.ShopSpec
     use Support.Fixtures
     use Time.Clock
     use weft::Weft.App
+    use weft::Weft.BehaviorUi
     use weft::Weft.Body
     use weft::Weft.Cache
     use weft::Weft.ClientRequest
@@ -55,7 +55,6 @@ pub mod Support.DbHarness {
     use weft::Weft.Response
     use weft::Weft.Row
     use weft::Weft.SessionStore
-    use weft::Weft.SpecUi
     use weft::Weft.SqlValue
     use weft::Weft.StaticStore
     use weft::Weft.Status
@@ -132,35 +131,15 @@ pub mod Support.DbHarness {
         let storageStore = Storage.makeInMemory();
         let metricsStore = Metrics.makeInMemory();
         let pubsubBroker = PubSub.makeInMemory();
-        let catalogWired: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
-            app
-                |> Layer.provide(CatalogStore.runWithDb)
-                |> Layer.provide(InventoryStore.runWithDb)
-                |> Layer.provide(CollectionStore.runWithDb)
-                |> Layer.provide(ReviewStore.runWithDb)
-                |> Layer.provide(ShippingTaxStore.runWithDb)
-                |> Layer.provide(StoreSettingsStore.runWithDb);
-
-        let magentoWired: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
-            catalogWired
-                |> Layer.provide(PricingRuleStore.runWithDb)
-                |> Layer.provide(StoreViewStore.runWithDb)
-                |> Layer.provide(ProductExtrasStore.runWithDb)
-                |> Layer.provide(SalesDocStore.runWithDb)
-                |> Layer.provide(AdminSecurityStore.runWithDb)
-                |> Layer.provide(ModifierStore.runWithDb);
-
         let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-            magentoWired
-                |> Layer.provide(CartStore.runWithDb)
-                |> Layer.provide(UserStore.runWithDb)
-                |> Layer.provide(OrderStore.runWithDb)
-                |> Layer.provide(ReturnStore.runWithDb)
-                |> Layer.provide(DraftOrderStore.runWithDb)
-                |> Layer.provide(AnalyticsStore.runWithDb)
-                |> Layer.provide(WebhookStore.runWithDb);
+            app
+                |> LiveServer.wireCatalogDomain
+                |> LiveServer.wireMagentoDomain
+                |> LiveServer.wireCartAndUser
+                |> LiveServer.wireOrderStoreOnly
+                |> LiveServer.wirePostOrderStores;
 
-        let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
+        let infraStep1: App[{Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, HttpError, PubSub, IO}] =
             commerceWired
                 |> Layer.provide(SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret()))
                 |> Layer.provide(SessionStore.runWithDb)
@@ -169,19 +148,18 @@ pub mod Support.DbHarness {
                 |> Layer.provide(RateLimiter.runWithDb)
                 |> Layer.provide(Storage.runInMemory(storageStore))
                 |> Layer.provide(StorageError.runToHttpError)
+                |> LiveServer.noInlineApp;
+
+        let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
+            infraStep1
                 |> Layer.provide(PubSub.runInMemory(pubsubBroker))
                 |> Layer.provide(Metrics.runInMemory(metricsStore))
                 |> Layer.provide(Tracing.runNoop)
-                |> Layer.provide(StaticStore.runPure(staticAssets));
+                |> Layer.provide(StaticStore.runPure(staticAssets))
+                |> LiveServer.noInlineApp;
 
         let wiredShopApp: App[IO] =
-            infraWired
-                |> Layer.provide(Sqlite.runWith(db))
-                |> Layer.provide(DbError.runToHttpErrorSafe)
-                |> Layer.provide(HttpError.runAsHtml)
-                |> Layer.provide(Random.runWithSecureRandom)
-                |> Layer.provide(Clock.runWithIO)
-                |> Layer.provide(Logger.runWithIO);
+            infraWired |> LiveServer.wireSqliteAndIo(db);
 
         let readinessChecks = Health.empty() |> Health.checkSqlite("sqlite-wal", db);
         let baseApp: App[IO] = req -> {
@@ -194,7 +172,7 @@ pub mod Support.DbHarness {
             else
                 wiredShopApp(req)
         };
-        SpecUi.serveDevAt("/_specs", "build", ShopSpec.portalUi(), baseApp)
+        BehaviorUi.serve(LiveServer.behaviorPortalUi(), baseApp)
     }
 
     pub def drainJobs(db: SqliteDb): List[Email] \ IO = {

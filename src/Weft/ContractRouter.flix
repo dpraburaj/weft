@@ -22,8 +22,8 @@ pub mod Weft.ContractRouter {
     ///
     /// Single-source-of-truth router pairing a `Weft.Router[ef]` with its declared
     /// `List[EndpointMeta]` contracts. Registering an endpoint via `ContractRouter.implement`
-    /// simultaneously wires runtime routing, validation, OpenAPI 3.1 generation, `Weft.Spec`
-    /// coverage tracking, generative boundary fuzzing (`ContractRouter.fuzz`), and `Weft.SpecUi`.
+    /// simultaneously wires runtime routing, validation, OpenAPI 3.1 generation,
+    /// generative boundary fuzzing (`ContractRouter.fuzz`), and `Weft.BehaviorUi` API docs.
     ///
     pub enum ContractRouter[ef: Eff] {
         case ContractRouter({

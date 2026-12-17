@@ -1,6 +1,6 @@
 # Weft Examples
 
-Each directory below is a standalone Flix project demonstrating a different slice of **Weft**. Every example includes a runnable virtual-thread HTTP server (`flix run`) and a test suite (`flix test`) whose real E2E journeys double as living **`Weft.Spec`** specifications with 100% route coverage and **`Weft.SpecUi`** Editorial Monograph HTML rendering.
+Each directory below is a standalone Flix project demonstrating a different slice of **Weft**. Every example includes a runnable virtual-thread HTTP server (`flix run`) and a test suite (`flix test`).
 
 ## Index
 
@@ -11,8 +11,7 @@ Each directory below is a standalone Flix project demonstrating a different slic
 | [`sqlite-notes`](sqlite-notes/) | Persistent REST API backed by embedded SQLite and typed `Weft.Sql.*` (`Col`/`Table`/`Query`/`Insert`/`Update`), `Migration.runAll`, `Db.transactionHttp` atomic batch rollback on `HttpError`/`DbError`, `Middleware.dbErrorToHttp` (`409 Conflict`), CORS, security headers, RBAC, and `Sqlite.withInMemory` + `TestAssert` tests. |
 | [`background-jobs`](background-jobs/) | HTTP API dispatching immediate & delayed jobs via `JobQueue`, Java 21 virtual-thread `JobWorker` pool, exponential backoff retries via `JobError`, and deterministic zero-sleep pure worker tests with `JobStore.runPure` & `TestEffects.runManualClock`. |
 | [`html-ssr`](html-ssr/) | Ergonomic server-rendered HTML with the pure `Weft.View` builder (`View.pageWithHead`, `clsIf`, `each`, `whenSome`), form handling, `Middleware.errorHtml`, and pure zero-IO SSR tests. |
-| [`spec-driven`](spec-driven/) | Specifications in code: decision tables (`Spec.tableUnder`), state lifecycles (`Spec.transitionsUnder` + native state SVG), self-describing fact sheets (`Spec.expect*`), generative `ContractRouter` fuzzing, runtime invariants, stateful model specs, 100% route + status-branch coverage, and `build/spec-report.html` + `build/SPEC.md` exports. |
-| [`ecommerce`](ecommerce/) | Full real-world **Weft Roasters** e-commerce store: SSR HTML + HTMX catalog (`Weft.Sql.*`/`Page`), HTMX cart + promo rules, SQLite sessions/CSRF/PBKDF2 auth + guest cart merge, atomic stock reservation + outbox `JobWorker`, admin RBAC + multipart image uploads, JSON/SSE API, and domain decision tables, fulfillment state machine, checkout/rollback fact sheets, and 100% status-branch coverage. |
+| [`ecommerce`](ecommerce/) | Full **Weft Commerce** platform: Magento CE 2.4.x parity, 19 algebraic-effect domain stores, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable payment drivers, GraphQL, Admin REST API, 84 dual-mode E2E behaviors (`E2E_MODE=pure\|real\|both`), and `/_behaviors` Living Behavior Portal. |
 
 ## Running Any Example
 

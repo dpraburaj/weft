@@ -31,7 +31,7 @@ pub mod Features.Catalog.CatalogStorePure {
             } with handler CatalogStore {
                 def listProducts(filter, k) = {
                     let active = List.filter(p -> p#status == "active", Ref.get(prodsRef));
-                    let filtered = filterProductsPure(filter, active);
+                    let filtered = filterProductsPure(filter, Ref.get(catsRef), active);
                     let sorted = sortProductsPure(filter#sort, filtered);
                     let total = Int32.toInt64(List.length(sorted));
                     let offset = (filter#page - 1) * filter#perPage;
@@ -182,11 +182,24 @@ pub mod Features.Catalog.CatalogStorePure {
         List.append(base, sub :: Nil)
     }
 
-    def filterProductsPure(filter: CatalogFilter, prods: List[Product]): List[Product] =
+    def expandCategorySlugsPure(selectedSlug: String, cats: List[Category]): List[String] = {
+        let trimmed = String.trim(selectedSlug);
+        match List.find(c -> c#slug == trimmed, cats) {
+            case None => trimmed :: Nil
+            case Some(parent) =>
+                let childSlugs = cats
+                    |> List.filter(c -> c#parentId == Some(parent#id))
+                    |> List.map(c -> c#slug);
+                trimmed :: childSlugs
+        }
+    }
+
+    def filterProductsPure(filter: CatalogFilter, cats: List[Category], prods: List[Product]): List[Product] =
         prods
             |> List.filter(p -> match filter#category {
-                case Some(c) => p#category == c
-                case None    => true
+                case Some(c) if not String.isEmpty(String.trim(c)) =>
+                    List.memberOf(p#category, expandCategorySlugsPure(c, cats))
+                case _ => true
             })
             |> List.filter(p -> match filter#tag {
                 case Some(t) => String.contains({substr = String.toLowerCase(t)}, String.toLowerCase(p#tags))

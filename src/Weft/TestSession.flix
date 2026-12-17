@@ -155,7 +155,7 @@ pub mod Weft.TestSession {
 
     ///
     /// Enables or disables recording of HTTP request/response exchanges on `s`
-    /// (used by `Weft.Spec.step` to turn normal E2E tests into living specifications).
+    /// (useful for inspecting request/response exchanges in E2E tests and `Weft.Behavior`).
     ///
     pub def withRecording(enabled: Bool, s: TestSession[r]): TestSession[r] \ r = {
         let TestSession.TestSession(st) = s;

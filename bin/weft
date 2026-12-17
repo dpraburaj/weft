@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.22.0"
+CLI_VERSION = "0.23.0"
 DEFAULT_FLIX_VERSION = "0.80.0"
-DEFAULT_WEFT_VERSION = "0.22.0"
+DEFAULT_WEFT_VERSION = "0.23.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -159,7 +159,7 @@ def render_env_example(spec: ProjectSpec) -> str:
 
 def render_readme(spec: ProjectSpec) -> str:
     endpoints = [
-        "- `GET /_specs` — Live Editorial Monograph Specification UI, OpenAPI 3.1 & Markdown export",
+        "- `GET /_behaviors` — Live PM/QA/Engineering E2E Behavior Portal (`/_behaviors/spec.md`, `/_behaviors/report.json`) & Swagger UI (`/_docs/swagger`)",
         "- `GET /healthz` — Liveness probe (`200 OK`)",
         "- `GET /readyz` — Readiness probe (checks database connectivity when enabled)",
         "- `GET /metrics` — Prometheus / OpenMetrics endpoint",
@@ -861,7 +861,7 @@ use weft::Weft.Random
 use weft::Weft.Router
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -882,7 +882,7 @@ def main(): Unit \\ IO = {{
                     let metricsStore = Metrics.makeInMemory();
                     let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
                     let router = App.buildRouter(checks);
-                    let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+                    let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
                     let ioApp: App[IO] = router
                         |> Router.toApp
                         |> Layer.provide(NoteStore.runWithDb)
@@ -894,11 +894,11 @@ def main(): Unit \\ IO = {{
                         |> Layer.provide(Logger.runWithIO)
                         |> Layer.provide(Clock.runWithIO)
                         |> Layer.provide(Random.runWithSecureRandom)
-                        |> SpecUi.serveDevAt("/_specs", "build", specUi);
+                        |> BehaviorUi.serve(behaviorUi);
                     let srvCfg = ServerConfig.default()
                         |> ServerConfig.withHost(cfg#host)
                         |> ServerConfig.withPort(cfg#port);
-                    println("Listening on http://${{cfg#host}}:${{cfg#port}} (specs: http://${{cfg#host}}:${{cfg#port}}/_specs)");
+                    println("Listening on http://${{cfg#host}}:${{cfg#port}} (behaviors: http://${{cfg#host}}:${{cfg#port}}/_behaviors)");
                     match Server.serveWithShutdown(srvCfg, (() -> Sqlite.close(db)) :: Nil, ioApp) {{
                         case Ok(())   => ()
                         case Err(msg) => println("Server error: ${{msg}}")
@@ -925,7 +925,7 @@ use weft::Weft.Random
 use weft::Weft.Router
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -950,7 +950,7 @@ def main(): Unit \\ IO = {{
                             let metricsStore = Metrics.makeInMemory();
                             let checks = Health.empty() |> Health.checkPostgres("postgres", db);
                             let router = App.buildRouter(checks);
-                            let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+                            let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
                             let ioApp: App[IO] = router
                                 |> Router.toApp
                                 |> Layer.provide(NoteStore.runWithDb)
@@ -962,11 +962,11 @@ def main(): Unit \\ IO = {{
                                 |> Layer.provide(Logger.runWithIO)
                                 |> Layer.provide(Clock.runWithIO)
                                 |> Layer.provide(Random.runWithSecureRandom)
-                                |> SpecUi.serveDevAt("/_specs", "build", specUi);
+                                |> BehaviorUi.serve(behaviorUi);
                             let srvCfg = ServerConfig.default()
                                 |> ServerConfig.withHost(cfg#host)
                                 |> ServerConfig.withPort(cfg#port);
-                            println("Listening on http://${{cfg#host}}:${{cfg#port}} (specs: http://${{cfg#host}}:${{cfg#port}}/_specs)");
+                            println("Listening on http://${{cfg#host}}:${{cfg#port}} (behaviors: http://${{cfg#host}}:${{cfg#port}}/_behaviors)");
                             match Server.serveWithShutdown(srvCfg, (() -> Postgres.close(db)) :: Nil, ioApp) {{
                                 case Ok(())   => ()
                                 case Err(msg) => println("Server error: ${{msg}}")
@@ -987,7 +987,7 @@ use weft::Weft.Metrics
 use weft::Weft.Random
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -995,7 +995,7 @@ def main(): Unit \\ IO = {{
     let noteStore = NoteStore.makeInMemory(Nil);
     let metricsStore = Metrics.makeInMemory();
     let router = App.buildRouter(Health.empty());
-    let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+    let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
     let ioApp: App[IO] = App.buildApp(Health.empty())
         |> Layer.provide(NoteStore.runInMemory(noteStore))
         |> Layer.provide(Metrics.runInMemory(metricsStore))
@@ -1003,11 +1003,11 @@ def main(): Unit \\ IO = {{
         |> Layer.provide(Logger.runWithIO)
         |> Layer.provide(Clock.runWithIO)
         |> Layer.provide(Random.runWithSecureRandom)
-        |> SpecUi.serveDevAt("/_specs", "build", specUi);
+        |> BehaviorUi.serve(behaviorUi);
     let srvCfg = ServerConfig.default()
         |> ServerConfig.withHost(cfg#host)
         |> ServerConfig.withPort(cfg#port);
-    println("Listening on http://${{cfg#host}}:${{cfg#port}} (specs: http://${{cfg#host}}:${{cfg#port}}/_specs)");
+    println("Listening on http://${{cfg#host}}:${{cfg#port}} (behaviors: http://${{cfg#host}}:${{cfg#port}}/_behaviors)");
     match Server.serveWithShutdown(srvCfg, Nil, ioApp) {{
         case Ok(())   => ()
         case Err(msg) => println("Server error: ${{msg}}")
@@ -1122,36 +1122,23 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
 
     spec_test = f"""
     @Test
-    def testExecutableSpecifications(): Unit \\ {{Assert, IO}} = {{
-        let router = App.buildRouter(Health.empty());
+    def testCreatingNoteMakesItImmediatelyVisible(): Unit \\ {{Assert, IO}} = {{
         let baseApp = App.buildApp(Health.empty())
             |> Layer.provide(Metrics.runPure)
             |> Layer.provide(Tracing.runNoop)
             |> Layer.provide(TestEffects.runSilentLogger)
             |> Layer.provide(TestEffects.runFixedClock(1000i64))
             |> Layer.provide(Random.runDeterministic(1i64));
-        let j1 = Spec.clause("Notes", "Creating a note makes it immediately visible", () ->
-            NoteStore.runPure(Nil, () -> region rc {{
-                let app = baseApp;
+        NoteStore.runPure(Nil, () ->
+            Behavior.recordPure("Notes", "User", "Creating a note makes it immediately visible", baseApp, app -> region rc {{
                 let sess = TestSession.make(rc);
-                let (createRes, listRes) = Spec.whenStep("Create a note and fetch notes", sess, () -> {{
-                    let r1 = {spec_create_call};
-                    let r2 = TestSession.get("{spec_read_path}", app, sess);
-                    (r1, r2)
-                }});
-                Spec.expectEq("Create status", {spec_expected_create}, Response.status(createRes));
-                Spec.expectEq("Read status", Status.ok(), Response.status(listRes));
-                Spec.expectTrue("Created note appears in listing", String.contains({{substr = "Verified Spec"}}, Response.body(listRes)))
+                let createRes = {spec_create_call};
+                let listRes = TestSession.get("{spec_read_path}", app, sess);
+                assertEq(expected = {spec_expected_create}, Response.status(createRes));
+                assertEq(expected = Status.ok(), Response.status(listRes));
+                assertTrue(String.contains({{substr = "Verified Spec"}}, Response.body(listRes)))
             }})
-        );
-        let report = Spec.report("{spec.title}", "0.1.0", j1 :: Nil)
-            |> Spec.withRouterCoverage(router);
-        Spec.assertAll(report);
-        let ui = SpecUi.make("{spec.title}", "0.1.0")
-            |> SpecUi.withRouter(router)
-            |> SpecUi.withReport(report);
-        let _ = SpecUi.writeArtifacts("build", ui);
-        ()
+        )
     }}
 """
 
@@ -1165,8 +1152,7 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
     use weft::Weft.Metrics
     use weft::Weft.Random
     use weft::Weft.Response
-    use weft::Weft.Spec
-    use weft::Weft.SpecUi
+    use weft::Weft.Behavior
     use weft::Weft.Status
     use weft::Weft.TestClient
     use weft::Weft.TestEffects
@@ -1762,7 +1748,7 @@ use weft::Weft.Random
 use weft::Weft.Router
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -1783,7 +1769,7 @@ def main(): Unit \\ IO = {{
                     let metricsStore = Metrics.makeInMemory();
                     let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
                     let router = HttpApp.buildRouter(checks);
-                    let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+                    let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
                     let ioApp: App[IO] = router
                         |> Router.toApp
                         |> Layer.provide(SqlNoteRepository.runWithDb)
@@ -1795,11 +1781,11 @@ def main(): Unit \\ IO = {{
                         |> Layer.provide(Logger.runWithIO)
                         |> Layer.provide(Clock.runWithIO)
                         |> Layer.provide(Random.runWithSecureRandom)
-                        |> SpecUi.serveDevAt("/_specs", "build", specUi);
+                        |> BehaviorUi.serve(behaviorUi);
                     let srvCfg = ServerConfig.default()
                         |> ServerConfig.withHost(cfg#host)
                         |> ServerConfig.withPort(cfg#port);
-                    println("Listening on http://${{cfg#host}}:${{cfg#port}} (specs: http://${{cfg#host}}:${{cfg#port}}/_specs)");
+                    println("Listening on http://${{cfg#host}}:${{cfg#port}} (behaviors: http://${{cfg#host}}:${{cfg#port}}/_behaviors)");
                     match Server.serveWithShutdown(srvCfg, (() -> Sqlite.close(db)) :: Nil, ioApp) {{
                         case Ok(())   => ()
                         case Err(msg) => println("Server error: ${{msg}}")
@@ -1827,7 +1813,7 @@ use weft::Weft.Random
 use weft::Weft.Router
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -1852,7 +1838,7 @@ def main(): Unit \\ IO = {{
                             let metricsStore = Metrics.makeInMemory();
                             let checks = Health.empty() |> Health.checkPostgres("postgres", db);
                             let router = HttpApp.buildRouter(checks);
-                            let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+                            let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
                             let ioApp: App[IO] = router
                                 |> Router.toApp
                                 |> Layer.provide(SqlNoteRepository.runWithDb)
@@ -1864,11 +1850,11 @@ def main(): Unit \\ IO = {{
                                 |> Layer.provide(Logger.runWithIO)
                                 |> Layer.provide(Clock.runWithIO)
                                 |> Layer.provide(Random.runWithSecureRandom)
-                                |> SpecUi.serveDevAt("/_specs", "build", specUi);
+                                |> BehaviorUi.serve(behaviorUi);
                             let srvCfg = ServerConfig.default()
                                 |> ServerConfig.withHost(cfg#host)
                                 |> ServerConfig.withPort(cfg#port);
-                            println("Listening on http://${{cfg#host}}:${{cfg#port}} (specs: http://${{cfg#host}}:${{cfg#port}}/_specs)");
+                            println("Listening on http://${{cfg#host}}:${{cfg#port}} (behaviors: http://${{cfg#host}}:${{cfg#port}}/_behaviors)");
                             match Server.serveWithShutdown(srvCfg, (() -> Postgres.close(db)) :: Nil, ioApp) {{
                                 case Ok(())   => ()
                                 case Err(msg) => println("Server error: ${{msg}}")
@@ -1889,7 +1875,7 @@ use weft::Weft.Metrics
 use weft::Weft.Random
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -1897,7 +1883,7 @@ def main(): Unit \\ IO = {{
     let store = InMemoryNoteRepository.make(Nil);
     let metricsStore = Metrics.makeInMemory();
     let router = HttpApp.buildRouter(Health.empty());
-    let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+    let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
     let ioApp: App[IO] = HttpApp.buildApp(Health.empty())
         |> Layer.provide(InMemoryNoteRepository.runInMemory(store))
         |> Layer.provide(Metrics.runInMemory(metricsStore))
@@ -1905,11 +1891,11 @@ def main(): Unit \\ IO = {{
         |> Layer.provide(Logger.runWithIO)
         |> Layer.provide(Clock.runWithIO)
         |> Layer.provide(Random.runWithSecureRandom)
-        |> SpecUi.serveDevAt("/_specs", "build", specUi);
+        |> BehaviorUi.serve(behaviorUi);
     let srvCfg = ServerConfig.default()
         |> ServerConfig.withHost(cfg#host)
         |> ServerConfig.withPort(cfg#port);
-    println("Listening on http://${{cfg#host}}:${{cfg#port}} (specs: http://${{cfg#host}}:${{cfg#port}}/_specs)");
+    println("Listening on http://${{cfg#host}}:${{cfg#port}} (behaviors: http://${{cfg#host}}:${{cfg#port}}/_behaviors)");
     match Server.serveWithShutdown(srvCfg, Nil, ioApp) {{
         case Ok(())   => ()
         case Err(msg) => println("Server error: ${{msg}}")
@@ -2013,36 +1999,23 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
 
     spec_test = f"""
     @Test
-    def testExecutableSpecifications(): Unit \\ {{Assert, IO}} = {{
-        let router = HttpApp.buildRouter(Health.empty());
+    def testSavingNotePersistsThroughHttpAdapter(): Unit \\ {{Assert, IO}} = {{
         let baseApp = HttpApp.buildApp(Health.empty())
             |> Layer.provide(Metrics.runPure)
             |> Layer.provide(Tracing.runNoop)
             |> Layer.provide(TestEffects.runSilentLogger)
             |> Layer.provide(TestEffects.runFixedClock(1000i64))
             |> Layer.provide(Random.runDeterministic(1i64));
-        let j1 = Spec.clause("Notes", "Saving a note persists it through the inbound HTTP adapter", () ->
-            InMemoryNoteRepository.runPure(Nil, () -> region rc {{
-                let app = baseApp;
+        InMemoryNoteRepository.runPure(Nil, () ->
+            Behavior.recordPure("Notes", "User", "Saving a note persists it through the inbound HTTP adapter", baseApp, app -> region rc {{
                 let sess = TestSession.make(rc);
-                let (createRes, listRes) = Spec.whenStep("Create a note and fetch notes", sess, () -> {{
-                    let r1 = {spec_create_call};
-                    let r2 = TestSession.get("{spec_read_path}", app, sess);
-                    (r1, r2)
-                }});
-                Spec.expectEq("Create status", {spec_expected_create}, Response.status(createRes));
-                Spec.expectEq("Read status", Status.ok(), Response.status(listRes));
-                Spec.expectTrue("Created note appears in listing", String.contains({{substr = "Verified Spec"}}, Response.body(listRes)))
+                let createRes = {spec_create_call};
+                let listRes = TestSession.get("{spec_read_path}", app, sess);
+                assertEq(expected = {spec_expected_create}, Response.status(createRes));
+                assertEq(expected = Status.ok(), Response.status(listRes));
+                assertTrue(String.contains({{substr = "Verified Spec"}}, Response.body(listRes)))
             }})
-        );
-        let report = Spec.report("{spec.title}", "0.1.0", j1 :: Nil)
-            |> Spec.withRouterCoverage(router);
-        Spec.assertAll(report);
-        let ui = SpecUi.make("{spec.title}", "0.1.0")
-            |> SpecUi.withRouter(router)
-            |> SpecUi.withReport(report);
-        let _ = SpecUi.writeArtifacts("build", ui);
-        ()
+        )
     }}
 """
 
@@ -2057,8 +2030,7 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
     use weft::Weft.Metrics
     use weft::Weft.Random
     use weft::Weft.Response
-    use weft::Weft.Spec
-    use weft::Weft.SpecUi
+    use weft::Weft.Behavior
     use weft::Weft.Status
     use weft::Weft.TestClient
     use weft::Weft.TestEffects
@@ -2396,7 +2368,7 @@ use weft::Weft.Random
 use weft::Weft.Router
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -2420,7 +2392,7 @@ def main(): Unit \\ IO = {{
                     let metricsStore = Metrics.makeInMemory();
                     let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
                     let router = App.buildRouter(checks);
-                    let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+                    let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
                     let ioApp: App[IO] = router
                         |> Router.toApp
                         |> Layer.provide(App.runNoteStoreWithDb)
@@ -2432,11 +2404,11 @@ def main(): Unit \\ IO = {{
                         |> Layer.provide(Logger.runWithIO)
                         |> Layer.provide(Clock.runWithIO)
                         |> Layer.provide(Random.runWithSecureRandom)
-                        |> SpecUi.serveDevAt("/_specs", "build", specUi);
+                        |> BehaviorUi.serve(behaviorUi);
                     let srvCfg = ServerConfig.default()
                         |> ServerConfig.withHost(host)
                         |> ServerConfig.withPort(port);
-                    println("Listening on http://${{host}}:${{port}} (specs: http://${{host}}:${{port}}/_specs)");
+                    println("Listening on http://${{host}}:${{port}} (behaviors: http://${{host}}:${{port}}/_behaviors)");
                     match Server.serveWithShutdown(srvCfg, (() -> Sqlite.close(db)) :: Nil, ioApp) {{
                         case Ok(())   => ()
                         case Err(msg) => println("Server error: ${{msg}}")
@@ -2462,7 +2434,7 @@ use weft::Weft.Random
 use weft::Weft.Router
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -2489,7 +2461,7 @@ def main(): Unit \\ IO = {{
                             let metricsStore = Metrics.makeInMemory();
                             let checks = Health.empty() |> Health.checkPostgres("postgres", db);
                             let router = App.buildRouter(checks);
-                            let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+                            let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
                             let ioApp: App[IO] = router
                                 |> Router.toApp
                                 |> Layer.provide(App.runNoteStoreWithDb)
@@ -2501,11 +2473,11 @@ def main(): Unit \\ IO = {{
                                 |> Layer.provide(Logger.runWithIO)
                                 |> Layer.provide(Clock.runWithIO)
                                 |> Layer.provide(Random.runWithSecureRandom)
-                                |> SpecUi.serveDevAt("/_specs", "build", specUi);
+                                |> BehaviorUi.serve(behaviorUi);
                             let srvCfg = ServerConfig.default()
                                 |> ServerConfig.withHost(host)
                                 |> ServerConfig.withPort(port);
-                            println("Listening on http://${{host}}:${{port}} (specs: http://${{host}}:${{port}}/_specs)");
+                            println("Listening on http://${{host}}:${{port}} (behaviors: http://${{host}}:${{port}}/_behaviors)");
                             match Server.serveWithShutdown(srvCfg, (() -> Postgres.close(db)) :: Nil, ioApp) {{
                                 case Ok(())   => ()
                                 case Err(msg) => println("Server error: ${{msg}}")
@@ -2524,7 +2496,7 @@ use weft::Weft.Metrics
 use weft::Weft.Random
 use weft::Weft.Server
 use weft::Weft.ServerConfig
-use weft::Weft.SpecUi
+use weft::Weft.BehaviorUi
 use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
@@ -2535,7 +2507,7 @@ def main(): Unit \\ IO = {{
     let store = App.makeInMemoryStore();
     let metricsStore = Metrics.makeInMemory();
     let router = App.buildRouter(Health.empty());
-    let specUi = SpecUi.make("{spec.title}", "0.1.0") |> SpecUi.withRouter(router);
+    let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
     let ioApp: App[IO] = App.buildApp(Health.empty())
         |> Layer.provide(App.runNoteStoreInMemory(store))
         |> Layer.provide(Metrics.runInMemory(metricsStore))
@@ -2543,11 +2515,11 @@ def main(): Unit \\ IO = {{
         |> Layer.provide(Logger.runWithIO)
         |> Layer.provide(Clock.runWithIO)
         |> Layer.provide(Random.runWithSecureRandom)
-        |> SpecUi.serveDevAt("/_specs", "build", specUi);
+        |> BehaviorUi.serve(behaviorUi);
     let srvCfg = ServerConfig.default()
         |> ServerConfig.withHost(host)
         |> ServerConfig.withPort(port);
-    println("Listening on http://${{host}}:${{port}} (specs: http://${{host}}:${{port}}/_specs)");
+    println("Listening on http://${{host}}:${{port}} (behaviors: http://${{host}}:${{port}}/_behaviors)");
     match Server.serveWithShutdown(srvCfg, Nil, ioApp) {{
         case Ok(())   => ()
         case Err(msg) => println("Server error: ${{msg}}")
@@ -2641,36 +2613,23 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
 
     spec_test = f"""
     @Test
-    def testExecutableSpecifications(): Unit \\ {{Assert, IO}} = {{
-        let router = App.buildRouter(Health.empty());
+    def testCreatingNoteMakesItImmediatelyVisible(): Unit \\ {{Assert, IO}} = {{
         let baseApp = App.buildApp(Health.empty())
             |> Layer.provide(Metrics.runPure)
             |> Layer.provide(Tracing.runNoop)
             |> Layer.provide(TestEffects.runSilentLogger)
             |> Layer.provide(TestEffects.runFixedClock(1000i64))
             |> Layer.provide(Random.runDeterministic(1i64));
-        let j1 = Spec.clause("Notes", "Creating a note makes it immediately visible", () ->
-            App.runNoteStorePure(Nil, () -> region rc {{
-                let app = baseApp;
+        App.runNoteStorePure(Nil, () ->
+            Behavior.recordPure("Notes", "User", "Creating a note makes it immediately visible", baseApp, app -> region rc {{
                 let sess = TestSession.make(rc);
-                let (createRes, listRes) = Spec.whenStep("Create a note and fetch notes", sess, () -> {{
-                    let r1 = {spec_create_call};
-                    let r2 = TestSession.get("{spec_read_path}", app, sess);
-                    (r1, r2)
-                }});
-                Spec.expectEq("Create status", {spec_expected_create}, Response.status(createRes));
-                Spec.expectEq("Read status", Status.ok(), Response.status(listRes));
-                Spec.expectTrue("Created note appears in listing", String.contains({{substr = "Verified Spec"}}, Response.body(listRes)))
+                let createRes = {spec_create_call};
+                let listRes = TestSession.get("{spec_read_path}", app, sess);
+                assertEq(expected = {spec_expected_create}, Response.status(createRes));
+                assertEq(expected = Status.ok(), Response.status(listRes));
+                assertTrue(String.contains({{substr = "Verified Spec"}}, Response.body(listRes)))
             }})
-        );
-        let report = Spec.report("{spec.title}", "0.1.0", j1 :: Nil)
-            |> Spec.withRouterCoverage(router);
-        Spec.assertAll(report);
-        let ui = SpecUi.make("{spec.title}", "0.1.0")
-            |> SpecUi.withRouter(router)
-            |> SpecUi.withReport(report);
-        let _ = SpecUi.writeArtifacts("build", ui);
-        ()
+        )
     }}
 """
 
@@ -2683,8 +2642,7 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
     use weft::Weft.Metrics
     use weft::Weft.Random
     use weft::Weft.Response
-    use weft::Weft.Spec
-    use weft::Weft.SpecUi
+    use weft::Weft.Behavior
     use weft::Weft.Status
     use weft::Weft.TestClient
     use weft::Weft.TestEffects
@@ -2779,58 +2737,41 @@ def write_project(target_dir: Path, files: Dict[str, str], force: bool) -> List[
 
 
 def print_spec_summary(project_dir: Path) -> bool:
-    """Parse `build/spec-report.json` (if present) and print a clean terminal summary."""
-    report_json = project_dir / "build" / "spec-report.json"
-    report_html = project_dir / "build" / "spec-report.html"
-    report_md = project_dir / "build" / "SPEC.md"
-    if not report_json.is_file():
-        print("No build/spec-report.json found (call SpecUi.writeArtifacts(\"build\", ui) in a @Test).")
+    """Parse `build/behaviors/*.json` (if present) and print a clean terminal summary."""
+    behaviors_dir = project_dir / "build" / "behaviors"
+    if not behaviors_dir.is_dir():
+        print("No build/behaviors/*.json found (call Weft.Behavior.record* in your E2E @Test functions).")
         return True
 
-    try:
-        data = json.loads(report_json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as err:
-        print(f"Warning: could not parse {report_json}: {err}", file=sys.stderr)
+    records = []
+    for p in sorted(behaviors_dir.glob("*.json")):
+        try:
+            records.append(json.loads(p.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as err:
+            print(f"Warning: could not parse {p}: {err}", file=sys.stderr)
+
+    if not records:
+        print("No behavior records found in build/behaviors/.")
         return True
 
-    title = data.get("title", "Specifications")
-    version = data.get("version", "")
-    passed = bool(data.get("passed", False))
-    passed_j = data.get("passedJourneys", 0)
-    total_j = data.get("totalJourneys", 0)
-    checks = data.get("totalChecks", 0)
-    inv_checks = data.get("totalInvariantChecks", 0)
-    cov_pct = data.get("coveragePercent", 0)
-    out_pct = data.get("outcomeCoveragePercent", 0)
-    has_cov = bool(data.get("coverage"))
+    def is_passing(rec: dict) -> bool:
+        p_ok = (not rec.get("pureRan", False)) or bool(rec.get("purePassed", False))
+        r_ok = (not rec.get("realRan", False)) or bool(rec.get("realPassed", False))
+        return p_ok and r_ok
 
-    status_badge = "PASS" if passed else "FAIL"
-    ver_str = f" v{version}" if version else ""
-    print(f"\n[{status_badge}] {title}{ver_str}")
-    summary_parts = [f"Specs: {passed_j}/{total_j}", f"Verified checks: {checks}"]
-    if inv_checks:
-        summary_parts.append(f"Invariant checks: {inv_checks}")
-    if has_cov:
-        summary_parts.append(f"Route coverage: {cov_pct}%")
-        summary_parts.append(f"Outcome coverage: {out_pct}%")
-    print("  " + "  |  ".join(summary_parts))
-
-    for j in data.get("journeys", []):
-        mark = "✓" if j.get("passed") else "✕"
-        feat = j.get("feature", "")
-        j_title = j.get("title", "")
-        v_cnt = j.get("verifiedCount", 0)
-        prefix = f"{feat} · " if feat else ""
-        print(f"    {mark} {prefix}{j_title} ({v_cnt} check{'s' if v_cnt != 1 else ''})")
-
-    artifacts = []
-    if report_html.is_file():
-        artifacts.append(f"HTML: {report_html}")
-    if report_md.is_file():
-        artifacts.append(f"Markdown: {report_md}")
-    if artifacts:
-        print("  " + "  |  ".join(artifacts))
-    return passed
+    total = len(records)
+    passing = sum(1 for r in records if is_passing(r))
+    all_passed = passing == total
+    status_badge = "PASS" if all_passed else "FAIL"
+    print(f"\n[{status_badge}] Verified E2E Behaviors: {passing}/{total}")
+    for r in sorted(records, key=lambda x: (x.get("area", ""), x.get("title", ""))):
+        mark = "✓" if is_passing(r) else "✕"
+        area = r.get("area", "")
+        persona = r.get("persona", "")
+        title = r.get("title", "")
+        steps = len(r.get("steps", []))
+        print(f"    {mark} [{area}] ({persona}) {title} ({steps} HTTP step{'s' if steps != 1 else ''})")
+    return all_passed
 
 
 def cmd_spec(args: argparse.Namespace) -> int:
@@ -2931,10 +2872,10 @@ def cmd_dev(args: argparse.Namespace) -> int:
             more = f" (+{len(changed_files) - 4} more)" if len(changed_files) > 4 else ""
             print(f"\n[weft dev] Change detected: {joined}{more}")
         else:
-            print(f"[weft dev] Watching {project_dir} (http://{host_disp}:{port_disp} · specs at /_specs)")
+            print(f"[weft dev] Watching {project_dir} (http://{host_disp}:{port_disp} · behaviors at /_behaviors)")
 
         if not args.no_test:
-            print("[weft dev] Running `flix test` to verify specs & refresh /_specs...")
+            print("[weft dev] Running `flix test` to verify E2E behaviors & refresh /_behaviors...")
             test_res = subprocess.run(["flix", "test"], cwd=str(project_dir), env=env)
             if test_res.returncode != 0:
                 print("[weft dev] Tests/typecheck failed — waiting for next save before starting server.")

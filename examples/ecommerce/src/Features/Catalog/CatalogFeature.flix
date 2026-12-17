@@ -73,7 +73,7 @@ pub mod Features.Catalog.CatalogFeature {
 
     // --- Storefront Handlers ---
 
-    pub def homePage(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore} = {
+    pub def homePage(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore} = {
         if (not UserStore.hasAnyAdmin()) {
             Response.seeOther("/setup")
         } else {
@@ -83,6 +83,7 @@ pub mod Features.Catalog.CatalogFeature {
             let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
             let categories = CatalogStore.listCategories();
             let rawFilter = parseCatalogFilter(6);
+            let activeAttrOpt = parseActiveAttributeFilter();
             // Magento Search Terms Analytics, Redirects & Synonyms
             let searchRedirectOpt = match rawFilter#search {
                 case Some(q) =>
@@ -96,36 +97,60 @@ pub mod Features.Catalog.CatalogFeature {
                 case Some(redir) => Response.seeOther(redir)
                 case None =>
                     let effFilter = applySearchSynonym(rawFilter);
-                    let rawPg = CatalogStore.listProducts(effFilter);
+                    let rawPg = listProductsWithAttrFilter(effFilter, activeAttrOpt);
                     let pg = convertPagePrices(activeView#rateBps, rawPg);
                     let collections = CollectionStore.listCollections();
                     let promoBlock = StoreViewStore.findCmsBlock("home_promo");
+                    let facets = ProductExtrasStore.listAllAttributeFacets();
                     let cartCount = Shared.CartContext.currentCount();
                     let flashOk = Session.takeFlash("ok");
                     let flashErr = Session.takeFlash("err");
                     IntoResponse.intoResponse(
                         CatalogViews.catalogPage(
                             settings, storeViews, activeView, promoBlock, categories,
-                            OptionalAuth.current(), cartCount, effFilter, collections, pg, flashOk, flashErr
+                            OptionalAuth.current(), cartCount, effFilter, collections,
+                            facets, activeAttrOpt, pg, flashOk, flashErr
                         )
                     )
             }
         }
     }
 
-    pub def productGridPartial(): Response \ {Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, StoreViewStore} = {
+    pub def productGridPartial(): Response \ {Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore} = {
         let baseSettings = StoreSettingsStore.getStoreSettings();
         let activeView = StorefrontExtrasFeature.activeStoreView();
         let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
         let rawFilter = parseCatalogFilter(6);
+        let activeAttrOpt = parseActiveAttributeFilter();
         let _ = match rawFilter#search {
             case Some(q) => StoreViewStore.recordSearchQuery(q)
             case None    => None
         };
         let effFilter = applySearchSynonym(rawFilter);
-        let pg = convertPagePrices(activeView#rateBps, CatalogStore.listProducts(effFilter));
+        let pg = convertPagePrices(activeView#rateBps, listProductsWithAttrFilter(effFilter, activeAttrOpt));
         Htmx.fragment(CatalogViews.productGridPartial(settings, effFilter, pg))
     }
+
+    def parseActiveAttributeFilter(): Option[(String, String)] \ Req =
+        match (Req.queryParam("attr_code"), Req.queryParam("attr_value")) {
+            case (Some(c), Some(v)) if not String.isEmpty(String.trim(c)) and not String.isEmpty(String.trim(v)) =>
+                Some((String.trim(c), String.trim(v)))
+            case _ => None
+        }
+
+    def listProductsWithAttrFilter(filter: CatalogFilter, activeAttrOpt: Option[(String, String)]): Page[Domain.Product] \ {CatalogStore, ProductExtrasStore} =
+        match activeAttrOpt {
+            case None => CatalogStore.listProducts(filter)
+            case Some((code, value)) =>
+                let allowedIds = ProductExtrasStore.findProductIdsByAttribute(code, value);
+                let wide = CatalogStore.listProducts({ page = 1, perPage = 200 | filter });
+                let matched = List.filter(p -> List.memberOf(p#id, allowedIds), Page.items(wide));
+                let pgNum = Int32.max(1, filter#page);
+                let perPg = Int32.max(1, filter#perPage);
+                let offset = (pgNum - 1) * perPg;
+                let slice = matched |> List.drop(offset) |> List.take(perPg);
+                Page.make(slice, pgNum, perPg, Int32.toInt64(List.length(matched)))
+        }
 
     ///
     /// Product detail with RFC 9110 `Accept` content negotiation (`Weft.Accept`),

@@ -64,7 +64,7 @@ pub mod Weft.Endpoint {
 
     ///
     /// Declarative authentication / authorization requirement on an `Endpoint`.
-    /// Reflected in OpenAPI security schemes, Spec UI, and automatic auth-boundary fuzzing.
+    /// Reflected in OpenAPI security schemes and automatic auth-boundary fuzzing.
     ///
     pub enum AuthSpec with Eq {
         case Public
@@ -97,8 +97,7 @@ pub mod Weft.Endpoint {
 
     ///
     /// Type-erased metadata & generative contract verifier snapshot of an `Endpoint[inp, out]`
-    /// used by `ContractRouter`, `OpenApi`, `Weft.Spec` coverage tracking, `ContractRouter.fuzz`,
-    /// and `Weft.SpecUi`.
+    /// used by `ContractRouter`, `OpenApi`, `ContractRouter.fuzz`, and `Weft.BehaviorUi`.
     ///
     pub enum EndpointMeta {
         case EndpointMeta({

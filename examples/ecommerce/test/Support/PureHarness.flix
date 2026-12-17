@@ -96,6 +96,13 @@ pub mod Support.PureHarness {
         runConcreteAssert(false, Nil, Nil, Nil, Nil, _ -> None, Nil, Nil, Nil, Nil, () -> f(app))
     }
 
+    pub def runPureFreshStoreIO(
+        f: App[ShopApp.ShopEffects] -> a \ ShopApp.ShopEffects + IO
+    ): (a, List[Span]) \ IO = {
+        let app = ShopApp.buildWithBaseUrl(Fixtures.testSecret(), 1000, Fixtures.testBaseUrl());
+        runConcreteIO(false, Nil, Nil, Nil, Nil, _ -> None, Nil, Nil, Nil, Nil, () -> f(app))
+    }
+
     def runConcreteAssert(
         seedUsers: Bool,
         products: List[Product],
@@ -109,19 +116,17 @@ pub mod Support.PureHarness {
         seedItems: List[OrderItem],
         f: Unit -> a \ ShopApp.ShopEffects + Assert
     ): (a, List[Span]) \ Assert = {
-        let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
+        let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
             () -> PricingRuleStore.runPure(() ->
                 StoreViewStore.runPure(() ->
-                    ProductExtrasStore.runPure(() ->
-                        SalesDocStore.runPure(() ->
-                            AdminSecurityStore.runPure(() ->
-                                ModifierStore.runPure(f)
-                            )
+                    SalesDocStore.runPure(() ->
+                        AdminSecurityStore.runPure(() ->
+                            ModifierStore.runPure(f)
                         )
                     )
                 )
             );
-        let s1: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
+        let s1: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
             () -> SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret(), () ->
                 OrderStore.runPure(seedOrders, seedItems, () ->
                     ReturnStore.runPure(() ->
@@ -143,7 +148,9 @@ pub mod Support.PureHarness {
                                 ShippingTaxStore.runPure(() ->
                                     StoreSettingsStore.runPure(pages, () ->
                                         CartStore.runPure(catalogLookup, promos, giftCards, () ->
-                                            UserStore.runPure(users, s1)
+                                            ProductExtrasStore.runPure(() ->
+                                                UserStore.runPure(users, s1)
+                                            )
                                         )
                                     )
                                 )
@@ -180,19 +187,17 @@ pub mod Support.PureHarness {
         seedItems: List[OrderItem],
         f: Unit -> a \ ShopApp.ShopEffects + IO
     ): (a, List[Span]) \ IO = {
-        let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
+        let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
             () -> PricingRuleStore.runPure(() ->
                 StoreViewStore.runPure(() ->
-                    ProductExtrasStore.runPure(() ->
-                        SalesDocStore.runPure(() ->
-                            AdminSecurityStore.runPure(() ->
-                                ModifierStore.runPure(f)
-                            )
+                    SalesDocStore.runPure(() ->
+                        AdminSecurityStore.runPure(() ->
+                            ModifierStore.runPure(f)
                         )
                     )
                 )
             );
-        let s1: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
+        let s1: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
             () -> SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret(), () ->
                 OrderStore.runPure(seedOrders, seedItems, () ->
                     ReturnStore.runPure(() ->
@@ -214,7 +219,9 @@ pub mod Support.PureHarness {
                                 ShippingTaxStore.runPure(() ->
                                     StoreSettingsStore.runPure(pages, () ->
                                         CartStore.runPure(catalogLookup, promos, giftCards, () ->
-                                            UserStore.runPure(users, s1)
+                                            ProductExtrasStore.runPure(() ->
+                                                UserStore.runPure(users, s1)
+                                            )
                                         )
                                     )
                                 )
