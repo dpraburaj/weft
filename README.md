@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early Alpha / Experimental Playground:** Weft is an alpha framework for exploring web development with algebraic effects in Flix. APIs will break without notice and it is **not intended for production use**.
 
-An idiomatic, lightweight web framework for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**.
+An idiomatic, lightweight web framework for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**. See [PHILOSOPHY.md](PHILOSOPHY.md) for the design principles behind Weft.
 
 ## Installation
 
@@ -26,8 +26,8 @@ Requires **Flix 0.80.0+** and **JDK 21+**.
 ./bin/weft new my-app                                              # interactive
 ./bin/weft new billing-api --arch hexagonal --db postgres --ui api # vertical | hexagonal | minimal
 ./bin/weft new notes-web   --arch vertical  --db sqlite   --ui ssr # sqlite | postgres | none; api | ssr
-./bin/weft spec                                                    # run flix test & summarize build/spec-report.html
-./bin/weft dev                                                     # watch src/ & test/, re-verify specs, hot-restart flix run
+./bin/weft spec                                                    # run flix test & summarize build/behaviors/*.json
+./bin/weft dev                                                     # watch src/ & test/, re-verify behaviors, hot-restart flix run
 ```
 
 ## Quick Start
