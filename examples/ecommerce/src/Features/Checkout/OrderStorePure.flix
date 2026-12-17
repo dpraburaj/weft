@@ -114,9 +114,11 @@ pub mod Features.Checkout.OrderStorePure {
                                         List.forEach(line -> {
                                             let iid = Ref.get(nextItemId);
                                             Ref.put(iid + 1i64, nextItemId);
+                                            let displayVarTitle = if (String.isEmpty(line#modifiersSummary)) line#variantTitle
+                                                else "${line#variantTitle} [${line#modifiersSummary}]";
                                             let it: OrderItem = {
                                                 id = iid, orderId = oid, productId = line#productId,
-                                                variantId = line#variantId, variantTitle = line#variantTitle,
+                                                variantId = line#variantId, variantTitle = displayVarTitle,
                                                 sku = line#sku, productName = line#name, unitCents = line#unitCents,
                                                 quantity = line#quantity, fulfilledQuantity = 0, refundedQuantity = 0,
                                                 lineTotalCents = line#lineTotalCents

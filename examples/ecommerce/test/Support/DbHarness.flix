@@ -1,10 +1,13 @@
 pub mod Support.DbHarness {
     use Assert.assertTrue
+    use Features.Admin.AdminSecurityStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
     use Features.Catalog.CollectionStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
@@ -12,9 +15,12 @@ pub mod Support.DbHarness {
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
     use Features.Checkout.ReturnStore
+    use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
     use Features.Payments.Drivers.SandboxDriver
     use Features.Payments.PaymentGateway
+    use Features.Pricing.PricingRuleStore
+    use Features.StoreViews.StoreViewStore
     use Shared.Schema
     use Specs.ShopSpec
     use Support.Fixtures
@@ -126,7 +132,7 @@ pub mod Support.DbHarness {
         let storageStore = Storage.makeInMemory();
         let metricsStore = Metrics.makeInMemory();
         let pubsubBroker = PubSub.makeInMemory();
-        let catalogWired: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
+        let catalogWired: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
             app
                 |> Layer.provide(CatalogStore.runWithDb)
                 |> Layer.provide(InventoryStore.runWithDb)
@@ -135,8 +141,17 @@ pub mod Support.DbHarness {
                 |> Layer.provide(ShippingTaxStore.runWithDb)
                 |> Layer.provide(StoreSettingsStore.runWithDb);
 
-        let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
+        let magentoWired: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
             catalogWired
+                |> Layer.provide(PricingRuleStore.runWithDb)
+                |> Layer.provide(StoreViewStore.runWithDb)
+                |> Layer.provide(ProductExtrasStore.runWithDb)
+                |> Layer.provide(SalesDocStore.runWithDb)
+                |> Layer.provide(AdminSecurityStore.runWithDb)
+                |> Layer.provide(ModifierStore.runWithDb);
+
+        let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
+            magentoWired
                 |> Layer.provide(CartStore.runWithDb)
                 |> Layer.provide(UserStore.runWithDb)
                 |> Layer.provide(OrderStore.runWithDb)

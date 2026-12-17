@@ -400,6 +400,240 @@ pub mod Shared.Schema {
             "  UPDATE products SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id; " +
             "END;"
         ) ::
+        Migration.make(
+            3,
+            "add_magento_ce_tables",
+            "ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;" +
+            "ALTER TABLE products ADD COLUMN product_type TEXT NOT NULL DEFAULT 'simple';" +
+            "ALTER TABLE products ADD COLUMN tax_class TEXT NOT NULL DEFAULT 'taxable';" +
+            "ALTER TABLE users ADD COLUMN customer_group_id INTEGER NOT NULL DEFAULT 1;" +
+            "ALTER TABLE users ADD COLUMN admin_role_code TEXT NOT NULL DEFAULT 'super_admin';" +
+            "CREATE TABLE customer_groups (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  code TEXT NOT NULL UNIQUE," +
+            "  name TEXT NOT NULL," +
+            "  tax_exempt INTEGER NOT NULL DEFAULT 0," +
+            "  default_disc_pct INTEGER NOT NULL DEFAULT 0" +
+            ");" +
+            "CREATE TABLE tier_prices (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  customer_group_id INTEGER REFERENCES customer_groups(id) ON DELETE SET NULL," +
+            "  min_qty INTEGER NOT NULL," +
+            "  unit_price_cents INTEGER NOT NULL" +
+            ");" +
+            "CREATE INDEX idx_tier_prices_prod ON tier_prices(product_id);" +
+            "CREATE TABLE catalog_price_rules (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  name TEXT NOT NULL," +
+            "  category TEXT," +
+            "  customer_group_id INTEGER REFERENCES customer_groups(id) ON DELETE SET NULL," +
+            "  discount_kind TEXT NOT NULL DEFAULT 'percent'," +
+            "  discount_value INTEGER NOT NULL DEFAULT 0," +
+            "  priority INTEGER NOT NULL DEFAULT 10," +
+            "  active INTEGER NOT NULL DEFAULT 1" +
+            ");" +
+            "CREATE TABLE table_rate_rules (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  country TEXT NOT NULL DEFAULT '*'," +
+            "  region TEXT NOT NULL DEFAULT '*'," +
+            "  condition_type TEXT NOT NULL DEFAULT 'weight'," +
+            "  min_condition INTEGER NOT NULL DEFAULT 0," +
+            "  max_condition INTEGER," +
+            "  price_cents INTEGER NOT NULL DEFAULT 0," +
+            "  active INTEGER NOT NULL DEFAULT 1" +
+            ");" +
+            "CREATE TABLE store_views (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  code TEXT NOT NULL UNIQUE," +
+            "  name TEXT NOT NULL," +
+            "  locale TEXT NOT NULL DEFAULT 'en_US'," +
+            "  currency_code TEXT NOT NULL DEFAULT 'USD'," +
+            "  currency_symbol TEXT NOT NULL DEFAULT '$'," +
+            "  rate_bps INTEGER NOT NULL DEFAULT 10000," +
+            "  is_default INTEGER NOT NULL DEFAULT 0," +
+            "  active INTEGER NOT NULL DEFAULT 1" +
+            ");" +
+            "CREATE TABLE cms_blocks (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  identifier TEXT NOT NULL UNIQUE," +
+            "  title TEXT NOT NULL," +
+            "  content TEXT NOT NULL," +
+            "  active INTEGER NOT NULL DEFAULT 1," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE url_rewrites (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  request_path TEXT NOT NULL UNIQUE," +
+            "  target_path TEXT NOT NULL," +
+            "  redirect_code INTEGER NOT NULL DEFAULT 301," +
+            "  description TEXT NOT NULL DEFAULT ''" +
+            ");" +
+            "CREATE TABLE search_terms (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  query_text TEXT NOT NULL UNIQUE," +
+            "  synonym_for TEXT NOT NULL DEFAULT ''," +
+            "  redirect_url TEXT NOT NULL DEFAULT ''," +
+            "  hits INTEGER NOT NULL DEFAULT 1," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE newsletter_subscribers (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  email TEXT NOT NULL UNIQUE," +
+            "  name TEXT NOT NULL DEFAULT ''," +
+            "  status TEXT NOT NULL DEFAULT 'subscribed'," +
+            "  token TEXT NOT NULL UNIQUE," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE product_attributes (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  attr_code TEXT NOT NULL," +
+            "  attr_label TEXT NOT NULL," +
+            "  attr_value TEXT NOT NULL," +
+            "  UNIQUE(product_id, attr_code)" +
+            ");" +
+            "CREATE INDEX idx_prod_attrs_prod ON product_attributes(product_id);" +
+            "CREATE TABLE product_links (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  linked_product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  link_type TEXT NOT NULL," +
+            "  position INTEGER NOT NULL DEFAULT 0," +
+            "  UNIQUE(product_id, linked_product_id, link_type)" +
+            ");" +
+            "CREATE TABLE downloadable_links (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  title TEXT NOT NULL," +
+            "  file_url TEXT NOT NULL DEFAULT ''," +
+            "  file_content TEXT NOT NULL DEFAULT ''," +
+            "  mime_type TEXT NOT NULL DEFAULT 'text/plain; charset=utf-8'," +
+            "  max_downloads INTEGER NOT NULL DEFAULT 5" +
+            ");" +
+            "CREATE TABLE customer_downloads (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  link_id INTEGER NOT NULL REFERENCES downloadable_links(id) ON DELETE CASCADE," +
+            "  product_name TEXT NOT NULL," +
+            "  link_title TEXT NOT NULL," +
+            "  downloads_used INTEGER NOT NULL DEFAULT 0," +
+            "  max_downloads INTEGER NOT NULL DEFAULT 5," +
+            "  access_token TEXT NOT NULL UNIQUE," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE stock_alerts (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  email TEXT NOT NULL," +
+            "  alert_type TEXT NOT NULL DEFAULT 'stock'," +
+            "  notified INTEGER NOT NULL DEFAULT 0," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  UNIQUE(product_id, email, alert_type)" +
+            ");" +
+            "CREATE TABLE sales_invoices (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  invoice_number TEXT NOT NULL UNIQUE," +
+            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  status TEXT NOT NULL DEFAULT 'paid'," +
+            "  subtotal_cents INTEGER NOT NULL," +
+            "  tax_cents INTEGER NOT NULL," +
+            "  shipping_cents INTEGER NOT NULL," +
+            "  total_cents INTEGER NOT NULL," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE INDEX idx_sales_invoices_order ON sales_invoices(order_id);" +
+            "CREATE TABLE credit_memos (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  memo_number TEXT NOT NULL UNIQUE," +
+            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  subtotal_cents INTEGER NOT NULL," +
+            "  adjustment_positive INTEGER NOT NULL DEFAULT 0," +
+            "  adjustment_negative INTEGER NOT NULL DEFAULT 0," +
+            "  total_cents INTEGER NOT NULL," +
+            "  restock INTEGER NOT NULL DEFAULT 1," +
+            "  reason TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE INDEX idx_credit_memos_order ON credit_memos(order_id);" +
+            "CREATE TABLE admin_roles (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  code TEXT NOT NULL UNIQUE," +
+            "  name TEXT NOT NULL," +
+            "  permissions TEXT NOT NULL DEFAULT 'all'" +
+            ");" +
+            "CREATE TABLE admin_two_factor (" +
+            "  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE," +
+            "  secret_base32 TEXT NOT NULL," +
+            "  enabled INTEGER NOT NULL DEFAULT 0," +
+            "  recovery_codes TEXT NOT NULL DEFAULT ''," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE system_indexers (" +
+            "  code TEXT PRIMARY KEY," +
+            "  title TEXT NOT NULL," +
+            "  status TEXT NOT NULL DEFAULT 'ready'," +
+            "  last_run_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  record_count INTEGER NOT NULL DEFAULT 0" +
+            ");"
+        ) ::
+        Migration.make(
+            4,
+            "add_modifiers_bogo_and_cart_extras",
+            "CREATE TABLE modifier_groups (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  name TEXT NOT NULL," +
+            "  selection_type TEXT NOT NULL DEFAULT 'single'," +
+            "  required INTEGER NOT NULL DEFAULT 0," +
+            "  min_select INTEGER NOT NULL DEFAULT 0," +
+            "  max_select INTEGER NOT NULL DEFAULT 1," +
+            "  position INTEGER NOT NULL DEFAULT 1" +
+            ");" +
+            "CREATE INDEX idx_mod_groups_prod ON modifier_groups(product_id);" +
+            "CREATE TABLE modifier_options (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  group_id INTEGER NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE," +
+            "  name TEXT NOT NULL," +
+            "  sku_suffix TEXT NOT NULL DEFAULT ''," +
+            "  price_delta_cents INTEGER NOT NULL DEFAULT 0," +
+            "  is_default INTEGER NOT NULL DEFAULT 0," +
+            "  position INTEGER NOT NULL DEFAULT 1" +
+            ");" +
+            "CREATE INDEX idx_mod_opts_grp ON modifier_options(group_id);" +
+            "CREATE TABLE cart_price_rules (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  name TEXT NOT NULL," +
+            "  rule_kind TEXT NOT NULL DEFAULT 'bogo'," +
+            "  target_category TEXT," +
+            "  target_sku TEXT," +
+            "  buy_qty INTEGER NOT NULL DEFAULT 1," +
+            "  get_qty INTEGER NOT NULL DEFAULT 1," +
+            "  discount_pct INTEGER NOT NULL DEFAULT 100," +
+            "  discount_cents INTEGER NOT NULL DEFAULT 0," +
+            "  active INTEGER NOT NULL DEFAULT 1," +
+            "  priority INTEGER NOT NULL DEFAULT 10" +
+            ");" +
+            "CREATE TABLE cart_items_v2 (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  owner_key TEXT NOT NULL," +
+            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  quantity INTEGER NOT NULL CHECK (quantity > 0)," +
+            "  modifier_signature TEXT NOT NULL DEFAULT ''," +
+            "  modifiers_summary TEXT NOT NULL DEFAULT ''," +
+            "  modifier_delta_cents INTEGER NOT NULL DEFAULT 0," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  UNIQUE(owner_key, variant_id, modifier_signature)" +
+            ");" +
+            "INSERT INTO cart_items_v2 (owner_key, variant_id, product_id, quantity, updated_at) " +
+            "  SELECT owner_key, variant_id, product_id, quantity, updated_at FROM cart_items;" +
+            "DROP TABLE cart_items;" +
+            "ALTER TABLE cart_items_v2 RENAME TO cart_items;" +
+            "ALTER TABLE order_items ADD COLUMN modifiers_summary TEXT NOT NULL DEFAULT '';" +
+            "ALTER TABLE order_items ADD COLUMN modifier_delta_cents INTEGER NOT NULL DEFAULT 0;"
+        ) ::
         Nil
 
     ///
@@ -413,7 +647,8 @@ pub mod Shared.Schema {
         RateLimiter.initSchema();
         Cache.initSchema();
         ScheduleStore.initSchema();
-        seedBaselineShippingAndTax()
+        seedBaselineShippingAndTax();
+        seedBaselineMagentoConfig()
     }
 
     ///
@@ -464,8 +699,246 @@ pub mod Shared.Schema {
             seedGiftCards();
             seedUsersAndAddresses(passwordIterations);
             seedReviews();
-            seedCmsPages()
+            seedCmsPages();
+            seedMagentoDemoExtras();
+            let bundlePid = seedDigitalAndBundleProducts();
+            seedModifierGroupsAndBogoRules(bundlePid)
         } else ()
+    }
+
+    def seedBaselineMagentoConfig(): Unit \ {Db, DbError} = {
+        if (Query.table("customer_groups") |> Query.count == 0i64) {
+            let _ = Insert.batch("customer_groups", "code" :: "name" :: "tax_exempt" :: "default_disc_pct" :: Nil)
+                |> Insert.addRow(ToSql.toSql("general") :: ToSql.toSql("General") :: ToSql.toSql(0) :: ToSql.toSql(0) :: Nil)
+                |> Insert.addRow(ToSql.toSql("wholesale") :: ToSql.toSql("Wholesale") :: ToSql.toSql(1) :: ToSql.toSql(15) :: Nil)
+                |> Insert.addRow(ToSql.toSql("vip") :: ToSql.toSql("VIP Club") :: ToSql.toSql(0) :: ToSql.toSql(10) :: Nil)
+                |> Insert.onConflictDoNothing("code" :: Nil)
+                |> Insert.execute;
+            ()
+        } else ();
+        if (Query.table("store_views") |> Query.count == 0i64) {
+            let _ = Insert.batch("store_views", "code" :: "name" :: "locale" :: "currency_code" :: "currency_symbol" :: "rate_bps" :: "is_default" :: "active" :: Nil)
+                |> Insert.addRow(ToSql.toSql("default") :: ToSql.toSql("US Store (USD)") :: ToSql.toSql("en_US") :: ToSql.toSql("USD") :: ToSql.toSql("$") :: ToSql.toSql(10000i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
+                |> Insert.addRow(ToSql.toSql("eu") :: ToSql.toSql("EU Store (EUR)") :: ToSql.toSql("de_DE") :: ToSql.toSql("EUR") :: ToSql.toSql("€") :: ToSql.toSql(9200i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
+                |> Insert.addRow(ToSql.toSql("uk") :: ToSql.toSql("UK Store (GBP)") :: ToSql.toSql("en_GB") :: ToSql.toSql("GBP") :: ToSql.toSql("£") :: ToSql.toSql(7900i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
+                |> Insert.onConflictDoNothing("code" :: Nil)
+                |> Insert.execute;
+            ()
+        } else ();
+        if (Query.table("admin_roles") |> Query.count == 0i64) {
+            let _ = Insert.batch("admin_roles", "code" :: "name" :: "permissions" :: Nil)
+                |> Insert.addRow(ToSql.toSql("super_admin") :: ToSql.toSql("Super Administrator") :: ToSql.toSql("all") :: Nil)
+                |> Insert.addRow(ToSql.toSql("catalog_manager") :: ToSql.toSql("Catalog Manager") :: ToSql.toSql("catalog,content,marketing") :: Nil)
+                |> Insert.addRow(ToSql.toSql("sales_manager") :: ToSql.toSql("Sales & Fulfillment") :: ToSql.toSql("sales,customers") :: Nil)
+                |> Insert.addRow(ToSql.toSql("support_agent") :: ToSql.toSql("Customer Support") :: ToSql.toSql("sales,customers") :: Nil)
+                |> Insert.onConflictDoNothing("code" :: Nil)
+                |> Insert.execute;
+            ()
+        } else ();
+        if (Query.table("system_indexers") |> Query.count == 0i64) {
+            let _ = Insert.batch("system_indexers", "code" :: "title" :: "status" :: "record_count" :: Nil)
+                |> Insert.addRow(ToSql.toSql("catalog_product_price") :: ToSql.toSql("Product Price & Catalog Rules") :: ToSql.toSql("ready") :: ToSql.toSql(10i64) :: Nil)
+                |> Insert.addRow(ToSql.toSql("catalog_category_tree") :: ToSql.toSql("Category Hierarchy & Flat Tree") :: ToSql.toSql("ready") :: ToSql.toSql(4i64) :: Nil)
+                |> Insert.addRow(ToSql.toSql("catalog_search_fulltext") :: ToSql.toSql("Catalog Search & Synonyms") :: ToSql.toSql("ready") :: ToSql.toSql(10i64) :: Nil)
+                |> Insert.addRow(ToSql.toSql("inventory_stock_ledger") :: ToSql.toSql("Multi-Location Inventory Stock") :: ToSql.toSql("ready") :: ToSql.toSql(24i64) :: Nil)
+                |> Insert.onConflictDoNothing("code" :: Nil)
+                |> Insert.execute;
+            ()
+        } else ()
+    }
+
+    def seedMagentoDemoExtras(): Unit \ {Db, DbError} = {
+        // Seed Tier Prices (Volume Discounts) on Colombia Huila Pink Bourbon (#2) & Velvet Espresso (#3)
+        let _ = Insert.batch("tier_prices", "product_id" :: "customer_group_id" :: "min_qty" :: "unit_price_cents" :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: SqlValue.nullVal() :: ToSql.toSql(3) :: ToSql.toSql(2100i64) :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: SqlValue.nullVal() :: ToSql.toSql(6) :: ToSql.toSql(1900i64) :: Nil)
+            |> Insert.addRow(ToSql.toSql(3i64) :: ToSql.toSql(2i64) :: ToSql.toSql(5) :: ToSql.toSql(1500i64) :: Nil)
+            |> Insert.execute;
+        // Seed Table-Rate Shipping rules
+        let _ = Insert.batch("table_rate_rules", "country" :: "region" :: "condition_type" :: "min_condition" :: "max_condition" :: "price_cents" :: "active" :: Nil)
+            |> Insert.addRow(ToSql.toSql("United States") :: ToSql.toSql("*") :: ToSql.toSql("weight") :: ToSql.toSql(0i64) :: ToSql.toSql(1000i64) :: ToSql.toSql(650i64) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql("United States") :: ToSql.toSql("*") :: ToSql.toSql("weight") :: ToSql.toSql(1001i64) :: SqlValue.nullVal() :: ToSql.toSql(1200i64) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql("*") :: ToSql.toSql("*") :: ToSql.toSql("weight") :: ToSql.toSql(0i64) :: SqlValue.nullVal() :: ToSql.toSql(1900i64) :: ToSql.toSql(1) :: Nil)
+            |> Insert.execute;
+        // Seed CMS Static Blocks
+        let _ = Insert.batch("cms_blocks", "identifier" :: "title" :: "content" :: "active" :: Nil)
+            |> Insert.addRow(ToSql.toSql("home_promo") :: ToSql.toSql("Volume Tier Pricing") :: ToSql.toSql("Buy 3+ bags of Colombia Huila Pink Bourbon for $21.00 each, or 6+ for $19.00 each — automatically applied in your bag.") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql("footer_guarantee") :: ToSql.toSql("Freshness Guarantee") :: ToSql.toSql("Roasted to order in Portland & Copenhagen with 30-day self-service RMA returns.") :: ToSql.toSql(1) :: Nil)
+            |> Insert.onConflictDoNothing("identifier" :: Nil)
+            |> Insert.execute;
+        // Seed URL Rewrite (301 redirect example)
+        let _ = Insert.batch("url_rewrites", "request_path" :: "target_path" :: "redirect_code" :: "description" :: Nil)
+            |> Insert.addRow(ToSql.toSql("/espresso") :: ToSql.toSql("/products/velvet-espresso-blend") :: ToSql.toSql(301) :: ToSql.toSql("Legacy marketing short URL") :: Nil)
+            |> Insert.addRow(ToSql.toSql("/guide") :: ToSql.toSql("/pages/brew-guide") :: ToSql.toSql(302) :: ToSql.toSql("Brew guide shortcut") :: Nil)
+            |> Insert.onConflictDoNothing("request_path" :: Nil)
+            |> Insert.execute;
+        // Seed Search Synonym & Term
+        let _ = Insert.batch("search_terms", "query_text" :: "synonym_for" :: "redirect_url" :: "hits" :: Nil)
+            |> Insert.addRow(ToSql.toSql("dripper") :: ToSql.toSql("pour-over") :: ToSql.toSql("") :: ToSql.toSql(12) :: Nil)
+            |> Insert.addRow(ToSql.toSql("burr") :: ToSql.toSql("grinder") :: ToSql.toSql("") :: ToSql.toSql(8) :: Nil)
+            |> Insert.onConflictDoNothing("query_text" :: Nil)
+            |> Insert.execute;
+        // Seed Product Attributes (EAV) & Up-Sell / Cross-Sell Links
+        let _ = Insert.batch("product_attributes", "product_id" :: "attr_code" :: "attr_label" :: "attr_value" :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("origin") :: ToSql.toSql("Origin") :: ToSql.toSql("Gedeb, Yirgacheffe, Ethiopia") :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("elevation") :: ToSql.toSql("Elevation") :: ToSql.toSql("2,050m") :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("process") :: ToSql.toSql("Process") :: ToSql.toSql("Washed") :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("origin") :: ToSql.toSql("Origin") :: ToSql.toSql("Huila, Colombia") :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("elevation") :: ToSql.toSql("Elevation") :: ToSql.toSql("1,850m") :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("process") :: ToSql.toSql("Process") :: ToSql.toSql("Washed Pink Bourbon") :: Nil)
+            |> Insert.addRow(ToSql.toSql(5i64) :: ToSql.toSql("burr_size") :: ToSql.toSql("Burr Size") :: ToSql.toSql("64mm DLC Flat Steel") :: Nil)
+            |> Insert.onConflictDoNothing("product_id" :: "attr_code" :: Nil)
+            |> Insert.execute;
+        let _ = Insert.batch("product_links", "product_id" :: "linked_product_id" :: "link_type" :: "position" :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql(2i64) :: ToSql.toSql("upsell") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql(7i64) :: ToSql.toSql("crosssell") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql(9i64) :: ToSql.toSql("crosssell") :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(5i64) :: ToSql.toSql(8i64) :: ToSql.toSql("upsell") :: ToSql.toSql(1) :: Nil)
+            |> Insert.onConflictDoNothing("product_id" :: "linked_product_id" :: "link_type" :: Nil)
+            |> Insert.execute;
+        ()
+    }
+
+    def seedDigitalAndBundleProducts(): Int64 \ {Db, DbError} = {
+        // Seed a Downloadable Digital Product (#11: Dial-In Brewing Handbook PDF/Markdown)
+        let dlPid = Insert.table("products")
+            |> Insert.set("sku", "DIG-BREW-01")
+            |> Insert.set("slug", "master-dial-in-handbook")
+            |> Insert.set("name", "Master Dial-In Brewing Handbook (Digital)")
+            |> Insert.set("category", "brewers")
+            |> Insert.set("vendor", "Weft Roasters")
+            |> Insert.set("status", "active")
+            |> Insert.set("tags", "digital,downloadable,guide,pour-over,espresso")
+            |> Insert.set("description", "Instant downloadable digital guide covering water chemistry, extraction yield charts, and 24 pour-over & espresso recipes.")
+            |> Insert.set("meta_title", "Master Dial-In Brewing Handbook (Digital Download)")
+            |> Insert.set("meta_description", "Downloadable coffee extraction & brewing handbook.")
+            |> Insert.set("price_cents", 1400i64)
+            |> Insert.set("compare_at_price_cents", SqlValue.nullVal())
+            |> Insert.set("stock", 999)
+            |> Insert.set("product_type", "downloadable")
+            |> Insert.set("tax_class", "exempt")
+            |> Insert.insertAndGetId;
+        let _ = insertVariant(dlPid, "Instant Digital Download", "DIG-BREW-01", "Digital", "", 1400i64, None, 0i64, 999, 0, 1);
+        let _ = Insert.table("downloadable_links")
+            |> Insert.set("product_id", dlPid)
+            |> Insert.set("title", "Master Dial-In Handbook v2.4 (Complete Guide)")
+            |> Insert.set("file_url", "handbook-v2.4.txt")
+            |> Insert.set("file_content", "# Weft Master Dial-In Brewing Handbook v2.4\n\n1. Filter Baseline: 18g coffee : 300g water (93C), 2:45 total brew.\n2. Espresso Baseline: 19g in -> 40g out in 29s at 9 bar.\n3. Water Chemistry: 60ppm GH / 25ppm KH.\n")
+            |> Insert.set("mime_type", "text/plain; charset=utf-8")
+            |> Insert.set("max_downloads", 5)
+            |> Insert.execute;
+        // Seed Bundle Product (#12) & Grouped Product (#13)
+        let bundlePid = Insert.table("products")
+            |> Insert.set("sku", "BND-START-01")
+            |> Insert.set("slug", "home-barista-starter-bundle")
+            |> Insert.set("name", "Home Barista Starter Bundle")
+            |> Insert.set("category", "brewers")
+            |> Insert.set("vendor", "Weft Roasters")
+            |> Insert.set("status", "active")
+            |> Insert.set("tags", "bundle,pour-over,gift")
+            |> Insert.set("description", "Configurable starter bundle with a ceramic pour-over dripper, your choice of single-origin coffee lot, and optional precision accessories.")
+            |> Insert.set("meta_title", "Home Barista Starter Bundle")
+            |> Insert.set("meta_description", "Build-your-own pour-over coffee starter bundle.")
+            |> Insert.set("price_cents", 4900i64)
+            |> Insert.set("compare_at_price_cents", SqlValue.int64(5600i64))
+            |> Insert.set("stock", 20)
+            |> Insert.set("product_type", "bundle")
+            |> Insert.set("tax_class", "taxable")
+            |> Insert.insertAndGetId;
+        let _ = insertVariant(bundlePid, "Starter Bundle Base", "BND-START-01", "Base", "", 4900i64, Some(5600i64), 2400i64, 20, 700, 1);
+
+        let groupedPid = Insert.table("products")
+            |> Insert.set("sku", "GRP-FLIGHT-01")
+            |> Insert.set("slug", "tasting-flight-grouped")
+            |> Insert.set("name", "Roaster's Tasting Flight (Grouped)")
+            |> Insert.set("category", "coffee")
+            |> Insert.set("vendor", "Weft Roasters")
+            |> Insert.set("status", "active")
+            |> Insert.set("tags", "grouped,coffee,flight")
+            |> Insert.set("description", "Pick individual bag quantities across our signature single-origin & espresso lots in one step.")
+            |> Insert.set("meta_title", "Roaster's Tasting Flight")
+            |> Insert.set("meta_description", "Grouped coffee tasting flight.")
+            |> Insert.set("price_cents", 1950i64)
+            |> Insert.set("compare_at_price_cents", SqlValue.nullVal())
+            |> Insert.set("stock", 25)
+            |> Insert.set("product_type", "grouped")
+            |> Insert.set("tax_class", "taxable")
+            |> Insert.insertAndGetId;
+        let _ = insertVariant(groupedPid, "Grouped Set", "GRP-FLIGHT-01", "Grouped", "", 1950i64, None, 950i64, 25, 250, 1);
+        let _ = Insert.batch("product_links", "product_id" :: "linked_product_id" :: "link_type" :: "position" :: Nil)
+            |> Insert.addRow(ToSql.toSql(groupedPid) :: ToSql.toSql(1i64) :: ToSql.toSql("grouped") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(groupedPid) :: ToSql.toSql(2i64) :: ToSql.toSql("grouped") :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(groupedPid) :: ToSql.toSql(3i64) :: ToSql.toSql("grouped") :: ToSql.toSql(3) :: Nil)
+            |> Insert.onConflictDoNothing("product_id" :: "linked_product_id" :: "link_type" :: Nil)
+            |> Insert.execute;
+
+        // Seed Hierarchical Sub-Category (Single-Origin under Coffee)
+        let _ = Insert.table("categories")
+            |> Insert.set("slug", "single-origin-coffee")
+            |> Insert.set("name", "Single-Origin Micro-Lots")
+            |> Insert.set("description", "Traceable single-farm washed and honey lots.")
+            |> Insert.set("position", 10)
+            |> Insert.set("parent_id", 1i64)
+            |> Insert.onConflictDoNothing("slug" :: Nil)
+            |> Insert.execute;
+        bundlePid
+    }
+
+    def seedModifierGroupsAndBogoRules(bundlePid: Int64): Unit \ {Db, DbError} = {
+        // Seed Modifier Groups & Options (Product #1 optional modifiers + Bundle #12 required lot selector)
+        let g1 = Insert.table("modifier_groups")
+            |> Insert.set("product_id", 1i64) |> Insert.set("name", "Grind Preference")
+            |> Insert.set("selection_type", "single") |> Insert.set("required", 0)
+            |> Insert.set("min_select", 0) |> Insert.set("max_select", 1) |> Insert.set("position", 1)
+            |> Insert.insertAndGetId;
+        let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
+            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Whole Bean") :: ToSql.toSql("WB") :: ToSql.toSql(0i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Pour-Over (V60)") :: ToSql.toSql("V60") :: ToSql.toSql(0i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Fine Espresso") :: ToSql.toSql("ESP") :: ToSql.toSql(100i64) :: ToSql.toSql(0) :: ToSql.toSql(3) :: Nil)
+            |> Insert.execute;
+        let g2 = Insert.table("modifier_groups")
+            |> Insert.set("product_id", 1i64) |> Insert.set("name", "Gift & Brewing Add-Ons")
+            |> Insert.set("selection_type", "multi") |> Insert.set("required", 0)
+            |> Insert.set("min_select", 0) |> Insert.set("max_select", 2) |> Insert.set("position", 2)
+            |> Insert.insertAndGetId;
+        let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
+            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Gift Box") :: ToSql.toSql("GIFT") :: ToSql.toSql(400i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Tasting Notes Card") :: ToSql.toSql("CARD") :: ToSql.toSql(150i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Reusable Airtight Tin") :: ToSql.toSql("TIN") :: ToSql.toSql(600i64) :: ToSql.toSql(0) :: ToSql.toSql(3) :: Nil)
+            |> Insert.execute;
+        let g3 = Insert.table("modifier_groups")
+            |> Insert.set("product_id", bundlePid) |> Insert.set("name", "Select Bundle Coffee Lot")
+            |> Insert.set("selection_type", "single") |> Insert.set("required", 1)
+            |> Insert.set("min_select", 1) |> Insert.set("max_select", 1) |> Insert.set("position", 1)
+            |> Insert.insertAndGetId;
+        let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
+            |> Insert.addRow(ToSql.toSql(g3) :: ToSql.toSql("Ethiopia Yirgacheffe 250g") :: ToSql.toSql("ETH") :: ToSql.toSql(0i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g3) :: ToSql.toSql("Colombia Pink Bourbon 250g") :: ToSql.toSql("COL") :: ToSql.toSql(200i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.execute;
+        let g4 = Insert.table("modifier_groups")
+            |> Insert.set("product_id", bundlePid) |> Insert.set("name", "Bundle Accessories")
+            |> Insert.set("selection_type", "multi") |> Insert.set("required", 0)
+            |> Insert.set("min_select", 0) |> Insert.set("max_select", 2) |> Insert.set("position", 2)
+            |> Insert.insertAndGetId;
+        let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
+            |> Insert.addRow(ToSql.toSql(g4) :: ToSql.toSql("Add Digital Pour Scale") :: ToSql.toSql("SCL") :: ToSql.toSql(5500i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g4) :: ToSql.toSql("Add 100 V60 Filters") :: ToSql.toSql("FLT") :: ToSql.toSql(700i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.execute;
+
+        // Seed BOGO / Buy-2-Get-1 Cart Price Rule on Accessories
+        let _ = Insert.table("cart_price_rules")
+            |> Insert.set("name", "Buy 2 Get 1 Free Accessories")
+            |> Insert.set("rule_kind", "buy_x_get_y")
+            |> Insert.set("target_category", "accessories")
+            |> Insert.set("target_sku", SqlValue.nullVal())
+            |> Insert.set("buy_qty", 2)
+            |> Insert.set("get_qty", 1)
+            |> Insert.set("discount_pct", 100)
+            |> Insert.set("discount_cents", 0i64)
+            |> Insert.set("active", 1)
+            |> Insert.set("priority", 10)
+            |> Insert.execute;
+        ()
     }
 
     def seedStoreSettings(): Unit \ {Db, DbError} = {

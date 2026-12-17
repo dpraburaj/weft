@@ -2,11 +2,16 @@ pub mod Features.Checkout.CheckoutFeature {
     use Features.Auth.UserStore
     use Features.Cart
     use Features.Cart.CartStore
+    use Features.Catalog.CatalogStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
     use Features.Checkout.CheckoutViews
     use Features.Checkout.OrderStore
     use Features.Checkout.ReturnStore
+    use Features.Checkout.SalesDocStore
+    use Features.Pricing.PricingRuleStore
     use Shared.Codecs
     use Shared.Domain.{CheckoutInput, PlaceOrderError, User}
     use weft::Weft.Auth
@@ -32,8 +37,8 @@ pub mod Features.Checkout.CheckoutFeature {
     ///
     /// Guest + Authenticated checkout, public order tracking (`/track`), and tokenized guest receipt routes.
     ///
-    pub def publicCheckoutRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] = {
-        let base: Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] =
+    pub def publicCheckoutRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] = {
+        let base: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
             Router.empty()
                 |> Router.get("/checkout", checkoutPage)
                 |> Router.get("/checkout/summary", checkoutSummaryPartial)
@@ -43,13 +48,13 @@ pub mod Features.Checkout.CheckoutFeature {
                 |> Router.get("/orders/t/:token", guestOrderDetail)
                 |> Router.get("/orders/t/:token/invoice", guestOrderInvoice)
                 |> Router.post("/orders/t/:token/return", guestOrderReturnPost);
-        let withCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] =
+        let withCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr))
     }
 
     ///
-    /// Authenticated customer order history, receipt, invoice & return request routes.
+    /// Authenticated customer order history, receipt, invoice, reorder & return request routes.
     ///
     pub def authOrderRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, UserStore}] = {
         let base: Router[{Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore}] =
@@ -57,7 +62,8 @@ pub mod Features.Checkout.CheckoutFeature {
                 |> Router.get("/orders", ordersList)
                 |> Router.get("/orders/:id", orderDetail)
                 |> Router.get("/orders/:id/invoice", orderInvoice)
-                |> Router.post("/orders/:id/return", orderReturnPost);
+                |> Router.post("/orders/:id/return", orderReturnPost)
+                |> Router.post("/orders/:id/reorder", reorderPost);
         let withCsrf: Router[{Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
@@ -65,7 +71,7 @@ pub mod Features.Checkout.CheckoutFeature {
 
     // --- Checkout Handlers (Guest + Signed-In) ---
 
-    pub def checkoutPage(): Response \ {HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore, UserStore} = {
+    pub def checkoutPage(): Response \ {HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let userOpt = loadOptionalUser();
         if (Option.isEmpty(userOpt) and not settings#guestCheckoutEnabled) {
@@ -122,25 +128,35 @@ pub mod Features.Checkout.CheckoutFeature {
                     customerNote   = Cart.activeCartNote()
                 }
             };
-            let summary = Cart.summaryForOwnerWithRates(
-                owner, defaults#shippingMethod, defaults#country, defaults#stateRegion,
+            let uidOpt = Option.map(u -> u#id, userOpt);
+            let (summary, _, allRates, digitalOnly, _) = Cart.summaryForOwnerWithMagentoPricing(
+                uidOpt, owner, defaults#shippingMethod, defaults#country, defaults#stateRegion,
                 settings#freeShipThresholdCents, shipRates, taxRules
             );
+            let effDefaults = if (digitalOnly)
+                {
+                    shippingMethod = "digital",
+                    address        = if (String.isEmpty(defaults#address)) "Digital Delivery" else defaults#address,
+                    city           = if (String.isEmpty(defaults#city)) "Online" else defaults#city,
+                    postalCode     = if (String.isEmpty(defaults#postalCode)) "00000" else defaults#postalCode
+                    | defaults
+                }
+            else defaults;
             if (List.isEmpty(summary#lines)) {
                 Session.putFlash("err", "Add at least one item to your cart before checking out.");
                 Response.seeOther("/cart")
             } else {
-                let fv = FormView.fromValue(Codecs.checkoutInputCodec(), defaults, ValidationErrors.empty())
+                let fv = FormView.fromValue(Codecs.checkoutInputCodec(), effDefaults, ValidationErrors.empty())
                     |> FormView.withSessionCsrf
                     |> FormView.withIdPrefix("chk-");
                 IntoResponse.intoResponse(
-                    CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), shipRates, summary, fv, None)
+                    CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, None)
                 )
             }
         }
     }
 
-    pub def checkoutSummaryPartial(): Response \ {Req, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def checkoutSummaryPartial(): Response \ {Req, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let owner = Shared.CartContext.ensureOwner();
         let settings = StoreSettingsStore.getStoreSettings();
         let shipRates = ShippingTaxStore.listShippingRates(true);
@@ -148,24 +164,36 @@ pub mod Features.Checkout.CheckoutFeature {
         let shipMethod = Req.queryParam("shipping_method") |> Option.getWithDefault(Cart.activeShippingMethod());
         let country = Req.queryParam("country") |> Option.getWithDefault("");
         let stateRegion = Req.queryParam("region") |> Option.getWithDefault("");
-        let summary = Cart.summaryForOwnerWithRates(owner, shipMethod, country, stateRegion, settings#freeShipThresholdCents, shipRates, taxRules);
+        let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
+        let (summary, _, _, _, _) = Cart.summaryForOwnerWithMagentoPricing(uidOpt, owner, shipMethod, country, stateRegion, settings#freeShipThresholdCents, shipRates, taxRules);
         Htmx.fragment(CheckoutViews.checkoutSummaryPartial(settings, summary))
     }
 
-    pub def checkoutPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, CartStore, UserStore} = {
+    pub def checkoutPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, OrderStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let userOpt = loadOptionalUser();
         if (Option.isEmpty(userOpt) and not settings#guestCheckoutEnabled) {
             Response.seeOther("/login")
         } else {
-            let rawForm = Req.formParams();
+            let rawForm0 = Req.formParams();
             let owner = Shared.CartContext.ensureOwner();
             let shipRates = ShippingTaxStore.listShippingRates(true);
             let taxRules = ShippingTaxStore.listTaxRules(true);
-            let shipMethodRaw = Map.getWithDefault("shipping_method", Cart.activeShippingMethod(), rawForm);
-            let countryRaw = Map.getWithDefault("country", "", rawForm);
-            let regionRaw = Map.getWithDefault("region", "", rawForm);
-            let summary = Cart.summaryForOwnerWithRates(owner, shipMethodRaw, countryRaw, regionRaw, settings#freeShipThresholdCents, shipRates, taxRules);
+            let shipMethodRaw = Map.getWithDefault("shipping_method", Cart.activeShippingMethod(), rawForm0);
+            let countryRaw = Map.getWithDefault("country", "", rawForm0);
+            let regionRaw = Map.getWithDefault("region", "", rawForm0);
+            let uidOpt = Option.map(u -> u#id, userOpt);
+            let (summary, pricedLines, allRates, digitalOnly, bogoPromoOpt) = Cart.summaryForOwnerWithMagentoPricing(uidOpt, owner, shipMethodRaw, countryRaw, regionRaw, settings#freeShipThresholdCents, shipRates, taxRules);
+            // Virtual & Downloadable-only carts auto-waive shipping address & shipping fee!
+            let rawForm = if (digitalOnly)
+                rawForm0
+                    |> fillIfBlank("shipping_name", Option.map(u -> u#name, userOpt) |> Option.getWithDefault("Digital Customer"))
+                    |> fillIfBlank("address", "Digital Delivery")
+                    |> fillIfBlank("city", "Online")
+                    |> fillIfBlank("postal_code", "00000")
+                    |> fillIfBlank("country", "Digital")
+                    |> Map.insert("shipping_method", "digital")
+            else rawForm0;
             if (List.isEmpty(summary#lines)) {
                 Session.putFlash("err", "Your cart is empty.");
                 Response.seeOther("/cart")
@@ -176,7 +204,7 @@ pub mod Features.Checkout.CheckoutFeature {
                         let fv = FormView.fromMap(codec, rawForm, errs)
                             |> FormView.withSessionCsrf
                             |> FormView.withIdPrefix("chk-");
-                        let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), shipRates, summary, fv, None);
+                        let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, None);
                         IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
                     case Ok(input) =>
                         let guestEmailBad = Option.isEmpty(userOpt) and (String.isEmpty(String.trim(input#customerEmail)) or not String.contains({substr = "@"}, input#customerEmail));
@@ -185,13 +213,26 @@ pub mod Features.Checkout.CheckoutFeature {
                             let fv = FormView.fromMap(codec, rawForm, errs)
                                 |> FormView.withSessionCsrf
                                 |> FormView.withIdPrefix("chk-");
-                            let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), true, shipRates, summary, fv, None);
+                            let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), true, allRates, summary, fv, None);
                             IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
                         } else {
-                            let promoOpt = Cart.activePromo();
+                            let promoOpt = match Cart.activePromo() {
+                                case Some(p) => Some(p)
+                                case None    => bogoPromoOpt
+                            };
                             let gcOpt = Cart.activeGiftCard();
-                            let cartLines = CartStore.getLines(owner);
-                            match OrderStore.placeOrderAtomic(userOpt, owner, input, promoOpt, gcOpt, settings, shipRates, taxRules, cartLines) {
+                            let groupId = match uidOpt {
+                                case Some(uid) => PricingRuleStore.getUserCustomerGroupId(uid)
+                                case None      => 1i64
+                            };
+                            let isTaxExempt = PricingRuleStore.listCustomerGroups()
+                                |> List.find(g -> g#id == groupId)
+                                |> Option.map(g -> g#taxExempt)
+                                |> Option.getWithDefault(false);
+                            let effTaxRules = if (isTaxExempt)
+                                ({ id = 0i64, country = "*", stateRegion = "", name = "Tax Exempt (Customer Group)", rateBps = 0i64, active = true } :: Nil)
+                            else taxRules;
+                            match OrderStore.placeOrderAtomic(userOpt, owner, input, promoOpt, gcOpt, settings, allRates, effTaxRules, pricedLines) {
                                 case Err(PlaceOrderError.EmptyCart) =>
                                     HttpError.badRequest("Your cart is empty")
                                 case Err(PlaceOrderError.InsufficientStock(itemName, requested)) =>
@@ -202,16 +243,26 @@ pub mod Features.Checkout.CheckoutFeature {
                                     let fv = FormView.fromMap(codec, rawForm, ValidationErrors.empty())
                                         |> FormView.withSessionCsrf
                                         |> FormView.withIdPrefix("chk-");
-                                    let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), shipRates, summary, fv, Some("Payment declined: ${reason}"));
+                                    let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, Some("Payment declined: ${reason}"));
                                     IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
                                 case Err(PlaceOrderError.OrderReloadFailed(oid)) =>
                                     HttpError.raise(Status.internalServerError(), "Failed to reload created order #${oid}")
                                 case Ok(order) =>
+                                    // Formal Magento Sales Invoice for paid orders
+                                    if (order#financialStatus == "paid") {
+                                        let _ = SalesDocStore.createInvoiceForOrder(order#id, order#subtotalCents, order#taxCents, order#shippingCents, order#totalCents);
+                                        ()
+                                    } else ();
+                                    // Grant digital download entitlements for downloadable products
+                                    let prodPairs = List.map(l -> (l#productId, l#name), pricedLines);
+                                    let grantedDownloads = ProductExtrasStore.grantDownloadsForOrder(order#userId, order#id, prodPairs, Random.tokenHex(8));
                                     CartStore.clear(owner);
                                     Session.remove("promo_code");
                                     Session.remove("gift_card_code");
                                     Session.remove("cart_note");
-                                    Session.putFlash("ok", "Order ${order#orderNumber} confirmed! A confirmation email is on its way.");
+                                    let dlNote = if (List.isEmpty(grantedDownloads)) ""
+                                        else " ${List.length(grantedDownloads)} digital download(s) unlocked in Account -> Downloads.";
+                                    Session.putFlash("ok", "Order ${order#orderNumber} confirmed!${dlNote}");
                                     match userOpt {
                                         case Some(_) => Response.seeOther("/orders/${order#id}")
                                         case None    => Response.seeOther("/orders/t/${order#accessToken}")
@@ -367,6 +418,32 @@ pub mod Features.Checkout.CheckoutFeature {
             }
         }
     }
+
+    pub def reorderPost(): Response \ {Req, HttpError, Auth, Session, OrderStore, CartStore} = {
+        let orderId = Req.requireInt64Param("id");
+        let order = OrderStore.findOrderById(orderId) |> HttpError.orNotFound("Order #${orderId} not found");
+        let isOwner = match order#userId {
+            case Some(uid) => "${uid}" == Auth.userId()
+            case None      => false
+        };
+        if (not isOwner and not Auth.hasRole("admin"))
+            HttpError.forbidden("You do not have permission to reorder #${orderId}")
+        else {
+            let items = OrderStore.listOrderItems(orderId);
+            let ownerKey = "user:${Auth.userId()}";
+            List.forEach(it ->
+                CartStore.addVariantItem(ownerKey, it#variantId, it#productId, Int32.max(1, it#quantity))
+            , items);
+            Session.putFlash("ok", "Added ${List.length(items)} item(s) from ${order#orderNumber} back into your bag.");
+            Response.seeOther("/cart")
+        }
+    }
+
+    def fillIfBlank(key: String, fallbackVal: String, m: Map[String, String]): Map[String, String] =
+        match Map.get(key, m) {
+            case Some(v) if not String.isEmpty(String.trim(v)) => m
+            case _ => Map.insert(key, fallbackVal, m)
+        }
 
     def loadOptionalUser(): Option[User] \ {OptionalAuth, UserStore} =
         Option.flatMap(uidStr -> Option.flatMap(UserStore.findById, Int64.fromString(uidStr)), OptionalAuth.userId())

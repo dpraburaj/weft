@@ -11,7 +11,8 @@ pub mod Shared.Domain {
         slug        = String,
         name        = String,
         description = String,
-        position    = Int32
+        position    = Int32,
+        parentId    = Option[Int64]
     }
 
     pub type alias ProductImageMeta = {
@@ -362,7 +363,11 @@ pub mod Shared.Domain {
                     , active);
                     match countryWideOpt {
                         case Some(rule) => rule#rateBps
-                        case None       => Money.taxRateBps(country, stateRegion)
+                        case None =>
+                            match List.find(t -> String.trim(t#country) == "*", active) {
+                                case Some(rule) => rule#rateBps
+                                case None       => Money.taxRateBps(country, stateRegion)
+                            }
                     }
             }
         }
@@ -383,16 +388,19 @@ pub mod Shared.Domain {
     // =========================================================================
 
     pub type alias CartLine = {
-        variantId      = Int64,
-        variantTitle   = String,
-        productId      = Int64,
-        sku            = String,
-        slug           = String,
-        name           = String,
-        unitCents      = Int64,
-        quantity       = Int32,
-        stock          = Int32,
-        lineTotalCents = Int64
+        lineId             = Int64,
+        variantId          = Int64,
+        variantTitle       = String,
+        productId          = Int64,
+        sku                = String,
+        slug               = String,
+        name               = String,
+        unitCents          = Int64,
+        quantity           = Int32,
+        stock              = Int32,
+        modifiersSummary   = String,
+        modifierDeltaCents = Int64,
+        lineTotalCents     = Int64
     }
 
     pub type alias PromoCode = {
@@ -993,5 +1001,167 @@ pub mod Shared.Domain {
             ), a#byCategory))) ::
             Nil
         )
+
+    // =========================================================================
+    // Magento CE 2.4.x Domain Records (Attributes, Links, Downloads, Alerts,
+    // Store Views, CMS Blocks, URL Rewrites, Search, Newsletter, Invoices,
+    // Credit Memos, Granular Admin ACL, TOTP 2FA & Indexers)
+    // =========================================================================
+
+    pub type alias ProductAttribute = {
+        id        = Int64,
+        productId = Int64,
+        attrCode  = String,
+        attrLabel = String,
+        attrValue = String
+    }
+
+    pub type alias ProductLink = {
+        id              = Int64,
+        productId       = Int64,
+        linkedProductId = Int64,
+        linkType        = String, // "upsell" | "crosssell" | "bundle" | "grouped"
+        position        = Int32
+    }
+
+    pub type alias DownloadableLink = {
+        id           = Int64,
+        productId    = Int64,
+        title        = String,
+        fileUrl      = String,
+        fileContent  = String,
+        mimeType     = String,
+        maxDownloads = Int32
+    }
+
+    pub type alias CustomerDownload = {
+        id            = Int64,
+        userId        = Option[Int64],
+        orderId       = Int64,
+        linkId        = Int64,
+        productName   = String,
+        linkTitle     = String,
+        downloadsUsed = Int32,
+        maxDownloads  = Int32,
+        accessToken   = String,
+        createdAt     = String
+    }
+
+    pub type alias StockAlert = {
+        id        = Int64,
+        productId = Int64,
+        email     = String,
+        alertType = String, // "stock" | "price"
+        notified  = Bool,
+        createdAt = String
+    }
+
+    pub type alias ProductMetaInfo = {
+        productId   = Int64,
+        productType = String, // "simple" | "configurable" | "virtual" | "downloadable" | "bundle" | "grouped"
+        taxClass    = String  // "taxable" | "reduced" | "exempt"
+    }
+
+    pub type alias CmsBlock = {
+        id         = Int64,
+        identifier = String,
+        title      = String,
+        content    = String,
+        active     = Bool,
+        updatedAt  = String
+    }
+
+    pub type alias UrlRewrite = {
+        id           = Int64,
+        requestPath  = String,
+        targetPath   = String,
+        redirectCode = Int32, // 301 | 302
+        description  = String
+    }
+
+    pub type alias SearchTerm = {
+        id          = Int64,
+        queryText   = String,
+        synonymFor  = String,
+        redirectUrl = String,
+        hits        = Int32,
+        updatedAt   = String
+    }
+
+    pub type alias NewsletterSubscriber = {
+        id        = Int64,
+        email     = String,
+        name      = String,
+        status    = String, // "subscribed" | "unsubscribed"
+        token     = String,
+        createdAt = String
+    }
+
+    pub type alias SalesInvoice = {
+        id            = Int64,
+        invoiceNumber = String,
+        orderId       = Int64,
+        status        = String, // "paid" | "open" | "voided"
+        subtotalCents = Int64,
+        taxCents      = Int64,
+        shippingCents = Int64,
+        totalCents    = Int64,
+        createdAt     = String
+    }
+
+    pub type alias CreditMemo = {
+        id                 = Int64,
+        memoNumber         = String,
+        orderId            = Int64,
+        subtotalCents      = Int64,
+        adjustmentPositive = Int64,
+        adjustmentNegative = Int64,
+        totalCents         = Int64,
+        restock            = Bool,
+        reason             = String,
+        createdAt          = String
+    }
+
+    pub type alias AdminRole = {
+        id          = Int64,
+        code        = String,
+        name        = String,
+        permissions = String // comma-separated: "all" or "catalog,sales,customers,marketing,content,stores,system"
+    }
+
+    pub type alias AdminTwoFactor = {
+        userId        = Int64,
+        secretBase32  = String,
+        enabled       = Bool,
+        recoveryCodes = String,
+        updatedAt     = String
+    }
+
+    pub type alias SystemIndexer = {
+        code        = String,
+        title       = String,
+        status      = String, // "ready" | "reindex_required"
+        lastRunAt   = String,
+        recordCount = Int64
+    }
+
+    pub def defaultAdminRoles(): List[AdminRole] =
+        { id = 1i64, code = "super_admin",     name = "Super Administrator", permissions = "all" } ::
+        { id = 2i64, code = "catalog_manager", name = "Catalog Manager",     permissions = "catalog,content,marketing" } ::
+        { id = 3i64, code = "sales_manager",   name = "Sales & Fulfillment", permissions = "sales,customers" } ::
+        { id = 4i64, code = "support_agent",   name = "Customer Support",    permissions = "sales,customers" } ::
+        Nil
+
+    pub def roleHasPermission(perm: String, role: AdminRole): Bool = {
+        let perms = String.splitOn({substr = ","}, role#permissions) |> List.map(s -> String.toLowerCase(String.trim(s)));
+        List.memberOf("all", perms) or List.memberOf(String.toLowerCase(String.trim(perm)), perms)
+    }
+
+    pub def defaultIndexers(): List[SystemIndexer] =
+        { code = "catalog_product_price",  title = "Product Price & Catalog Rules", status = "ready", lastRunAt = "2026-01-01", recordCount = 10i64 } ::
+        { code = "catalog_category_tree",  title = "Category Hierarchy & Flat Tree", status = "ready", lastRunAt = "2026-01-01", recordCount = 4i64 } ::
+        { code = "catalog_search_fulltext", title = "Catalog Search & Synonyms",     status = "ready", lastRunAt = "2026-01-01", recordCount = 10i64 } ::
+        { code = "inventory_stock_ledger", title = "Multi-Location Inventory Stock", status = "ready", lastRunAt = "2026-01-01", recordCount = 24i64 } ::
+        Nil
 
 }

@@ -152,7 +152,14 @@ pub mod Features.Catalog.CatalogStorePure {
                 def createCategory(slug, name, desc, k) = {
                     let id = Ref.get(nextCatId);
                     Ref.put(id + 1i64, nextCatId);
-                    let c: Category = { id = id, slug = slug, name = name, description = desc, position = Int64.clampToInt32(min = 1, max = 999, id) };
+                    let c: Category = { id = id, slug = slug, name = name, description = desc, position = Int64.clampToInt32(min = 1, max = 999, id), parentId = None };
+                    Ref.transform(xs -> List.append(xs, c :: Nil), catsRef);
+                    k(id)
+                }
+                def createSubCategory(slug, name, desc, parentOpt, k) = {
+                    let id = Ref.get(nextCatId);
+                    Ref.put(id + 1i64, nextCatId);
+                    let c: Category = { id = id, slug = slug, name = name, description = desc, position = Int64.clampToInt32(min = 1, max = 999, id), parentId = parentOpt };
                     Ref.transform(xs -> List.append(xs, c :: Nil), catsRef);
                     k(id)
                 }
@@ -164,10 +171,16 @@ pub mod Features.Catalog.CatalogStorePure {
             }
         }
 
-    def defaultSeedCategories(): List[Category] =
-        List.zipWithIndex(Money.defaultCategories()) |> List.map(match (idx, (slug, name, desc)) -> {
-            id = Int32.toInt64(idx + 1), slug = slug, name = name, description = desc, position = idx + 1
-        })
+    def defaultSeedCategories(): List[Category] = {
+        let base = List.zipWithIndex(Money.defaultCategories()) |> List.map(match (idx, (slug, name, desc)) -> {
+            id = Int32.toInt64(idx + 1), slug = slug, name = name, description = desc, position = idx + 1, parentId = None
+        });
+        let sub: Category = {
+            id = 5i64, slug = "single-origin-coffee", name = "Single-Origin Micro-Lots",
+            description = "Traceable single-farm washed and honey lots.", position = 10, parentId = Some(1i64)
+        };
+        List.append(base, sub :: Nil)
+    }
 
     def filterProductsPure(filter: CatalogFilter, prods: List[Product]): List[Product] =
         prods

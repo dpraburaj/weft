@@ -1,6 +1,6 @@
-# Weft Commerce — Deployable Shopify/Magento-Grade E-Commerce Platform
+# Weft Commerce — Magento CE 2.4.x Feature-Complete E-Commerce Platform
 
-A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), self-service returns/RMA portal, merchant backoffice, JWT-authenticated Admin REST API, HMAC-signed webhook engine, and living executable specification built with **Flix + Weft v0.22.0 + SQLite (WAL pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **Algebraic-Effect Domain Stores**.
+A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), **Magento Community Edition 2.4.x enterprise commerce engine** (Customizable Options / Modifier Groups, Grouped / Bundle / Virtual & Downloadable Products, BOGO / Buy-X-Get-Y & Scoped Cart Price Rules, Customer Groups, Volume Tier Pricing, Catalog Price Rules, Table-Rate Shipping, Hierarchical Category Trees, Multi-Store Views & Currency Conversion, EAV Attributes, Up-Sell/Cross-Sell Links, Downloadable Digital Products, Product Comparison, Stock/Price Alerts, Formal Sales Invoices & Credit Memos, One-Click Reorder, CMS Static Blocks, 301/302 URL Rewrites, Search Synonyms, Newsletter, Storefront GraphQL Queries & Mutations, Runtime Admin ACL Enforcement, RFC 6238 TOTP 2FA Login Challenge Gate, and Cache/Indexer Management), self-service returns/RMA portal, merchant backoffice, JWT-authenticated Admin REST API, HMAC-signed webhook engine, and living executable specification built with **Flix + Weft v0.22.0 + SQLite (WAL pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **19 Focused Algebraic-Effect Domain Stores**.
 
 ## Launch-Ready Capabilities
 
@@ -17,6 +17,15 @@ A self-hostable, white-label e-commerce storefront, guest & member checkout, **g
 * **Dynamic Shipping Rates & Regional Tax Rules:** Merchant-configurable shipping rates (with optional free-shipping thresholds) and country/state-region tax rules (`rate_bps`) live-recalculated via HTMX during checkout.
 * **Discounts & Gift Cards:** Percentage, fixed-amount, free-shipping, automatic, usage-limited, and expiration-checked promo codes (`WELCOME10`, `SAVE15`, `FREESHIP`) plus atomic gift card redemption (`GIFT-WR-5000`).
 * **Customer Portal, Wishlist, Password Reset & Returns/RMA:** Saved shipping addresses (`/account`), **Customer Wishlist** (`/wishlist`), token-hashed expiring **Password Reset** (`/forgot-password` -> `/reset-password/:token`), printable **Order Invoices** (`/orders/:id/invoice`), and self-service **Return Requests (RMA)** (`/orders/:id/return`).
+
+### Magento Community Edition 2.4.x Enterprise Capabilities
+* **Customizable Options / Modifier Groups:** Single-select (radio) and multi-select (checkbox) modifier groups per product with `required`, `min_select`, `max_select`, and per-option price deltas (`+$1.00`, `+$4.00`, etc.). Distinct modifier combinations create independent cart lines (keyed by `(owner_key, variant_id, modifier_signature)`), persist through checkout onto order receipts & invoices, expose full Admin CRUD (`/admin/products/:id/extras`), and are surfaced in GraphQL (`product { modifierGroups }`, `addSimpleProductsToCart(optionIds)`).
+* **Product Types, EAV Attributes, Links & Digital Commerce:** Supports `simple`, `configurable`, `virtual`, `downloadable`, `bundle` (required & optional component modifier groups), and `grouped` (multi-quantity add-to-bag via `POST /cart/grouped`) product types, virtual/downloadable-only carts auto-waiving shipping fees (`$0.00`) and physical address fields at checkout, hierarchical **Parent/Child Category Trees** (`/admin/categories`), per-product **Tax Classes** (`taxable`/`reduced`/`exempt`), **EAV Technical Attributes**, **Up-Sell** (PDP) and **Cross-Sell** (Cart) product links, **Downloadable Digital Deliverables** automatically granted on purchase (`/account/downloads`, `/downloads/:token`) with strict download-count limits, **Side-by-Side Product Comparison** (`/compare`), **Recently Viewed** shelf, and **Back-in-Stock / Price-Drop Alerts** (`/products/:id/alerts`).
+* **Customer Groups, Tier Pricing, Catalog Rules, BOGO Cart Rules & Table-Rate Shipping:** Manage B2B/B2C **Customer Groups** (`General`, `Wholesale` tax-exempt, `VIP Club`), **Volume Tier Pricing** (displayed on PDP and auto-applied in bag/checkout), **Catalog Price Rules**, **BOGO / Buy-X-Get-Y & Scoped Cart Price Rules** (`bogo`, `buy_x_get_y`, `category_pct`, `sku_fixed` auto-evaluated in cart & checkout), and destination/weight/subtotal **Table-Rate Shipping** matrices (`/admin/pricing`).
+* **Multi-Store Views, CMS Static Blocks, URL Rewrites, Search Synonyms & Newsletter:** Multi-storefront **Store Views** with live currency conversion (`USD`, `EUR`, `GBP`, `POST /store/switch`), reusable **CMS Static Blocks** (`/admin/cms-blocks`), **301/302 URL Rewrite Manager** (`/admin/url-rewrites`, e.g. `/espresso` -> 301 `/products/velvet-espresso-blend`), **Search Terms Analytics, Synonyms & Redirects** (`/admin/search`, e.g. `"dripper"` -> `"pour-over"`), and **Newsletter Subscriptions** (`/newsletter/subscribe`, `/newsletter/unsubscribe/:token`).
+* **Formal Sales Documents & Reorder:** Numbered **Sales Invoices** (`INV-*`, auto-issued for paid orders or created/voided in `/admin/invoices`), numbered **Credit Memos** (`CM-*` with positive/negative adjustments & restock in `/admin/credit-memos`), and **One-Click Customer Reorder** (`POST /orders/:id/reorder`).
+* **Headless Storefront GraphQL API (`POST /graphql`):** Zero-dependency Flix GraphQL query & mutation engine supporting `storeConfig`, `storeViews`, `products`, `product` (with variants, EAV attributes, tier prices, modifier groups & downloadables), `categories` (with `parentId`), `collections`, `cmsBlocks`, `cmsPage`, `searchTerms`, `cart(cartId)`, plus mutations `createEmptyCart`, `addSimpleProductsToCart` (with `optionIds`), `applyCouponToCart`, and `subscribeEmailToNewsletter`.
+* **Enterprise Admin Security & System Ops:** Runtime per-module **Admin ACL Enforcement** (`catalog`, `sales`, `customers`, `marketing`, `content`, `stores`, `system` — returning `403` when denied), real **RFC 6238 TOTP Two-Factor Authentication** with live **Admin Login 2FA Challenge Gate** (`/login` -> `303 /login/2fa` before granting `/admin` access), and **Cache Flush + Indexer Reindexing UI** (`/admin/system`).
 
 ### Merchant Backoffice, Bulk Operations & Headless API
 * **Full Order Lifecycle & RMA:** Dual financial/fulfillment statuses, payment **Capture**, split **Fulfillments** with tracking emails, partial/full **Refunds** with inventory restock (`no_restock`/`cancel`/`return`), **Returns/RMA approval & restock** (`/admin/returns`), **Order Cancellations**, **Activity Timeline & Notes**, **Draft Orders**, and **Order CSV Export** (`/admin/orders/export.csv`).
@@ -39,8 +48,9 @@ examples/ecommerce/
 │   │   ├── Csv.flix                     # RFC 4180 CSV encoder & parser
 │   │   ├── Seo.flix                     # robots.txt, sitemap.xml, Product JSON-LD
 │   │   ├── Codecs.flix                  # Codec-bound form/API validators
-│   │   ├── Schema.flix                  # SQLite DDL (`initSchemaOnly` + `initAndSeed`)
-│   │   ├── TableCodecs.flix             # 17 live-verified TableCodecs (split cleanly by domain)
+│   │   ├── Schema.flix                  # SQLite DDL (`initSchemaOnly` + `initAndSeed`, 4 migrations)
+│   │   ├── TableCodecs.flix             # Core TableCodecs + MagentoTableCodecs.flix (39 live-verified SQLite tables)
+│   │   ├── ModifierEngine.flix          # Pure Modifier Group validation/pricing & BOGO/Buy-X-Get-Y Cart Price Rules engine
 │   │   ├── Layout.flix                  # White-label storefront, setup wizard & admin shells
 │   │   ├── Artwork.flix                 # Procedural editorial SVG product artwork
 │   │   └── Mailer.flix                  # Transactional email templates
@@ -61,7 +71,16 @@ examples/ecommerce/
     ├── Support/                         # Shared test infrastructure
     │   ├── Fixtures.flix                # Deterministic pure fixtures, users, orders & webhook secrets
     │   ├── PureHarness.flix             # 100% pure zero-IO full-app harness (`runPureShop`, `runPureFreshStore`)
-    │   └── DbHarness.flix               # Real SQLite WAL + in-memory Storage + JobWorker test harness
+    │   ├── DbHarness.flix               # Real SQLite WAL + in-memory Storage + JobWorker test harness
+    │   └── E2EHarness.flix              # Dual-mode E2E runner (`E2E_MODE=pure|real|both`)
+    ├── E2E/                             # 73 Magento CE MFTF-style dual-mode E2E tests (pure + real SQLite)
+    │   ├── TestE2ECatalogSearchAndStoreViews.flix
+    │   ├── TestE2ECustomerAuthAccountAndDownloads.flix
+    │   ├── TestE2ECartPricingAndCheckout.flix
+    │   ├── TestE2EOrdersInvoicesCreditMemosAndRma.flix
+    │   ├── TestE2EAdminCatalogAndMarketing.flix
+    │   ├── TestE2EAdminSecurityOpsAndApi.flix
+    │   └── TestE2EModifiersBundlesAclAndMutations.flix
     ├── Unit/                            # Fast zero-IO vertical-slice & domain unit suites
     │   ├── TestCatalogAndSeo.flix
     │   ├── TestCartAndPricing.flix
@@ -80,7 +99,7 @@ examples/ecommerce/
         ├── CheckoutAndPaymentSpecs.flix
         ├── OrderLifecycleSpecs.flix
         ├── StorefrontAndApiSpecs.flix
-        └── SpecRunner.flix              # Full spec verification, 100% coverage & 17-table SQLite drift check
+        └── SpecRunner.flix              # Full spec verification, 100% coverage & 39-table SQLite drift check
 ```
 
 ## Running & Deploying
@@ -90,8 +109,12 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 22 unit, integration & living-spec suites (writes build/spec-report.html, build/SPEC.md, build/spec-portal.html)
+# Run all unit, integration, living-spec & Magento CE E2E tests (default E2E_MODE=both: runs every E2E test purely AND against real SQLite!)
 flix test
+
+# Run Magento CE E2E tests in pure zero-IO mode or real SQLite handler mode:
+E2E_MODE=pure flix test
+E2E_MODE=real flix test
 
 # Start the server on http://127.0.0.1:8080 with demo data
 flix run

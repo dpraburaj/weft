@@ -1,7 +1,13 @@
 pub mod Features.Cart {
     use Features.Cart.CartStore
+    use Features.Catalog.CatalogStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
+    use Features.Pricing.PricingRuleStore
     use Shared.Domain
-    use Shared.Domain.{CartSummary, GiftCard, PromoCode, ShippingRate, TaxRule}
+    use Shared.Domain.{CartLine, CartSummary, GiftCard, PromoCode, ShippingRate, TaxRule}
+    use Shared.ModifierEngine
+    use Shared.PricingEngine
     use weft::Weft.OptionalAuth
     use weft::Weft.Session
 
@@ -22,6 +28,146 @@ pub mod Features.Cart {
 
     pub def activeCartNote(): String \ Session =
         Session.get("cart_note") |> Option.getWithDefault("")
+
+    ///
+    /// Applies Magento CE Catalog Price Rules and Volume Tier Pricing to cart lines
+    /// based on the customer's Customer Group and line quantity.
+    ///
+    pub def applyMagentoPricingToLines(userIdOpt: Option[Int64], lines: List[CartLine]): List[CartLine] \ {CatalogStore, PricingRuleStore} = {
+        let groupId = match userIdOpt {
+            case Some(uid) => PricingRuleStore.getUserCustomerGroupId(uid)
+            case None      => 1i64
+        };
+        let activeRules = PricingRuleStore.listCatalogPriceRules(true);
+        List.map(line -> {
+            let cat = CatalogStore.findById(line#productId) |> Option.map(p -> p#category) |> Option.getWithDefault("");
+            let baseOnly = Int64.max(1i64, line#unitCents - line#modifierDeltaCents);
+            let afterCatalog = PricingEngine.applyCatalogPriceRules(baseOnly, cat, Some(groupId), activeRules);
+            let tiers = PricingRuleStore.listTierPrices(line#productId);
+            let discountedBase = PricingEngine.resolveTierUnitPrice(afterCatalog, line#quantity, Some(groupId), tiers);
+            let finalUnit = discountedBase + line#modifierDeltaCents;
+            if (finalUnit == line#unitCents) line
+            else {
+                unitCents      = finalUnit,
+                lineTotalCents = finalUnit * Int32.toInt64(line#quantity)
+                | line
+            }
+        }, lines)
+    }
+
+    pub def appendTableRateOption(
+        shippingRates: List[ShippingRate],
+        country: String,
+        stateRegion: String,
+        lines: List[CartLine]
+    ): List[ShippingRate] \ {PricingRuleStore} = {
+        let tableRules = PricingRuleStore.listTableRates(true);
+        if (List.isEmpty(tableRules)) shippingRates
+        else {
+            let totalWeight = List.foldLeft((acc, l) -> acc + Int32.toInt64(l#quantity) * 250i64, 0i64, lines);
+            let subCents = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, lines);
+            match PricingEngine.resolveTableRateShipping(subCents, totalWeight, country, stateRegion, tableRules) {
+                case None => shippingRates
+                case Some(priceCents) =>
+                    let trRate: ShippingRate = {
+                        id            = 9999i64,
+                        code          = "tablerate",
+                        name          = "Table Rate (Weight/Region Matrix)",
+                        description   = "Calculated from destination & package weight",
+                        priceCents    = priceCents,
+                        freeOverCents = None,
+                        active        = true,
+                        position      = 99
+                    };
+                    List.append(shippingRates, trRate :: Nil)
+            }
+        }
+    }
+
+    pub def isDigitalOnlyCart(lines: List[CartLine]): Bool \ {ProductExtrasStore} =
+        not List.isEmpty(lines) and List.forAll(l -> {
+            let pt = ProductExtrasStore.getProductMeta(l#productId)#productType;
+            pt == "virtual" or pt == "downloadable"
+        }, lines)
+
+    pub def evaluateCartRulePromo(lines: List[CartLine]): Option[PromoCode] \ {CatalogStore, ModifierStore} = {
+        let rules = ModifierStore.listCartPriceRules(true);
+        let (discCents, lblOpt) = ModifierEngine.computeCartPriceRulesDiscount(
+            lines,
+            pid -> CatalogStore.findById(pid) |> Option.map(p -> p#category) |> Option.getWithDefault(""),
+            rules
+        );
+        if (discCents <= 0i64) None
+        else Some({
+            code             = "CART-RULE",
+            kind             = "fixed_amount",
+            valueCents       = discCents,
+            percentOff       = 0,
+            freeShip         = false,
+            minSubtotalCents = 0i64,
+            usageLimit       = None,
+            usageCount       = 0,
+            expiresAt        = None,
+            automatic        = true,
+            active           = true,
+            description      = Option.getWithDefault("Cart Price Rule", lblOpt)
+        })
+    }
+
+    pub def summaryForOwnerWithMagentoPricing(
+        userIdOpt: Option[Int64],
+        ownerKey: String,
+        shippingMethod: String,
+        country: String,
+        stateRegion: String,
+        freeShipThresholdCents: Int64,
+        shippingRates: List[ShippingRate],
+        taxRules: List[TaxRule]
+    ): (CartSummary, List[CartLine], List[ShippingRate], Bool, Option[PromoCode]) \ {Session, CatalogStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+        let rawLines = CartStore.getLines(ownerKey);
+        let pricedLines = applyMagentoPricingToLines(userIdOpt, rawLines);
+        let digitalOnly = isDigitalOnlyCart(pricedLines);
+        let digitalRate: ShippingRate = {
+            id = 9998i64, code = "digital", name = "Instant Digital Delivery",
+            description = "No physical shipping required", priceCents = 0i64,
+            freeOverCents = None, active = true, position = 0
+        };
+        let allRates = if (digitalOnly) digitalRate :: Nil
+            else appendTableRateOption(shippingRates, country, stateRegion, pricedLines);
+        let effShipMethod = if (digitalOnly) "digital" else shippingMethod;
+        // Check if customer group is tax-exempt
+        let groupId = match userIdOpt {
+            case Some(uid) => PricingRuleStore.getUserCustomerGroupId(uid)
+            case None      => 1i64
+        };
+        let isTaxExempt = PricingRuleStore.listCustomerGroups()
+            |> List.find(g -> g#id == groupId)
+            |> Option.map(g -> g#taxExempt)
+            |> Option.getWithDefault(false);
+        let effTaxRules = if (isTaxExempt)
+            ({ id = 0i64, country = "*", stateRegion = "", name = "Tax Exempt (Customer Group)", rateBps = 0i64, active = true } :: Nil)
+        else taxRules;
+        let bogoPromoOpt = evaluateCartRulePromo(pricedLines);
+        let baseAutos = CartStore.listActiveAutomaticDiscounts();
+        let allAutos = match bogoPromoOpt {
+            case Some(bp) => bp :: baseAutos
+            case None     => baseAutos
+        };
+        let summary = Domain.summarizeCheckoutWithRates(
+            pricedLines,
+            activePromo(),
+            allAutos,
+            effShipMethod,
+            country,
+            stateRegion,
+            activeGiftCard(),
+            freeShipThresholdCents,
+            allRates,
+            effTaxRules,
+            activeCartNote()
+        );
+        (summary, pricedLines, allRates, digitalOnly, bogoPromoOpt)
+    }
 
     pub def summaryForOwnerWithRates(
         ownerKey: String,

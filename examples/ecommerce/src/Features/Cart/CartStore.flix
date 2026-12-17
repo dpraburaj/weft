@@ -21,6 +21,7 @@ pub mod Features.Cart.CartStore {
         def getLines(ownerKey: String): List[CartLine]
         def addItem(ownerKey: String, productId: Int64, addQty: Int32): Unit
         def addVariantItem(ownerKey: String, variantId: Int64, productId: Int64, addQty: Int32): Unit
+        def addVariantItemWithModifiers(ownerKey: String, variantId: Int64, productId: Int64, addQty: Int32, modSig: String, modSummary: String, modDeltaCents: Int64): Unit
         def setQuantity(ownerKey: String, idOrVariantId: Int64, qty: Int32): Unit
         def removeItem(ownerKey: String, idOrVariantId: Int64): Unit
         def clear(ownerKey: String): Unit
@@ -48,7 +49,10 @@ pub mod Features.Cart.CartStore {
             def countItems(owner, k)                  = k(dbCountItems(owner))
             def getLines(owner, k)                    = k(dbGetLines(owner))
             def addItem(owner, pid, qty, k)           = { dbAddProductDefaultVariant(owner, pid, qty); k() }
-            def addVariantItem(owner, vid, pid, qty, k) = { dbAddVariantItem(owner, vid, pid, qty); k() }
+            def addVariantItem(owner, vid, pid, qty, k) = { dbAddVariantItemWithModifiers(owner, vid, pid, qty, "", "", 0i64); k() }
+            def addVariantItemWithModifiers(owner, vid, pid, qty, msig, msum, mdelta, k) = {
+                dbAddVariantItemWithModifiers(owner, vid, pid, qty, msig, msum, mdelta); k()
+            }
             def setQuantity(owner, idVal, qty, k)     = { dbSetQuantity(owner, idVal, qty); k() }
             def removeItem(owner, idVal, k)           = { dbRemoveItem(owner, idVal); k() }
             def clear(owner, k)                       = { dbClear(owner); k() }
@@ -75,6 +79,7 @@ pub mod Features.Cart.CartStore {
             def getLines(_, k)                    = k(Nil)
             def addItem(_, _, _, k)               = k()
             def addVariantItem(_, _, _, _, k)     = k()
+            def addVariantItemWithModifiers(_, _, _, _, _, _, _, k) = k()
             def setQuantity(_, _, _, k)           = k()
             def removeItem(_, _, k)               = k()
             def clear(_, k)                       = k()
@@ -101,25 +106,31 @@ pub mod Features.Cart.CartStore {
         f: Unit -> a \ ef
     ): a \ (ef - CartStore) =
         region rc {
-            // Map[(ownerKey, variantId), (productId, qty)]
+            // Map[(ownerKey, variantId, modSig), (lineId, productId, qty, modSummary, modDeltaCents)]
             let itemsRef = Ref.fresh(rc, Map.empty());
+            let nextLineId = Ref.fresh(rc, 1i64);
             let promosRef = Ref.fresh(rc, seedPromos);
             let gcsRef = Ref.fresh(rc, seedGiftCards);
             let nextGcId = Ref.fresh(rc, Int32.toInt64(List.length(seedGiftCards)) + 1i64);
+            def freshLineId(): Int64 \ rc = { let i = Ref.get(nextLineId); Ref.put(i + 1i64, nextLineId); i };
             def linesFor(owner: String): List[CartLine] \ rc =
                 Map.toList(Ref.get(itemsRef))
-                    |> List.filterMap(match ((ok, vid), (pid, qty)) ->
+                    |> List.filterMap(match ((ok, vid, _), (lid, pid, qty, mSum, mDelta)) ->
                         if (ok != owner or qty <= 0) None
                         else match catalogLookup(vid) {
                             case None => None
-                            case Some((_, vTitle, sku, slug, name, unitCents, stock)) =>
+                            case Some((_, vTitle, sku, slug, name, baseUnitCents, stock)) =>
+                                let unit = baseUnitCents + mDelta;
                                 Some({
-                                    variantId = vid, variantTitle = vTitle, productId = pid,
-                                    sku = sku, slug = slug, name = name, unitCents = unitCents,
-                                    quantity = qty, stock = stock, lineTotalCents = unitCents * Int32.toInt64(qty)
+                                    lineId = lid, variantId = vid, variantTitle = vTitle, productId = pid,
+                                    sku = sku, slug = slug, name = name, unitCents = unit,
+                                    quantity = qty, stock = stock,
+                                    modifiersSummary = mSum, modifierDeltaCents = mDelta,
+                                    lineTotalCents = unit * Int32.toInt64(qty)
                                 })
                         }
-                    );
+                    )
+                    |> List.sortWith((a, b) -> a#lineId <=> b#lineId);
             run {
                 f()
             } with handler CartStore {
@@ -129,46 +140,79 @@ pub mod Features.Cart.CartStore {
                     k(linesFor(owner))
                 def addItem(owner, pid, qty, k) = {
                     Ref.transform(m -> {
-                        let prev = match Map.get((owner, pid), m) { case Some((_, q)) => q case None => 0 };
-                        Map.insert((owner, pid), (pid, prev + qty), m)
+                        match Map.get((owner, pid, ""), m) {
+                            case Some((lid, _, q, ms, md)) => Map.insert((owner, pid, ""), (lid, pid, q + qty, ms, md), m)
+                            case None => Map.insert((owner, pid, ""), (freshLineId(), pid, qty, "", 0i64), m)
+                        }
                     }, itemsRef);
                     k()
                 }
                 def addVariantItem(owner, vid, pid, qty, k) = {
                     Ref.transform(m -> {
-                        let prev = match Map.get((owner, vid), m) { case Some((_, q)) => q case None => 0 };
-                        Map.insert((owner, vid), (pid, prev + qty), m)
+                        match Map.get((owner, vid, ""), m) {
+                            case Some((lid, _, q, ms, md)) => Map.insert((owner, vid, ""), (lid, pid, q + qty, ms, md), m)
+                            case None => Map.insert((owner, vid, ""), (freshLineId(), pid, qty, "", 0i64), m)
+                        }
+                    }, itemsRef);
+                    k()
+                }
+                def addVariantItemWithModifiers(owner, vid, pid, qty, msig, msum, mdelta, k) = {
+                    Ref.transform(m -> {
+                        match Map.get((owner, vid, msig), m) {
+                            case Some((lid, _, q, _, _)) => Map.insert((owner, vid, msig), (lid, pid, q + qty, msum, mdelta), m)
+                            case None => Map.insert((owner, vid, msig), (freshLineId(), pid, qty, msum, mdelta), m)
+                        }
                     }, itemsRef);
                     k()
                 }
                 def setQuantity(owner, idVal, qty, k) = {
-                    if (qty <= 0)
-                        Ref.transform(m -> Map.remove((owner, idVal), m), itemsRef)
-                    else
-                        Ref.transform(m -> match Map.get((owner, idVal), m) {
-                            case Some((pid, _)) => Map.insert((owner, idVal), (pid, qty), m)
-                            case None           => Map.insert((owner, idVal), (idVal, qty), m)
-                        }, itemsRef);
+                    let entries = Map.toList(Ref.get(itemsRef));
+                    let matchKeyOpt =
+                        match List.find(match ((ok, _, _), (lid, _, _, _, _)) -> ok == owner and lid == idVal, entries) {
+                            case Some((key, _)) => Some(key)
+                            case None =>
+                                List.find(match ((ok, vid, _), _) -> ok == owner and vid == idVal, entries) |> Option.map(fst)
+                        };
+                    match matchKeyOpt {
+                        case None => ()
+                        case Some(key) =>
+                            if (qty <= 0)
+                                Ref.transform(m -> Map.remove(key, m), itemsRef)
+                            else
+                                Ref.transform(m -> match Map.get(key, m) {
+                                    case Some((lid, pid, _, ms, md)) => Map.insert(key, (lid, pid, qty, ms, md), m)
+                                    case None => m
+                                }, itemsRef)
+                    };
                     k()
                 }
                 def removeItem(owner, idVal, k) = {
-                    Ref.transform(m -> Map.remove((owner, idVal), m), itemsRef);
+                    let entries = Map.toList(Ref.get(itemsRef));
+                    let matchKeyOpt =
+                        match List.find(match ((ok, _, _), (lid, _, _, _, _)) -> ok == owner and lid == idVal, entries) {
+                            case Some((key, _)) => Some(key)
+                            case None =>
+                                List.find(match ((ok, vid, _), _) -> ok == owner and vid == idVal, entries) |> Option.map(fst)
+                        };
+                    Option.forEach(key -> Ref.transform(m -> Map.remove(key, m), itemsRef), matchKeyOpt);
                     k()
                 }
                 def clear(owner, k) = {
-                    Ref.transform(m -> Map.filterWithKey((key, _) -> fst(key) != owner, m), itemsRef);
+                    Ref.transform(m -> Map.filterWithKey((key, _) -> { let (ok, _, _) = key; ok != owner }, m), itemsRef);
                     k()
                 }
                 def mergeGuestIntoUser(g, u, k) = {
                     if (g != u) {
-                        let guestEntries = Map.toList(Ref.get(itemsRef)) |> List.filter(match ((ok, _), _) -> ok == g);
-                        List.forEach(match ((_, vid), (pid, qty)) ->
+                        let guestEntries = Map.toList(Ref.get(itemsRef)) |> List.filter(match ((ok, _, _), _) -> ok == g);
+                        List.forEach(match ((_, vid, msig), (_, pid, qty, msum, mdelta)) ->
                             Ref.transform(m -> {
-                                let prev = match Map.get((u, vid), m) { case Some((_, q)) => q case None => 0 };
-                                Map.insert((u, vid), (pid, prev + qty), m)
+                                match Map.get((u, vid, msig), m) {
+                                    case Some((lid, _, q, _, _)) => Map.insert((u, vid, msig), (lid, pid, q + qty, msum, mdelta), m)
+                                    case None => Map.insert((u, vid, msig), (freshLineId(), pid, qty, msum, mdelta), m)
+                                }
                             }, itemsRef)
                         , guestEntries);
-                        Ref.transform(m -> Map.filterWithKey((key, _) -> fst(key) != g, m), itemsRef)
+                        Ref.transform(m -> Map.filterWithKey((key, _) -> { let (ok, _, _) = key; ok != g }, m), itemsRef)
                     } else ();
                     k()
                 }
@@ -234,28 +278,33 @@ pub mod Features.Cart.CartStore {
     def dbGetLines(ownerKey: String): List[CartLine] \ {Db, DbError} =
         Query.tableAs("cart_items", "c")
             |> Query.columns(
-                "c.variant_id" :: "v.title AS variant_title" :: "c.product_id" ::
-                "v.sku" :: "p.slug" :: "p.name" :: "v.price_cents" :: "c.quantity" :: "v.stock" :: Nil
+                "c.id AS line_id" :: "c.variant_id" :: "v.title AS variant_title" :: "c.product_id" ::
+                "v.sku" :: "p.slug" :: "p.name" :: "v.price_cents" :: "c.quantity" :: "v.stock" ::
+                "c.modifiers_summary" :: "c.modifier_delta_cents" :: Nil
             )
             |> Query.innerJoin("product_variants v", "v.id = c.variant_id")
             |> Query.innerJoin("products p", "p.id = c.product_id")
             |> Query.whereEq("c.owner_key", ownerKey)
-            |> Query.orderByAsc("c.updated_at")
-            |> Query.orderByAsc("c.variant_id")
+            |> Query.orderByAsc("c.id")
             |> Query.fetchAllWith(r -> {
-                let unit = Row.requireInt64("price_cents", r);
+                let baseUnit = Row.requireInt64("price_cents", r);
+                let modDelta = Row.requireInt64("modifier_delta_cents", r);
+                let unit = baseUnit + modDelta;
                 let qty = Row.requireInt("quantity", r);
                 {
-                    variantId      = Row.requireInt64("variant_id", r),
-                    variantTitle   = Row.requireString("variant_title", r),
-                    productId      = Row.requireInt64("product_id", r),
-                    sku            = Row.requireString("sku", r),
-                    slug           = Row.requireString("slug", r),
-                    name           = Row.requireString("name", r),
-                    unitCents      = unit,
-                    quantity       = qty,
-                    stock          = Row.requireInt("stock", r),
-                    lineTotalCents = unit * Int32.toInt64(qty)
+                    lineId             = Row.requireInt64("line_id", r),
+                    variantId          = Row.requireInt64("variant_id", r),
+                    variantTitle       = Row.requireString("variant_title", r),
+                    productId          = Row.requireInt64("product_id", r),
+                    sku                = Row.requireString("sku", r),
+                    slug               = Row.requireString("slug", r),
+                    name               = Row.requireString("name", r),
+                    unitCents          = unit,
+                    quantity           = qty,
+                    stock              = Row.requireInt("stock", r),
+                    modifiersSummary   = Row.requireString("modifiers_summary", r),
+                    modifierDeltaCents = modDelta,
+                    lineTotalCents     = unit * Int32.toInt64(qty)
                 }
             })
 
@@ -268,17 +317,24 @@ pub mod Features.Cart.CartStore {
             |> Query.limit(1)
             |> Query.fetchOneWith(Row.requireInt64("id"));
         match vidOpt {
-            case Some(vid) => dbAddVariantItem(ownerKey, vid, productId, addQty)
+            case Some(vid) => dbAddVariantItemWithModifiers(ownerKey, vid, productId, addQty, "", "", 0i64)
             case None      => ()
         }
     }
 
-    def dbAddVariantItem(ownerKey: String, variantId: Int64, productId: Int64, addQty: Int32): Unit \ {Db, DbError} = {
+    def dbAddVariantItemWithModifiers(
+        ownerKey: String, variantId: Int64, productId: Int64, addQty: Int32,
+        modSig: String, modSummary: String, modDeltaCents: Int64
+    ): Unit \ {Db, DbError} = {
         let _ = Db.execute(
-            "INSERT INTO cart_items (owner_key, variant_id, product_id, quantity) VALUES (?, ?, ?, ?) " +
-            "ON CONFLICT(owner_key, variant_id) DO UPDATE SET " +
-            "  quantity = quantity + excluded.quantity, updated_at = CURRENT_TIMESTAMP",
-            SqlValue.text(ownerKey) :: SqlValue.int64(variantId) :: SqlValue.int64(productId) :: SqlValue.int(addQty) :: Nil
+            "INSERT INTO cart_items (owner_key, variant_id, product_id, quantity, modifier_signature, modifiers_summary, modifier_delta_cents) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT(owner_key, variant_id, modifier_signature) DO UPDATE SET " +
+            "  quantity = quantity + excluded.quantity, modifiers_summary = excluded.modifiers_summary, " +
+            "  modifier_delta_cents = excluded.modifier_delta_cents, updated_at = CURRENT_TIMESTAMP",
+            SqlValue.text(ownerKey) :: SqlValue.int64(variantId) :: SqlValue.int64(productId) ::
+            SqlValue.int(addQty) :: SqlValue.text(modSig) :: SqlValue.text(modSummary) ::
+            SqlValue.int64(modDeltaCents) :: Nil
         );
         ()
     }
@@ -287,34 +343,48 @@ pub mod Features.Cart.CartStore {
         if (qty <= 0)
             dbRemoveItem(ownerKey, idOrVariantId)
         else {
-            let n = Update.table("cart_items")
+            let n0 = Update.table("cart_items")
                 |> Update.set("quantity", qty)
                 |> Update.setRaw("updated_at", "CURRENT_TIMESTAMP")
                 |> Update.whereEq("owner_key", ownerKey)
-                |> Update.whereEq("variant_id", idOrVariantId)
+                |> Update.whereEq("id", idOrVariantId)
                 |> Update.execute;
-            if (n == 0) {
-                let _ = Update.table("cart_items")
+            if (n0 == 0) {
+                let n1 = Update.table("cart_items")
                     |> Update.set("quantity", qty)
                     |> Update.setRaw("updated_at", "CURRENT_TIMESTAMP")
                     |> Update.whereEq("owner_key", ownerKey)
-                    |> Update.whereEq("product_id", idOrVariantId)
+                    |> Update.whereEq("variant_id", idOrVariantId)
                     |> Update.execute;
-                ()
+                if (n1 == 0) {
+                    let _ = Update.table("cart_items")
+                        |> Update.set("quantity", qty)
+                        |> Update.setRaw("updated_at", "CURRENT_TIMESTAMP")
+                        |> Update.whereEq("owner_key", ownerKey)
+                        |> Update.whereEq("product_id", idOrVariantId)
+                        |> Update.execute;
+                    ()
+                } else ()
             } else ()
         }
 
     def dbRemoveItem(ownerKey: String, idOrVariantId: Int64): Unit \ {Db, DbError} = {
-        let n = Delete.table("cart_items")
+        let n0 = Delete.table("cart_items")
             |> Delete.whereEq("owner_key", ownerKey)
-            |> Delete.whereEq("variant_id", idOrVariantId)
+            |> Delete.whereEq("id", idOrVariantId)
             |> Delete.execute;
-        if (n == 0) {
-            let _ = Delete.table("cart_items")
+        if (n0 == 0) {
+            let n1 = Delete.table("cart_items")
                 |> Delete.whereEq("owner_key", ownerKey)
-                |> Delete.whereEq("product_id", idOrVariantId)
+                |> Delete.whereEq("variant_id", idOrVariantId)
                 |> Delete.execute;
-            ()
+            if (n1 == 0) {
+                let _ = Delete.table("cart_items")
+                    |> Delete.whereEq("owner_key", ownerKey)
+                    |> Delete.whereEq("product_id", idOrVariantId)
+                    |> Delete.execute;
+                ()
+            } else ()
         } else ()
     }
 
@@ -329,10 +399,20 @@ pub mod Features.Cart.CartStore {
         if (guestOwner == userOwner) ()
         else
             Db.transaction(() -> {
-                let guestLines = dbGetLines(guestOwner);
-                List.forEach(line ->
-                    dbAddVariantItem(userOwner, line#variantId, line#productId, line#quantity)
-                , guestLines);
+                let rows = Query.table("cart_items")
+                    |> Query.columns("variant_id" :: "product_id" :: "quantity" :: "modifier_signature" :: "modifiers_summary" :: "modifier_delta_cents" :: Nil)
+                    |> Query.whereEq("owner_key", guestOwner)
+                    |> Query.fetchAllWith(r -> (
+                        Row.requireInt64("variant_id", r),
+                        Row.requireInt64("product_id", r),
+                        Row.requireInt("quantity", r),
+                        Row.requireString("modifier_signature", r),
+                        Row.requireString("modifiers_summary", r),
+                        Row.requireInt64("modifier_delta_cents", r)
+                    ));
+                List.forEach(match (vid, pid, qty, msig, msum, mdelta) ->
+                    dbAddVariantItemWithModifiers(userOwner, vid, pid, qty, msig, msum, mdelta)
+                , rows);
                 dbClear(guestOwner)
             })
 

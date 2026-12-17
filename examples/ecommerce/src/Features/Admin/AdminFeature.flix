@@ -1,12 +1,16 @@
 pub mod Features.Admin.AdminFeature {
     use Features.Admin.AdminCatalogHandlers
     use Features.Admin.AdminCommerceHandlers
+    use Features.Admin.AdminMagentoHandlers
+    use Features.Admin.AdminSecurityStore
     use Features.Admin.AdminViews
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
     use Features.Catalog.CollectionStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
@@ -14,14 +18,19 @@ pub mod Features.Admin.AdminFeature {
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
     use Features.Checkout.ReturnStore
+    use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
+    use Features.Pricing.PricingRuleStore
+    use Features.StoreViews.StoreViewStore
     use Shared.Csv
+    use Shared.Domain
     use Shared.Domain.{DraftOrderError, FulfillError, RefundError}
     use Shared.Money
     use Time.Clock
     use weft::Weft.Auth
     use weft::Weft.Cache
     use weft::Weft.CsrfConfig
+    use weft::Weft.Handler
     use weft::Weft.HtmlDoc
     use weft::Weft.Htmx
     use weft::Weft.HttpError
@@ -56,19 +65,81 @@ pub mod Features.Admin.AdminFeature {
     pub def routes(
         csrfCfg: CsrfConfig,
         jwtSecret: String
-    ): Router[{Req, HttpError, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] = {
-        let base: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
+    ): Router[{Req, HttpError, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] = {
+        let coreAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
             Router.empty()
                 |> Router.merge(ordersRoutes())
                 |> Router.merge(AdminCatalogHandlers.routes())
                 |> Router.merge(AdminCommerceHandlers.routes(jwtSecret));
+        let magentoAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+            Router.empty()
+                |> Router.merge(AdminMagentoHandlers.pricingAndContentRoutes())
+                |> Router.merge(AdminMagentoHandlers.salesAndSecurityRoutes());
+        let base: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+            Router.merge(magentoAdmin, coreAdmin);
 
-        let withRole: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
-            base |> Router.withMiddleware(Middleware.requireRole("admin"));
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
+        let withAcl: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+            base |> Router.withMiddleware(enforceAdminAclMiddleware);
+        let withRole: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+            withAcl |> Router.withMiddleware(Middleware.requireRole("admin"));
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
             withRole |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
+
+    def requiredPermissionForAdminPath(path: String): Option[String] = {
+        let p = String.stripPrefix({substr = "/admin"}, path) |> Option.getWithDefault(path);
+        if (String.startsWith({prefix = "/products"}, p) or
+            String.startsWith({prefix = "/variants"}, p) or
+            String.startsWith({prefix = "/categories"}, p) or
+            String.startsWith({prefix = "/collections"}, p) or
+            String.startsWith({prefix = "/inventory"}, p) or
+            String.startsWith({prefix = "/reviews"}, p))
+            Some("catalog")
+        else if (String.startsWith({prefix = "/orders"}, p) or
+                 String.startsWith({prefix = "/invoices"}, p) or
+                 String.startsWith({prefix = "/credit-memos"}, p) or
+                 String.startsWith({prefix = "/returns"}, p) or
+                 String.startsWith({prefix = "/draft-orders"}, p))
+            Some("sales")
+        else if (String.startsWith({prefix = "/customers"}, p))
+            Some("customers")
+        else if (String.startsWith({prefix = "/pricing"}, p) or
+                 String.startsWith({prefix = "/discounts"}, p) or
+                 String.startsWith({prefix = "/gift-cards"}, p) or
+                 String.startsWith({prefix = "/search"}, p) or
+                 String.startsWith({prefix = "/newsletter"}, p))
+            Some("marketing")
+        else if (String.startsWith({prefix = "/pages"}, p) or
+                 String.startsWith({prefix = "/cms-blocks"}, p) or
+                 String.startsWith({prefix = "/url-rewrites"}, p))
+            Some("content")
+        else if (String.startsWith({prefix = "/stores"}, p) or
+                 String.startsWith({prefix = "/shipping"}, p) or
+                 String.startsWith({prefix = "/settings"}, p))
+            Some("stores")
+        else if (String.startsWith({prefix = "/security"}, p) or
+                 String.startsWith({prefix = "/2fa"}, p) or
+                 String.startsWith({prefix = "/system"}, p) or
+                 String.startsWith({prefix = "/webhooks"}, p))
+            Some("system")
+        else
+            None
+    }
+
+    def enforceAdminAclMiddleware(next: Handler[ef]): Handler[ef + {Req, HttpError, Auth, AdminSecurityStore}] = () ->
+        match requiredPermissionForAdminPath(Req.path()) {
+            case None => next()
+            case Some(perm) =>
+                let uid = Int64.fromString(Auth.userId()) |> Option.getWithDefault(0i64);
+                let roleCode = AdminSecurityStore.getUserAdminRole(uid);
+                let allowed = match AdminSecurityStore.findAdminRole(roleCode) {
+                    case Some(role) => Domain.roleHasPermission(perm, role)
+                    case None       => roleCode == "super_admin"
+                };
+                if (allowed) next()
+                else HttpError.forbidden("Admin role '${roleCode}' lacks required '${perm}' permission")
+        }
 
     // =========================================================================
     // Overview, Orders, Payments, Fulfillments, Refunds, Returns & Drafts

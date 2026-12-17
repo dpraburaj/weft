@@ -391,7 +391,18 @@ mod Features.Checkout.CheckoutViews {
                     case Some(_) => link("/track", "← Track Another Order")
                     case None    => link("/orders", "← Back to Order History")
                 },
-                a(Vector#{ cls("btn btn-secondary btn-sm"), href(invoiceUrl), text("Printable Invoice") })
+                div(Vector#{
+                    attr("style", "display:flex;gap:0.5rem;align-items:center"),
+                    when(Option.isEmpty(guestBasePathOpt),
+                        form(Vector#{
+                            method("post"),
+                            action("/orders/${order#id}/reorder"),
+                            Shared.Layout.csrfInput(csrfTok),
+                            button(Vector#{ cls("btn-sm"), type_("submit"), text("Reorder All Items") })
+                        })
+                    ),
+                    a(Vector#{ cls("btn btn-secondary btn-sm"), href(invoiceUrl), text("Printable Invoice") })
+                })
             }),
             div(Vector#{
                 cls("panel"),

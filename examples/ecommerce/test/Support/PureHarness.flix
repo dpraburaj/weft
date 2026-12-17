@@ -1,9 +1,12 @@
 pub mod Support.PureHarness {
+    use Features.Admin.AdminSecurityStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
     use Features.Catalog.CollectionStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
@@ -11,8 +14,11 @@ pub mod Support.PureHarness {
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
     use Features.Checkout.ReturnStore
+    use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
     use Features.Payments.Drivers.SandboxDriver
+    use Features.Pricing.PricingRuleStore
+    use Features.StoreViews.StoreViewStore
     use Shared.Domain.{CmsPage, Collection, GiftCard, Order, OrderItem, Product, ProductVariant, PromoCode}
     use Support.Fixtures
     use weft::Weft.App
@@ -103,13 +109,25 @@ pub mod Support.PureHarness {
         seedItems: List[OrderItem],
         f: Unit -> a \ ShopApp.ShopEffects + Assert
     ): (a, List[Span]) \ Assert = {
+        let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
+            () -> PricingRuleStore.runPure(() ->
+                StoreViewStore.runPure(() ->
+                    ProductExtrasStore.runPure(() ->
+                        SalesDocStore.runPure(() ->
+                            AdminSecurityStore.runPure(() ->
+                                ModifierStore.runPure(f)
+                            )
+                        )
+                    )
+                )
+            );
         let s1: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
             () -> SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret(), () ->
                 OrderStore.runPure(seedOrders, seedItems, () ->
                     ReturnStore.runPure(() ->
                         DraftOrderStore.runPure(() ->
                             AnalyticsStore.runPure(() ->
-                                WebhookStore.runPure(f)
+                                WebhookStore.runPure(s0)
                             )
                         )
                     )
@@ -162,13 +180,25 @@ pub mod Support.PureHarness {
         seedItems: List[OrderItem],
         f: Unit -> a \ ShopApp.ShopEffects + IO
     ): (a, List[Span]) \ IO = {
+        let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
+            () -> PricingRuleStore.runPure(() ->
+                StoreViewStore.runPure(() ->
+                    ProductExtrasStore.runPure(() ->
+                        SalesDocStore.runPure(() ->
+                            AdminSecurityStore.runPure(() ->
+                                ModifierStore.runPure(f)
+                            )
+                        )
+                    )
+                )
+            );
         let s1: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
             () -> SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret(), () ->
                 OrderStore.runPure(seedOrders, seedItems, () ->
                     ReturnStore.runPure(() ->
                         DraftOrderStore.runPure(() ->
                             AnalyticsStore.runPure(() ->
-                                WebhookStore.runPure(f)
+                                WebhookStore.runPure(s0)
                             )
                         )
                     )

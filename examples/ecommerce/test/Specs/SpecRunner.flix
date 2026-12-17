@@ -2,6 +2,7 @@ mod Specs.SpecRunner {
     use Assert.{assertEq, assertTrue}
     use Shared.TableCodecs
     use Specs.CheckoutAndPaymentSpecs
+    use Specs.MagentoCeSpecs
     use Specs.OrderLifecycleSpecs
     use Specs.PricingAndCartSpecs
     use Specs.ShopSpec
@@ -25,6 +26,7 @@ mod Specs.SpecRunner {
                 CheckoutAndPaymentSpecs.runners() ::
                 OrderLifecycleSpecs.runners() ::
                 StorefrontAndApiSpecs.runners() ::
+                MagentoCeSpecs.runners() ::
                 Nil
             );
 
@@ -41,8 +43,8 @@ mod Specs.SpecRunner {
         match collect(runners, Nil) {
             case Err(e) => Err(e)
             case Ok(allJourneys) =>
-                let rep = Spec.report("Weft Commerce — Production E-Commerce Specification", "3.0.0", allJourneys)
-                    |> Spec.withReportDescription("Pricing, Tax, Gift Card & Refund Decision Tables, Guest Checkout & Signed Stripe Webhooks, Fulfillment & Financial State Lifecycles, Generative Admin API Contract Fuzzing, Runtime SQLite Invariants & 100% Route Coverage.")
+                let rep = Spec.report("Weft Commerce — Magento CE 2.4.x Specification", "4.0.0", allJourneys)
+                    |> Spec.withReportDescription("Pricing, Tax, Gift Card & Refund Decision Tables, Guest Checkout & Gateway-Agnostic Webhooks, Fulfillment & Financial State Lifecycles, Magento CE Enterprise Features (GraphQL, Compare, Multi-Store, Tier Pricing, Downloads, Invoices, Credit Memos, ACL/2FA, Indexers), Generative Admin API Contract Fuzzing, Runtime SQLite Invariants & 100% Route Coverage.")
                     |> Spec.withRouteCoverage(ShopSpec.businessEndpointSpecs());
 
                 let portal = ShopSpec.portalUi()
@@ -63,7 +65,7 @@ mod Specs.SpecRunner {
                 Spec.assertAll(rep);
                 Spec.assertFullCoverage(rep);
                 Spec.assertFullOutcomeCoverage(rep);
-                assertEq(expected = 14, Spec.reportTotalJourneys(rep));
+                assertEq(expected = 15, Spec.reportTotalJourneys(rep));
                 assertEq(expected = 100, Spec.coveragePercent(rep));
                 assertEq(expected = 100, Spec.outcomeCoveragePercent(rep));
                 assertEq(expected = 3, List.length(Spec.reportInvariants(rep)));

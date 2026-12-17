@@ -4,8 +4,12 @@ pub mod Features.Cart.CartFeature {
     use Features.Cart.CartViews
     use Features.Catalog.CatalogStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Pricing.PricingRuleStore
+    use Shared.ModifierEngine
     use Shared.Money
     use weft::Weft.HtmlDoc
     use weft::Weft.Htmx
@@ -17,16 +21,18 @@ pub mod Features.Cart.CartFeature {
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Session
+    use weft::Weft.Status
 
     // --- Slice Route Builders ---
 
-    pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore}] =
+    pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore}] =
         Router.empty()
             |> Router.get("/cart", viewCart)
 
-    pub def mutationRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore}] =
+    pub def mutationRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore}] =
         Router.empty()
             |> Router.post("/cart/items", addItem)
+            |> Router.post("/cart/grouped", addGroupedItems)
             |> Router.post("/cart/items/:id/qty", updateItemQty)
             |> Router.delete("/cart/items/:id", removeItem)
             |> Router.post("/cart/items/:id/remove", removeItem)
@@ -37,26 +43,43 @@ pub mod Features.Cart.CartFeature {
 
     // --- Handlers ---
 
-    pub def viewCart(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def viewCart(): HtmlDoc \ {OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
-        let shipRates = ShippingTaxStore.listShippingRates(true);
+        let baseShipRates = ShippingTaxStore.listShippingRates(true);
         let taxRules = ShippingTaxStore.listTaxRules(true);
-        let summary = match Shared.CartContext.existingOwner() {
+        let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
+        let (summary, allRates) = match Shared.CartContext.existingOwner() {
             case None =>
-                Shared.Domain.summarizeCheckoutWithRates(
+                let s = Shared.Domain.summarizeCheckoutWithRates(
                     Nil, Cart.activePromo(), CartStore.listActiveAutomaticDiscounts(),
                     Cart.activeShippingMethod(), "", "", Cart.activeGiftCard(),
-                    settings#freeShipThresholdCents, shipRates, taxRules, Cart.activeCartNote()
-                )
+                    settings#freeShipThresholdCents, baseShipRates, taxRules, Cart.activeCartNote()
+                );
+                (s, baseShipRates)
             case Some(owner) =>
-                Cart.summaryForOwnerWithRates(owner, Cart.activeShippingMethod(), "", "", settings#freeShipThresholdCents, shipRates, taxRules)
+                let (s, _, ratesWithTr, _, _) = Cart.summaryForOwnerWithMagentoPricing(
+                    uidOpt, owner, Cart.activeShippingMethod(), "", "",
+                    settings#freeShipThresholdCents, baseShipRates, taxRules
+                );
+                (s, ratesWithTr)
         };
+        let inCartPids = List.map(l -> l#productId, summary#lines);
+        let crossSellIds = summary#lines
+            |> List.flatMap(l -> ProductExtrasStore.listProductLinks(l#productId, "crosssell"))
+            |> List.map(lk -> lk#linkedProductId)
+            |> List.filter(pid -> not List.memberOf(pid, inCartPids))
+            |> dedupInt64
+            |> List.take(3);
+        let crossSells = List.filterMap(CatalogStore.findById, crossSellIds);
         let flashOk = Session.takeFlash("ok");
         let flashErr = Session.takeFlash("err");
-        CartViews.cartPage(settings, shipRates, OptionalAuth.current(), summary, flashOk, flashErr)
+        CartViews.cartPage(settings, allRates, OptionalAuth.current(), summary, crossSells, flashOk, flashErr)
     }
 
-    pub def addItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, CartStore} = {
+    def dedupInt64(xs: List[Int64]): List[Int64] =
+        List.foldLeft((acc, x) -> if (List.memberOf(x, acc)) acc else List.append(acc, x :: Nil), Nil, xs)
+
+    pub def addItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, StoreSettingsStore, CartStore, ModifierStore} = {
         let qty = Req.optionalIntFormField("quantity") |> Option.getWithDefault(1) |> Int32.max(1);
         let variantIdOpt = Req.optionalInt64FormField("variant_id") |> Option.filter(id -> id > 0i64);
         let (variant, prodName) = match variantIdOpt {
@@ -78,21 +101,74 @@ pub mod Features.Cart.CartFeature {
         if (variant#trackInventory and variant#stock < qty)
             HttpError.conflict("Only ${variant#stock} units of '${prodName} (${variant#title})' are in stock")
         else {
-            let owner = Shared.CartContext.ensureOwner();
-            CartStore.addVariantItem(owner, variant#id, variant#productId, qty);
-            Metrics.inc("shop_cart_adds_total", ("sku", variant#sku) :: Nil);
-            let totalCount = Shared.CartContext.countForOwner(owner);
-            if (Htmx.wantsFragment())
-                Htmx.fragment(Shared.Layout.cartBadgeSpan(totalCount, false))
-                    |> Htmx.withTrigger("cart:updated")
-            else {
-                Session.putFlash("ok", "Added ${prodName} (${variant#title}) to your bag.");
-                Response.seeOther("/cart")
+            let settings = StoreSettingsStore.getStoreSettings();
+            let modGroups = ModifierStore.listModifierGroupsForProduct(variant#productId);
+            let selectedModIds = parseSelectedModifierIds();
+            match ModifierEngine.validateAndPriceModifiers(modGroups, selectedModIds, settings#currencySymbol) {
+                case Err(errMsg) =>
+                    Response.text(errMsg) |> Response.withStatus(Status.unprocessableEntity())
+                case Ok((modSig, modSum, modDelta)) =>
+                    let owner = Shared.CartContext.ensureOwner();
+                    CartStore.addVariantItemWithModifiers(owner, variant#id, variant#productId, qty, modSig, modSum, modDelta);
+                    Metrics.inc("shop_cart_adds_total", ("sku", variant#sku) :: Nil);
+                    let totalCount = Shared.CartContext.countForOwner(owner);
+                    if (Htmx.wantsFragment())
+                        Htmx.fragment(Shared.Layout.cartBadgeSpan(totalCount, false))
+                            |> Htmx.withTrigger("cart:updated")
+                    else {
+                        let modHint = if (String.isEmpty(modSum)) "" else " [${modSum}]";
+                        Session.putFlash("ok", "Added ${prodName} (${variant#title})${modHint} to your bag.");
+                        Response.seeOther("/cart")
+                    }
             }
         }
     }
 
-    pub def updateItemQty(): Response \ {Req, HttpError, OptionalAuth, Session, Random, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def addGroupedItems(): Response \ {Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, CartStore} = {
+        let allParams = Req.formParams();
+        let owner = Shared.CartContext.ensureOwner();
+        let added = Map.toList(allParams) |> List.foldLeft((acc, kv) -> {
+            let (k, vStr) = kv;
+            if (String.startsWith({prefix = "qty_"}, k)) {
+                match (Int64.fromString(String.drop(4, k)), Int32.fromString(String.trim(vStr))) {
+                    case (Some(childPid), Some(q)) if q > 0 =>
+                        match InventoryStore.findDefaultVariant(childPid) {
+                            case Some(v) if (not v#trackInventory) or v#stock >= q =>
+                                CartStore.addVariantItem(owner, v#id, v#productId, q);
+                                Metrics.inc("shop_cart_adds_total", ("sku", v#sku) :: Nil);
+                                acc + q
+                            case _ => acc
+                        }
+                    case _ => acc
+                }
+            } else acc
+        }, 0);
+        if (added <= 0) {
+            Session.putFlash("err", "Please select a quantity of at least 1 item from the group.");
+            Response.seeOther("/cart")
+        } else {
+            Session.putFlash("ok", "Added ${added} grouped item(s) to your bag.");
+            Response.seeOther("/cart")
+        }
+    }
+
+    def parseSelectedModifierIds(): List[Int64] \ {Req, HttpError} = {
+        let allMap = Req.formParamsAll();
+        let direct = Map.getWithDefault("modifier_option", Nil, allMap)
+            |> List.filterMap(s -> Int64.fromString(String.trim(s)));
+        let csvStr = Req.optionalFormField("modifier_options") |> Option.getWithDefault("");
+        let fromCsv = String.splitOn({substr = ","}, csvStr)
+            |> List.filterMap(s -> Int64.fromString(String.trim(s)));
+        let perGroup = Map.toList(allMap) |> List.flatMap(kv -> {
+            let (k, vs) = kv;
+            if (String.startsWith({prefix = "mod_group_"}, k))
+                List.filterMap(s -> Int64.fromString(String.trim(s)), vs)
+            else Nil
+        });
+        List.flatten(direct :: fromCsv :: perGroup :: Nil)
+    }
+
+    pub def updateItemQty(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let idParam = Req.requireInt64Param("id");
         let qty = Req.requireIntFormField("quantity");
         let owner = Shared.CartContext.ensureOwner();
@@ -101,9 +177,14 @@ pub mod Features.Cart.CartFeature {
                 CartStore.removeItem(owner, idParam);
                 (Some("Item removed from cart."), None)
             } else {
-                let resolvedVar = match InventoryStore.findVariantById(idParam) {
-                    case Some(v) => Some(v)
-                    case None    => InventoryStore.findDefaultVariant(idParam)
+                let lines = CartStore.getLines(owner);
+                let resolvedVar = match List.find(l -> l#lineId == idParam, lines) {
+                    case Some(l) => InventoryStore.findVariantById(l#variantId)
+                    case None =>
+                        match InventoryStore.findVariantById(idParam) {
+                            case Some(v) => Some(v)
+                            case None    => InventoryStore.findDefaultVariant(idParam)
+                        }
                 };
                 match resolvedVar {
                     case None => (None, Some("Product variant not found."))
@@ -119,14 +200,14 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, okOpt, errOpt)
     }
 
-    pub def removeItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def removeItem(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let idParam = Req.requireInt64Param("id");
         let owner = Shared.CartContext.ensureOwner();
         CartStore.removeItem(owner, idParam);
         respondCartPanel(owner, Some("Item removed."), None)
     }
 
-    pub def applyPromo(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def applyPromo(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let rawCode = Req.optionalFormField("code") |> Option.getWithDefault("") |> String.trim;
         let owner = Shared.CartContext.ensureOwner();
         let settings = StoreSettingsStore.getStoreSettings();
@@ -147,7 +228,7 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, okOpt, errOpt)
     }
 
-    pub def applyGiftCard(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def applyGiftCard(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let rawCode = Req.optionalFormField("gift_card_code") |> Option.getWithDefault("") |> String.trim;
         let owner = Shared.CartContext.ensureOwner();
         let settings = StoreSettingsStore.getStoreSettings();
@@ -169,17 +250,17 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, okOpt, errOpt)
     }
 
-    pub def updateShippingMethod(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def updateShippingMethod(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let m = Req.optionalFormField("shipping_method") |> Option.getWithDefault("standard") |> String.trim;
         let rates = ShippingTaxStore.listShippingRates(true);
-        let valid = List.exists(r -> r#code == m, rates) or m == "standard" or m == "express" or m == "pickup";
+        let valid = List.exists(r -> r#code == m, rates) or m == "standard" or m == "express" or m == "pickup" or m == "tablerate";
         let chosen = if (valid) m else "standard";
         Session.put("shipping_method", chosen);
         let owner = Shared.CartContext.ensureOwner();
         respondCartPanel(owner, Some("Shipping method updated to ${chosen}."), None)
     }
 
-    pub def updateCartNote(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    pub def updateCartNote(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let note = Req.optionalFormField("note") |> Option.getWithDefault("") |> String.trim;
         if (String.isEmpty(note)) Session.remove("cart_note")
         else Session.put("cart_note", note);
@@ -187,13 +268,17 @@ pub mod Features.Cart.CartFeature {
         respondCartPanel(owner, Some("Order note saved."), None)
     }
 
-    def respondCartPanel(owner: String, okOpt: Option[String], errOpt: Option[String]): Response \ {Req, Session, Random, StoreSettingsStore, ShippingTaxStore, CartStore} = {
+    def respondCartPanel(owner: String, okOpt: Option[String], errOpt: Option[String]): Response \ {Req, OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
-        let shipRates = ShippingTaxStore.listShippingRates(true);
+        let baseShipRates = ShippingTaxStore.listShippingRates(true);
         let taxRules = ShippingTaxStore.listTaxRules(true);
-        let summary = Cart.summaryForOwnerWithRates(owner, Cart.activeShippingMethod(), "", "", settings#freeShipThresholdCents, shipRates, taxRules);
+        let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
+        let (summary, allRates) = {
+            let (s, _, r, _, _) = Cart.summaryForOwnerWithMagentoPricing(uidOpt, owner, Cart.activeShippingMethod(), "", "", settings#freeShipThresholdCents, baseShipRates, taxRules);
+            (s, r)
+        };
         if (Htmx.wantsFragment())
-            Htmx.fragment(CartViews.cartPanelPartial(settings, shipRates, summary, okOpt, errOpt))
+            Htmx.fragment(CartViews.cartPanelPartial(settings, allRates, summary, okOpt, errOpt))
                 |> Htmx.withTrigger("cart:updated")
         else {
             Option.forEach(m -> Session.putFlash("ok", m), okOpt);

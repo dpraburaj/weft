@@ -1,11 +1,15 @@
 pub mod Features.Catalog.CatalogViews {
+    use Features.StoreViews.StorefrontExtrasViews
     use Shared.Artwork
     use Shared.Codecs.ReviewFormInput
     use Shared.Domain.{
-        CatalogFilter, Category, CmsPage, Collection, Product, ProductImageMeta,
-        ProductReview, ProductVariant, StoreSettings
+        CatalogFilter, Category, CmsBlock, CmsPage, Collection, DownloadableLink,
+        Product, ProductAttribute, ProductImageMeta, ProductMetaInfo, ProductReview,
+        ProductVariant, StoreSettings
     }
+    use Shared.ModifierEngine.{ModifierGroup, ModifierOption}
     use Shared.Money
+    use Shared.PricingEngine.{StoreView, TierPrice}
     use weft::Weft.Csrf
     use weft::Weft.FormView
     use weft::Weft.HtmlDoc
@@ -25,6 +29,9 @@ pub mod Features.Catalog.CatalogViews {
 
     pub def catalogPage(
         settings: StoreSettings,
+        storeViews: List[StoreView],
+        activeView: StoreView,
+        promoBlockOpt: Option[CmsBlock],
         categories: List[Category],
         userOpt: Option[Principal],
         cartCount: Int32,
@@ -36,13 +43,16 @@ pub mod Features.Catalog.CatalogViews {
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
+            StorefrontExtrasViews.storeViewBar(storeViews, activeView, csrfTok, "/"),
             renderEditorialMasthead(settings),
+            StorefrontExtrasViews.cmsStaticBlockBanner(promoBlockOpt),
             when(not List.isEmpty(collections), renderCollectionsStrip(collections)),
             renderFilterBar(categories, filter),
             div(Vector#{
                 id("product-grid-container"),
                 renderProductGridInner(settings, csrfTok, filter, pg)
-            })
+            }),
+            StorefrontExtrasViews.newsletterStrip(csrfTok)
         });
         Shared.Layout.renderShellWithSettings(settings, "Shop", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
     }
@@ -54,6 +64,7 @@ pub mod Features.Catalog.CatalogViews {
 
     pub def productDetailPage(
         settings: StoreSettings,
+        activeView: StoreView,
         userOpt: Option[Principal],
         cartCount: Int32,
         prod: Product,
@@ -64,6 +75,14 @@ pub mod Features.Catalog.CatalogViews {
         isWishlisted: Bool,
         reviews: List[ProductReview],
         relatedProducts: List[Product],
+        meta: ProductMetaInfo,
+        attrs: List[ProductAttribute],
+        tiers: List[TierPrice],
+        dlLinks: List[DownloadableLink],
+        upsells: List[Product],
+        recentlyViewed: List[Product],
+        modifierGroups: List[(ModifierGroup, List[ModifierOption])],
+        groupedChildren: List[Product],
         reviewForm: FormView[ReviewFormInput],
         jsonLd: String,
         flashOk: Option[String],
@@ -83,7 +102,10 @@ pub mod Features.Catalog.CatalogViews {
             cartCount,
             flashOk,
             flashErr,
-            renderProductDetailBody(settings, csrfTok, userOpt, prod, variants, selectedVariant, gallery, selectedImgId, isWishlisted, reviews, relatedProducts, reviewForm)
+            frag(Vector#{
+                renderProductDetailBody(settings, csrfTok, userOpt, prod, variants, selectedVariant, gallery, selectedImgId, isWishlisted, reviews, relatedProducts, modifierGroups, groupedChildren, reviewForm),
+                StorefrontExtrasViews.pdpMagentoExtras(settings, activeView, csrfTok, prod, meta, attrs, tiers, dlLinks, upsells, recentlyViewed)
+            })
         )
     }
 
@@ -91,10 +113,12 @@ pub mod Features.Catalog.CatalogViews {
         settings: StoreSettings,
         prod: Product,
         variants: List[ProductVariant],
-        selectedVariant: ProductVariant
+        selectedVariant: ProductVariant,
+        modifierGroups: List[(ModifierGroup, List[ModifierOption])],
+        groupedChildren: List[Product]
     ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
-        renderVariantBuyPanel(settings, csrfTok, prod, variants, selectedVariant)
+        renderVariantBuyPanel(settings, csrfTok, prod, variants, selectedVariant, modifierGroups, groupedChildren)
     }
 
     pub def reviewsSectionPartial(
@@ -270,8 +294,13 @@ pub mod Features.Catalog.CatalogViews {
             div(Vector#{
                 cls("category-tabs"),
                 renderCategoryTab("", "All", curCat, filter),
-                each(categories, cat ->
-                    renderCategoryTab(cat#slug, cat#name, curCat, filter)
+                each(List.filter(c -> Option.isEmpty(c#parentId), categories), parentCat ->
+                    frag(Vector#{
+                        renderCategoryTab(parentCat#slug, parentCat#name, curCat, filter),
+                        each(List.filter(ch -> ch#parentId == Some(parentCat#id), categories), childCat ->
+                            renderCategoryTab(childCat#slug, "↳ ${childCat#name}", curCat, filter)
+                        )
+                    })
                 )
             }),
             div(Vector#{
@@ -481,6 +510,8 @@ pub mod Features.Catalog.CatalogViews {
         isWishlisted: Bool,
         reviews: List[ProductReview],
         relatedProducts: List[Product],
+        modifierGroups: List[(ModifierGroup, List[ModifierOption])],
+        groupedChildren: List[Product],
         reviewForm: FormView[ReviewFormInput]
     ): View = {
         let tags = Money.parseTags(prod#tags);
@@ -549,7 +580,7 @@ pub mod Features.Catalog.CatalogViews {
                             each(tags, t -> a(Vector#{ cls("tag-pill"), href("/?q=${t}"), text("#${t}") }))
                         })
                     ),
-                    renderVariantBuyPanel(settings, csrfTok, prod, variants, selectedVariant)
+                    renderVariantBuyPanel(settings, csrfTok, prod, variants, selectedVariant, modifierGroups, groupedChildren)
                 })
             }),
             renderReviewsSection(prod, reviews, reviewForm, None),
@@ -571,7 +602,9 @@ pub mod Features.Catalog.CatalogViews {
         csrfTok: String,
         prod: Product,
         variants: List[ProductVariant],
-        selectedVariant: ProductVariant
+        selectedVariant: ProductVariant,
+        modifierGroups: List[(ModifierGroup, List[ModifierOption])],
+        groupedChildren: List[Product]
     ): View = {
         let sym = settings#currencySymbol;
         let canBuy = selectedVariant#stock > 0 or not selectedVariant#trackInventory;
@@ -593,7 +626,7 @@ pub mod Features.Catalog.CatalogViews {
                 else
                     renderStockLine(selectedVariant#stock)
             }),
-            when(List.length(variants) > 1,
+            when(List.length(variants) > 1 and List.isEmpty(groupedChildren),
                 div(Vector#{
                     cls("variant-picker"),
                     div(Vector#{ cls("variant-picker-label"), text("Option: ${selectedVariant#title}") }),
@@ -615,35 +648,92 @@ pub mod Features.Catalog.CatalogViews {
                     })
                 })
             ),
-            form(Vector#{
-                cls("detail-form"),
-                method("post"),
-                action("/cart/items"),
-                hxPost("/cart/items"),
-                hxTarget("#cart-badge"),
-                hxSwap("outerHTML"),
-                Shared.Layout.csrfInput(csrfTok),
-                input(Vector#{ type_("hidden"), name("product_id"), value("${prod#id}") }),
-                input(Vector#{ type_("hidden"), name("variant_id"), value("${selectedVariant#id}") }),
-                div(Vector#{
-                    cls("detail-buy-row"),
-                    div(Vector#{
-                        cls("form-group"),
-                        attr("style", "margin:0;width:96px"),
-                        label(Vector#{ attr("for", "qty"), text("Qty") }),
-                        input(Vector#{
-                            id("qty"), type_("number"), name("quantity"), value("1"), attr("min", "1"),
-                            attrIf(selectedVariant#trackInventory and selectedVariant#stock > 0, "max", "${selectedVariant#stock}")
+            if (not List.isEmpty(groupedChildren)) {
+                form(Vector#{
+                    cls("detail-form grouped-form"),
+                    method("post"),
+                    action("/cart/grouped"),
+                    Shared.Layout.csrfInput(csrfTok),
+                    h3Text("Configure Grouped Quantities"),
+                    each(groupedChildren, child ->
+                        div(Vector#{
+                            cls("grouped-child-row"),
+                            div(Vector#{
+                                strongText(child#name),
+                                span(Vector#{ cls("muted"), attr("style", "margin-left:0.5rem"), text(Money.formatCentsIn(sym, child#priceCents)) })
+                            }),
+                            input(Vector#{ type_("number"), name("qty_${child#id}"), value("0"), attr("min", "0"), attr("max", "${child#stock}"), attr("style", "width:76px") })
                         })
-                    }),
-                    button(Vector#{
-                        cls("btn-buy"),
-                        type_("submit"),
-                        when(not canBuy, disabled()),
-                        text(if (canBuy) "Add to Bag · ${Money.formatCentsIn(sym, selectedVariant#priceCents)}" else "Sold Out")
+                    ),
+                    button(Vector#{ cls("btn-buy"), type_("submit"), attr("style", "margin-top:0.75rem;width:100%"), text("Add Selected Group Items to Bag") })
+                })
+            } else {
+                form(Vector#{
+                    cls("detail-form"),
+                    method("post"),
+                    action("/cart/items"),
+                    hxPost("/cart/items"),
+                    hxTarget("#cart-badge"),
+                    hxSwap("outerHTML"),
+                    Shared.Layout.csrfInput(csrfTok),
+                    input(Vector#{ type_("hidden"), name("product_id"), value("${prod#id}") }),
+                    input(Vector#{ type_("hidden"), name("variant_id"), value("${selectedVariant#id}") }),
+                    when(not List.isEmpty(modifierGroups),
+                        div(Vector#{
+                            cls("modifier-groups-box"),
+                            each(modifierGroups, pair -> {
+                                let (grp, opts) = pair;
+                                let reqLbl = if (grp#required) "Required" else "Optional";
+                                let limLbl = if (grp#selectionType == "single") "Choose 1" else "Up to ${grp#maxSelect}";
+                                div(Vector#{
+                                    cls("modifier-group-card"),
+                                    div(Vector#{
+                                        cls("modifier-group-head"),
+                                        strongText(grp#name),
+                                        span(Vector#{ cls("mono-meta"), text("${reqLbl} · ${limLbl}") })
+                                    }),
+                                    div(Vector#{
+                                        cls("modifier-options-list"),
+                                        each(opts, o ->
+                                            label(Vector#{
+                                                cls("modifier-opt-row"),
+                                                input(Vector#{
+                                                    type_(if (grp#selectionType == "single") "radio" else "checkbox"),
+                                                    name("mod_group_${grp#id}"),
+                                                    value("${o#id}"),
+                                                    attrIf(o#isDefault and grp#required, "checked", "checked")
+                                                }),
+                                                spanText(o#name),
+                                                when(o#priceDeltaCents > 0i64,
+                                                    span(Vector#{ cls("mono-meta"), text("+${Money.formatCentsIn(sym, o#priceDeltaCents)}") })
+                                                )
+                                            })
+                                        )
+                                    })
+                                })
+                            })
+                        })
+                    ),
+                    div(Vector#{
+                        cls("detail-buy-row"),
+                        div(Vector#{
+                            cls("form-group"),
+                            attr("style", "margin:0;width:96px"),
+                            label(Vector#{ attr("for", "qty"), text("Qty") }),
+                            input(Vector#{
+                                id("qty"), type_("number"), name("quantity"), value("1"), attr("min", "1"),
+                                attrIf(selectedVariant#trackInventory and selectedVariant#stock > 0, "max", "${selectedVariant#stock}")
+                            })
+                        }),
+                        button(Vector#{
+                            cls("btn-buy"),
+                            type_("submit"),
+                            when(not canBuy, disabled()),
+                            text(if (canBuy) "Add to Bag · ${Money.formatCentsIn(sym, selectedVariant#priceCents)}" else "Sold Out")
+                        })
                     })
                 })
-            }),
+            },
             div(Vector#{
                 cls("detail-specs"),
                 div(Vector#{ cls("spec-row"), spanText("SKU"), strongText(selectedVariant#sku) }),

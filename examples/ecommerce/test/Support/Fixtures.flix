@@ -44,6 +44,42 @@ pub mod Support.Fixtures {
             priceCents = 34900i64, compareAtPriceCents = Some(38900i64), stock = 4,
             hasImage = false, imageKey = None, defaultVariantId = 4i64, variantCount = 1
         } ::
+        {
+            id = 9i64, sku = "ACC-SCL-01", slug = "barista-flow-scale",
+            name = "Barista Flow-Rate Digital Scale", category = "accessories",
+            vendor = "Kuro Studio", status = "active", tags = "hardware,espresso,pour-over,scale",
+            description = "0.1g resolution waterproof scale with real-time pour rate indicator.",
+            metaTitle = "Barista Flow-Rate Digital Scale", metaDescription = "Precision coffee scale.",
+            priceCents = 6400i64, compareAtPriceCents = None, stock = 15,
+            hasImage = false, imageKey = None, defaultVariantId = 9i64, variantCount = 1
+        } ::
+        {
+            id = 11i64, sku = "DIG-BREW-01", slug = "master-dial-in-handbook",
+            name = "Master Dial-In Brewing Handbook (Digital)", category = "brewers",
+            vendor = "Weft Roasters", status = "active", tags = "digital,downloadable,guide,pour-over,espresso",
+            description = "Instant downloadable digital guide covering water chemistry, extraction yield charts, and 24 pour-over & espresso recipes.",
+            metaTitle = "Master Dial-In Brewing Handbook (Digital Download)", metaDescription = "Downloadable coffee extraction & brewing handbook.",
+            priceCents = 1400i64, compareAtPriceCents = None, stock = 999,
+            hasImage = false, imageKey = None, defaultVariantId = 11i64, variantCount = 1
+        } ::
+        {
+            id = 12i64, sku = "BND-START-01", slug = "home-barista-starter-bundle",
+            name = "Home Barista Starter Bundle", category = "brewers",
+            vendor = "Weft Roasters", status = "active", tags = "bundle,pour-over,gift",
+            description = "Configurable starter bundle with a ceramic pour-over dripper and your choice of coffee lot.",
+            metaTitle = "Home Barista Starter Bundle", metaDescription = "Build-your-own coffee starter bundle.",
+            priceCents = 4900i64, compareAtPriceCents = Some(5600i64), stock = 20,
+            hasImage = false, imageKey = None, defaultVariantId = 12i64, variantCount = 1
+        } ::
+        {
+            id = 13i64, sku = "GRP-FLIGHT-01", slug = "tasting-flight-grouped",
+            name = "Roaster's Tasting Flight (Grouped)", category = "coffee",
+            vendor = "Weft Roasters", status = "active", tags = "grouped,coffee,flight",
+            description = "Pick individual bag quantities across our signature single-origin & espresso lots in one step.",
+            metaTitle = "Roaster's Tasting Flight", metaDescription = "Grouped coffee tasting flight.",
+            priceCents = 1950i64, compareAtPriceCents = None, stock = 25,
+            hasImage = false, imageKey = None, defaultVariantId = 13i64, variantCount = 1
+        } ::
         Nil
 
     pub def pureSeedVariants(): List[ProductVariant] =
@@ -70,6 +106,30 @@ pub mod Support.Fixtures {
             option1 = "Obsidian Matte", option2 = "", priceCents = 34900i64,
             compareAtPriceCents = Some(38900i64), costCents = 18000i64, stock = 4, committed = 0,
             trackInventory = true, weightGrams = 3200, position = 1
+        } ::
+        {
+            id = 9i64, productId = 9i64, title = "Standard", sku = "ACC-SCL-01",
+            option1 = "Standard", option2 = "", priceCents = 6400i64,
+            compareAtPriceCents = None, costCents = 3200i64, stock = 15, committed = 0,
+            trackInventory = true, weightGrams = 420, position = 1
+        } ::
+        {
+            id = 11i64, productId = 11i64, title = "Instant Digital Download", sku = "DIG-BREW-01",
+            option1 = "Digital", option2 = "", priceCents = 1400i64,
+            compareAtPriceCents = None, costCents = 0i64, stock = 999, committed = 0,
+            trackInventory = false, weightGrams = 0, position = 1
+        } ::
+        {
+            id = 12i64, productId = 12i64, title = "Starter Bundle Base", sku = "BND-START-01",
+            option1 = "Base", option2 = "", priceCents = 4900i64,
+            compareAtPriceCents = Some(5600i64), costCents = 2400i64, stock = 20, committed = 0,
+            trackInventory = true, weightGrams = 700, position = 1
+        } ::
+        {
+            id = 13i64, productId = 13i64, title = "Grouped Set", sku = "GRP-FLIGHT-01",
+            option1 = "Grouped", option2 = "", priceCents = 1950i64,
+            compareAtPriceCents = None, costCents = 950i64, stock = 25, committed = 0,
+            trackInventory = true, weightGrams = 250, position = 1
         } ::
         Nil
 

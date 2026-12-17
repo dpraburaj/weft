@@ -200,6 +200,7 @@ mod Features.Admin.AdminCatalogViews {
                 }),
                 div(Vector#{
                     cls("admin-head-actions"),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/products/${prod#id}/extras"), text("Attributes, Links & Downloads") }),
                     a(Vector#{ cls("admin-btn-ghost"), href("/products/${prod#slug}"), text("View on Storefront") }),
                     form(Vector#{
                         method("post"), action("/admin/products/${prod#id}/delete"),
@@ -368,11 +369,16 @@ mod Features.Admin.AdminCatalogViews {
                     cls("admin-card"),
                     h2Text("Active Categories"),
                     table(Vector#{
-                        thead(Vector#{ tr(Vector#{ thText("Name"), thText("Slug"), thText("Description"), thText("") }) }),
+                        thead(Vector#{ tr(Vector#{ thText("Name"), thText("Parent"), thText("Slug"), thText("Description"), thText("") }) }),
                         tbody(Vector#{
-                            each(categories, c ->
+                            each(categories, c -> {
+                                let parentName = match c#parentId {
+                                    case None => "— (Root)"
+                                    case Some(pid) => List.find(p -> p#id == pid, categories) |> Option.map(p -> p#name) |> Option.getWithDefault("#${pid}")
+                                };
                                 tr(Vector#{
-                                    td(Vector#{ strongText(c#name) }),
+                                    td(Vector#{ strongText(if (Option.nonEmpty(c#parentId)) "↳ ${c#name}" else c#name) }),
+                                    tdText(parentName),
                                     td(Vector#{ cls("mono-meta"), text(c#slug) }),
                                     tdText(c#description),
                                     td(Vector#{
@@ -383,7 +389,7 @@ mod Features.Admin.AdminCatalogViews {
                                         })
                                     })
                                 })
-                            )
+                            })
                         })
                     })
                 }),
@@ -394,6 +400,15 @@ mod Features.Admin.AdminCatalogViews {
                         method("post"), action("/admin/categories"),
                         Shared.Layout.csrfInput(csrfTok),
                         div(Vector#{ cls("form-group"), label(Vector#{ for_("cat-name"), text("Category Name") }), input(Vector#{ id("cat-name"), type_("text"), name("name"), placeholder("Outerwear"), attr("required", "required") }) }),
+                        div(Vector#{
+                            cls("form-group"),
+                            label(Vector#{ for_("cat-parent"), text("Parent Category (Hierarchy)") }),
+                            select_(Vector#{
+                                id("cat-parent"), name("parent_id"),
+                                option(Vector#{ value(""), text("None (Top-Level Root)") }),
+                                each(categories, p -> option(Vector#{ value("${p#id}"), text(p#name) }))
+                            })
+                        }),
                         div(Vector#{ cls("form-group"), label(Vector#{ for_("cat-slug"), text("URL Slug (auto if blank)") }), input(Vector#{ id("cat-slug"), type_("text"), name("slug"), placeholder("outerwear") }) }),
                         div(Vector#{ cls("form-group"), label(Vector#{ for_("cat-desc"), text("Description") }), textarea(Vector#{ id("cat-desc"), name("description"), attr("rows", "2") }) }),
                         button(Vector#{ cls("btn-sm"), type_("submit"), text("Create Category") })

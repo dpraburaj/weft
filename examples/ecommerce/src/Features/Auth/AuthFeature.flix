@@ -1,14 +1,17 @@
 pub mod Features.Auth.AuthFeature {
+    use Features.Admin.AdminSecurityStore
     use Features.Auth.AuthViews
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.StoreSettingsStore
     use Shared.Codecs
     use Shared.Domain
     use Shared.Domain.StoreSettings
     use Shared.Money
+    use Shared.Totp
     use Time.Clock
     use weft::Weft.Auth
     use weft::Weft.Codec
@@ -33,20 +36,23 @@ pub mod Features.Auth.AuthFeature {
 
     // --- Slice Route Builders ---
 
-    pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, UserStore, CartStore}] =
+    pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
         Router.empty()
             |> Router.get("/setup", setupPage)
             |> Router.get("/login", loginPage)
+            |> Router.get("/login/2fa", login2faPage)
             |> Router.get("/register", registerPage)
             |> Router.get("/forgot-password", forgotPasswordPage)
             |> Router.get("/reset-password/:token", resetPasswordPage)
+            |> Router.get("/downloads/:token", downloadFile)
 
-    pub def mutationRoutes(passwordIterations: Int32): Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore}] = {
+    pub def mutationRoutes(passwordIterations: Int32): Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] = {
         let authThrottle = RateLimitConfig.perMinute(10) |> RateLimitConfig.withPrefix("auth");
-        let throttledAuth: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore}] =
+        let throttledAuth: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] =
             Router.empty()
                 |> Router.post("/setup", () -> setupPost(passwordIterations))
                 |> Router.post("/login", loginPost)
+                |> Router.post("/login/2fa", login2faPost)
                 |> Router.post("/register", () -> registerPost(passwordIterations))
                 |> Router.post("/forgot-password", forgotPasswordPost)
                 |> Router.post("/reset-password/:token", () -> resetPasswordPost(passwordIterations))
@@ -54,10 +60,11 @@ pub mod Features.Auth.AuthFeature {
         throttledAuth |> Router.post("/logout", logoutPost)
     }
 
-    pub def accountRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore}] = {
-        let base: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore}] =
+    pub def accountRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] = {
+        let base: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
             Router.empty()
                 |> Router.get("/account", accountPage)
+                |> Router.get("/account/downloads", downloadsPage)
                 |> Router.post("/account/profile", updateProfilePost)
                 |> Router.post("/account/addresses", addAddressPost)
                 |> Router.post("/account/addresses/:id/default", setDefaultAddressPost)
@@ -65,9 +72,29 @@ pub mod Features.Auth.AuthFeature {
                 |> Router.get("/wishlist", wishlistPage)
                 |> Router.get("/account/wishlist", wishlistPage)
                 |> Router.post("/wishlist/toggle", toggleWishlistPost);
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore}] =
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
+    }
+
+    pub def downloadsPage(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, CartStore, ProductExtrasStore} = {
+        let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
+        let settings = StoreSettingsStore.getStoreSettings();
+        let dls = ProductExtrasStore.listCustomerDownloads(uid);
+        AuthViews.downloadsPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), dls, Session.takeFlash("ok"), Session.takeFlash("err"))
+    }
+
+    pub def downloadFile(): Response \ {Req, HttpError, ProductExtrasStore} = {
+        let tok = Req.requireParam("token");
+        match ProductExtrasStore.consumeDownload(tok) {
+            case Err(msg) =>
+                HttpError.forbidden(msg)
+            case Ok((_, dl)) =>
+                let fileName = if (String.isEmpty(String.trim(dl#fileUrl))) "download.txt" else dl#fileUrl;
+                Response.text(dl#fileContent)
+                    |> Response.withHeader("Content-Type", dl#mimeType)
+                    |> Response.withHeader("Content-Disposition", "attachment; filename=\"${fileName}\"")
+        }
     }
 
     def clientIpKey(): String \ Req =
@@ -155,19 +182,28 @@ pub mod Features.Auth.AuthFeature {
         AuthViews.loginPage(settings, OptionalAuth.current(), Shared.CartContext.currentCount(), "", None, flashOk, flashErr)
     }
 
-    pub def loginPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, UserStore, CartStore} = {
+    pub def loginPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore} = {
         let form = Req.formParams();
         let email = Map.getWithDefault("email", "", form) |> String.trim;
         let pass = Map.getWithDefault("password", "", form);
         let settings = StoreSettingsStore.getStoreSettings();
         match UserStore.findByEmail(email) {
             case Some(user) if Crypto.verifyPassword(pass, user#passwordHash) =>
-                let guestOpt = Session.get("guest_cart_key");
-                Option.forEach(gk -> CartStore.mergeGuestIntoUser(gk, "user:${user#id}"), guestOpt);
-                Session.remove("guest_cart_key");
-                Auth.loginSession("${user#id}");
-                Session.putFlash("ok", "Welcome back, ${user#name}!");
-                Response.seeOther("/")
+                let needs2fa = user#role == "admin" and match AdminSecurityStore.getTwoFactor(user#id) {
+                    case Some(tf) if tf#enabled => true
+                    case _                      => false
+                };
+                if (needs2fa) {
+                    Session.put("pending_2fa_uid", "${user#id}");
+                    Response.seeOther("/login/2fa")
+                } else {
+                    let guestOpt = Session.get("guest_cart_key");
+                    Option.forEach(gk -> CartStore.mergeGuestIntoUser(gk, "user:${user#id}"), guestOpt);
+                    Session.remove("guest_cart_key");
+                    Auth.loginSession("${user#id}");
+                    Session.putFlash("ok", "Welcome back, ${user#name}!");
+                    Response.seeOther("/")
+                }
             case _ =>
                 let doc = AuthViews.loginPage(
                     settings,
@@ -179,6 +215,53 @@ pub mod Features.Auth.AuthFeature {
                     None
                 );
                 IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
+        }
+    }
+
+    pub def login2faPage(): Response \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} =
+        match Session.get("pending_2fa_uid") {
+            case None => Response.seeOther("/login")
+            case Some(_) =>
+                IntoResponse.intoResponse(
+                    AuthViews.login2faPage(
+                        StoreSettingsStore.getStoreSettings(),
+                        OptionalAuth.current(),
+                        Shared.CartContext.currentCount(),
+                        Session.takeFlash("err")
+                    )
+                )
+        }
+
+    pub def login2faPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, Clock, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore} = {
+        let settings = StoreSettingsStore.getStoreSettings();
+        match Option.flatMap(Int64.fromString, Session.get("pending_2fa_uid")) {
+            case None => Response.seeOther("/login")
+            case Some(uid) =>
+                let code = Req.optionalFormField("totp_code") |> Option.getWithDefault("") |> String.trim;
+                match (UserStore.findById(uid), AdminSecurityStore.getTwoFactor(uid)) {
+                    case (Some(user), Some(tf)) =>
+                        let recList = String.splitOn({substr = ","}, tf#recoveryCodes) |> List.map(String.trim);
+                        let valid = Totp.verifyCode(tf#secretBase32, code, Clock.now()) or
+                            (not String.isEmpty(code) and List.memberOf(code, recList));
+                        if (valid) {
+                            Session.remove("pending_2fa_uid");
+                            let guestOpt = Session.get("guest_cart_key");
+                            Option.forEach(gk -> CartStore.mergeGuestIntoUser(gk, "user:${user#id}"), guestOpt);
+                            Session.remove("guest_cart_key");
+                            Auth.loginSession("${user#id}");
+                            Session.putFlash("ok", "2FA verified! Welcome back, ${user#name}.");
+                            Response.seeOther("/admin")
+                        } else {
+                            let doc = AuthViews.login2faPage(
+                                settings, OptionalAuth.current(), Shared.CartContext.currentCount(),
+                                Some("Invalid 6-digit authenticator code.")
+                            );
+                            IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
+                        }
+                    case _ =>
+                        Session.remove("pending_2fa_uid");
+                        Response.seeOther("/login")
+                }
         }
     }
 

@@ -26,10 +26,16 @@ pub mod Specs.StorefrontContracts {
             |> Endpoint.tag("Storefront API")
             |> Endpoint.textResponse(Status.ok())
             |> Endpoint.invariant("Emits text/event-stream frames with event: catalog.summary");
+        let graphqlEp = Endpoint.post("/graphql")
+            |> Endpoint.summary("Execute Magento-compatible Storefront GraphQL queries (products, product, categories, storeConfig, storeViews, cmsBlocks)")
+            |> Endpoint.tag("Storefront GraphQL")
+            |> Endpoint.jsonResponse(Status.ok(), Codec.json() |> Codec.withName("GraphQlResponse"))
+            |> Endpoint.errorResponse(Status.badRequest(), "Malformed GraphQL query");
         Endpoint.meta(listProductsEp) ::
         Endpoint.meta(getProductEp) ::
         Endpoint.meta(collectionsEp) ::
         Endpoint.meta(sseEp) ::
+        Endpoint.meta(graphqlEp) ::
         Nil
     }
 
@@ -109,12 +115,30 @@ pub mod Specs.StorefrontContracts {
             |> Endpoint.textResponse(Status.seeOther())
             |> Endpoint.errorResponse(Status.unprocessableEntity(), "Invalid email or password");
 
+        let compareEp = Endpoint.get("/compare")
+            |> Endpoint.summary("Side-by-side Magento product comparison with EAV attributes and volume tiers")
+            |> Endpoint.tag("Storefront")
+            |> Endpoint.textResponse(Status.ok());
+        let storeSwitchEp = Endpoint.post("/store/switch")
+            |> Endpoint.summary("Switch active multi-store view & currency conversion rate")
+            |> Endpoint.tag("Storefront")
+            |> Endpoint.textResponse(Status.seeOther());
+        let newsletterEp = Endpoint.post("/newsletter/subscribe")
+            |> Endpoint.summary("Subscribe customer email to storefront newsletter")
+            |> Endpoint.tag("Marketing")
+            |> Endpoint.textResponse(Status.seeOther());
+        let downloadsEp = Endpoint.get("/account/downloads")
+            |> Endpoint.summary("View customer digital download entitlements")
+            |> Endpoint.tag("Accounts")
+            |> Endpoint.textResponse(Status.ok());
+
         Endpoint.meta(homeEp) :: Endpoint.meta(gridEp) :: Endpoint.meta(detailEp) ::
         Endpoint.meta(variantEp) :: Endpoint.meta(collectionsPageEp) :: Endpoint.meta(collectionDetailEp) ::
         Endpoint.meta(cmsPageEp) :: Endpoint.meta(robotsEp) :: Endpoint.meta(sitemapEp) ::
         Endpoint.meta(cartViewEp) :: Endpoint.meta(cartAddEp) :: Endpoint.meta(cartQtyEp) ::
         Endpoint.meta(cartDelEp) :: Endpoint.meta(promoEp) :: Endpoint.meta(giftCardEp) ::
-        Endpoint.meta(registerEp) :: Endpoint.meta(loginEp) :: Nil
+        Endpoint.meta(registerEp) :: Endpoint.meta(loginEp) :: Endpoint.meta(compareEp) ::
+        Endpoint.meta(storeSwitchEp) :: Endpoint.meta(newsletterEp) :: Endpoint.meta(downloadsEp) :: Nil
     }
 
 }

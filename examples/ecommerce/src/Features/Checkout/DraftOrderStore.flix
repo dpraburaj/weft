@@ -79,9 +79,11 @@ pub mod Features.Checkout.DraftOrderStore {
                         case Some(d) =>
                             let dItems = List.filter(i -> i#draftOrderId == did, Ref.get(draftItemsRef));
                             let lines: List[CartLine] = List.map(di -> {
-                                variantId = di#variantId, variantTitle = di#title, productId = di#productId,
+                                lineId = di#id, variantId = di#variantId, variantTitle = di#title, productId = di#productId,
                                 sku = di#sku, slug = "", name = di#title, unitCents = di#unitCents,
-                                quantity = di#quantity, stock = 99, lineTotalCents = di#lineTotalCents
+                                quantity = di#quantity, stock = 99,
+                                modifiersSummary = "", modifierDeltaCents = 0i64,
+                                lineTotalCents = di#lineTotalCents
                             }, dItems);
                             let inp: CheckoutInput = {
                                 customerEmail = d#customerEmail, shippingName = d#customerName,
@@ -227,9 +229,11 @@ pub mod Features.Checkout.DraftOrderStore {
                         let orderNum = "WR-" + String.toUpperCase(Random.tokenHex(4));
                         let accessToken = Random.tokenHex(16);
                         let cartLines: List[CartLine] = List.map(it -> {
-                            variantId = it#variantId, variantTitle = it#title, productId = it#productId,
+                            lineId = it#id, variantId = it#variantId, variantTitle = it#title, productId = it#productId,
                             sku = it#sku, slug = "", name = it#title, unitCents = it#unitCents,
-                            quantity = it#quantity, stock = 0, lineTotalCents = it#lineTotalCents
+                            quantity = it#quantity, stock = 0,
+                            modifiersSummary = "", modifierDeltaCents = 0i64,
+                            lineTotalCents = it#lineTotalCents
                         }, items);
                         match OrderStore.dbReserveAllStock(cartLines, orderNum) {
                             case Some(PlaceOrderError.InsufficientStock(nm, reqQ)) => Err(DraftOrderError.InsufficientStock(nm, reqQ))

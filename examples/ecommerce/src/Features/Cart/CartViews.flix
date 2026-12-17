@@ -1,5 +1,6 @@
 mod Features.Cart.CartViews {
-    use Shared.Domain.{CartLine, CartSummary, ShippingRate, StoreSettings}
+    use Shared.Artwork
+    use Shared.Domain.{CartLine, CartSummary, Product, ShippingRate, StoreSettings}
     use Shared.Money
     use weft::Weft.Csrf
     use weft::Weft.HtmlDoc
@@ -20,16 +21,44 @@ mod Features.Cart.CartViews {
         shippingRates: List[ShippingRate],
         userOpt: Option[Principal],
         summary: CartSummary,
+        crossSells: List[Product],
         flashOk: Option[String],
         flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
+        let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
             h1Text("Your Shopping Bag"),
             div(Vector#{
                 id("cart-panel"),
                 renderCartPanel(settings, shippingRates, csrfTok, summary, None, None, false)
-            })
+            }),
+            when(not List.isEmpty(crossSells),
+                div(Vector#{
+                    cls("related-section"),
+                    h2Text("Complete Your Setup (Cross-Sell)"),
+                    div(Vector#{
+                        cls("product-grid"),
+                        each(crossSells, p ->
+                            a(Vector#{
+                                cls("product-card"),
+                                href("/products/${p#slug}"),
+                                div(Vector#{
+                                    cls("product-thumb"),
+                                    if (p#hasImage) View.img("/media/products/${p#id}", p#name)
+                                    else Artwork.productIllustration(p)
+                                }),
+                                div(Vector#{
+                                    cls("product-body"),
+                                    span(Vector#{ cls("product-cat"), text(p#category) }),
+                                    h3(Vector#{ text(p#name) }),
+                                    span(Vector#{ cls("price tabular"), text(Money.formatCentsIn(sym, p#priceCents)) })
+                                })
+                            })
+                        )
+                    })
+                })
+            )
         });
         Shared.Layout.renderShellWithSettings(settings, "Your Cart", csrfTok, userOpt, summary#itemCount, flashOk, flashErr, bodyView)
     }
@@ -90,11 +119,15 @@ mod Features.Cart.CartViews {
             })
         })
 
-    def renderCartRow(sym: String, csrfTok: String, line: CartLine): View =
+    def renderCartRow(sym: String, csrfTok: String, line: CartLine): View = {
+        let itemKey = if (line#lineId > 0i64) line#lineId else line#variantId;
         tr(Vector#{
             td(Vector#{
                 link("/products/${line#slug}", line#name),
-                div(Vector#{ cls("muted"), attr("style", "font-size:0.8rem"), text("${line#variantTitle} · SKU: ${line#sku}") })
+                div(Vector#{ cls("muted"), attr("style", "font-size:0.8rem"), text("${line#variantTitle} · SKU: ${line#sku}") }),
+                when(not String.isEmpty(line#modifiersSummary),
+                    div(Vector#{ cls("cart-modifiers-line"), text(line#modifiersSummary) })
+                )
             }),
             tdText(Money.formatCentsIn(sym, line#unitCents)),
             td(Vector#{
@@ -102,8 +135,8 @@ mod Features.Cart.CartViews {
                     cls("qty-box"),
                     form(Vector#{
                         method("post"),
-                        action("/cart/items/${line#variantId}/qty"),
-                        hxPost("/cart/items/${line#variantId}/qty"),
+                        action("/cart/items/${itemKey}/qty"),
+                        hxPost("/cart/items/${itemKey}/qty"),
                         hxTarget("#cart-panel"),
                         hxSwap("innerHTML"),
                         Shared.Layout.csrfInput(csrfTok),
@@ -113,8 +146,8 @@ mod Features.Cart.CartViews {
                     strongText("${line#quantity}"),
                     form(Vector#{
                         method("post"),
-                        action("/cart/items/${line#variantId}/qty"),
-                        hxPost("/cart/items/${line#variantId}/qty"),
+                        action("/cart/items/${itemKey}/qty"),
+                        hxPost("/cart/items/${itemKey}/qty"),
                         hxTarget("#cart-panel"),
                         hxSwap("innerHTML"),
                         Shared.Layout.csrfInput(csrfTok),
@@ -127,8 +160,8 @@ mod Features.Cart.CartViews {
             td(Vector#{
                 form(Vector#{
                     method("post"),
-                    action("/cart/items/${line#variantId}/remove"),
-                    hxDelete("/cart/items/${line#variantId}"),
+                    action("/cart/items/${itemKey}/remove"),
+                    hxDelete("/cart/items/${itemKey}"),
                     hxTarget("#cart-panel"),
                     hxSwap("innerHTML"),
                     Shared.Layout.csrfInput(csrfTok),
@@ -136,6 +169,7 @@ mod Features.Cart.CartViews {
                 })
             })
         })
+    }
 
     def renderCartNotePanel(csrfTok: String, curNote: String): View =
         div(Vector#{

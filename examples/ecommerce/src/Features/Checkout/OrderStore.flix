@@ -88,8 +88,8 @@ pub mod Features.Checkout.OrderStore {
         run {
             f()
         } with handler OrderStore {
-            def placeOrderAtomic(uOpt, owner, inp, promo, gc, settings, rates, taxes, _lines, k) =
-                k(dbPlaceOrderAtomic(uOpt, owner, inp, promo, gc, settings, rates, taxes))
+            def placeOrderAtomic(uOpt, owner, inp, promo, gc, settings, rates, taxes, pricedLines, k) =
+                k(dbPlaceOrderAtomic(uOpt, owner, inp, promo, gc, settings, rates, taxes, pricedLines))
             def findOrderById(oid, k)          = k(dbFindOrderById(oid))
             def findOrderByToken(tok, k)       = k(dbFindOrderByToken(tok))
             def findOrderByNumberAndEmail(n, e, k) = k(dbFindOrderByNumberAndEmail(n, e))
@@ -233,21 +233,27 @@ pub mod Features.Checkout.OrderStore {
     def dbLoadCartLines(ownerKey: String): List[CartLine] \ {Db, DbError} =
         Query.tableAs("cart_items", "c")
             |> Query.columns(
-                "c.variant_id" :: "v.title AS variant_title" :: "c.product_id" ::
-                "v.sku" :: "p.slug" :: "p.name" :: "v.price_cents" :: "c.quantity" :: "v.stock" :: Nil
+                "c.id AS line_id" :: "c.variant_id" :: "v.title AS variant_title" :: "c.product_id" ::
+                "v.sku" :: "p.slug" :: "p.name" :: "v.price_cents" :: "c.quantity" :: "v.stock" ::
+                "c.modifiers_summary" :: "c.modifier_delta_cents" :: Nil
             )
             |> Query.innerJoin("product_variants v", "v.id = c.variant_id")
             |> Query.innerJoin("products p", "p.id = c.product_id")
             |> Query.whereEq("c.owner_key", ownerKey)
-            |> Query.orderByAsc("c.variant_id")
+            |> Query.orderByAsc("c.id")
             |> Query.fetchAllWith(r -> {
-                let unit = Row.requireInt64("price_cents", r);
+                let baseUnit = Row.requireInt64("price_cents", r);
+                let modDelta = Row.requireInt64("modifier_delta_cents", r);
+                let unit = baseUnit + modDelta;
                 let qty = Row.requireInt("quantity", r);
                 {
+                    lineId = Row.requireInt64("line_id", r),
                     variantId = Row.requireInt64("variant_id", r), variantTitle = Row.requireString("variant_title", r),
                     productId = Row.requireInt64("product_id", r), sku = Row.requireString("sku", r),
                     slug = Row.requireString("slug", r), name = Row.requireString("name", r),
                     unitCents = unit, quantity = qty, stock = Row.requireInt("stock", r),
+                    modifiersSummary = Row.requireString("modifiers_summary", r),
+                    modifierDeltaCents = modDelta,
                     lineTotalCents = unit * Int32.toInt64(qty)
                 }
             })
@@ -331,7 +337,8 @@ pub mod Features.Checkout.OrderStore {
         giftCardOpt: Option[GiftCard],
         settings: StoreSettings,
         shippingRates: List[ShippingRate],
-        taxRules: List[TaxRule]
+        taxRules: List[TaxRule],
+        pricedLines: List[CartLine]
     ): Result[PlaceOrderError, Order] \ {Db, DbError, PaymentGateway, JobQueue, PubSub, Metrics, Tracing, Clock, Random} =
         Tracing.inSpan("checkout.place_order", "internal", Nil, () -> {
             // 1. Check idempotency key first before charging or mutating!
@@ -347,7 +354,14 @@ pub mod Features.Checkout.OrderStore {
                 case Some(existing) => Ok(existing)
                 case None =>
                     let result = Db.transactionResult(() -> {
-                        let lines = dbLoadCartLines(ownerKey);
+                        let rawLines = dbLoadCartLines(ownerKey);
+                        let lines = List.map(raw ->
+                            match List.find(pl -> pl#lineId == raw#lineId or (pl#variantId == raw#variantId and pl#modifiersSummary == raw#modifiersSummary), pricedLines) {
+                                case Some(pl) if pl#unitCents > 0i64 and pl#unitCents < raw#unitCents =>
+                                    { unitCents = pl#unitCents, lineTotalCents = pl#unitCents * Int32.toInt64(raw#quantity) | raw }
+                                case _ => raw
+                            }
+                        , rawLines);
                         if (List.isEmpty(lines))
                             Err(PlaceOrderError.EmptyCart)
                         else {
@@ -464,11 +478,13 @@ pub mod Features.Checkout.OrderStore {
                                                         |> Insert.insertAndGetId;
 
                                                     List.forEach(line -> {
+                                                        let displayVarTitle = if (String.isEmpty(line#modifiersSummary)) line#variantTitle
+                                                            else "${line#variantTitle} [${line#modifiersSummary}]";
                                                         let _ = Insert.table("order_items")
                                                             |> Insert.set("order_id", orderId)
                                                             |> Insert.set("product_id", line#productId)
                                                             |> Insert.set("variant_id", line#variantId)
-                                                            |> Insert.set("variant_title", line#variantTitle)
+                                                            |> Insert.set("variant_title", displayVarTitle)
                                                             |> Insert.set("sku", line#sku)
                                                             |> Insert.set("product_name", line#name)
                                                             |> Insert.set("unit_cents", line#unitCents)
@@ -476,6 +492,8 @@ pub mod Features.Checkout.OrderStore {
                                                             |> Insert.set("fulfilled_quantity", 0)
                                                             |> Insert.set("refunded_quantity", 0)
                                                             |> Insert.set("line_total_cents", line#lineTotalCents)
+                                                            |> Insert.set("modifiers_summary", line#modifiersSummary)
+                                                            |> Insert.set("modifier_delta_cents", line#modifierDeltaCents)
                                                             |> Insert.execute;
                                                         ()
                                                     }, lines);

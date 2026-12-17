@@ -33,9 +33,10 @@ pub mod Specs.PricingAndCartSpecs {
     def makeSyntheticLine(subtotalCents: Int64): List[CartLine] =
         if (subtotalCents <= 0i64) Nil
         else {
-            variantId = 1i64, variantTitle = "250g / Whole Bean", productId = 1i64,
+            lineId = 1i64, variantId = 1i64, variantTitle = "250g / Whole Bean", productId = 1i64,
             sku = "COF-ETH-01", slug = "ethiopia-yirgacheffe", name = "Ethiopia Yirgacheffe Washed",
-            unitCents = subtotalCents, quantity = 1, stock = 50, lineTotalCents = subtotalCents
+            unitCents = subtotalCents, quantity = 1, stock = 50,
+            modifiersSummary = "", modifierDeltaCents = 0i64, lineTotalCents = subtotalCents
         } :: Nil
 
     def lookupSyntheticPromo(code: String): Option[PromoCode] =

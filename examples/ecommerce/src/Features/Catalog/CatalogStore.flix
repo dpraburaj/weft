@@ -50,6 +50,7 @@ pub mod Features.Catalog.CatalogStore {
         def updateStock(pid: Int64, newStock: Int32): Bool
         def listCategories(): List[Category]
         def createCategory(slug: String, name: String, description: String): Int64
+        def createSubCategory(slug: String, name: String, description: String, parentIdOpt: Option[Int64]): Int64
         def deleteCategory(id: Int64): Bool
     }
 
@@ -80,7 +81,8 @@ pub mod Features.Catalog.CatalogStore {
             def deleteProduct(pid, k)               = k(dbDeleteProduct(pid))
             def updateStock(pid, st, k)             = k(dbUpdateStock(pid, st))
             def listCategories(k)                   = k(dbListCategories())
-            def createCategory(s, n, d, k)          = k(dbCreateCategory(s, n, d))
+            def createCategory(s, n, d, k)          = k(dbCreateCategory(s, n, d, None))
+            def createSubCategory(s, n, d, pid, k)  = k(dbCreateCategory(s, n, d, pid))
             def deleteCategory(id, k)               = k(dbDeleteCategory(id))
         }
 
@@ -416,7 +418,7 @@ pub mod Features.Catalog.CatalogStore {
 
     def dbListCategories(): List[Category] \ {Db, DbError} =
         Query.table("categories")
-            |> Query.columns("id" :: "slug" :: "name" :: "description" :: "position" :: Nil)
+            |> Query.columns("id" :: "slug" :: "name" :: "description" :: "position" :: "parent_id" :: Nil)
             |> Query.orderByAsc("position")
             |> Query.orderByAsc("id")
             |> Query.fetchAllWith(r -> {
@@ -424,16 +426,22 @@ pub mod Features.Catalog.CatalogStore {
                 slug        = Row.requireString("slug", r),
                 name        = Row.requireString("name", r),
                 description = Row.requireString("description", r),
-                position    = Row.requireInt("position", r)
+                position    = Row.requireInt("position", r),
+                parentId    = Row.optionalInt64("parent_id", r)
             })
 
-    def dbCreateCategory(slug: String, name: String, desc: String): Int64 \ {Db, DbError} = {
+    def dbCreateCategory(slug: String, name: String, desc: String, parentIdOpt: Option[Int64]): Int64 \ {Db, DbError} = {
         let nextPos = Query.table("categories") |> Query.count |> Int64.clampToInt32(min = 0, max = 999);
+        let pVal = match parentIdOpt {
+            case Some(p) => SqlValue.int64(p)
+            case None    => SqlValue.nullVal()
+        };
         Insert.table("categories")
             |> Insert.set("slug", slug)
             |> Insert.set("name", name)
             |> Insert.set("description", desc)
             |> Insert.set("position", nextPos + 1)
+            |> Insert.set("parent_id", pVal)
             |> Insert.insertAndGetId
     }
 

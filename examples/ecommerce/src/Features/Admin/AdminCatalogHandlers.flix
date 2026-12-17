@@ -350,7 +350,8 @@ pub mod Features.Admin.AdminCatalogHandlers {
         let rawSlug = Req.optionalFormField("slug") |> Option.getWithDefault("") |> String.trim;
         let slug = if (String.isEmpty(rawSlug)) Money.slugify(name) else Money.slugify(rawSlug);
         let desc = Req.optionalFormField("description") |> Option.getWithDefault("") |> String.trim;
-        let _ = CatalogStore.createCategory(slug, name, desc);
+        let parentIdOpt = Req.optionalFormField("parent_id") |> Option.flatMap(s -> Int64.fromString(String.trim(s)));
+        let _ = CatalogStore.createSubCategory(slug, name, desc, parentIdOpt);
         Cache.clear();
         Session.putFlash("ok", "Created category '${name}' (${slug}).");
         Response.seeOther("/admin/categories")

@@ -1,7 +1,9 @@
 mod ShopApp {
     use Features.Admin.AdminFeature
     use Features.Admin.AdminJobs
+    use Features.Admin.AdminSecurityStore
     use Features.Api.AdminApiFeature
+    use Features.Api.GraphQlFeature
     use Features.Auth.AuthFeature
     use Features.Auth.UserStore
     use Features.Cart.CartFeature
@@ -10,6 +12,8 @@ mod ShopApp {
     use Features.Catalog.CatalogStore
     use Features.Catalog.CollectionStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
@@ -19,8 +23,12 @@ mod ShopApp {
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
     use Features.Checkout.ReturnStore
+    use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
     use Features.Payments.PaymentWebhookFeature
+    use Features.Pricing.PricingRuleStore
+    use Features.StoreViews.StorefrontExtrasFeature
+    use Features.StoreViews.StoreViewStore
     use Time.Clock
     use weft::Weft.App
     use weft::Weft.Cache
@@ -57,7 +65,8 @@ mod ShopApp {
     pub type alias DomainEffects = {
         CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore,
         CartStore, UserStore,
-        OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore
+        OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore,
+        PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore
     }
 
     ///
@@ -102,35 +111,37 @@ mod ShopApp {
             |> SessionConfig.withTtlSeconds(86400 * 7);
         let csrfCfg = CsrfConfig.default();
 
-        // 1. Public Storefront, SEO, Collections, CMS, Cart, Setup Wizard & Auth read routes
-        let publicReadBase: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore}] =
+        // 1. Public Storefront, SEO, Collections, CMS, Cart, Compare, Downloads, Setup Wizard & Auth read routes
+        let publicReadBase: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(CatalogFeature.publicReadRoutes(baseUrl))
                 |> Router.merge(CartFeature.readRoutes())
-                |> Router.merge(AuthFeature.readRoutes());
-        let publicReadRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore}] =
+                |> Router.merge(AuthFeature.readRoutes())
+                |> Router.merge(StorefrontExtrasFeature.readRoutes());
+        let publicReadRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore}] =
             publicReadBase |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
 
-        // 2a. Storefront CSRF mutations (Cart HTMX + Reviews)
-        let storeMutBase: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore}] =
+        // 2a. Storefront CSRF mutations (Cart HTMX + Modifiers + Grouped, Reviews, Compare, Store View Switch, Newsletter, Stock Alerts)
+        let storeMutBase: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(CatalogFeature.publicMutationRoutes())
-                |> Router.merge(CartFeature.mutationRoutes());
-        let storeMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore}] =
+                |> Router.merge(CartFeature.mutationRoutes())
+                |> Router.merge(StorefrontExtrasFeature.mutationRoutes());
+        let storeMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore}] =
             storeMutBase |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        let storeMutRouter: Router[{Req, HttpError, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore}] =
+        let storeMutRouter: Router[{Req, HttpError, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore}] =
             storeMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
 
-        // 2b. Rate-limited Auth, Setup Wizard & Password Reset CSRF mutations
-        let authMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore}] =
+        // 2b. Rate-limited Auth, 2FA Verification, Setup Wizard & Password Reset CSRF mutations
+        let authMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] =
             AuthFeature.mutationRoutes(passwordIterations) |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        let authMutRouter: Router[{Req, HttpError, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore}] =
+        let authMutRouter: Router[{Req, HttpError, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] =
             authMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
 
-        // 3. Authenticated Customer, Checkout/Tracking, Merchant Admin, APIs & Gateway-Agnostic Payment Webhooks
-        let accountRouter: Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore}] =
+        // 3. Authenticated Customer, Checkout/Tracking, Merchant Admin, GraphQL, REST APIs & Payment Webhooks
+        let accountRouter: Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
             AuthFeature.accountRoutes(csrfCfg);
-        let checkoutRouter: Router[{Req, HttpError, Session, Random, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore}] =
+        let checkoutRouter: Router[{Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(CheckoutFeature.publicCheckoutRoutes(csrfCfg))
                 |> Router.merge(CheckoutFeature.authOrderRoutes(csrfCfg));
@@ -138,24 +149,27 @@ mod ShopApp {
             AdminFeature.routes(csrfCfg, sessionSecret);
         let storefrontApiRouter: Router[{Req, CatalogStore, InventoryStore, CollectionStore, Cache, Clock}] =
             CatalogFeature.apiRoutes();
+        let graphQlRouter: Router[{Req, Random, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore}] =
+            GraphQlFeature.routes();
         let adminApiRouter: Router[{Req, Cache, Clock, RateLimiter, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore, UserStore}] =
             AdminApiFeature.routes(sessionSecret);
         let paymentWebhookRouter: Router[{Req, OrderStore}] =
             PaymentWebhookFeature.routes();
 
         // 4. Compose full application router in concrete groups (keeps effect inference O(1))
-        let infraAndPublicRouter: Router[{Req, HttpError, Session, Random, Clock, RateLimiter, Metrics, StaticStore, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, CartStore, UserStore}] =
+        let infraAndPublicRouter: Router[{Req, HttpError, Session, Random, Clock, RateLimiter, Metrics, StaticStore, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, AdminSecurityStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(Health.livenessRoute("/healthz"))
                 |> Router.merge(Metrics.routes("/metrics"))
                 |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
                 |> Router.merge(CatalogFeature.mediaRoutes())
                 |> Router.merge(paymentWebhookRouter)
+                |> Router.merge(graphQlRouter)
                 |> Router.merge(publicReadRouter)
                 |> Router.merge(storeMutRouter)
                 |> Router.merge(authMutRouter);
 
-        let memberAndApiRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
+        let memberAndApiRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
             Router.empty()
                 |> Router.merge(accountRouter)
                 |> Router.merge(checkoutRouter)
@@ -169,7 +183,7 @@ mod ShopApp {
                 |> Router.scope("/admin", adminRouter);
 
         let routed: App[DomainEffects + {Cache, RateLimiter, Metrics, HttpError, Session, Random, Clock, StaticStore}] =
-            fullRouter |> Router.toApp;
+            fullRouter |> Router.toApp |> StorefrontExtrasFeature.applyUrlRewrites;
 
         let withErr: App[DomainEffects + {Cache, RateLimiter, Metrics, Session, Random, Clock, StaticStore}] =
             routed |> Middleware.errorNegotiated;

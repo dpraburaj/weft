@@ -1,7 +1,7 @@
 mod Features.Auth.AuthViews {
     use Features.Catalog.CatalogViews
     use Shared.Codecs.{AddressFormInput, SetupWizardInput}
-    use Shared.Domain.{CustomerAddress, Product, StoreSettings, User}
+    use Shared.Domain.{CustomerAddress, CustomerDownload, Product, StoreSettings, User}
     use Shared.Money
     use weft::Weft.Csrf
     use weft::Weft.FormView
@@ -61,6 +61,34 @@ mod Features.Auth.AuthViews {
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
         Shared.Layout.renderShellWithSettings(settings, "Sign In", csrfTok, userOpt, cartCount, flashOk, flashErr, renderLoginBody(settings, csrfTok, emailVal, errOpt))
+    }
+
+    pub def login2faPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        errOpt: Option[String]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let bodyView = div(Vector#{
+            cls("panel"),
+            attr("style", "max-width:440px;margin:1.5rem auto"),
+            h1Text("Two-Factor Verification"),
+            p(Vector#{ cls("muted"), text("Enter the 6-digit code from your authenticator app (or a recovery code) to complete admin sign-in.") }),
+            whenSome(errOpt, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
+            form(Vector#{
+                method("post"),
+                action("/login/2fa"),
+                Shared.Layout.csrfInput(csrfTok),
+                div(Vector#{
+                    cls("form-group"),
+                    label(Vector#{ for_("totp_code"), text("Authenticator Code") }),
+                    input(Vector#{ id("totp_code"), type_("text"), name("totp_code"), attr("autocomplete", "one-time-code"), attr("required", "required") })
+                }),
+                button(Vector#{ type_("submit"), attr("style", "width:100%"), text("Verify & Sign In") })
+            })
+        });
+        Shared.Layout.renderShellWithSettings(settings, "2FA Verification", csrfTok, userOpt, cartCount, None, None, bodyView)
     }
 
     pub def registerPage(
@@ -297,14 +325,62 @@ mod Features.Auth.AuthViews {
                         )
                     },
                     div(Vector#{
-                        attr("style", "margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);display:flex;gap:1rem"),
+                        attr("style", "margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);display:flex;gap:1rem;flex-wrap:wrap"),
                         link("/orders", "Order History →"),
+                        link("/account/downloads", "My Digital Downloads →"),
                         link("/wishlist", "Saved Wishlist →")
                     })
                 })
             })
         });
         Shared.Layout.renderShellWithSettings(settings, "Account", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
+    }
+
+    pub def downloadsPage(
+        settings: StoreSettings,
+        userOpt: Option[Principal],
+        cartCount: Int32,
+        downloads: List[CustomerDownload],
+        flashOk: Option[String],
+        flashErr: Option[String]
+    ): HtmlDoc \ {Session, Random} = {
+        let csrfTok = Csrf.token();
+        let bodyView = frag(Vector#{
+            div(Vector#{
+                cls("page-intro"),
+                div(Vector#{ cls("masthead-kicker"), text("DIGITAL LIBRARY") }),
+                h1Text("My Downloadable Products"),
+                p(Vector#{ cls("muted"), text("Access your purchased digital handbooks, recipes, and downloadable files.") })
+            }),
+            if (List.isEmpty(downloads)) {
+                div(Vector#{
+                    cls("panel"),
+                    p(Vector#{ cls("muted"), text("You haven't purchased any downloadable digital products yet.") }),
+                    a(Vector#{ cls("btn btn-secondary btn-sm"), href("/"), text("Browse Catalog") })
+                })
+            } else {
+                div(Vector#{
+                    cls("panel"),
+                    each(downloads, dl -> {
+                        let remaining = Int32.max(0, dl#maxDownloads - dl#downloadsUsed);
+                        div(Vector#{
+                            cls("address-card"),
+                            div(Vector#{
+                                cls("address-card-head"),
+                                strongText(dl#linkTitle),
+                                span(Vector#{ cls(if (remaining > 0) "chip chip-delivered" else "chip chip-cancelled"), text("${remaining} / ${dl#maxDownloads} left") })
+                            }),
+                            p(Vector#{ cls("muted"), text("${dl#productName} · Order #${dl#orderId} · Granted ${dl#createdAt}") }),
+                            if (remaining > 0)
+                                a(Vector#{ cls("btn btn-sm"), href("/downloads/${dl#accessToken}"), text("Download File") })
+                            else
+                                span(Vector#{ cls("muted"), text("Download limit reached") })
+                        })
+                    })
+                })
+            }
+        });
+        Shared.Layout.renderShellWithSettings(settings, "My Downloads", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
     }
 
     // --- Pure View Sections ---

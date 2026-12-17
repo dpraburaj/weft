@@ -5,11 +5,17 @@ pub mod Features.Catalog.CatalogFeature {
     use Features.Catalog.CatalogViews
     use Features.Catalog.CollectionStore
     use Features.Catalog.InventoryStore
+    use Features.Catalog.ModifierStore
+    use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ReviewStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Pricing.PricingRuleStore
+    use Features.StoreViews.StorefrontExtrasFeature
+    use Features.StoreViews.StoreViewStore
     use Shared.Codecs
     use Shared.Domain
     use Shared.Domain.{CatalogFilter, ProductVariant}
+    use Shared.PricingEngine
     use Shared.Seo
     use Time.Clock
     use weft::Weft.Accept
@@ -36,7 +42,7 @@ pub mod Features.Catalog.CatalogFeature {
 
     // --- Slice Route Builders ---
 
-    pub def publicReadRoutes(baseUrl: String): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, StoreSettingsStore, CartStore, UserStore}] =
+    pub def publicReadRoutes(baseUrl: String): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore}] =
         Router.empty()
             |> Router.get("/", homePage)
             |> Router.get("/products/grid", productGridPartial)
@@ -67,36 +73,66 @@ pub mod Features.Catalog.CatalogFeature {
 
     // --- Storefront Handlers ---
 
-    pub def homePage(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, CartStore, UserStore} = {
+    pub def homePage(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore} = {
         if (not UserStore.hasAnyAdmin()) {
             Response.seeOther("/setup")
         } else {
-            let settings = StoreSettingsStore.getStoreSettings();
+            let baseSettings = StoreSettingsStore.getStoreSettings();
+            let storeViews = StoreViewStore.listStoreViews(true);
+            let activeView = StorefrontExtrasFeature.activeStoreView();
+            let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
             let categories = CatalogStore.listCategories();
-            let filter = parseCatalogFilter(6);
-            let pg = CatalogStore.listProducts(filter);
-            let collections = CollectionStore.listCollections();
-            let cartCount = Shared.CartContext.currentCount();
-            let flashOk = Session.takeFlash("ok");
-            let flashErr = Session.takeFlash("err");
-            IntoResponse.intoResponse(
-                CatalogViews.catalogPage(settings, categories, OptionalAuth.current(), cartCount, filter, collections, pg, flashOk, flashErr)
-            )
+            let rawFilter = parseCatalogFilter(6);
+            // Magento Search Terms Analytics, Redirects & Synonyms
+            let searchRedirectOpt = match rawFilter#search {
+                case Some(q) =>
+                    match StoreViewStore.recordSearchQuery(q) {
+                        case Some(st) if String.startsWith({prefix = "/"}, st#redirectUrl) => Some(st#redirectUrl)
+                        case _ => None
+                    }
+                case None => None
+            };
+            match searchRedirectOpt {
+                case Some(redir) => Response.seeOther(redir)
+                case None =>
+                    let effFilter = applySearchSynonym(rawFilter);
+                    let rawPg = CatalogStore.listProducts(effFilter);
+                    let pg = convertPagePrices(activeView#rateBps, rawPg);
+                    let collections = CollectionStore.listCollections();
+                    let promoBlock = StoreViewStore.findCmsBlock("home_promo");
+                    let cartCount = Shared.CartContext.currentCount();
+                    let flashOk = Session.takeFlash("ok");
+                    let flashErr = Session.takeFlash("err");
+                    IntoResponse.intoResponse(
+                        CatalogViews.catalogPage(
+                            settings, storeViews, activeView, promoBlock, categories,
+                            OptionalAuth.current(), cartCount, effFilter, collections, pg, flashOk, flashErr
+                        )
+                    )
+            }
         }
     }
 
-    pub def productGridPartial(): Response \ {Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore} = {
-        let settings = StoreSettingsStore.getStoreSettings();
-        let filter = parseCatalogFilter(6);
-        let pg = CatalogStore.listProducts(filter);
-        Htmx.fragment(CatalogViews.productGridPartial(settings, filter, pg))
+    pub def productGridPartial(): Response \ {Req, HttpError, Session, Random, CatalogStore, StoreSettingsStore, StoreViewStore} = {
+        let baseSettings = StoreSettingsStore.getStoreSettings();
+        let activeView = StorefrontExtrasFeature.activeStoreView();
+        let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
+        let rawFilter = parseCatalogFilter(6);
+        let _ = match rawFilter#search {
+            case Some(q) => StoreViewStore.recordSearchQuery(q)
+            case None    => None
+        };
+        let effFilter = applySearchSynonym(rawFilter);
+        let pg = convertPagePrices(activeView#rateBps, CatalogStore.listProducts(effFilter));
+        Htmx.fragment(CatalogViews.productGridPartial(settings, effFilter, pg))
     }
 
     ///
     /// Product detail with RFC 9110 `Accept` content negotiation (`Weft.Accept`),
-    /// multi-image gallery, wishlist state, related products, and JSON-LD `Product` SEO markup.
+    /// multi-image gallery, wishlist state, related products, JSON-LD SEO markup,
+    /// and Magento CE Tier Pricing, EAV Attributes, Downloadable Links, Up-Sells & Recently Viewed.
     ///
-    pub def productDetail(baseUrl: String): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, ReviewStore, StoreSettingsStore, CartStore, UserStore} = {
+    pub def productDetail(baseUrl: String): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore} = {
         let slug = Req.requireParam("slug");
         let prod = CatalogStore.findBySlug(slug)
             |> HttpError.orNotFound("Product '${slug}' not found");
@@ -108,13 +144,31 @@ pub mod Features.Catalog.CatalogFeature {
                 Nil
             ))
         } else {
-            let settings = StoreSettingsStore.getStoreSettings();
+            let baseSettings = StoreSettingsStore.getStoreSettings();
+            let activeView = StorefrontExtrasFeature.activeStoreView();
+            let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
+            let convProd = convertProductPrice(activeView#rateBps, prod);
+            let convVariants = List.map(v -> convertVariantPrice(activeView#rateBps, v), variants);
             let requestedVarId = Req.optionalInt64Query("variant");
-            let selectedVariant = pickVariant(prod, variants, requestedVarId);
+            let selectedVariant = pickVariant(convProd, convVariants, requestedVarId);
             let gallery = CatalogStore.listProductImages(prod#id);
             let selectedImgId = Req.optionalInt64Query("img");
             let reviews = ReviewStore.listReviews(prod#id);
-            let related = CatalogStore.listRelatedProducts(prod#id, prod#category, 3);
+            let related = CatalogStore.listRelatedProducts(prod#id, prod#category, 3)
+                |> List.map(p -> convertProductPrice(activeView#rateBps, p));
+            let meta = ProductExtrasStore.getProductMeta(prod#id);
+            let attrs = ProductExtrasStore.listAttributes(prod#id);
+            let tiers = PricingRuleStore.listTierPrices(prod#id);
+            let dlLinks = ProductExtrasStore.listDownloadableLinks(prod#id);
+            let upsells = ProductExtrasStore.listProductLinks(prod#id, "upsell")
+                |> List.filterMap(l -> CatalogStore.findById(l#linkedProductId));
+            let groupedChildren = if (meta#productType == "grouped")
+                ProductExtrasStore.listProductLinks(prod#id, "grouped")
+                    |> List.filterMap(l -> CatalogStore.findById(l#linkedProductId))
+            else Nil;
+            let modifierGroups = ModifierStore.listModifierGroupsForProduct(prod#id);
+            let recentIds = StorefrontExtrasFeature.recordRecentlyViewed(prod#id);
+            let recentlyViewed = List.filterMap(rid -> CatalogStore.findById(rid), recentIds);
             let isWishlisted = match Option.flatMap(Int64.fromString, OptionalAuth.userId()) {
                 case Some(uid) => List.memberOf(prod#id, UserStore.listWishlistProductIds(uid))
                 case None      => false
@@ -127,25 +181,38 @@ pub mod Features.Catalog.CatalogFeature {
             let cartCount = Shared.CartContext.currentCount();
             let flashOk = Session.takeFlash("ok");
             let flashErr = Session.takeFlash("err");
-            let jsonLd = Seo.productJsonLd(baseUrl, settings, prod, selectedVariant);
+            let jsonLd = Seo.productJsonLd(baseUrl, settings, convProd, selectedVariant);
             IntoResponse.intoResponse(
                 CatalogViews.productDetailPage(
-                    settings, OptionalAuth.current(), cartCount, prod, variants, selectedVariant,
-                    gallery, selectedImgId, isWishlisted, reviews, related, reviewForm, jsonLd, flashOk, flashErr
+                    settings, activeView, OptionalAuth.current(), cartCount, convProd, convVariants, selectedVariant,
+                    gallery, selectedImgId, isWishlisted, reviews, related,
+                    meta, attrs, tiers, dlLinks, upsells, recentlyViewed,
+                    modifierGroups, groupedChildren,
+                    reviewForm, jsonLd, flashOk, flashErr
                 )
             )
         }
     }
 
-    pub def productVariantPartial(): Response \ {Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore} = {
+    pub def productVariantPartial(): Response \ {Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, ModifierStore} = {
         let slug = Req.requireParam("slug");
         let prod = CatalogStore.findBySlug(slug)
             |> HttpError.orNotFound("Product '${slug}' not found");
-        let settings = StoreSettingsStore.getStoreSettings();
-        let variants = InventoryStore.listVariants(prod#id);
+        let baseSettings = StoreSettingsStore.getStoreSettings();
+        let activeView = StorefrontExtrasFeature.activeStoreView();
+        let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
+        let convProd = convertProductPrice(activeView#rateBps, prod);
+        let variants = InventoryStore.listVariants(prod#id)
+            |> List.map(v -> convertVariantPrice(activeView#rateBps, v));
         let vidOpt = Req.optionalInt64Query("variant_id");
-        let selected = pickVariant(prod, variants, vidOpt);
-        Htmx.fragment(CatalogViews.variantBuyPanelPartial(settings, prod, variants, selected))
+        let selected = pickVariant(convProd, variants, vidOpt);
+        let meta = ProductExtrasStore.getProductMeta(prod#id);
+        let groupedChildren = if (meta#productType == "grouped")
+            ProductExtrasStore.listProductLinks(prod#id, "grouped")
+                |> List.filterMap(l -> CatalogStore.findById(l#linkedProductId))
+        else Nil;
+        let modifierGroups = ModifierStore.listModifierGroupsForProduct(prod#id);
+        Htmx.fragment(CatalogViews.variantBuyPanelPartial(settings, convProd, variants, selected, modifierGroups, groupedChildren))
             |> Htmx.withReplaceUrl("/products/${prod#slug}?variant=${selected#id}")
     }
 
@@ -296,6 +363,37 @@ pub mod Features.Catalog.CatalogFeature {
     }
 
     // --- Helpers ---
+
+    def applySearchSynonym(filter: CatalogFilter): CatalogFilter \ {StoreViewStore} =
+        match filter#search {
+            case Some(q) =>
+                let clean = String.toLowerCase(String.trim(q));
+                match List.find(t -> String.toLowerCase(t#queryText) == clean and not String.isEmpty(String.trim(t#synonymFor)), StoreViewStore.listSearchTerms()) {
+                    case Some(st) => { search = Some(st#synonymFor) | filter }
+                    case None     => filter
+                }
+            case None => filter
+        }
+
+    def convertProductPrice(rateBps: Int64, p: Shared.Domain.Product): Shared.Domain.Product =
+        if (rateBps == 10000i64) p
+        else {
+            priceCents          = PricingEngine.convertCurrencyCents(p#priceCents, rateBps),
+            compareAtPriceCents = Option.map(c -> PricingEngine.convertCurrencyCents(c, rateBps), p#compareAtPriceCents)
+            | p
+        }
+
+    def convertVariantPrice(rateBps: Int64, v: ProductVariant): ProductVariant =
+        if (rateBps == 10000i64) v
+        else {
+            priceCents          = PricingEngine.convertCurrencyCents(v#priceCents, rateBps),
+            compareAtPriceCents = Option.map(c -> PricingEngine.convertCurrencyCents(c, rateBps), v#compareAtPriceCents)
+            | v
+        }
+
+    def convertPagePrices(rateBps: Int64, pg: Page[Shared.Domain.Product]): Page[Shared.Domain.Product] =
+        if (rateBps == 10000i64) pg
+        else Page.map(p -> convertProductPrice(rateBps, p), pg)
 
     def pickVariant(prod: Shared.Domain.Product, variants: List[ProductVariant], vidOpt: Option[Int64]): ProductVariant = {
         let fallback: ProductVariant = {

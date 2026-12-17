@@ -10,9 +10,10 @@ mod Unit.TestCartAndPricing {
     pub def testPurePricingDiscountsDynamicShippingTaxAndGiftCard(): Unit \ Assert = {
         let lines: List[CartLine] =
             {
-                variantId = 1i64, variantTitle = "250g / Whole Bean", productId = 1i64,
+                lineId = 1i64, variantId = 1i64, variantTitle = "250g / Whole Bean", productId = 1i64,
                 sku = "COF-ETH-01", slug = "ethiopia-yirgacheffe", name = "Ethiopia Yirgacheffe",
-                unitCents = 3000i64, quantity = 2, stock = 24, lineTotalCents = 6000i64
+                unitCents = 3000i64, quantity = 2, stock = 24,
+                modifiersSummary = "", modifierDeltaCents = 0i64, lineTotalCents = 6000i64
             } :: Nil;
         let save15: PromoCode = {
             code = "SAVE15", kind = "fixed_amount", valueCents = 1500i64, percentOff = 0,

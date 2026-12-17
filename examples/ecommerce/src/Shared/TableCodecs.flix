@@ -11,7 +11,8 @@ pub mod Shared.TableCodecs {
         slug        = String,
         name        = String,
         description = String,
-        position    = Int32
+        position    = Int32,
+        parentId    = Option[Int64]
     }
 
     type alias ShippingRateRow = {
@@ -102,16 +103,18 @@ pub mod Shared.TableCodecs {
     }
 
     type alias UserRow = {
-        id             = Int64,
-        email          = String,
-        name           = String,
-        passwordHash   = String,
-        role           = String,
-        phone          = String,
-        tags           = String,
-        marketingOptIn = Int32,
-        notes          = String,
-        createdAt      = String
+        id              = Int64,
+        email           = String,
+        name            = String,
+        passwordHash    = String,
+        role            = String,
+        phone           = String,
+        tags            = String,
+        marketingOptIn  = Int32,
+        notes           = String,
+        createdAt       = String,
+        customerGroupId = Int64,
+        adminRoleCode   = String
     }
 
     type alias VariantRow = {
@@ -190,18 +193,25 @@ pub mod Shared.TableCodecs {
     }
 
     pub def allTableMetas(): List[TableMeta] =
-        List.append(coreTableMetas(), List.append(catalogTableMetas(), commerceTableMetas()))
+        List.flatten(
+            coreTableMetas() ::
+            catalogTableMetas() ::
+            commerceTableMetas() ::
+            Shared.MagentoTableCodecs.allMetas() ::
+            Nil
+        )
 
     pub def coreTableMetas(): List[TableMeta] = {
         let categoriesCodec: TableCodec[CategoryRow] =
-            TableCodec.make("categories", id -> slug -> name -> desc -> pos -> {
-                id = id, slug = slug, name = name, description = desc, position = pos
+            TableCodec.make("categories", id -> slug -> name -> desc -> pos -> pid -> {
+                id = id, slug = slug, name = name, description = desc, position = pos, parentId = pid
             })
                 |> TableCodec.id64("id", c -> c#id)
                 |> TableCodec.textField("slug", c -> c#slug)
                 |> TableCodec.textField("name", c -> c#name)
                 |> TableCodec.textField("description", c -> c#description)
                 |> TableCodec.intField("position", c -> c#position)
+                |> TableCodec.nullableInt64Field("parent_id", c -> c#parentId)
                 |> TableCodec.finish;
 
         let shippingCodec: TableCodec[ShippingRateRow] =
@@ -330,9 +340,10 @@ pub mod Shared.TableCodecs {
                 |> TableCodec.finish;
 
         let usersCodec: TableCodec[UserRow] =
-            TableCodec.make("users", id -> email -> name -> pw -> role -> phone -> tags -> mkt -> notes -> created -> {
+            TableCodec.make("users", id -> email -> name -> pw -> role -> phone -> tags -> mkt -> notes -> created -> gid -> arole -> {
                 id = id, email = email, name = name, passwordHash = pw, role = role,
-                phone = phone, tags = tags, marketingOptIn = mkt, notes = notes, createdAt = created
+                phone = phone, tags = tags, marketingOptIn = mkt, notes = notes, createdAt = created,
+                customerGroupId = gid, adminRoleCode = arole
             })
                 |> TableCodec.id64("id", u -> u#id)
                 |> TableCodec.textField("email", u -> u#email)
@@ -344,6 +355,8 @@ pub mod Shared.TableCodecs {
                 |> TableCodec.intField("marketing_opt_in", u -> u#marketingOptIn)
                 |> TableCodec.textField("notes", u -> u#notes)
                 |> TableCodec.textField("created_at", u -> u#createdAt)
+                |> TableCodec.int64Field("customer_group_id", u -> u#customerGroupId)
+                |> TableCodec.textField("admin_role_code", u -> u#adminRoleCode)
                 |> TableCodec.finish;
 
         let variantsCodec: TableCodec[VariantRow] =

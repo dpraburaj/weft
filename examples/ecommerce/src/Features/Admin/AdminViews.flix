@@ -270,6 +270,18 @@ mod Features.Admin.AdminViews {
                             button(Vector#{ cls("admin-btn-primary"), type_("submit"), text("Capture Payment (${Money.formatCentsIn(sym, order#totalCents)})") })
                         })
                     ),
+                    form(Vector#{
+                        method("post"),
+                        action("/admin/orders/${order#id}/invoice"),
+                        Shared.Layout.csrfInput(csrfTok),
+                        button(Vector#{ cls("admin-btn-ghost"), type_("submit"), text("Issue Formal Invoice") })
+                    }),
+                    form(Vector#{
+                        method("post"),
+                        action("/admin/orders/${order#id}/credit-memo"),
+                        Shared.Layout.csrfInput(csrfTok),
+                        button(Vector#{ cls("admin-btn-ghost"), type_("submit"), text("Issue Credit Memo") })
+                    }),
                     a(Vector#{ cls("admin-btn-ghost"), href("/orders/t/${order#accessToken}/invoice"), text("Printable Invoice") })
                 })
             }),
