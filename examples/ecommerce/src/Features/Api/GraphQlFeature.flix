@@ -46,8 +46,8 @@ pub mod Features.Api.GraphQlFeature {
                     ("queries", Json.arr(
                         Json.str("storeConfig { storeName currencyCode currencySymbol freeShipThresholdCents }") ::
                         Json.str("storeViews { code name locale currencyCode rateBps }") ::
-                        Json.str("products(search: \"coffee\", category: \"coffee\", pageSize: 10) { id sku slug name priceCents stock productType }") ::
-                        Json.str("product(slug: \"ethiopia-yirgacheffe\") { id sku name priceCents attributes tierPrices modifierGroups variants }") ::
+                        Json.str("products(search: \"audio\", category: \"audio\", pageSize: 10) { id sku slug name priceCents stock productType }") ::
+                        Json.str("product(slug: \"pulse-usbc-dac-amp\") { id sku name priceCents attributes tierPrices modifierGroups variants }") ::
                         Json.str("categories { id slug name parentId description }") ::
                         Json.str("collections { id handle title collectionType }") ::
                         Json.str("cmsBlocks(identifier: \"home_promo\") { identifier title content }") ::
@@ -63,8 +63,8 @@ pub mod Features.Api.GraphQlFeature {
                         Json.str("mutation { updateCartItems(cartId: \"...\", lineId: 1, quantity: 2) { cartId itemCount subtotalCents items } }") ::
                         Json.str("mutation { removeItemFromCart(cartId: \"...\", lineId: 1) { cartId itemCount subtotalCents items } }") ::
                         Json.str("mutation { applyCouponToCart(cartId: \"...\", couponCode: \"WELCOME10\") { cartId couponCode discountCents totalCents } }") ::
-                        Json.str("mutation { placeOrder(cartId: \"...\", email: \"buyer@example.com\", name: \"Buyer\", address: \"10 Main\", city: \"Portland\", region: \"OR\", postalCode: \"97209\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }") ::
-                        Json.str("mutation { generateCustomerToken(email: \"ada@example.com\", password: \"coffee123\") { token userId email name } }") ::
+                        Json.str("mutation { placeOrder(cartId: \"...\", email: \"buyer@example.com\", name: \"Buyer\", address: \"10 Main\", city: \"San Francisco\", region: \"CA\", postalCode: \"94104\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }") ::
+                        Json.str("mutation { generateCustomerToken(email: \"ada@example.com\", password: \"tech123\") { token userId email name } }") ::
                         Json.str("mutation { subscribeEmailToNewsletter(email: \"user@example.com\") { email status } }") ::
                         Nil
                     )) ::
@@ -214,7 +214,7 @@ pub mod Features.Api.GraphQlFeature {
         let email  = Map.get("email", f#args) |> Option.getWithDefault("") |> String.trim;
         let name   = Map.get("name", f#args) |> Option.getWithDefault("GraphQL Customer") |> String.trim;
         let addr   = Map.get("address", f#args) |> Option.getWithDefault("100 Headless Way") |> String.trim;
-        let city   = Map.get("city", f#args) |> Option.getWithDefault("Portland") |> String.trim;
+        let city   = Map.get("city", f#args) |> Option.getWithDefault("San Francisco") |> String.trim;
         let reg    = Map.get("region", f#args) |> Option.getWithDefault("OR") |> String.trim;
         let postal = Map.get("postalCode", f#args) |> Option.getWithDefault("97209") |> String.trim;
         let ctry   = Map.get("country", f#args) |> Option.getWithDefault("United States") |> String.trim;
@@ -272,7 +272,7 @@ pub mod Features.Api.GraphQlFeature {
                 let nowSec = Clock.now() / 1000i64;
                 let claims = Jwt.claims()
                     |> Jwt.withSubject("${u#id}")
-                    |> Jwt.withIssuer("weft-roasters-customer")
+                    |> Jwt.withIssuer("weft-electronics-customer")
                     |> Jwt.withIssuedAt(nowSec)
                     |> Jwt.withExpiresAt(nowSec + 86400i64);
                 let tok = Jwt.signHs256(jwtSecret, claims);
@@ -504,7 +504,7 @@ pub mod Features.Api.GraphQlFeature {
 
             case "customer" =>
                 let tok = Map.get("token", f#args) |> Option.getWithDefault("");
-                let validation = Jwt.defaultValidation() |> Jwt.withExpectedIssuer("weft-roasters-customer");
+                let validation = Jwt.defaultValidation() |> Jwt.withExpectedIssuer("weft-electronics-customer");
                 match Jwt.verifyHs256(jwtSecret, validation, tok) {
                     case Err(e) => Err("Unauthorized customer token: ${e}")
                     case Ok(claims) =>

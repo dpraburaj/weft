@@ -70,13 +70,13 @@ mod Integration.TestWalHealthAndScheduler {
 
                 let rForm = TestSession.get(resetLink, app, s);
                 TestAssert.ok(rForm);
-                let rReset = TestSession.postFormWithCsrf(resetLink, ("password", "newcoffee999") :: Nil, app, s);
+                let rReset = TestSession.postFormWithCsrf(resetLink, ("password", "newtech999") :: Nil, app, s);
                 TestAssert.status(303, rReset);
 
                 // Old password fails, new password succeeds!
-                let rOld = DbHarness.loginAs("ada@example.com", "coffee123", app, s);
+                let rOld = DbHarness.loginAs("ada@example.com", "tech123", app, s);
                 TestAssert.status(422, rOld);
-                let rNew = DbHarness.loginAs("ada@example.com", "newcoffee999", app, s);
+                let rNew = DbHarness.loginAs("ada@example.com", "newtech999", app, s);
                 TestAssert.status(303, rNew)
             }
         })

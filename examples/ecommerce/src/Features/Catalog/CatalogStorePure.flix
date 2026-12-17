@@ -176,8 +176,8 @@ pub mod Features.Catalog.CatalogStorePure {
             id = Int32.toInt64(idx + 1), slug = slug, name = name, description = desc, position = idx + 1, parentId = None
         });
         let sub: Category = {
-            id = 5i64, slug = "single-origin-coffee", name = "Single-Origin Micro-Lots",
-            description = "Traceable single-farm washed and honey lots.", position = 10, parentId = Some(1i64)
+            id = 5i64, slug = "studio-audio", name = "Studio Monitors & IEMs",
+            description = "Reference-grade in-ear monitors and studio acoustic gear.", position = 10, parentId = Some(1i64)
         };
         List.append(base, sub :: Nil)
     }

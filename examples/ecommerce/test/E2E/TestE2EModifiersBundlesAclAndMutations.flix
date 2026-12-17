@@ -41,26 +41,26 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
     pub def testSameProductWithDifferentModifiersCreatesSeparateCartLinesAndPersistsToOrder(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Shopper", "Same product with different modifiers creates separate cart lines and persists to order", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let pdp = TestSession.get("/products/ethiopia-yirgacheffe", app, s);
+            let pdp = TestSession.get("/products/pulse-usbc-dac-amp", app, s);
             TestAssert.ok(pdp);
-            TestAssert.bodyContains("Grind Preference", pdp);
-            TestAssert.bodyContains("Gift &amp; Brewing Add-Ons", pdp);
-            TestAssert.bodyContains("Fine Espresso", pdp);
-            TestAssert.bodyContains("Gift Box", pdp);
+            TestAssert.bodyContains("Connector &amp; Cable Option", pdp);
+            TestAssert.bodyContains("Protection &amp; Desk Add-Ons", pdp);
+            TestAssert.bodyContains("Balanced 4.4mm Pentaconn", pdp);
+            TestAssert.bodyContains("Hardshell Travel Case", pdp);
 
-            // Line A: Product #1 ($22.00) with Whole Bean (option 1, +$0.00)
+            // Line A: Product #1 ($22.00) with Standard USB-C (option 1, +$0.00)
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: ("modifier_options", "1") :: Nil, app, s));
 
-            // Line B: Product #1 ($22.00) with Fine Espresso (option 3, +$1.00) + Gift Box (option 4, +$4.00) = $27.00
+            // Line B: Product #1 ($22.00) with Balanced 4.4mm Pentaconn (option 3, +$1.00) + Hardshell Travel Case (option 4, +$4.00) = $27.00
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: ("modifier_options", "3,4") :: Nil, app, s));
 
             let cartPg = TestSession.get("/cart", app, s);
             TestAssert.ok(cartPg);
-            TestAssert.bodyContains("Whole Bean", cartPg);
-            TestAssert.bodyContains("Fine Espresso", cartPg);
-            TestAssert.bodyContains("Gift Box", cartPg);
+            TestAssert.bodyContains("Standard USB-C", cartPg);
+            TestAssert.bodyContains("Balanced 4.4mm Pentaconn", cartPg);
+            TestAssert.bodyContains("Hardshell Travel Case", cartPg);
             TestAssert.bodyContains("$22.00", cartPg);
             TestAssert.bodyContains("$27.00", cartPg);
             TestAssert.bodyContains("$49.00", cartPg);
@@ -72,8 +72,8 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             );
             let receipt = TestSession.get(receiptUrl, app, s);
             TestAssert.ok(receipt);
-            TestAssert.bodyContains("Fine Espresso", receipt);
-            TestAssert.bodyContains("Gift Box", receipt);
+            TestAssert.bodyContains("Balanced 4.4mm Pentaconn", receipt);
+            TestAssert.bodyContains("Hardshell Travel Case", receipt);
             TestAssert.bodyContains("$49.00", receipt)
         })
 
@@ -82,15 +82,15 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
     pub def testMissingRequiredModifierOrExceedingMaxSelectionsReturns422(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Shopper", "Missing required modifier or exceeding max selections returns 422", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let _ = TestSession.get("/products/home-barista-starter-bundle", app, s);
+            let _ = TestSession.get("/products/creator-desk-starter-bundle", app, s);
 
-            // Bundle #12 requires "Select Bundle Coffee Lot" (group 3, required=true, minSelect=1)
+            // Bundle #12 requires "Select Primary Audio Module" (group 3, required=true, minSelect=1)
             let rMissing = TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "12") :: ("quantity", "1") :: Nil, app, s);
             TestAssert.status(422, rMissing);
-            TestAssert.bodyContains("Select Bundle Coffee Lot", rMissing);
+            TestAssert.bodyContains("Select Primary Audio Module", rMissing);
 
-            // Product #1 "Gift & Brewing Add-Ons" has maxSelect=2; selecting 3 options (4,5,6) fails 422
+            // Product #1 "Protection & Desk Add-Ons" has maxSelect=2; selecting 3 options (4,5,6) fails 422
             let rTooMany = TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: ("modifier_options", "4,5,6") :: Nil, app, s);
             TestAssert.status(422, rTooMany);
@@ -103,12 +103,12 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Admin", "Admin creates required modifier group and options enforced on storefront", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/products/2/extras", app, admin);
 
-            // Create required group on Product #2 (Colombia Huila Pink Bourbon)
+            // Create required group on Product #2 (Nova Studio In-Ear Monitors)
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/products/2/modifiers/groups",
-                ("name", "Roast Profile") :: ("selection_type", "single") ::
+                ("name", "Polling Rate") :: ("selection_type", "single") ::
                 ("required", "1") :: ("min_select", "1") :: ("max_select", "1") :: Nil,
                 app, admin));
 
@@ -117,9 +117,9 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
                 ("name", "Competition Reserve") :: ("sku_suffix", "COMP") :: ("price_delta_cents", "350") :: Nil,
                 app, admin));
 
-            let pdp = TestSession.get("/products/colombia-huila-pink-bourbon", app, shopper);
+            let pdp = TestSession.get("/products/nova-studio-in-ear-monitors", app, shopper);
             TestAssert.ok(pdp);
-            TestAssert.bodyContains("Roast Profile", pdp);
+            TestAssert.bodyContains("Polling Rate", pdp);
             TestAssert.bodyContains("Competition Reserve", pdp);
 
             // Missing required option -> 422
@@ -136,24 +136,24 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             TestAssert.bodyContains("$27.50", cartPg)
         })
 
-    /// MFTF Bundle Product: Configure required coffee lot + optional bundle accessory -> checkout receipt reflects bundle total.
+    /// MFTF Bundle Product: Configure required audio module + optional bundle accessory -> checkout receipt reflects bundle total.
     @Test
     pub def testShopperConfiguresBundleRequiredAndOptionalComponentsThroughCheckout(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Shopper", "Shopper configures bundle required and optional components through checkout", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let pdp = TestSession.get("/products/home-barista-starter-bundle", app, s);
+            let pdp = TestSession.get("/products/creator-desk-starter-bundle", app, s);
             TestAssert.ok(pdp);
-            TestAssert.bodyContains("Home Barista Starter Bundle", pdp);
-            TestAssert.bodyContains("Select Bundle Coffee Lot", pdp);
-            TestAssert.bodyContains("Bundle Accessories", pdp);
+            TestAssert.bodyContains("Creator Desk Starter Bundle", pdp);
+            TestAssert.bodyContains("Select Primary Audio Module", pdp);
+            TestAssert.bodyContains("Bundle Add-On Modules", pdp);
 
-            // Base $49.00 + Colombia Pink Bourbon (#8, +$2.00) + Add 100 V60 Filters (#10, +$7.00) = $58.00
+            // Base $49.00 + Nova Studio IEM (#8, +$2.00) + Add Braided USB4 Cable (#10, +$7.00) = $58.00
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "12") :: ("quantity", "1") :: ("modifier_options", "8,10") :: Nil, app, s));
             let cartPg = TestSession.get("/cart", app, s);
             TestAssert.ok(cartPg);
-            TestAssert.bodyContains("Colombia Pink Bourbon 250g", cartPg);
-            TestAssert.bodyContains("Add 100 V60 Filters", cartPg);
+            TestAssert.bodyContains("Nova Studio In-Ear Monitors", cartPg);
+            TestAssert.bodyContains("Add Braided USB4 Cable", cartPg);
             TestAssert.bodyContains("$58.00", cartPg);
 
             let receiptUrl = submitCheckout(
@@ -162,7 +162,7 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             );
             let receipt = TestSession.get(receiptUrl, app, s);
             TestAssert.ok(receipt);
-            TestAssert.bodyContains("Home Barista Starter Bundle", receipt);
+            TestAssert.bodyContains("Creator Desk Starter Bundle", receipt);
             TestAssert.bodyContains("$58.00", receipt)
         })
 
@@ -171,19 +171,19 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
     pub def testShopperAddsMultipleGroupedProductQuantitiesToCartInOneSubmit(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Shopper", "Shopper adds multiple grouped product quantities to cart in one submit", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let pdp = TestSession.get("/products/tasting-flight-grouped", app, s);
+            let pdp = TestSession.get("/products/studio-audio-essentials-grouped", app, s);
             TestAssert.ok(pdp);
-            TestAssert.bodyContains("Tasting Flight", pdp);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", pdp);
-            TestAssert.bodyContains("Colombia Huila Pink Bourbon", pdp);
+            TestAssert.bodyContains("Studio Audio Essentials", pdp);
+            TestAssert.bodyContains("Pulse USB-C DAC", pdp);
+            TestAssert.bodyContains("Nova Studio In-Ear Monitors", pdp);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/grouped",
                 ("qty_1", "2") :: ("qty_2", "1") :: ("qty_3", "0") :: Nil, app, s));
 
             let cartPg = TestSession.get("/cart", app, s);
             TestAssert.ok(cartPg);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cartPg);
-            TestAssert.bodyContains("Colombia Huila Pink Bourbon", cartPg);
+            TestAssert.bodyContains("Pulse USB-C DAC", cartPg);
+            TestAssert.bodyContains("Nova Studio In-Ear Monitors", cartPg);
             // 2x $22.00 ($44.00) + 1x $24.00 ($24.00) = $68.00
             TestAssert.bodyContains("$68.00", cartPg)
         })
@@ -193,7 +193,7 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
     pub def testDigitalOnlyOrderAutoWaivesShippingFeeAndPhysicalAddress(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Customer", "Digital only order auto waives shipping fee and physical address", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let _ = TestSession.get("/products/master-dial-in-handbook", app, s);
+            let _ = TestSession.get("/products/qmk-firmware-dsp-manual", app, s);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "11") :: ("quantity", "1") :: Nil, app, s));
 
@@ -208,18 +208,18 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             );
             let receipt = TestSession.get(loc, app, s);
             TestAssert.ok(receipt);
-            TestAssert.bodyContains("Master Dial-In Brewing Handbook", receipt);
+            TestAssert.bodyContains("QMK Firmware &amp; Audio DSP Manual", receipt);
             TestAssert.bodyContains("$14.00", receipt);
             TestAssert.bodyContains("FREE", receipt)
         })
 
-    /// MFTF Cart Price Rules (BOGO / Buy-X-Get-Y): 3x Barista Scale (#9, accessories) auto-gets 1 free (-$64.00) + Admin CRUD.
+    /// MFTF Cart Price Rules (BOGO / Buy-X-Get-Y): 3x OLED Power Meter (#9, accessories) auto-gets 1 free (-$64.00) + Admin CRUD.
     @Test
     pub def testBuyingThreeAccessoriesAutoAppliesBuyTwoGetOneFreeAndAdminManagesRules(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Shopper", "Buying three accessories auto applies buy two get one free and admin manages rules", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = TestSession.get("/products/barista-flow-scale", app, shopper);
+            let _ = TestSession.get("/products/oled-usbc-power-meter", app, shopper);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "9") :: ("quantity", "3") :: Nil, app, shopper));
 
@@ -241,16 +241,16 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             TestAssert.bodyContains("$128.00", receipt);
 
             // Admin creates and toggles a custom Cart Price Rule on /admin/pricing
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/pricing", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/cart-rules",
-                ("name", "Brewers 15% Auto Promo") :: ("rule_kind", "category_pct") ::
-                ("target_category", "brewers") :: ("target_sku", "") ::
+                ("name", "Displays 15% Auto Promo") :: ("rule_kind", "category_pct") ::
+                ("target_category", "displays") :: ("target_sku", "") ::
                 ("buy_qty", "1") :: ("get_qty", "1") :: ("discount_pct", "15") :: ("discount_cents", "0") :: Nil,
                 app, admin));
             let pricingAfter = TestSession.get("/admin/pricing", app, admin);
             TestAssert.ok(pricingAfter);
-            TestAssert.bodyContains("Brewers 15% Auto Promo", pricingAfter);
+            TestAssert.bodyContains("Displays 15% Auto Promo", pricingAfter);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/cart-rules/2/toggle", Nil, app, admin))
         })
 
@@ -264,23 +264,23 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             // Seeded sub-category renders on storefront
             let home0 = TestSession.get("/", app, shopper);
             TestAssert.ok(home0);
-            TestAssert.bodyContains("Single-Origin Micro-Lots", home0);
+            TestAssert.bodyContains("Studio Monitors &amp; IEMs", home0);
 
-            // Admin creates child category under Grinders (#2)
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            // Admin creates child category under Keyboards (#2)
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/categories", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/categories",
-                ("slug", "hand-grinders") :: ("name", "Hand Grinders") ::
-                ("description", "Portable manual burr grinders.") :: ("parent_id", "2") :: Nil,
+                ("slug", "macro-pads") :: ("name", "Macro Pads") ::
+                ("description", "Programmable wireless macro pads.") :: ("parent_id", "2") :: Nil,
                 app, admin));
 
             let home1 = TestSession.get("/", app, shopper);
             TestAssert.ok(home1);
-            TestAssert.bodyContains("Hand Grinders", home1);
+            TestAssert.bodyContains("Macro Pads", home1);
 
             let gql = E2EHarness.postGraphQl("{ categories { slug name parentId } }", app, shopper);
             TestAssert.ok(gql);
-            TestAssert.bodyContains("hand-grinders", gql);
+            TestAssert.bodyContains("macro-pads", gql);
             TestAssert.bodyContains("parentId", gql)
         })
 
@@ -289,7 +289,7 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
     pub def testAdminDowngradedToCatalogManagerGets403OnOrdersAndSecurityRoutes(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Admin", "Admin downgraded to catalog manager gets 403 on orders and security routes", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/security", app, admin);
 
             // Downgrade admin user #2 to catalog_manager (permissions: "catalog,content,marketing")
@@ -313,7 +313,7 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
     pub def testAdminWithTotpEnabledMustPassTwoFactorChallengeBeforeAdminAccess(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Modifiers, Bundles & Governance", "Admin", "Admin with TOTP enabled must pass 2FA challenge before admin access", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/security", app, admin);
 
             // Setup & enable TOTP 2FA on admin account
@@ -332,7 +332,7 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
                             TestAssert.status(303, TestSession.postFormWithCsrf("/logout", Nil, app, admin));
                             let _ = TestSession.get("/login", app, admin);
                             let loginResp = TestSession.postFormWithCsrf("/login",
-                                ("email", "admin@weftroasters.com") :: ("password", "admin123") :: Nil, app, admin);
+                                ("email", "admin@weftelectronics.com") :: ("password", "admin123") :: Nil, app, admin);
                             TestAssert.status(303, loginResp);
                             assertEq(expected = Some("/login/2fa"), Response.header("Location", loginResp));
 
@@ -364,10 +364,10 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             let s = TestSession.make(rc);
 
             // 1. Product query exposes modifierGroups
-            let prodQ = E2EHarness.postGraphQl("{ product(slug: \"ethiopia-yirgacheffe\") { name modifierGroups } }", app, s);
+            let prodQ = E2EHarness.postGraphQl("{ product(slug: \"pulse-usbc-dac-amp\") { name modifierGroups } }", app, s);
             TestAssert.ok(prodQ);
-            TestAssert.bodyContains("Grind Preference", prodQ);
-            TestAssert.bodyContains("Fine Espresso", prodQ);
+            TestAssert.bodyContains("Connector & Cable Option", prodQ);
+            TestAssert.bodyContains("Balanced 4.4mm Pentaconn", prodQ);
 
             // 2. mutation { createEmptyCart }
             let createR = E2EHarness.postGraphQl("mutation { createEmptyCart }", app, s);
@@ -383,12 +383,12 @@ mod E2E.TestE2EModifiersBundlesAclAndMutations {
             assertTrue(String.startsWith({prefix = "gql-"}, cartId));
 
             // 3. mutation { addSimpleProductsToCart(cartId, sku, quantity, optionIds: "3,4") } -> $22 + $1 + $4 = 2700 cents
-            let addQ = "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"COF-ETH-01\", quantity: 1, optionIds: \"3,4\") { cartId itemCount subtotalCents items } }";
+            let addQ = "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"AUD-DAC-01\", quantity: 1, optionIds: \"3,4\") { cartId itemCount subtotalCents items } }";
             let addR = E2EHarness.postGraphQl(addQ, app, s);
             TestAssert.ok(addR);
             TestAssert.bodyContains("2700", addR);
-            TestAssert.bodyContains("Fine Espresso", addR);
-            TestAssert.bodyContains("Gift Box", addR);
+            TestAssert.bodyContains("Balanced 4.4mm Pentaconn", addR);
+            TestAssert.bodyContains("Hardshell Travel Case", addR);
 
             // 4. query { cart(cartId) }
             let cartQ = E2EHarness.postGraphQl("{ cart(cartId: \"${cartId}\") { cartId itemCount subtotalCents } }", app, s);

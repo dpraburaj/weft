@@ -55,7 +55,7 @@ mod Unit.TestAuthSetupAndWishlist {
         let _ = PureHarness.runPureShop(app -> {
             region rc {
                 let s = TestSession.make(rc);
-                let _ = PureHarness.loginPure("ada@example.com", "coffee123", app, s);
+                let _ = PureHarness.loginPure("ada@example.com", "tech123", app, s);
 
                 // Account & Address Book
                 let rAcc = TestSession.get("/account", app, s);
@@ -74,7 +74,7 @@ mod Unit.TestAuthSetupAndWishlist {
                 TestAssert.status(303, rWish);
                 let wishPage = TestSession.follow(rWish, app, s);
                 TestAssert.ok(wishPage);
-                TestAssert.bodyContains("Ethiopia Yirgacheffe Washed", wishPage);
+                TestAssert.bodyContains("Pulse USB-C DAC &amp; Headphone Amp", wishPage);
 
                 // Forgot password page never leaks whether account exists
                 let rFp = TestSession.get("/forgot-password", app, s);

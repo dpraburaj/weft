@@ -447,9 +447,9 @@ mod Features.Auth.AuthViews {
             div(Vector#{
                 attr("style", "margin-top:1rem;padding:0.75rem;background:var(--surface-alt);border:1px solid var(--border);border-radius:2px;font-size:0.84rem"),
                 strongText("Demo accounts: "),
-                codeText("ada@example.com / coffee123"),
+                codeText("ada@example.com / tech123"),
                 text(" (customer) or "),
-                codeText("admin@weftroasters.com / admin123"),
+                codeText("admin@weftelectronics.com / admin123"),
                 text(" (admin)")
             })
         })

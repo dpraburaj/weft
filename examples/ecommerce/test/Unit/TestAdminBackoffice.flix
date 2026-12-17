@@ -11,7 +11,7 @@ mod Unit.TestAdminBackoffice {
                 TestAssert.status(303, TestSession.get("/admin", app, anon));
 
                 let cust = TestSession.make(rc);
-                let _ = PureHarness.loginPure("ada@example.com", "coffee123", app, cust);
+                let _ = PureHarness.loginPure("ada@example.com", "tech123", app, cust);
                 TestAssert.status(403, TestSession.get("/admin", app, cust));
                 TestAssert.status(403, TestSession.get("/admin/shipping", app, cust));
                 TestAssert.status(403, TestSession.get("/admin/categories", app, cust))
@@ -25,7 +25,7 @@ mod Unit.TestAdminBackoffice {
         let _ = PureHarness.runPureShop(app -> {
             region rc {
                 let admin = TestSession.make(rc);
-                let _ = PureHarness.loginPure("admin@weftroasters.com", "admin123", app, admin);
+                let _ = PureHarness.loginPure("admin@weftelectronics.com", "admin123", app, admin);
                 TestAssert.ok(TestSession.get("/admin", app, admin));
 
                 // 1. Custom Category creation (no hardcoded categories!)
@@ -47,9 +47,9 @@ mod Unit.TestAdminBackoffice {
 
                 // 3. Variant CRUD & Manual Collection management
                 let rVar = TestSession.postFormWithCsrf("/admin/products/1/variants",
-                    ("title", "500g / Espresso") :: ("sku", "COF-ETH-500") :: ("price_cents", "3900") :: ("stock", "11") :: Nil, app, admin);
+                    ("title", "Balanced / 4.4mm") :: ("sku", "AUD-DAC-44") :: ("price_cents", "3900") :: ("stock", "11") :: Nil, app, admin);
                 TestAssert.status(303, rVar);
-                TestAssert.bodyContains("COF-ETH-500", TestSession.follow(rVar, app, admin));
+                TestAssert.bodyContains("AUD-DAC-44", TestSession.follow(rVar, app, admin));
 
                 let rCol = TestSession.postFormWithCsrf("/admin/collections",
                     ("title", "Summer Picks") :: ("collection_type", "manual") :: ("description", "Curated summer lineup") :: Nil, app, admin);

@@ -360,7 +360,7 @@ pub mod Shared.Schema {
             "  hero_kicker TEXT NOT NULL DEFAULT 'SEASONAL COLLECTION'," +
             "  hero_title TEXT NOT NULL DEFAULT 'Curated goods crafted for everyday rituals.'," +
             "  hero_subtitle TEXT NOT NULL DEFAULT ''," +
-            "  accent_color TEXT NOT NULL DEFAULT '#9a4b26'," +
+            "  accent_color TEXT NOT NULL DEFAULT '#1d4ed8'," +
             "  payment_mode TEXT NOT NULL DEFAULT 'sandbox'," +
             "  guest_checkout_enabled INTEGER NOT NULL DEFAULT 1" +
             ");" +
@@ -763,7 +763,7 @@ pub mod Shared.Schema {
     }
 
     def seedMagentoDemoExtras(): Unit \ {Db, DbError} = {
-        // Seed Tier Prices (Volume Discounts) on Colombia Huila Pink Bourbon (#2) & Velvet Espresso (#3)
+        // Seed Tier Prices (Volume Discounts) on Nova Studio In-Ear Monitors (#2) & Braided OFC Audio Cable (#3)
         let _ = Insert.batch("tier_prices", "product_id" :: "customer_group_id" :: "min_qty" :: "unit_price_cents" :: Nil)
             |> Insert.addRow(ToSql.toSql(2i64) :: SqlValue.nullVal() :: ToSql.toSql(3) :: ToSql.toSql(2100i64) :: Nil)
             |> Insert.addRow(ToSql.toSql(2i64) :: SqlValue.nullVal() :: ToSql.toSql(6) :: ToSql.toSql(1900i64) :: Nil)
@@ -777,31 +777,31 @@ pub mod Shared.Schema {
             |> Insert.execute;
         // Seed CMS Static Blocks
         let _ = Insert.batch("cms_blocks", "identifier" :: "title" :: "content" :: "active" :: Nil)
-            |> Insert.addRow(ToSql.toSql("home_promo") :: ToSql.toSql("Volume Tier Pricing") :: ToSql.toSql("Buy 3+ bags of Colombia Huila Pink Bourbon for $21.00 each, or 6+ for $19.00 each — automatically applied in your bag.") :: ToSql.toSql(1) :: Nil)
-            |> Insert.addRow(ToSql.toSql("footer_guarantee") :: ToSql.toSql("Freshness Guarantee") :: ToSql.toSql("Roasted to order in Portland & Copenhagen with 30-day self-service RMA returns.") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql("home_promo") :: ToSql.toSql("Volume Tier Pricing") :: ToSql.toSql("Buy 3+ units of Nova Studio In-Ear Monitors for $21.00 each, or 6+ for $19.00 each — automatically applied in your bag.") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql("footer_guarantee") :: ToSql.toSql("Hardware Warranty") :: ToSql.toSql("Tested & calibrated in San Francisco & Berlin with 30-day self-service RMA returns.") :: ToSql.toSql(1) :: Nil)
             |> Insert.onConflictDoNothing("identifier" :: Nil)
             |> Insert.execute;
         // Seed URL Rewrite (301 redirect example)
         let _ = Insert.batch("url_rewrites", "request_path" :: "target_path" :: "redirect_code" :: "description" :: Nil)
-            |> Insert.addRow(ToSql.toSql("/espresso") :: ToSql.toSql("/products/velvet-espresso-blend") :: ToSql.toSql(301) :: ToSql.toSql("Legacy marketing short URL") :: Nil)
-            |> Insert.addRow(ToSql.toSql("/guide") :: ToSql.toSql("/pages/brew-guide") :: ToSql.toSql(302) :: ToSql.toSql("Brew guide shortcut") :: Nil)
+            |> Insert.addRow(ToSql.toSql("/audio-cable") :: ToSql.toSql("/products/braided-ofc-audio-cable") :: ToSql.toSql(301) :: ToSql.toSql("Legacy marketing short URL") :: Nil)
+            |> Insert.addRow(ToSql.toSql("/guide") :: ToSql.toSql("/pages/setup-guide") :: ToSql.toSql(302) :: ToSql.toSql("Hardware setup guide shortcut") :: Nil)
             |> Insert.onConflictDoNothing("request_path" :: Nil)
             |> Insert.execute;
         // Seed Search Synonym & Term
         let _ = Insert.batch("search_terms", "query_text" :: "synonym_for" :: "redirect_url" :: "hits" :: Nil)
-            |> Insert.addRow(ToSql.toSql("dripper") :: ToSql.toSql("pour-over") :: ToSql.toSql("") :: ToSql.toSql(12) :: Nil)
-            |> Insert.addRow(ToSql.toSql("burr") :: ToSql.toSql("grinder") :: ToSql.toSql("") :: ToSql.toSql(8) :: Nil)
+            |> Insert.addRow(ToSql.toSql("gan") :: ToSql.toSql("charger") :: ToSql.toSql("") :: ToSql.toSql(12) :: Nil)
+            |> Insert.addRow(ToSql.toSql("switches") :: ToSql.toSql("keyboard") :: ToSql.toSql("") :: ToSql.toSql(8) :: Nil)
             |> Insert.onConflictDoNothing("query_text" :: Nil)
             |> Insert.execute;
         // Seed Product Attributes (EAV) & Up-Sell / Cross-Sell Links
         let _ = Insert.batch("product_attributes", "product_id" :: "attr_code" :: "attr_label" :: "attr_value" :: Nil)
-            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("origin") :: ToSql.toSql("Origin") :: ToSql.toSql("Gedeb, Yirgacheffe, Ethiopia") :: Nil)
-            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("elevation") :: ToSql.toSql("Elevation") :: ToSql.toSql("2,050m") :: Nil)
-            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("process") :: ToSql.toSql("Process") :: ToSql.toSql("Washed") :: Nil)
-            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("origin") :: ToSql.toSql("Origin") :: ToSql.toSql("Huila, Colombia") :: Nil)
-            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("elevation") :: ToSql.toSql("Elevation") :: ToSql.toSql("1,850m") :: Nil)
-            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("process") :: ToSql.toSql("Process") :: ToSql.toSql("Washed Pink Bourbon") :: Nil)
-            |> Insert.addRow(ToSql.toSql(5i64) :: ToSql.toSql("burr_size") :: ToSql.toSql("Burr Size") :: ToSql.toSql("64mm DLC Flat Steel") :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("interface") :: ToSql.toSql("Interface") :: ToSql.toSql("USB-C 3.2 Gen 2") :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("impedance") :: ToSql.toSql("Impedance") :: ToSql.toSql("32 Ohm") :: Nil)
+            |> Insert.addRow(ToSql.toSql(1i64) :: ToSql.toSql("finish") :: ToSql.toSql("Finish") :: ToSql.toSql("Anodized") :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("interface") :: ToSql.toSql("Interface") :: ToSql.toSql("3.5mm Balanced") :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("impedance") :: ToSql.toSql("Impedance") :: ToSql.toSql("16 Ohm") :: Nil)
+            |> Insert.addRow(ToSql.toSql(2i64) :: ToSql.toSql("finish") :: ToSql.toSql("Finish") :: ToSql.toSql("Bead-Blasted Aluminum") :: Nil)
+            |> Insert.addRow(ToSql.toSql(5i64) :: ToSql.toSql("switches") :: ToSql.toSql("Switches") :: ToSql.toSql("Hot-Swap Tactile 62g") :: Nil)
             |> Insert.onConflictDoNothing("product_id" :: "attr_code" :: Nil)
             |> Insert.execute;
         let _ = Insert.batch("product_links", "product_id" :: "linked_product_id" :: "link_type" :: "position" :: Nil)
@@ -815,71 +815,71 @@ pub mod Shared.Schema {
     }
 
     def seedDigitalAndBundleProducts(): Int64 \ {Db, DbError} = {
-        // Seed a Downloadable Digital Product (#11: Dial-In Brewing Handbook PDF/Markdown)
+        // Seed a Downloadable Digital Product (#11: QMK Firmware & Audio DSP Manual)
         let dlPid = Insert.table("products")
-            |> Insert.set("sku", "DIG-BREW-01")
-            |> Insert.set("slug", "master-dial-in-handbook")
-            |> Insert.set("name", "Master Dial-In Brewing Handbook (Digital)")
-            |> Insert.set("category", "brewers")
-            |> Insert.set("vendor", "Weft Roasters")
+            |> Insert.set("sku", "DIG-DSP-01")
+            |> Insert.set("slug", "qmk-firmware-dsp-manual")
+            |> Insert.set("name", "QMK Firmware & Audio DSP Manual (Digital)")
+            |> Insert.set("category", "displays")
+            |> Insert.set("vendor", "Weft Electronics")
             |> Insert.set("status", "active")
-            |> Insert.set("tags", "digital,downloadable,guide,pour-over,espresso")
-            |> Insert.set("description", "Instant downloadable digital guide covering water chemistry, extraction yield charts, and 24 pour-over & espresso recipes.")
-            |> Insert.set("meta_title", "Master Dial-In Brewing Handbook (Digital Download)")
-            |> Insert.set("meta_description", "Downloadable coffee extraction & brewing handbook.")
+            |> Insert.set("tags", "digital,downloadable,guide,firmware,audio")
+            |> Insert.set("description", "Instant downloadable engineering manual covering QMK keymap flashing, parametric EQ profiles, and USB-C PD diagnostics.")
+            |> Insert.set("meta_title", "QMK Firmware & Audio DSP Manual (Digital Download)")
+            |> Insert.set("meta_description", "Downloadable keyboard firmware and audio DSP manual.")
             |> Insert.set("price_cents", 1400i64)
             |> Insert.set("compare_at_price_cents", SqlValue.nullVal())
             |> Insert.set("stock", 999)
             |> Insert.set("product_type", "downloadable")
             |> Insert.set("tax_class", "exempt")
             |> Insert.insertAndGetId;
-        let _ = insertVariant(dlPid, "Instant Digital Download", "DIG-BREW-01", "Digital", "", 1400i64, None, 0i64, 999, 0, 1);
+        let _ = insertVariant(dlPid, "Instant Digital Download", "DIG-DSP-01", "Digital", "", 1400i64, None, 0i64, 999, 0, 1);
         let _ = Insert.table("downloadable_links")
             |> Insert.set("product_id", dlPid)
-            |> Insert.set("title", "Master Dial-In Handbook v2.4 (Complete Guide)")
-            |> Insert.set("file_url", "handbook-v2.4.txt")
-            |> Insert.set("file_content", "# Weft Master Dial-In Brewing Handbook v2.4\n\n1. Filter Baseline: 18g coffee : 300g water (93C), 2:45 total brew.\n2. Espresso Baseline: 19g in -> 40g out in 29s at 9 bar.\n3. Water Chemistry: 60ppm GH / 25ppm KH.\n")
+            |> Insert.set("title", "QMK Firmware & Audio DSP Manual v2.4 (Complete Guide)")
+            |> Insert.set("file_url", "dsp-manual-v2.4.txt")
+            |> Insert.set("file_content", "# Weft QMK Firmware & Audio DSP Manual v2.4\n\n1. QMK Flashing: Hold Boot + Plug USB-C, flash via qmk flash.\n2. DAC Reference EQ: Flat 20Hz-20kHz, +1.5dB sub-bass shelf.\n3. USB-C PD Spec: 20V / 3.25A (65W) PPS compliant.\n")
             |> Insert.set("mime_type", "text/plain; charset=utf-8")
             |> Insert.set("max_downloads", 5)
             |> Insert.execute;
         // Seed Bundle Product (#12) & Grouped Product (#13)
         let bundlePid = Insert.table("products")
-            |> Insert.set("sku", "BND-START-01")
-            |> Insert.set("slug", "home-barista-starter-bundle")
-            |> Insert.set("name", "Home Barista Starter Bundle")
-            |> Insert.set("category", "brewers")
-            |> Insert.set("vendor", "Weft Roasters")
+            |> Insert.set("sku", "BND-DESK-01")
+            |> Insert.set("slug", "creator-desk-starter-bundle")
+            |> Insert.set("name", "Creator Desk Starter Bundle")
+            |> Insert.set("category", "displays")
+            |> Insert.set("vendor", "Weft Electronics")
             |> Insert.set("status", "active")
-            |> Insert.set("tags", "bundle,pour-over,gift")
-            |> Insert.set("description", "Configurable starter bundle with a ceramic pour-over dripper, your choice of single-origin coffee lot, and optional precision accessories.")
-            |> Insert.set("meta_title", "Home Barista Starter Bundle")
-            |> Insert.set("meta_description", "Build-your-own pour-over coffee starter bundle.")
+            |> Insert.set("tags", "bundle,charger,gift")
+            |> Insert.set("description", "Configurable workspace bundle with a 65W compact GaN charger, your choice of audio module, and optional precision desk tools.")
+            |> Insert.set("meta_title", "Creator Desk Starter Bundle")
+            |> Insert.set("meta_description", "Build-your-own creator desk electronics bundle.")
             |> Insert.set("price_cents", 4900i64)
             |> Insert.set("compare_at_price_cents", SqlValue.int64(5600i64))
             |> Insert.set("stock", 20)
             |> Insert.set("product_type", "bundle")
             |> Insert.set("tax_class", "taxable")
             |> Insert.insertAndGetId;
-        let _ = insertVariant(bundlePid, "Starter Bundle Base", "BND-START-01", "Base", "", 4900i64, Some(5600i64), 2400i64, 20, 700, 1);
+        let _ = insertVariant(bundlePid, "Starter Bundle Base", "BND-DESK-01", "Base", "", 4900i64, Some(5600i64), 2400i64, 20, 700, 1);
 
         let groupedPid = Insert.table("products")
-            |> Insert.set("sku", "GRP-FLIGHT-01")
-            |> Insert.set("slug", "tasting-flight-grouped")
-            |> Insert.set("name", "Roaster's Tasting Flight (Grouped)")
-            |> Insert.set("category", "coffee")
-            |> Insert.set("vendor", "Weft Roasters")
+            |> Insert.set("sku", "GRP-AUD-01")
+            |> Insert.set("slug", "studio-audio-essentials-grouped")
+            |> Insert.set("name", "Studio Audio Essentials Pack (Grouped)")
+            |> Insert.set("category", "audio")
+            |> Insert.set("vendor", "Weft Electronics")
             |> Insert.set("status", "active")
-            |> Insert.set("tags", "grouped,coffee,flight")
-            |> Insert.set("description", "Pick individual bag quantities across our signature single-origin & espresso lots in one step.")
-            |> Insert.set("meta_title", "Roaster's Tasting Flight")
-            |> Insert.set("meta_description", "Grouped coffee tasting flight.")
+            |> Insert.set("tags", "grouped,audio,studio")
+            |> Insert.set("description", "Pick individual quantities across our flagship DAC, in-ear monitors, and OFC studio cables in one step.")
+            |> Insert.set("meta_title", "Studio Audio Essentials Pack")
+            |> Insert.set("meta_description", "Grouped studio audio hardware set.")
             |> Insert.set("price_cents", 1950i64)
             |> Insert.set("compare_at_price_cents", SqlValue.nullVal())
             |> Insert.set("stock", 25)
             |> Insert.set("product_type", "grouped")
             |> Insert.set("tax_class", "taxable")
             |> Insert.insertAndGetId;
-        let _ = insertVariant(groupedPid, "Grouped Set", "GRP-FLIGHT-01", "Grouped", "", 1950i64, None, 950i64, 25, 250, 1);
+        let _ = insertVariant(groupedPid, "Grouped Set", "GRP-AUD-01", "Grouped", "", 1950i64, None, 950i64, 25, 250, 1);
         let _ = Insert.batch("product_links", "product_id" :: "linked_product_id" :: "link_type" :: "position" :: Nil)
             |> Insert.addRow(ToSql.toSql(groupedPid) :: ToSql.toSql(1i64) :: ToSql.toSql("grouped") :: ToSql.toSql(1) :: Nil)
             |> Insert.addRow(ToSql.toSql(groupedPid) :: ToSql.toSql(2i64) :: ToSql.toSql("grouped") :: ToSql.toSql(2) :: Nil)
@@ -887,11 +887,11 @@ pub mod Shared.Schema {
             |> Insert.onConflictDoNothing("product_id" :: "linked_product_id" :: "link_type" :: Nil)
             |> Insert.execute;
 
-        // Seed Hierarchical Sub-Category (Single-Origin under Coffee)
+        // Seed Hierarchical Sub-Category (Studio Monitors & IEMs under Audio)
         let _ = Insert.table("categories")
-            |> Insert.set("slug", "single-origin-coffee")
-            |> Insert.set("name", "Single-Origin Micro-Lots")
-            |> Insert.set("description", "Traceable single-farm washed and honey lots.")
+            |> Insert.set("slug", "studio-audio")
+            |> Insert.set("name", "Studio Monitors & IEMs")
+            |> Insert.set("description", "Reference-grade in-ear monitors and studio acoustic gear.")
             |> Insert.set("position", 10)
             |> Insert.set("parent_id", 1i64)
             |> Insert.onConflictDoNothing("slug" :: Nil)
@@ -900,44 +900,44 @@ pub mod Shared.Schema {
     }
 
     def seedModifierGroupsAndBogoRules(bundlePid: Int64): Unit \ {Db, DbError} = {
-        // Seed Modifier Groups & Options (Product #1 optional modifiers + Bundle #12 required lot selector)
+        // Seed Modifier Groups & Options (Product #1 optional modifiers + Bundle #12 required module selector)
         let g1 = Insert.table("modifier_groups")
-            |> Insert.set("product_id", 1i64) |> Insert.set("name", "Grind Preference")
+            |> Insert.set("product_id", 1i64) |> Insert.set("name", "Connector & Cable Option")
             |> Insert.set("selection_type", "single") |> Insert.set("required", 0)
             |> Insert.set("min_select", 0) |> Insert.set("max_select", 1) |> Insert.set("position", 1)
             |> Insert.insertAndGetId;
         let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
-            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Whole Bean") :: ToSql.toSql("WB") :: ToSql.toSql(0i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
-            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Pour-Over (V60)") :: ToSql.toSql("V60") :: ToSql.toSql(0i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
-            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Fine Espresso") :: ToSql.toSql("ESP") :: ToSql.toSql(100i64) :: ToSql.toSql(0) :: ToSql.toSql(3) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Standard USB-C") :: ToSql.toSql("USBC") :: ToSql.toSql(0i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("USB-C + Lightning Adapter") :: ToSql.toSql("LTG") :: ToSql.toSql(0i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g1) :: ToSql.toSql("Balanced 4.4mm Pentaconn") :: ToSql.toSql("BAL") :: ToSql.toSql(100i64) :: ToSql.toSql(0) :: ToSql.toSql(3) :: Nil)
             |> Insert.execute;
         let g2 = Insert.table("modifier_groups")
-            |> Insert.set("product_id", 1i64) |> Insert.set("name", "Gift & Brewing Add-Ons")
+            |> Insert.set("product_id", 1i64) |> Insert.set("name", "Protection & Desk Add-Ons")
             |> Insert.set("selection_type", "multi") |> Insert.set("required", 0)
             |> Insert.set("min_select", 0) |> Insert.set("max_select", 2) |> Insert.set("position", 2)
             |> Insert.insertAndGetId;
         let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
-            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Gift Box") :: ToSql.toSql("GIFT") :: ToSql.toSql(400i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
-            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Tasting Notes Card") :: ToSql.toSql("CARD") :: ToSql.toSql(150i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
-            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Reusable Airtight Tin") :: ToSql.toSql("TIN") :: ToSql.toSql(600i64) :: ToSql.toSql(0) :: ToSql.toSql(3) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Hardshell Travel Case") :: ToSql.toSql("CASE") :: ToSql.toSql(400i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("2-Year Extended Warranty") :: ToSql.toSql("WARR") :: ToSql.toSql(150i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g2) :: ToSql.toSql("Braided Magnetic Cable") :: ToSql.toSql("MAG") :: ToSql.toSql(600i64) :: ToSql.toSql(0) :: ToSql.toSql(3) :: Nil)
             |> Insert.execute;
         let g3 = Insert.table("modifier_groups")
-            |> Insert.set("product_id", bundlePid) |> Insert.set("name", "Select Bundle Coffee Lot")
+            |> Insert.set("product_id", bundlePid) |> Insert.set("name", "Select Primary Audio Module")
             |> Insert.set("selection_type", "single") |> Insert.set("required", 1)
             |> Insert.set("min_select", 1) |> Insert.set("max_select", 1) |> Insert.set("position", 1)
             |> Insert.insertAndGetId;
         let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
-            |> Insert.addRow(ToSql.toSql(g3) :: ToSql.toSql("Ethiopia Yirgacheffe 250g") :: ToSql.toSql("ETH") :: ToSql.toSql(0i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
-            |> Insert.addRow(ToSql.toSql(g3) :: ToSql.toSql("Colombia Pink Bourbon 250g") :: ToSql.toSql("COL") :: ToSql.toSql(200i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g3) :: ToSql.toSql("Pulse USB-C DAC Amp") :: ToSql.toSql("DAC") :: ToSql.toSql(0i64) :: ToSql.toSql(1) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g3) :: ToSql.toSql("Nova Studio In-Ear Monitors") :: ToSql.toSql("IEM") :: ToSql.toSql(200i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
             |> Insert.execute;
         let g4 = Insert.table("modifier_groups")
-            |> Insert.set("product_id", bundlePid) |> Insert.set("name", "Bundle Accessories")
+            |> Insert.set("product_id", bundlePid) |> Insert.set("name", "Bundle Add-On Modules")
             |> Insert.set("selection_type", "multi") |> Insert.set("required", 0)
             |> Insert.set("min_select", 0) |> Insert.set("max_select", 2) |> Insert.set("position", 2)
             |> Insert.insertAndGetId;
         let _ = Insert.batch("modifier_options", "group_id" :: "name" :: "sku_suffix" :: "price_delta_cents" :: "is_default" :: "position" :: Nil)
-            |> Insert.addRow(ToSql.toSql(g4) :: ToSql.toSql("Add Digital Pour Scale") :: ToSql.toSql("SCL") :: ToSql.toSql(5500i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
-            |> Insert.addRow(ToSql.toSql(g4) :: ToSql.toSql("Add 100 V60 Filters") :: ToSql.toSql("FLT") :: ToSql.toSql(700i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g4) :: ToSql.toSql("Add OLED USB-C Power Meter") :: ToSql.toSql("PWR") :: ToSql.toSql(5500i64) :: ToSql.toSql(0) :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql(g4) :: ToSql.toSql("Add Braided USB4 Cable") :: ToSql.toSql("USB4") :: ToSql.toSql(700i64) :: ToSql.toSql(0) :: ToSql.toSql(2) :: Nil)
             |> Insert.execute;
 
         // Seed BOGO / Buy-2-Get-1 Cart Price Rule on Accessories
@@ -959,18 +959,18 @@ pub mod Shared.Schema {
     def seedStoreSettings(): Unit \ {Db, DbError} = {
         let _ = Insert.table("store_settings")
             |> Insert.set("id", 1i64)
-            |> Insert.set("store_name", "Weft Roasters")
-            |> Insert.set("tagline", "Portland & Copenhagen · Small-batch coffee & precision brew ware.")
-            |> Insert.set("announcement_text", "ROASTED TO ORDER IN SMALL LOTS  ·  FREE SHIPPING OVER $75  ·  CODE WELCOME10 FOR 10% OFF  ·  SAVE15 ON $60+")
+            |> Insert.set("store_name", "Weft Electronics")
+            |> Insert.set("tagline", "San Francisco & Berlin · Precision audio, mechanical keyboards & modular tech.")
+            |> Insert.set("announcement_text", "2-YEAR HARDWARE WARRANTY  ·  FREE SHIPPING OVER $75  ·  CODE WELCOME10 FOR 10% OFF  ·  SAVE15 ON $60+")
             |> Insert.set("free_ship_threshold_cents", 7500i64)
-            |> Insert.set("support_email", "support@weftroasters.com")
-            |> Insert.set("store_address", "412 NW 11th Ave, Portland, OR 97209")
+            |> Insert.set("support_email", "support@weftelectronics.com")
+            |> Insert.set("store_address", "548 Market St, San Francisco, CA 94104")
             |> Insert.set("currency_code", "USD")
             |> Insert.set("currency_symbol", "$")
-            |> Insert.set("hero_kicker", "AUTUMN HARVEST · ISSUE 04")
-            |> Insert.set("hero_title", "Seasonal single-origin coffee & precision brew ware.")
-            |> Insert.set("hero_subtitle", "Washed and honey-processed micro-lots roasted every Tuesday and Friday, alongside tools built for quiet morning rituals.")
-            |> Insert.set("accent_color", "#9a4b26")
+            |> Insert.set("hero_kicker", "HARDWARE DROP · SERIES 04")
+            |> Insert.set("hero_title", "Precision audio, CNC keyboards & modular desktop hardware.")
+            |> Insert.set("hero_subtitle", "Studio-grade USB-C DACs, hot-swap aluminum mechanical keyboards, and GaN power tools engineered for focused workspaces.")
+            |> Insert.set("accent_color", "#1d4ed8")
             |> Insert.set("payment_mode", "sandbox")
             |> Insert.set("guest_checkout_enabled", 1)
             |> Insert.onConflictDoNothing("id" :: Nil)
@@ -995,8 +995,8 @@ pub mod Shared.Schema {
 
     def seedLocations(): Unit \ {Db, DbError} = {
         let _ = Insert.batch("inventory_locations", "name" :: "city" :: "country" :: "is_default" :: Nil)
-            |> Insert.addRow(ToSql.toSql("Portland Roastery") :: ToSql.toSql("Portland, OR") :: ToSql.toSql("United States") :: ToSql.toSql(1) :: Nil)
-            |> Insert.addRow(ToSql.toSql("Copenhagen Hub") :: ToSql.toSql("Copenhagen") :: ToSql.toSql("Denmark") :: ToSql.toSql(0) :: Nil)
+            |> Insert.addRow(ToSql.toSql("San Francisco Hub") :: ToSql.toSql("San Francisco, CA") :: ToSql.toSql("United States") :: ToSql.toSql(1) :: Nil)
+            |> Insert.addRow(ToSql.toSql("Berlin Logistics") :: ToSql.toSql("Berlin") :: ToSql.toSql("Germany") :: ToSql.toSql(0) :: Nil)
             |> Insert.onConflictDoNothing("name" :: Nil)
             |> Insert.execute;
         ()
@@ -1004,45 +1004,45 @@ pub mod Shared.Schema {
 
     def seedProductsAndVariants(): Unit \ {Db, DbError} = {
         let items =
-            ("COF-ETH-01", "ethiopia-yirgacheffe", "Ethiopia Yirgacheffe Washed", "coffee",
-             "Weft Roasters", "single-origin,washed,light-roast,pour-over",
-             "Floral jasmine, bergamot zest, and white peach notes. Roasted light for pour-over clarity.",
+            ("AUD-DAC-01", "pulse-usbc-dac-amp", "Pulse USB-C DAC & Headphone Amp", "audio",
+             "Weft Electronics", "flagship-audio,usbc,dac,studio",
+             "32-bit / 384kHz portable USB-C DAC and balanced headphone amplifier in CNC anodized aluminum.",
              2200i64, None, 24) ::
-            ("COF-COL-02", "colombia-huila-pink-bourbon", "Colombia Huila Pink Bourbon", "coffee",
-             "Weft Roasters", "single-origin,pink-bourbon,seasonal,featured",
-             "Silky blood orange, panela sweetness, and crisp hibiscus finish from 1,850m high farms.",
+            ("AUD-IEM-02", "nova-studio-in-ear-monitors", "Nova Studio In-Ear Monitors", "audio",
+             "Weft Electronics", "flagship-audio,iem,studio,featured",
+             "Dual-driver reference in-ear monitors tuned for flat studio clarity and all-day isolation.",
              2400i64, Some(2800i64), 18) ::
-            ("COF-ESP-03", "velvet-espresso-blend", "Velvet Espresso Blend", "coffee",
-             "Weft Roasters", "espresso,blend,medium-roast,bestseller",
-             "Dark chocolate, toasted hazelnut, and caramelized fig balanced for espresso & milk drinks.",
+            ("AUD-CAB-03", "braided-ofc-audio-cable", "Braided OFC Studio Audio Cable", "audio",
+             "Weft Electronics", "audio,cable,balanced,bestseller",
+             "Oxygen-free copper 8-core braided replacement cable with gold-plated 3.5mm & 4.4mm connectors.",
              1950i64, None, 35) ::
-            ("COF-DEC-04", "colombia-sugarcane-decaf", "Colombia Sugarcane Decaf", "coffee",
-             "Weft Roasters", "single-origin,decaf,espresso,pour-over",
-             "Naturally decaffeinated with ethyl acetate from fermented sugarcane. Milk chocolate & cherry.",
+            ("AUD-ANC-04", "active-noise-isolating-earbuds", "Active Noise-Isolating Earbuds", "audio",
+             "Weft Electronics", "flagship-audio,wireless,anc,usb-c",
+             "Low-latency Bluetooth 5.3 earbuds with hybrid 42dB ANC and wireless Qi charging case.",
              2050i64, None, 14) ::
-            ("GRD-BUR-01", "precision-flat-burr-grinder", "Precision 64mm Flat Burr Grinder", "grinders",
-             "Atelier Millworks", "hardware,espresso,grinder,featured",
-             "Low-retention single-dose electric grinder with stepless dial for espresso to cold brew.",
+            ("KBD-CNC-01", "apex-75-mechanical-keyboard", "Apex 75% CNC Mechanical Keyboard", "keyboards",
+             "Monolith Labs", "hardware,keyboard,qmk,featured",
+             "Gasket-mounted 6063 CNC aluminum 75% mechanical keyboard with QMK/VIA firmware and hot-swap PCB.",
              34900i64, Some(38900i64), 6) ::
-            ("GRD-HND-02", "field-steel-hand-grinder", "Field Stainless Hand Grinder", "grinders",
-             "Atelier Millworks", "hardware,travel,grinder,pour-over",
-             "CNC-machined heptagonal steel burrs with 40-click external adjustment for travel brewing.",
+            ("KBD-MAC-02", "pocket-wireless-macro-pad", "Pocket Wireless Macro Pad", "keyboards",
+             "Monolith Labs", "hardware,keyboard,wireless,qmk",
+             "6-key programmable wireless macro pad with machined aluminum rotary encoder and OLED layer display.",
              8900i64, None, 12) ::
-            ("BRW-V60-01", "ceramic-ribbed-pour-over", "Ceramic Ribbed Pour-Over Dripper", "brewers",
-             "Kuro Studio", "hardware,pour-over,ceramic",
-             "Heat-retaining stoneware cone with spiral ribs for even extraction and clean cups.",
+            ("PWR-GAN-01", "65w-compact-gan-charger", "65W Compact GaN Wall Charger", "displays",
+             "VoltWorks", "hardware,charger,gan,usb-c",
+             "Dual-port USB-C PD 3.1 Gallium Nitride fast charger with foldable prongs and dynamic load balancing.",
              3200i64, Some(3800i64), 20) ::
-            ("BRW-KET-02", "gooseneck-variable-kettle", "Gooseneck Variable Temp Kettle", "brewers",
-             "Kuro Studio", "hardware,pour-over,kettle,bestseller",
-             "1-degree precision PID temperature control, built-in brew stopwatch, matte obsidian steel.",
+            ("PWR-TB4-02", "thunderbolt-4-desk-dock", "Thunderbolt 4 12-Port Desk Dock", "displays",
+             "VoltWorks", "hardware,dock,thunderbolt,bestseller",
+             "Single-cable 96W host charging, dual 4K 60Hz display output, 2.5GbE Ethernet, and UHS-II SD reader.",
              14500i64, None, 9) ::
-            ("ACC-SCL-01", "barista-flow-scale", "Barista Flow-Rate Digital Scale", "accessories",
-             "Kuro Studio", "hardware,espresso,pour-over,scale",
-             "0.1g resolution waterproof scale with real-time pour rate indicator and USB-C charging.",
+            ("ACC-PWR-01", "oled-usbc-power-meter", "OLED USB-C Power Meter & Tester", "accessories",
+             "VoltWorks", "hardware,usb-c,charger,tester",
+             "Real-time voltage, amperage, and wattage OLED analyzer supporting up to 240W EPR USB-C cables.",
              6400i64, None, 15) ::
-            ("ACC-MUG-02", "stoneware-tasting-cups", "Stoneware Tasting Cups (Set of 2)", "accessories",
-             "Kuro Studio", "ceramic,gift,featured",
-             "Hand-glazed 8oz double-walled ceramic cups engineered to concentrate coffee aromatics.",
+            ("ACC-STD-02", "anodized-laptop-stand", "Anodized Aluminum Laptop Stand", "accessories",
+             "Monolith Labs", "aluminum,desk,gift,featured",
+             "CNC-machined ergonomic riser with silicone grip pads and open underside airflow for 13-16 inch laptops.",
              3800i64, None, 4) ::
             Nil;
 
@@ -1069,14 +1069,14 @@ pub mod Shared.Schema {
                 |> Insert.insertAndGetId;
 
             let unitCost = price / 2i64;
-            if (cat == "coffee") {
-                let v1 = insertVariant(pid, "250g / Whole Bean", sku, "250g", "Whole Bean", price, cmpOpt, unitCost, stock, 250, 1);
-                let _ = insertVariant(pid, "250g / Pour-Over Grind", "${sku}-PO", "250g", "Pour-Over Grind", price, cmpOpt, unitCost, Int32.max(4, stock / 2), 250, 2);
-                let _ = insertVariant(pid, "1kg / Whole Bean", "${sku}-1KG", "1kg", "Whole Bean", price * 3i64 + 600i64, None, unitCost * 3i64, Int32.max(3, stock / 3), 1000, 3);
+            if (cat == "audio") {
+                let v1 = insertVariant(pid, "USB-C / Matte Black", sku, "USB-C", "Matte Black", price, cmpOpt, unitCost, stock, 250, 1);
+                let _ = insertVariant(pid, "3.5mm / Silver", "${sku}-35", "3.5mm", "Silver", price, cmpOpt, unitCost, Int32.max(4, stock / 2), 250, 2);
+                let _ = insertVariant(pid, "Pro 2m Studio Kit", "${sku}-PRO", "Pro Kit", "Matte Black", price * 3i64 + 600i64, None, unitCost * 3i64, Int32.max(3, stock / 3), 1000, 3);
                 seedInitialLedger(v1, stock)
-            } else if (cat == "grinders" or cat == "brewers") {
-                let v1 = insertVariant(pid, "Obsidian Matte", sku, "Obsidian Matte", "", price, cmpOpt, unitCost, stock, 900, 1);
-                let _ = insertVariant(pid, "Warm Linen", "${sku}-LIN", "Warm Linen", "", price + 500i64, None, unitCost, Int32.max(2, stock / 2), 900, 2);
+            } else if (cat == "keyboards" or cat == "displays") {
+                let v1 = insertVariant(pid, "Space Gray", sku, "Space Gray", "", price, cmpOpt, unitCost, stock, 900, 1);
+                let _ = insertVariant(pid, "Anodized Silver", "${sku}-SLV", "Anodized Silver", "", price + 500i64, None, unitCost, Int32.max(2, stock / 2), 900, 2);
                 seedInitialLedger(v1, stock)
             } else {
                 let v1 = insertVariant(pid, "Standard", sku, "Standard", "", price, cmpOpt, unitCost, stock, 420, 1);
@@ -1122,7 +1122,7 @@ pub mod Shared.Schema {
     def seedInitialLedger(variantId: Int64, qty: Int32): Unit \ {Db, DbError} = {
         let _ = Insert.table("inventory_adjustments")
             |> Insert.set("variant_id", variantId)
-            |> Insert.set("location_name", "Portland Roastery")
+            |> Insert.set("location_name", "San Francisco Hub")
             |> Insert.set("delta", qty)
             |> Insert.set("new_qty", qty)
             |> Insert.set("reason", "restock")
@@ -1133,33 +1133,33 @@ pub mod Shared.Schema {
 
     def seedCollections(): Unit \ {Db, DbError} = {
         let _ = Insert.table("collections")
-            |> Insert.set("handle", "single-origin")
-            |> Insert.set("title", "Single-Origin Lots")
-            |> Insert.set("description", "Automated collection of traceable washed & honey micro-lots tagged single-origin.")
+            |> Insert.set("handle", "flagship-audio")
+            |> Insert.set("title", "Flagship Audio")
+            |> Insert.set("description", "Automated collection of reference DACs, studio IEMs, and ANC earbuds tagged flagship-audio.")
             |> Insert.set("collection_type", "smart")
             |> Insert.set("rule_field", SqlValue.text("tag"))
-            |> Insert.set("rule_value", SqlValue.text("single-origin"))
+            |> Insert.set("rule_value", SqlValue.text("flagship-audio"))
             |> Insert.insertAndGetId;
         let _ = Insert.table("collections")
             |> Insert.set("handle", "on-sale")
-            |> Insert.set("title", "Seasonal Offers")
-            |> Insert.set("description", "Automated collection of items with compare-at sale pricing.")
+            |> Insert.set("title", "Seasonal Deals")
+            |> Insert.set("description", "Automated collection of hardware with compare-at sale pricing.")
             |> Insert.set("collection_type", "smart")
             |> Insert.set("rule_field", SqlValue.text("on_sale"))
             |> Insert.set("rule_value", SqlValue.text("true"))
             |> Insert.insertAndGetId;
         let _ = Insert.table("collections")
             |> Insert.set("handle", "under-40")
-            |> Insert.set("title", "Gifts Under $40")
-            |> Insert.set("description", "Automated collection of specialty bags and ceramics priced under $40.")
+            |> Insert.set("title", "Tech Under $40")
+            |> Insert.set("description", "Automated collection of audio modules, GaN chargers, and accessories priced under $40.")
             |> Insert.set("collection_type", "smart")
             |> Insert.set("rule_field", SqlValue.text("price_under"))
             |> Insert.set("rule_value", SqlValue.text("4000"))
             |> Insert.insertAndGetId;
         let cManual = Insert.table("collections")
-            |> Insert.set("handle", "barista-picks")
-            |> Insert.set("title", "Editor's Picks")
-            |> Insert.set("description", "Hand-picked manual collection curated weekly by our team.")
+            |> Insert.set("handle", "editor-picks")
+            |> Insert.set("title", "Engineer's Picks")
+            |> Insert.set("description", "Hand-picked manual collection curated weekly by our hardware team.")
             |> Insert.set("collection_type", "manual")
             |> Insert.set("rule_field", SqlValue.nullVal())
             |> Insert.set("rule_value", SqlValue.nullVal())
@@ -1205,12 +1205,12 @@ pub mod Shared.Schema {
     def seedGiftCards(): Unit \ {Db, DbError} = {
         let _ = Insert.batch("gift_cards", "code" :: "initial_cents" :: "balance_cents" :: "recipient_email" :: "note" :: "active" :: Nil)
             |> Insert.addRow(
-                ToSql.toSql("GIFT-WR-5000") :: ToSql.toSql(5000i64) :: ToSql.toSql(5000i64) ::
-                ToSql.toSql("ada@example.com") :: ToSql.toSql("Enjoy fresh autumn micro-lots!") :: ToSql.toSql(1) :: Nil
+                ToSql.toSql("GIFT-WE-5000") :: ToSql.toSql(5000i64) :: ToSql.toSql(5000i64) ::
+                ToSql.toSql("ada@example.com") :: ToSql.toSql("Upgrade your desk setup!") :: ToSql.toSql(1) :: Nil
             )
             |> Insert.addRow(
-                ToSql.toSql("GIFT-WR-2500") :: ToSql.toSql(2500i64) :: ToSql.toSql(2500i64) ::
-                ToSql.toSql("friends@example.com") :: ToSql.toSql("Store tasting gift card") :: ToSql.toSql(1) :: Nil
+                ToSql.toSql("GIFT-WE-2500") :: ToSql.toSql(2500i64) :: ToSql.toSql(2500i64) ::
+                ToSql.toSql("friends@example.com") :: ToSql.toSql("Weft Electronics gift card") :: ToSql.toSql(1) :: Nil
             )
             |> Insert.onConflictDoNothing("code" :: Nil)
             |> Insert.execute;
@@ -1218,7 +1218,7 @@ pub mod Shared.Schema {
     }
 
     def seedUsersAndAddresses(passwordIterations: Int32): Unit \ {Db, DbError, Random} = {
-        let custHash = Crypto.hashPasswordWithIterations(passwordIterations, "coffee123");
+        let custHash = Crypto.hashPasswordWithIterations(passwordIterations, "tech123");
         let adminHash = Crypto.hashPasswordWithIterations(passwordIterations, "admin123");
         let adaId = Insert.table("users")
             |> Insert.set("email", "ada@example.com")
@@ -1226,12 +1226,12 @@ pub mod Shared.Schema {
             |> Insert.set("password_hash", custHash)
             |> Insert.set("role", "customer")
             |> Insert.set("phone", "+44 20 7946 0958")
-            |> Insert.set("tags", "pour-over,early-supporter")
+            |> Insert.set("tags", "audio,early-supporter")
             |> Insert.set("marketing_opt_in", 1)
-            |> Insert.set("notes", "Prefers washed Ethiopian light roasts.")
+            |> Insert.set("notes", "Prefers tactile mechanical switches and balanced DACs.")
             |> Insert.insertAndGetId;
         let _ = Insert.table("users")
-            |> Insert.set("email", "admin@weftroasters.com")
+            |> Insert.set("email", "admin@weftelectronics.com")
             |> Insert.set("name", "Store Admin")
             |> Insert.set("password_hash", adminHash)
             |> Insert.set("role", "admin")
@@ -1239,7 +1239,7 @@ pub mod Shared.Schema {
             |> Insert.insertAndGetId;
         let _ = Insert.table("customer_addresses")
             |> Insert.set("user_id", adaId)
-            |> Insert.set("label", "Home Studio")
+            |> Insert.set("label", "Home Lab")
             |> Insert.set("shipping_name", "Ada Lovelace")
             |> Insert.set("address", "12 Analytical Engine Way")
             |> Insert.set("city", "Portland")
@@ -1255,14 +1255,14 @@ pub mod Shared.Schema {
         let _ = Insert.batch("product_reviews", "product_id" :: "user_id" :: "author_name" :: "rating" :: "title" :: "body" :: "verified_buyer" :: "status" :: Nil)
             |> Insert.addRow(
                 ToSql.toSql(1i64) :: ToSql.toSql(1i64) :: ToSql.toSql("Ada Lovelace") :: ToSql.toSql(5) ::
-                ToSql.toSql("Crystalline jasmine aromatics") ::
-                ToSql.toSql("Dialed at 1:16 on the ceramic ribbed dripper at 94C. Bright bergamot finish with zero bitterness.") ::
+                ToSql.toSql("Dead-silent noise floor on 32-ohm IEMs") ::
+                ToSql.toSql("Plugged straight into Linux and macOS over USB-C with zero driver hassle. Clean balanced output and crisp imaging.") ::
                 ToSql.toSql(1) :: ToSql.toSql("published") :: Nil
             )
             |> Insert.addRow(
                 ToSql.toSql(5i64) :: SqlValue.nullVal() :: ToSql.toSql("Soren Lind") :: ToSql.toSql(5) ::
-                ToSql.toSql("Near-zero retention out of the box") ::
-                ToSql.toSql("Consistent unimodal particle distribution for both light-roast filter and syrupy espresso shots.") ::
+                ToSql.toSql("Solid CNC chassis and crisp tactile feel") ::
+                ToSql.toSql("Flashed my custom QMK layout in 20 seconds. Zero case ping and the hot-swap sockets feel rock solid.") ::
                 ToSql.toSql(0) :: ToSql.toSql("published") :: Nil
             )
             |> Insert.execute;
@@ -1273,20 +1273,20 @@ pub mod Shared.Schema {
         let _ = Insert.batch("cms_pages", "handle" :: "title" :: "body" :: "published" :: Nil)
             |> Insert.addRow(
                 ToSql.toSql("our-story") ::
-                ToSql.toSql("Our Sourcing & Quality Ethos") ::
-                ToSql.toSql("We partner directly with independent producers and craft workshops. Every lot is inspected in small batches and dispatched within 24 hours so peak quality arrives intact.") ::
+                ToSql.toSql("Our Engineering & Quality Ethos") ::
+                ToSql.toSql("We design repairable, open-firmware electronics with CNC aluminum enclosures and standard USB-C interfaces. Every batch is QA bench-tested before dispatch.") ::
                 ToSql.toSql(1) :: Nil
             )
             |> Insert.addRow(
-                ToSql.toSql("brew-guide") ::
-                ToSql.toSql("Pour-Over & Espresso Guide") ::
-                ToSql.toSql("Filter baseline: 18g coffee to 300g soft water (93C), 45g bloom for 40 seconds, two steady concentric pours finishing at 2:45. Espresso baseline: 19g in, 40g out in 29 seconds at 9 bar.") ::
+                ToSql.toSql("setup-guide") ::
+                ToSql.toSql("DAC & QMK Keyboard Setup Guide") ::
+                ToSql.toSql("Audio DAC: Connect via USB-C and select Pulse DAC 32-bit/384kHz in OS audio settings. Keyboard QMK: Hold Esc while plugging in USB-C to enter bootloader mode and flash via VIA or QMK CLI.") ::
                 ToSql.toSql(1) :: Nil
             )
             |> Insert.addRow(
                 ToSql.toSql("shipping-policy") ::
-                ToSql.toSql("Shipping, Returns & Dispatch Policy") ::
-                ToSql.toSql("Orders placed before noon ship next business day. Standard ground shipping is $8 flat and complimentary on orders over $75. Express 2-day air is $18, and local pickup is always free. Returns are accepted within 30 days via your order portal.") ::
+                ToSql.toSql("Shipping, Warranty & Returns Policy") ::
+                ToSql.toSql("Orders placed before noon ship next business day. Standard ground shipping is $8 flat and complimentary on orders over $75. Express 2-day air is $18, and local pickup is always free. All hardware includes a 2-year warranty and 30-day self-service RMA returns.") ::
                 ToSql.toSql(1) :: Nil
             )
             |> Insert.onConflictDoNothing("handle" :: Nil)

@@ -23,9 +23,9 @@ mod E2E.TestE2ECartPromotionsAndPricing {
             TestAssert.ok(qtyRes);
             TestAssert.bodyContains("$66.00", qtyRes);
 
-            let noteRes = TestSession.hxPostFormWithCsrf("/cart/note", ("note", "Grind for V60") :: Nil, app, shopper);
+            let noteRes = TestSession.hxPostFormWithCsrf("/cart/note", ("note", "Include USB-C adapter") :: Nil, app, shopper);
             TestAssert.ok(noteRes);
-            TestAssert.bodyContains("Grind for V60", noteRes);
+            TestAssert.bodyContains("Include USB-C adapter", noteRes);
 
             let delRes = TestSession.hxPostFormWithCsrf("/cart/items/1/remove", Nil, app, shopper);
             TestAssert.ok(delRes);
@@ -79,17 +79,17 @@ mod E2E.TestE2ECartPromotionsAndPricing {
             TestAssert.bodyContains("Unknown promo code", r3)
         })
 
-    /// MFTF GiftCard: Apply GIFT-WR-5000 ($50 balance) to cart, complete checkout, balance reduces atomically.
+    /// MFTF GiftCard: Apply GIFT-WE-5000 ($50 balance) to cart, complete checkout, balance reduces atomically.
     @Test
     pub def testShopperAppliesAndRedeemsGiftCardBalanceAtCheckout(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper applies and redeems gift card balance at checkout", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/", app, cust);
             let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust);
-            let gcRes = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WR-5000") :: Nil, app, cust);
+            let gcRes = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WE-5000") :: Nil, app, cust);
             TestAssert.ok(gcRes);
-            TestAssert.bodyContains("GIFT-WR-5000", gcRes);
+            TestAssert.bodyContains("GIFT-WE-5000", gcRes);
 
             let _ = TestSession.get("/checkout", app, cust);
             let chk = TestSession.postFormWithCsrf("/checkout",
@@ -106,12 +106,12 @@ mod E2E.TestE2ECartPromotionsAndPricing {
             TestAssert.bodyContains("$0.00", rec)
         })
 
-    /// MFTF TierPrice: Buying 3+ bags of Colombia Huila (#2, base $24) auto-applies $21/bag ($63 total) in Cart & Checkout.
+    /// MFTF TierPrice: Buying 3+ units of Nova Studio (#2, base $24) auto-applies $21/unit ($63 total) in Cart & Checkout.
     @Test
-    pub def testBuyingThreeBagsAutoAppliesVolumeTierPriceInCartAndCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Buying three bags auto applies volume tier price in cart and checkout", (_ctx, app) -> region rc {
+    pub def testBuyingThreeUnitsAutoAppliesVolumeTierPriceInCartAndCheckout(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Buying three units auto applies volume tier price in cart and checkout", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/", app, cust);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "2") :: ("quantity", "3") :: Nil, app, cust));
@@ -134,20 +134,20 @@ mod E2E.TestE2ECartPromotionsAndPricing {
             TestAssert.bodyContains("$63.00", rec)
         })
 
-    /// MFTF CatalogRule: Admin creates a 10% off 'coffee' Catalog Price Rule -> cart automatically discounts coffee items.
+    /// MFTF CatalogRule: Admin creates a 10% off 'audio' Catalog Price Rule -> cart automatically discounts audio items.
     @Test
     pub def testAdminCategoryPriceRuleAutoDiscountsMatchingItemsInCart(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin category price rule auto discounts matching items in cart", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/pricing", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/rules",
-                ("name", "Coffee 10% Flash Sale") :: ("category", "coffee") ::
+                ("name", "Audio 10% Flash Sale") :: ("category", "audio") ::
                 ("customer_group_id", "") :: ("discount_kind", "percent") :: ("discount_value", "10") :: Nil,
                 app, admin));
 
-            // Shopper adds 1x Ethiopia (#1, category=coffee, $22.00) -> 10% catalog rule => $19.80!
+            // Shopper adds 1x Pulse DAC (#1, category=audio, $22.00) -> 10% catalog rule => $19.80!
             let _ = TestSession.get("/", app, shopper);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper));
@@ -162,12 +162,12 @@ mod E2E.TestE2ECartPromotionsAndPricing {
         E2EHarness.behavior("Cart, Pricing & Promotions", "Customer", "Wholesale customer group pays zero tax at checkout", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/pricing", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/user-group",
                 ("user_id", "1") :: ("group_id", "2") :: Nil, app, admin));
 
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let _ = TestSession.get("/", app, ada);
             let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
 
@@ -183,7 +183,7 @@ mod E2E.TestE2ECartPromotionsAndPricing {
     pub def testShopperSelectsWeightRegionTableRateShippingAtCheckout(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper selects weight region table rate shipping at checkout", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/", app, cust);
             let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust);
 

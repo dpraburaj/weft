@@ -86,8 +86,8 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
         section(Vector#{
             cls("newsletter-strip"),
             div(Vector#{
-                h3Text("Join the Roastery Dispatch"),
-                p(Vector#{ cls("muted"), attr("style", "margin:0.25rem 0 0"), text("Early access to single-origin micro-lots, brew guides, and subscriber-only promotions.") })
+                h3Text("Join the Hardware Dispatch"),
+                p(Vector#{ cls("muted"), attr("style", "margin:0.25rem 0 0"), text("Early access to new hardware drops, firmware releases, and subscriber-only promotions.") })
             }),
             form(Vector#{
                 cls("newsletter-form"),
@@ -125,7 +125,7 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
                 cls("pdp-magento-bar"),
                 div(Vector#{
                     cls("pdp-badges"),
-                    span(Vector#{ cls("chip chip-roasted"), text("Type: ${meta#productType}") }),
+                    span(Vector#{ cls("chip chip-processing"), text("Type: ${meta#productType}") }),
                     span(Vector#{ cls("chip"), text("Tax: ${meta#taxClass}") }),
                     when(not List.isEmpty(dlLinks),
                         span(Vector#{ cls("chip chip-delivered"), text("Instant Digital Download") })

@@ -13,7 +13,7 @@ mod Integration.TestStorageAnalyticsAndReturns {
         DbHarness.withTestEnv((db, app) -> {
             region rc {
                 let admin = TestSession.make(rc);
-                let _ = DbHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
+                let _ = DbHarness.loginAs("admin@weftelectronics.com", "admin123", app, admin);
                 let _ = TestSession.get("/admin/products/1/edit", app, admin);
                 let csrfTok = Option.getWithDefault("", TestSession.csrfToken(admin));
 
@@ -22,8 +22,8 @@ mod Integration.TestStorageAnalyticsAndReturns {
                 let pngBytes = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
                 let mpBody =
                     "--${boundary}\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n${csrfTok}\r\n" +
-                    "--${boundary}\r\nContent-Disposition: form-data; name=\"alt_text\"\r\n\r\nClose-up roast beans\r\n" +
-                    "--${boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"beans.svg\"\r\nContent-Type: image/svg+xml\r\n\r\n${pngBytes}\r\n" +
+                    "--${boundary}\r\nContent-Disposition: form-data; name=\"alt_text\"\r\n\r\nClose-up anodized chassis\r\n" +
+                    "--${boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"chassis.svg\"\r\nContent-Type: image/svg+xml\r\n\r\n${pngBytes}\r\n" +
                     "--${boundary}--\r\n";
                 let upReq = Request.make(Method.Post, "/admin/products/1/images")
                     |> Request.withHeader("Content-Type", "multipart/form-data; boundary=${boundary}")
@@ -37,7 +37,7 @@ mod Integration.TestStorageAnalyticsAndReturns {
 
                 // 2. Customer places order -> requests return (RMA) -> admin approves with refund & restock!
                 let ada = TestSession.make(rc);
-                let _ = DbHarness.loginAs("ada@example.com", "coffee123", app, ada);
+                let _ = DbHarness.loginAs("ada@example.com", "tech123", app, ada);
                 let stockBefore = DbHarness.variantStock(db, 1i64);
                 let _ = TestSession.get("/", app, ada);
                 let _ = TestSession.hxPostFormWithCsrf("/cart/items", ("variant_id", "1") :: ("quantity", "2") :: Nil, app, ada);
@@ -64,7 +64,7 @@ mod Integration.TestStorageAnalyticsAndReturns {
                 // 3. CTE + Window Analytics & Customers CRM render cleanly on live SQLite
                 let ana = TestSession.get("/admin/analytics", app, admin);
                 TestAssert.ok(ana);
-                TestAssert.bodyContains("Ethiopia Yirgacheffe Washed", ana);
+                TestAssert.bodyContains("Pulse USB-C DAC &amp; Headphone Amp", ana);
                 let crm = TestSession.get("/admin/customers", app, admin);
                 TestAssert.ok(crm);
                 TestAssert.bodyContains("Ada Lovelace", crm);

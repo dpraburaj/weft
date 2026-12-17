@@ -29,7 +29,7 @@ mod E2E.TestE2ECompleteCommerceParity {
     pub def testExemptDigitalProductPaysZeroTaxInCaliforniaWhileTaxableItemPaysFullTax(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Enterprise Commerce Parity", "Customer", "Exempt digital product pays zero tax in california while taxable item pays full tax", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let _ = TestSession.get("/products/master-dial-in-handbook", app, s);
+            let _ = TestSession.get("/products/qmk-firmware-dsp-manual", app, s);
             // Add Product #11 (downloadable, tax_class = "exempt", $14.00) + Product #1 (taxable, $22.00)
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "11") :: ("quantity", "1") :: Nil, app, s));
@@ -62,7 +62,7 @@ mod E2E.TestE2ECompleteCommerceParity {
             let light = TestSession.make(rc);
             let heavy = TestSession.make(rc);
 
-            // Light item: 1x Ethiopia Coffee (#1, weight_grams = 250 <= 1000g -> $6.50 US table rate)
+            // Light item: 1x Pulse DAC (#1, weight_grams = 250 <= 1000g -> $6.50 US table rate)
             let _ = TestSession.get("/", app, light);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: Nil, app, light));
@@ -70,7 +70,7 @@ mod E2E.TestE2ECompleteCommerceParity {
             TestAssert.ok(lightSum);
             TestAssert.bodyContains("$6.50", lightSum);
 
-            // Heavy item: 2x Home Barista Starter Bundle (#12, weight_grams=700 each -> 1400g >= 1001g -> $12.00 US table rate)
+            // Heavy item: 2x Creator Desk Starter Bundle (#12, weight_grams=700 each -> 1400g >= 1001g -> $12.00 US table rate)
             let _ = TestSession.get("/", app, heavy);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "12") :: ("quantity", "2") :: ("modifier_options", "7") :: Nil, app, heavy));
@@ -85,27 +85,27 @@ mod E2E.TestE2ECompleteCommerceParity {
         E2EHarness.behavior("Enterprise Commerce Parity", "Shopper", "Filtering by parent category includes products from child sub categories", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/products/1/edit", app, admin);
 
-            // Move Product #1 (Ethiopia Yirgacheffe) into child sub-category "single-origin-coffee" (parent_id = 1 / "coffee")
+            // Move Product #1 (Pulse USB-C DAC) into child sub-category "studio-audio" (parent_id = 1 / "audio")
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/products/1",
-                ("name", "Ethiopia Yirgacheffe") :: ("category", "single-origin-coffee") ::
-                ("vendor", "Weft Roasters") :: ("status", "active") :: ("tags", "coffee,floral") ::
-                ("description", "Washed floral Ethiopian single-origin.") ::
-                ("meta_title", "Ethiopia Yirgacheffe") :: ("meta_description", "Single origin coffee") ::
+                ("name", "Pulse USB-C DAC") :: ("category", "studio-audio") ::
+                ("vendor", "Weft Electronics") :: ("status", "active") :: ("tags", "audio,studio") ::
+                ("description", "Balanced studio USB-C DAC amp.") ::
+                ("meta_title", "Pulse USB-C DAC") :: ("meta_description", "Studio USB-C audio DAC") ::
                 ("price_cents", "2200") :: ("compare_at_price_cents", "") :: Nil,
                 app, admin));
 
             // Filtering by child category finds it
-            let childPg = TestSession.get("/?category=single-origin-coffee", app, shopper);
+            let childPg = TestSession.get("/?category=studio-audio", app, shopper);
             TestAssert.ok(childPg);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", childPg);
+            TestAssert.bodyContains("Pulse USB-C DAC", childPg);
 
-            // Filtering by parent category ("coffee") ALSO includes it via rollup!
-            let parentPg = TestSession.get("/?category=coffee", app, shopper);
+            // Filtering by parent category ("audio") ALSO includes it via rollup!
+            let parentPg = TestSession.get("/?category=audio", app, shopper);
             TestAssert.ok(parentPg);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", parentPg)
+            TestAssert.bodyContains("Pulse USB-C DAC", parentPg)
         })
 
     // 4. Multi-currency Store View persists EUR currency code, converted total & exchange rate onto placed order
@@ -175,12 +175,12 @@ mod E2E.TestE2ECompleteCommerceParity {
             let home = TestSession.get("/", app, s);
             TestAssert.ok(home);
             TestAssert.bodyContains("Filter by Spec:", home);
-            TestAssert.bodyContains("Washed", home);
+            TestAssert.bodyContains("Anodized", home);
 
-            let filtered = TestSession.get("/?attr_code=process&attr_value=Washed", app, s);
+            let filtered = TestSession.get("/?attr_code=finish&attr_value=Anodized", app, s);
             TestAssert.ok(filtered);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", filtered);
-            TestAssert.bodyNotContains("Precision 64mm Burr Grinder", filtered)
+            TestAssert.bodyContains("Pulse USB-C DAC", filtered);
+            TestAssert.bodyNotContains("Apex 75% CNC Mechanical Keyboard", filtered)
         })
 
     // 7. Wishlist Move-to-Cart and Add-All-to-Cart actions
@@ -188,7 +188,7 @@ mod E2E.TestE2ECompleteCommerceParity {
     pub def testCustomerMovesSingleAndAllWishlistItemsDirectlyIntoCart(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Enterprise Commerce Parity", "Customer", "Customer moves single and all wishlist items directly into cart", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/wishlist", app, cust);
 
             // Save Product #1 & Product #2 to wishlist
@@ -201,13 +201,13 @@ mod E2E.TestE2ECompleteCommerceParity {
             TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/1/move-to-cart", Nil, app, cust));
             let cart1 = TestSession.get("/cart", app, cust);
             TestAssert.ok(cart1);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cart1);
+            TestAssert.bodyContains("Pulse USB-C DAC", cart1);
 
             // Add all remaining wishlist items (#2) to cart
             TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/add-all-to-cart", Nil, app, cust));
             let cart2 = TestSession.get("/cart", app, cust);
             TestAssert.ok(cart2);
-            TestAssert.bodyContains("Colombia Huila Pink Bourbon", cart2);
+            TestAssert.bodyContains("Nova Studio In-Ear Monitors", cart2);
 
             let emptyWl = TestSession.get("/wishlist", app, cust);
             TestAssert.bodyContains("Your wishlist is empty", emptyWl)
@@ -218,7 +218,7 @@ mod E2E.TestE2ECompleteCommerceParity {
     pub def testCustomerChangesPasswordFromAccountPageAndLogsInWithNewPassword(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Enterprise Commerce Parity", "Customer", "Customer changes password from account page and logs in with new password", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/account", app, cust);
 
             // Wrong current password rejected cleanly
@@ -230,14 +230,14 @@ mod E2E.TestE2ECompleteCommerceParity {
 
             // Valid change succeeds
             TestAssert.status(303, TestSession.postFormWithCsrf("/account/password",
-                ("current_password", "coffee123") :: ("new_password", "NewStrongPass99") :: ("confirm_password", "NewStrongPass99") :: Nil,
+                ("current_password", "tech123") :: ("new_password", "NewStrongPass99") :: ("confirm_password", "NewStrongPass99") :: Nil,
                 app, cust));
             let accOk = TestSession.get("/account", app, cust);
             TestAssert.bodyContains("Your password has been updated", accOk);
 
             // Logout: old password fails (422), new password succeeds (303 /)
             TestAssert.status(303, TestSession.postFormWithCsrf("/logout", Nil, app, cust));
-            let badLogin = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let badLogin = E2EHarness.login("ada@example.com", "tech123", app, cust);
             TestAssert.status(422, badLogin);
             let goodLogin = E2EHarness.login("ada@example.com", "NewStrongPass99", app, cust);
             TestAssert.status(303, goodLogin)
@@ -249,7 +249,7 @@ mod E2E.TestE2ECompleteCommerceParity {
         E2EHarness.behavior("Enterprise Commerce Parity", "Admin", "Admin places order on hold releases hold and posts customer visible comment", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/", app, cust);
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust));
@@ -262,7 +262,7 @@ mod E2E.TestE2ECompleteCommerceParity {
                 app, cust
             );
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/orders/1", app, admin);
 
             // Put order on hold
@@ -277,13 +277,13 @@ mod E2E.TestE2ECompleteCommerceParity {
 
             // Post customer-visible comment -> appears on customer's order receipt page!
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/orders/1/note",
-                ("note", "Your micro-lot is roasting today and ships tomorrow morning!") ::
+                ("note", "Your hardware order passed QA bench testing and ships tomorrow morning!") ::
                 ("visible_to_customer", "1") :: Nil,
                 app, admin));
             let custView = TestSession.get(orderUrl, app, cust);
             TestAssert.ok(custView);
             TestAssert.bodyContains("Order Updates from Merchant:", custView);
-            TestAssert.bodyContains("Your micro-lot is roasting today", custView)
+            TestAssert.bodyContains("Your hardware order passed QA bench testing", custView)
         })
 
     // 10. Min/Max Sale Qty Enforcement (422) & Backorders Allowed Override
@@ -292,7 +292,7 @@ mod E2E.TestE2ECompleteCommerceParity {
         E2EHarness.behavior("Enterprise Commerce Parity", "Shopper", "Product enforces min max order quantity and allows backorders when enabled", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/products/1/extras", app, admin);
 
             // Configure Product #1: allow_backorders=1, min_sale_qty=2, max_sale_qty=500
@@ -300,7 +300,7 @@ mod E2E.TestE2ECompleteCommerceParity {
                 ("allow_backorders", "1") :: ("min_sale_qty", "2") :: ("max_sale_qty", "500") :: Nil,
                 app, admin));
 
-            let _ = TestSession.get("/products/ethiopia-yirgacheffe", app, shopper);
+            let _ = TestSession.get("/products/pulse-usbc-dac-amp", app, shopper);
             // Qty 1 violates min_sale_qty=2 -> 422
             TestAssert.status(422, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper));
@@ -321,7 +321,7 @@ mod E2E.TestE2ECompleteCommerceParity {
             );
             let receipt = TestSession.get(loc, app, shopper);
             TestAssert.ok(receipt);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", receipt)
+            TestAssert.bodyContains("Pulse USB-C DAC", receipt)
         })
 
     // 11. Full Headless GraphQL Checkout (updateCartItems, removeItemFromCart, placeOrder, generateCustomerToken, customer)
@@ -341,15 +341,15 @@ mod E2E.TestE2ECompleteCommerceParity {
             case Err(e) => { Assert.fail("Invalid JSON: ${e}"); "" }
         };
 
-        // 2. Add two products (#1 Ethiopia $22 and #2 Colombia $24)
+        // 2. Add two products (#1 Pulse DAC $22 and #2 Nova IEM $24)
         let add1 = E2EHarness.postGraphQl(
-            "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"COF-ETH-01\", quantity: 1) { cartId itemCount subtotalCents items } }",
+            "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"AUD-DAC-01\", quantity: 1) { cartId itemCount subtotalCents items } }",
             app, s);
         TestAssert.ok(add1);
         let line1Id = extractFirstLineId(Response.body(add1));
 
         let add2 = E2EHarness.postGraphQl(
-            "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"COF-COL-02\", quantity: 1) { cartId itemCount subtotalCents items } }",
+            "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"AUD-IEM-02\", quantity: 1) { cartId itemCount subtotalCents items } }",
             app, s);
         TestAssert.ok(add2);
         TestAssert.bodyContains("4600", add2);
@@ -361,7 +361,7 @@ mod E2E.TestE2ECompleteCommerceParity {
         TestAssert.ok(updR);
         TestAssert.bodyContains("6800", updR);
 
-        // 4. removeItemFromCart -> remove line1, leaving only Colombia ($24 = 2400 cents)
+        // 4. removeItemFromCart -> remove line1, leaving only Nova IEM ($24 = 2400 cents)
         let remR = E2EHarness.postGraphQl(
             "mutation { removeItemFromCart(cartId: \"${cartId}\", lineId: ${line1Id}) { cartId itemCount subtotalCents } }",
             app, s);
@@ -378,7 +378,7 @@ mod E2E.TestE2ECompleteCommerceParity {
 
         // 6. generateCustomerToken + authenticated customer query shows the placed order!
         let tokR = E2EHarness.postGraphQl(
-            "mutation { generateCustomerToken(email: \"ada@example.com\", password: \"coffee123\") { token userId email name } }",
+            "mutation { generateCustomerToken(email: \"ada@example.com\", password: \"tech123\") { token userId email name } }",
             app, s);
         TestAssert.ok(tokR);
         let custTok = match Json.parse(Response.body(tokR)) {

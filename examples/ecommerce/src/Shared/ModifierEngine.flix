@@ -178,22 +178,22 @@ pub mod Shared.ModifierEngine {
 
     pub def defaultModifierSeed(): (List[ModifierGroup], List[ModifierOption]) = {
         let groups: List[ModifierGroup] =
-            { id = 1i64, productId = 1i64, name = "Grind Preference", selectionType = "single", required = false, minSelect = 0, maxSelect = 1, position = 1 } ::
-            { id = 2i64, productId = 1i64, name = "Gift & Brewing Add-Ons", selectionType = "multi", required = false, minSelect = 0, maxSelect = 2, position = 2 } ::
-            { id = 3i64, productId = 12i64, name = "Select Bundle Coffee Lot", selectionType = "single", required = true, minSelect = 1, maxSelect = 1, position = 1 } ::
-            { id = 4i64, productId = 12i64, name = "Bundle Accessories", selectionType = "multi", required = false, minSelect = 0, maxSelect = 2, position = 2 } ::
+            { id = 1i64, productId = 1i64, name = "Connector & Cable Option", selectionType = "single", required = false, minSelect = 0, maxSelect = 1, position = 1 } ::
+            { id = 2i64, productId = 1i64, name = "Protection & Desk Add-Ons", selectionType = "multi", required = false, minSelect = 0, maxSelect = 2, position = 2 } ::
+            { id = 3i64, productId = 12i64, name = "Select Primary Audio Module", selectionType = "single", required = true, minSelect = 1, maxSelect = 1, position = 1 } ::
+            { id = 4i64, productId = 12i64, name = "Bundle Add-On Modules", selectionType = "multi", required = false, minSelect = 0, maxSelect = 2, position = 2 } ::
             Nil;
         let opts: List[ModifierOption] =
-            { id = 1i64, groupId = 1i64, name = "Whole Bean", skuSuffix = "WB", priceDeltaCents = 0i64, isDefault = true, position = 1 } ::
-            { id = 2i64, groupId = 1i64, name = "Pour-Over (V60)", skuSuffix = "V60", priceDeltaCents = 0i64, isDefault = false, position = 2 } ::
-            { id = 3i64, groupId = 1i64, name = "Fine Espresso", skuSuffix = "ESP", priceDeltaCents = 100i64, isDefault = false, position = 3 } ::
-            { id = 4i64, groupId = 2i64, name = "Gift Box", skuSuffix = "GIFT", priceDeltaCents = 400i64, isDefault = false, position = 1 } ::
-            { id = 5i64, groupId = 2i64, name = "Tasting Notes Card", skuSuffix = "CARD", priceDeltaCents = 150i64, isDefault = false, position = 2 } ::
-            { id = 6i64, groupId = 2i64, name = "Reusable Airtight Tin", skuSuffix = "TIN", priceDeltaCents = 600i64, isDefault = false, position = 3 } ::
-            { id = 7i64, groupId = 3i64, name = "Ethiopia Yirgacheffe 250g", skuSuffix = "ETH", priceDeltaCents = 0i64, isDefault = true, position = 1 } ::
-            { id = 8i64, groupId = 3i64, name = "Colombia Pink Bourbon 250g", skuSuffix = "COL", priceDeltaCents = 200i64, isDefault = false, position = 2 } ::
-            { id = 9i64, groupId = 4i64, name = "Add Digital Pour Scale", skuSuffix = "SCL", priceDeltaCents = 5500i64, isDefault = false, position = 1 } ::
-            { id = 10i64, groupId = 4i64, name = "Add 100 V60 Filters", skuSuffix = "FLT", priceDeltaCents = 700i64, isDefault = false, position = 2 } ::
+            { id = 1i64, groupId = 1i64, name = "Standard USB-C", skuSuffix = "USBC", priceDeltaCents = 0i64, isDefault = true, position = 1 } ::
+            { id = 2i64, groupId = 1i64, name = "USB-C + Lightning Adapter", skuSuffix = "LTG", priceDeltaCents = 0i64, isDefault = false, position = 2 } ::
+            { id = 3i64, groupId = 1i64, name = "Balanced 4.4mm Pentaconn", skuSuffix = "BAL", priceDeltaCents = 100i64, isDefault = false, position = 3 } ::
+            { id = 4i64, groupId = 2i64, name = "Hardshell Travel Case", skuSuffix = "CASE", priceDeltaCents = 400i64, isDefault = false, position = 1 } ::
+            { id = 5i64, groupId = 2i64, name = "2-Year Extended Warranty", skuSuffix = "WARR", priceDeltaCents = 150i64, isDefault = false, position = 2 } ::
+            { id = 6i64, groupId = 2i64, name = "Braided Magnetic Cable", skuSuffix = "MAG", priceDeltaCents = 600i64, isDefault = false, position = 3 } ::
+            { id = 7i64, groupId = 3i64, name = "Pulse USB-C DAC Amp", skuSuffix = "DAC", priceDeltaCents = 0i64, isDefault = true, position = 1 } ::
+            { id = 8i64, groupId = 3i64, name = "Nova Studio In-Ear Monitors", skuSuffix = "IEM", priceDeltaCents = 200i64, isDefault = false, position = 2 } ::
+            { id = 9i64, groupId = 4i64, name = "Add OLED USB-C Power Meter", skuSuffix = "PWR", priceDeltaCents = 5500i64, isDefault = false, position = 1 } ::
+            { id = 10i64, groupId = 4i64, name = "Add Braided USB4 Cable", skuSuffix = "USB4", priceDeltaCents = 700i64, isDefault = false, position = 2 } ::
             Nil;
         (groups, opts)
     }

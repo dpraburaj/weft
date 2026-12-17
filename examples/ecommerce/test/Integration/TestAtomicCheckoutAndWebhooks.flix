@@ -18,7 +18,7 @@ mod Integration.TestAtomicCheckoutAndWebhooks {
         DbHarness.withTestEnv((db, app) -> {
             region rc {
                 let admin = TestSession.make(rc);
-                let _ = DbHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
+                let _ = DbHarness.loginAs("admin@weftelectronics.com", "admin123", app, admin);
                 let _ = TestSession.get("/admin/webhooks", app, admin);
                 let _ = TestSession.postFormWithCsrf("/admin/webhooks",
                     ("topic", "orders/create") ::
@@ -26,13 +26,13 @@ mod Integration.TestAtomicCheckoutAndWebhooks {
                     ("secret", "whsec_live_test_12345") :: Nil, app, admin);
 
                 let ada = TestSession.make(rc);
-                let _ = DbHarness.loginAs("ada@example.com", "coffee123", app, ada);
+                let _ = DbHarness.loginAs("ada@example.com", "tech123", app, ada);
                 let stockBefore = DbHarness.variantStock(db, 1i64);
-                let gcBefore = DbHarness.giftCardBalance(db, "GIFT-WR-5000");
+                let gcBefore = DbHarness.giftCardBalance(db, "GIFT-WE-5000");
 
                 let _ = TestSession.get("/", app, ada);
                 let _ = TestSession.hxPostFormWithCsrf("/cart/items", ("variant_id", "1") :: ("quantity", "2") :: Nil, app, ada);
-                let _ = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WR-5000") :: Nil, app, ada);
+                let _ = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WE-5000") :: Nil, app, ada);
                 let _ = TestSession.get("/checkout", app, ada);
 
                 // First submit with idempotency key
@@ -45,7 +45,7 @@ mod Integration.TestAtomicCheckoutAndWebhooks {
                 TestAssert.status(303, rPlace);
 
                 assertEq(expected = stockBefore - 2, DbHarness.variantStock(db, 1i64));
-                assertEq(expected = gcBefore - 5000i64, DbHarness.giftCardBalance(db, "GIFT-WR-5000"));
+                assertEq(expected = gcBefore - 5000i64, DbHarness.giftCardBalance(db, "GIFT-WE-5000"));
                 assertEq(expected = 1i64, DbHarness.orderCount(db));
                 assertEq(expected = 1i64, DbHarness.paymentTxCount(db));
 
@@ -67,13 +67,13 @@ mod Integration.TestAtomicCheckoutAndWebhooks {
         DbHarness.withTestEnv((db, app) -> {
             region rc {
                 let ada = TestSession.make(rc);
-                let _ = DbHarness.loginAs("ada@example.com", "coffee123", app, ada);
+                let _ = DbHarness.loginAs("ada@example.com", "tech123", app, ada);
                 let stockBefore = DbHarness.variantStock(db, 1i64);
-                let gcBefore = DbHarness.giftCardBalance(db, "GIFT-WR-5000");
+                let gcBefore = DbHarness.giftCardBalance(db, "GIFT-WE-5000");
 
                 let _ = TestSession.get("/", app, ada);
                 let _ = TestSession.hxPostFormWithCsrf("/cart/items", ("variant_id", "2") :: ("quantity", "2") :: Nil, app, ada);
-                let _ = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WR-5000") :: Nil, app, ada);
+                let _ = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WE-5000") :: Nil, app, ada);
                 let _ = TestSession.get("/checkout", app, ada);
 
                 // 1. Declined card rolls back stock deduction AND gift card deduction!
@@ -85,7 +85,7 @@ mod Integration.TestAtomicCheckoutAndWebhooks {
                 TestAssert.status(422, rDecline);
                 assertEq(expected = 0i64, DbHarness.orderCount(db));
                 assertEq(expected = stockV2Before, DbHarness.variantStock(db, 2i64));
-                assertEq(expected = gcBefore, DbHarness.giftCardBalance(db, "GIFT-WR-5000"));
+                assertEq(expected = gcBefore, DbHarness.giftCardBalance(db, "GIFT-WE-5000"));
 
                 // 2. Concurrent stock depletion -> 409 Conflict with zero partial state
                 DbHarness.forceProductStock(db, 1i64, 1);
@@ -98,7 +98,7 @@ mod Integration.TestAtomicCheckoutAndWebhooks {
                     ("region", "OR") :: ("postal_code", "97209") :: ("country", "United States") :: Nil, app, ada);
                 TestAssert.status(409, rConflict);
                 assertEq(expected = 0i64, DbHarness.orderCount(db));
-                assertEq(expected = gcBefore, DbHarness.giftCardBalance(db, "GIFT-WR-5000"));
+                assertEq(expected = gcBefore, DbHarness.giftCardBalance(db, "GIFT-WE-5000"));
                 let _ = stockBefore;
                 ()
             }

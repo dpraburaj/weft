@@ -18,9 +18,9 @@ mod E2E.TestE2ECustomerAuthAndAccount {
             let setupPg = TestSession.get("/setup", app, owner);
             TestAssert.ok(setupPg);
             let postSetup = TestSession.postFormWithCsrf("/setup",
-                ("store_name", "Nordic Beans") :: ("currency_code", "EUR") ::
-                ("support_email", "hello@nordicbeans.eu") ::
-                ("admin_name", "Soren Owner") :: ("admin_email", "soren@nordicbeans.eu") ::
+                ("store_name", "Nordic Tech") :: ("currency_code", "EUR") ::
+                ("support_email", "hello@nordictech.eu") ::
+                ("admin_name", "Soren Owner") :: ("admin_email", "soren@nordictech.eu") ::
                 ("admin_password", "supersecret99") :: Nil, app, owner);
             TestAssert.status(303, postSetup);
             assertEq(expected = Some("/admin"), Response.header("Location", postSetup));
@@ -73,11 +73,11 @@ mod E2E.TestE2ECustomerAuthAndAccount {
             TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "1") :: ("quantity", "2") :: Nil, app, browser));
 
-            // Sign in as Ada -> cart retains the 2 Ethiopia bags
-            TestAssert.status(303, E2EHarness.login("ada@example.com", "coffee123", app, browser));
+            // Sign in as Ada -> cart retains the 2 Pulse DAC units
+            TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, browser));
             let cartPg = TestSession.get("/cart", app, browser);
             TestAssert.ok(cartPg);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cartPg);
+            TestAssert.bodyContains("Pulse USB-C DAC", cartPg);
             TestAssert.bodyContains("$44.00", cartPg)
         })
 
@@ -86,7 +86,7 @@ mod E2E.TestE2ECustomerAuthAndAccount {
     pub def testCustomerUpdatesProfileAndManagesSavedAddresses(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer updates profile and manages saved addresses", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             let _ = TestSession.get("/account", app, cust);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/account/profile",
@@ -108,21 +108,21 @@ mod E2E.TestE2ECustomerAuthAndAccount {
     pub def testCustomerSavesAndRemovesItemsFromWishlist(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer saves and removes items from wishlist", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
-            let _ = TestSession.get("/products/ethiopia-yirgacheffe", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
+            let _ = TestSession.get("/products/pulse-usbc-dac-amp", app, cust);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/toggle",
                 ("product_id", "1") :: ("return_to", "/wishlist") :: Nil, app, cust));
             let wl = TestSession.get("/wishlist", app, cust);
             TestAssert.ok(wl);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", wl);
+            TestAssert.bodyContains("Pulse USB-C DAC", wl);
 
             // Toggle again removes it
             TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/toggle",
                 ("product_id", "1") :: ("return_to", "/wishlist") :: Nil, app, cust));
             let wl2 = TestSession.get("/wishlist", app, cust);
             TestAssert.ok(wl2);
-            assertTrue(not String.contains({substr = "Ethiopia Yirgacheffe"}, Response.body(wl2)))
+            assertTrue(not String.contains({substr = "Pulse USB-C DAC"}, Response.body(wl2)))
         })
 
     /// MFTF Customer Password Reset: Anti-enumeration generic flash + invalid reset token rejection.
@@ -165,7 +165,7 @@ mod E2E.TestE2ECustomerAuthAndAccount {
         E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer cannot view another customers order and gets 403", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let other = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
@@ -184,9 +184,9 @@ mod E2E.TestE2ECustomerAuthAndAccount {
     pub def testPurchasingDigitalHandbookUnlocksDownloadAndEnforcesLimit(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Purchasing digital handbook unlocks download and enforces limit", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
 
-            let pdp = TestSession.get("/products/master-dial-in-handbook", app, ada);
+            let pdp = TestSession.get("/products/qmk-firmware-dsp-manual", app, ada);
             TestAssert.ok(pdp);
             TestAssert.bodyContains("Instant Digital Download", pdp);
 
@@ -195,13 +195,13 @@ mod E2E.TestE2ECustomerAuthAndAccount {
 
             let dlPage = TestSession.get("/account/downloads", app, ada);
             TestAssert.ok(dlPage);
-            TestAssert.bodyContains("Master Dial-In Handbook", dlPage);
+            TestAssert.bodyContains("QMK Firmware", dlPage);
             match E2EHarness.extractHrefWithPrefix("/downloads/", Response.body(dlPage)) {
                 case None => Assert.fail("Expected /downloads/<token> link in /account/downloads")
                 case Some(dlUrl) =>
                     let r1 = TestSession.get(dlUrl, app, ada);
                     TestAssert.ok(r1);
-                    TestAssert.bodyContains("Weft Master Dial-In Brewing Handbook", r1);
+                    TestAssert.bodyContains("Weft QMK Firmware & Audio DSP Manual", r1);
                     let _ = TestSession.get(dlUrl, app, ada);
                     let _ = TestSession.get(dlUrl, app, ada);
                     let _ = TestSession.get(dlUrl, app, ada);
@@ -216,7 +216,7 @@ mod E2E.TestE2ECustomerAuthAndAccount {
     pub def testOneClickReorderRestoresPreviousOrderItemsIntoCart(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "One click reorder restores previous order items into cart", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("2", "2", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
@@ -231,7 +231,7 @@ mod E2E.TestE2ECustomerAuthAndAccount {
             assertEq(expected = Some("/cart"), Response.header("Location", reRes));
             let cartPg = TestSession.get("/cart", app, ada);
             TestAssert.ok(cartPg);
-            TestAssert.bodyContains("Colombia Huila Pink Bourbon", cartPg);
+            TestAssert.bodyContains("Nova Studio In-Ear Monitors", cartPg);
             TestAssert.bodyContains("$48.00", cartPg)
         })
 }

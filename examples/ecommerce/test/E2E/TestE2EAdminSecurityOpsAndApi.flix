@@ -21,7 +21,7 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
             TestAssert.status(303, TestSession.get("/admin/pricing", app, anon));
             TestAssert.status(303, TestSession.get("/admin/security", app, anon));
 
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
             TestAssert.status(403, TestSession.get("/admin", app, cust));
             TestAssert.status(403, TestSession.get("/admin/pricing", app, cust));
             TestAssert.status(403, TestSession.get("/admin/invoices", app, cust));
@@ -34,7 +34,7 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
     pub def testAdminCreatesCustomPermissionRoleAndAssignsIt(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin creates custom permission role and assigns it", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let secPg = TestSession.get("/admin/security", app, admin);
             TestAssert.ok(secPg);
             TestAssert.bodyContains("Super Administrator", secPg);
@@ -57,7 +57,7 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
     pub def testAdminSetsUpVerifiesEnablesAndDisablesTotpTwoFactorAuth(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin sets up verifies enables and disables TOTP 2FA auth", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/security", app, admin);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/setup", Nil, app, admin));
@@ -94,7 +94,7 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
     pub def testAdminFlushesStorefrontCacheAndReindexesCatalogIndexers(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin flushes storefront cache and reindexes catalog indexers", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let sysPg = TestSession.get("/admin/system", app, admin);
             TestAssert.ok(sysPg);
             TestAssert.bodyContains("catalog_product_price", sysPg);
@@ -113,21 +113,21 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin updates store branding settings and exports orders CSV", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/settings", app, admin);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/settings",
-                ("store_name", "Atlas Specialty Coffee") :: ("tagline", "Direct-trade micro-lots.") ::
+                ("store_name", "Atlas Hardware Labs") :: ("tagline", "Modular desktop electronics.") ::
                 ("announcement_text", "NEW HARVEST LIVE") :: ("free_ship_threshold_cents", "6000") ::
-                ("support_email", "care@atlas.coffee") :: ("store_address", "100 Roaster Way") ::
+                ("support_email", "care@atlashardware.io") :: ("store_address", "100 Circuit Way") ::
                 ("currency_code", "USD") :: ("hero_kicker", "ATLAS") ::
-                ("hero_title", "Precision Roasted.") :: ("hero_subtitle", "Fresh every week.") ::
+                ("hero_title", "Precision Engineered.") :: ("hero_subtitle", "Calibrated every batch.") ::
                 ("accent_color", "#1f4e5f") :: ("payment_mode", "sandbox") ::
                 ("guest_checkout_enabled", "1") :: Nil, app, admin));
 
             let home = TestSession.get("/", app, shopper);
             TestAssert.ok(home);
-            TestAssert.bodyContains("Atlas Specialty Coffee", home);
+            TestAssert.bodyContains("Atlas Hardware Labs", home);
             TestAssert.bodyContains("#1f4e5f", home);
 
             let csvOrders = TestSession.get("/admin/orders/export.csv", app, admin);
@@ -140,10 +140,10 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
     pub def testAdminRestApiRequiresJwtToCreateProductsAndAdjustInventory(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Admin REST API requires JWT to create products and adjust inventory", (_ctx, app) -> region rc {
             let api = TestSession.make(rc);
-            TestAssert.status(401, E2EHarness.postJson("/api/auth/token", "{\"email\":\"ada@example.com\",\"password\":\"coffee123\"}", app, api));
+            TestAssert.status(401, E2EHarness.postJson("/api/auth/token", "{\"email\":\"ada@example.com\",\"password\":\"tech123\"}", app, api));
             TestAssert.status(401, TestSession.get("/api/admin/v1/products", app, api));
 
-            let tokRes = E2EHarness.postJson("/api/auth/token", "{\"email\":\"admin@weftroasters.com\",\"password\":\"admin123\"}", app, api);
+            let tokRes = E2EHarness.postJson("/api/auth/token", "{\"email\":\"admin@weftelectronics.com\",\"password\":\"admin123\"}", app, api);
             TestAssert.ok(tokRes);
             let tok = match Json.parse(Response.body(tokRes)) {
                 case Ok(j) => match Json.getField("token", j) { case Some(Json.JString(s)) => s case _ => "" }
@@ -153,10 +153,10 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
 
             let listRes = E2EHarness.getBearer("/api/admin/v1/products", tok, app, api);
             TestAssert.ok(listRes);
-            TestAssert.bodyContains("COF-ETH-01", listRes);
+            TestAssert.bodyContains("AUD-DAC-01", listRes);
 
             let mkRes = E2EHarness.postBearer("/api/admin/v1/products", tok,
-                "{\"sku\":\"COF-PER-77\",\"name\":\"Peru Cajamarca Organic\",\"category\":\"coffee\",\"description\":\"Sweet almond and milk chocolate.\",\"priceCents\":2150,\"stock\":18}",
+                "{\"sku\":\"AUD-MIC-77\",\"name\":\"Studio USB-C Condenser Mic\",\"category\":\"audio\",\"description\":\"Cardioid USB-C broadcast condenser microphone.\",\"priceCents\":2150,\"stock\":18}",
                 app, api);
             TestAssert.status(201, mkRes);
 
@@ -171,12 +171,12 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
         E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Admin REST API fulfills refunds fetches analytics and creates webhooks", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let api = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let tokRes = E2EHarness.postJson("/api/auth/token", "{\"email\":\"admin@weftroasters.com\",\"password\":\"admin123\"}", app, api);
+            let tokRes = E2EHarness.postJson("/api/auth/token", "{\"email\":\"admin@weftelectronics.com\",\"password\":\"admin123\"}", app, api);
             let tok = match Json.parse(Response.body(tokRes)) {
                 case Ok(j) => match Json.getField("token", j) { case Some(Json.JString(s)) => s case _ => "" }
                 case Err(_) => ""
@@ -202,7 +202,7 @@ mod E2E.TestE2EAdminSecurityOpsAndApi {
 
             let prods = TestSession.get("/api/products", app, client);
             TestAssert.ok(prods);
-            TestAssert.bodyContains("COF-ETH-01", prods);
+            TestAssert.bodyContains("AUD-DAC-01", prods);
             TestAssert.ok(TestSession.get("/api/collections", app, client));
             let sse = TestSession.get("/api/events/catalog", app, client);
             TestAssert.ok(sse);

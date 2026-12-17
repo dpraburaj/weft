@@ -20,11 +20,11 @@ pub mod Features.Catalog.CatalogViews {
     use weft::Weft.Url
     use weft::Weft.View
     use weft::Weft.View.{
-        a, action, attr, attrIf, button, cls, clsIf, disabled, div, each, form,
+        a, action, attr, attrIf, button, cls, clsIf, details, disabled, div, each, empty, form,
         frag, h1, h1Text, h2Text, h3, h3Text, href, hxGet, hxPost, hxSwap,
         hxTarget, hxTrigger, id, img, input, label, link, method, name, option,
         p, pText, placeholder, section, select_, selected, span, spanText,
-        strongText, text, type_, value, when, whenSome
+        strongText, summary, text, type_, value, when, whenSome
     }
 
     pub def catalogPage(
@@ -48,9 +48,7 @@ pub mod Features.Catalog.CatalogViews {
             StorefrontExtrasViews.storeViewBar(storeViews, activeView, csrfTok, "/"),
             renderEditorialMasthead(settings),
             StorefrontExtrasViews.cmsStaticBlockBanner(promoBlockOpt),
-            when(not List.isEmpty(collections), renderCollectionsStrip(collections)),
-            renderFilterBar(categories, filter),
-            when(not List.isEmpty(facets), renderAttributeFacetsBar(facets, activeAttrOpt)),
+            renderCatalogToolbar(categories, collections, facets, activeAttrOpt, filter),
             div(Vector#{
                 id("product-grid-container"),
                 renderProductGridInner(settings, csrfTok, filter, pg)
@@ -60,28 +58,178 @@ pub mod Features.Catalog.CatalogViews {
         Shared.Layout.renderShellWithSettings(settings, "Shop", csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
     }
 
-    def renderAttributeFacetsBar(
+    def renderCatalogToolbar(
+        categories: List[Category],
+        collections: List[Collection],
         facets: List[(String, String, String, Int32)],
-        activeAttrOpt: Option[(String, String)]
-    ): View =
-        div(Vector#{
-            cls("panel"),
-            attr("style", "padding:0.65rem 0.9rem;margin-bottom:1rem;display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center"),
-            strongText("Filter by Spec: "),
-            each(facets, tup -> {
-                let (code, lbl, valS, cnt) = tup;
-                let isSel = activeAttrOpt == Some((code, valS));
-                let hrefUrl = "/?attr_code=${code}&attr_value=${valS}";
-                a(Vector#{
-                    href(hrefUrl),
-                    cls(if (isSel) "btn btn-sm" else "btn btn-secondary btn-sm"),
-                    text("${lbl}: ${valS} (${cnt})")
+        activeAttrOpt: Option[(String, String)],
+        filter: CatalogFilter
+    ): View = {
+        let curCat = Option.getWithDefault("", filter#category);
+        let curQ = Option.getWithDefault("", filter#search);
+        let minVal = Option.map(c -> "${c / 100i64}", filter#minPriceCents) |> Option.getWithDefault("");
+        let maxVal = Option.map(c -> "${c / 100i64}", filter#maxPriceCents) |> Option.getWithDefault("");
+        let parentCats = List.filter(c -> Option.isEmpty(c#parentId), categories);
+        let childCats = List.filter(c -> Option.nonEmpty(c#parentId), categories);
+        let activeFilterCount =
+            (if (Option.nonEmpty(filter#minPriceCents)) 1 else 0) +
+            (if (Option.nonEmpty(filter#maxPriceCents)) 1 else 0) +
+            (if (filter#inStockOnly) 1 else 0) +
+            (if (Option.nonEmpty(activeAttrOpt)) 1 else 0);
+        let drawerOpen = activeFilterCount > 0;
+        let filterBtnLabel = if (activeFilterCount > 0) "Filters (${activeFilterCount})" else "Filters";
+
+        form(Vector#{
+            cls("catalog-toolbar-wrap"),
+            id("catalog-filters"),
+            method("get"),
+            action("/"),
+            input(Vector#{ type_("hidden"), name("category"), id("filter-category"), value(curCat) }),
+            div(Vector#{
+                cls("catalog-toolbar"),
+                div(Vector#{
+                    cls("category-tabs"),
+                    renderCategoryTab("", "All", curCat, filter),
+                    each(parentCats, parentCat ->
+                        renderCategoryTab(parentCat#slug, parentCat#name, curCat, filter)
+                    )
+                }),
+                div(Vector#{
+                    cls("search-controls"),
+                    input(Vector#{
+                        cls("search-input"),
+                        type_("search"),
+                        name("q"),
+                        value(curQ),
+                        placeholder("Search hardware, SKU…"),
+                        hxGet("/products/grid"),
+                        hxTrigger("keyup changed delay:250ms, search"),
+                        hxTarget("#product-grid-container"),
+                        attr("hx-include", "#catalog-filters")
+                    }),
+                    select_(Vector#{
+                        cls("sort-select"),
+                        name("sort"),
+                        hxGet("/products/grid"),
+                        hxTrigger("change"),
+                        hxTarget("#product-grid-container"),
+                        attr("hx-include", "#catalog-filters"),
+                        sortOption("featured", "Featured", filter#sort),
+                        sortOption("price_asc", "Price: Low to High", filter#sort),
+                        sortOption("price_desc", "Price: High to Low", filter#sort),
+                        sortOption("newest", "Newest", filter#sort),
+                        sortOption("name", "Alphabetical", filter#sort)
+                    })
                 })
             }),
-            when(Option.nonEmpty(activeAttrOpt),
-                a(Vector#{ href("/"), cls("btn btn-secondary btn-sm"), text("Clear Spec Filter ×") })
-            )
+            div(Vector#{
+                cls("toolbar-subrow"),
+                details(Vector#{
+                    cls("filter-drawer"),
+                    attrIf(drawerOpen, "open", "open"),
+                    summary(Vector#{
+                        cls("filter-drawer-btn"),
+                        text(filterBtnLabel)
+                    }),
+                    div(Vector#{
+                        cls("filter-drawer-body"),
+                        div(Vector#{
+                            cls("drawer-group"),
+                            div(Vector#{ cls("drawer-label"), text("Price & Stock") }),
+                            div(Vector#{
+                                cls("drawer-row"),
+                                input(Vector#{
+                                    cls("facet-price-input"),
+                                    type_("number"),
+                                    name("min_price"),
+                                    value(minVal),
+                                    placeholder("Min $"),
+                                    attr("min", "0"),
+                                    hxGet("/products/grid"),
+                                    hxTrigger("change"),
+                                    hxTarget("#product-grid-container"),
+                                    attr("hx-include", "#catalog-filters")
+                                }),
+                                input(Vector#{
+                                    cls("facet-price-input"),
+                                    type_("number"),
+                                    name("max_price"),
+                                    value(maxVal),
+                                    placeholder("Max $"),
+                                    attr("min", "0"),
+                                    hxGet("/products/grid"),
+                                    hxTrigger("change"),
+                                    hxTarget("#product-grid-container"),
+                                    attr("hx-include", "#catalog-filters")
+                                }),
+                                label(Vector#{
+                                    cls("facet-check"),
+                                    input(Vector#{
+                                        type_("checkbox"),
+                                        name("in_stock"),
+                                        value("1"),
+                                        attrIf(filter#inStockOnly, "checked", "checked"),
+                                        hxGet("/products/grid"),
+                                        hxTrigger("change"),
+                                        hxTarget("#product-grid-container"),
+                                        attr("hx-include", "#catalog-filters")
+                                    }),
+                                    spanText("In stock")
+                                }),
+                                button(Vector#{ cls("btn btn-secondary btn-sm"), type_("submit"), text("Apply") })
+                            })
+                        }),
+                        when(not List.isEmpty(facets), div(Vector#{
+                            cls("drawer-group"),
+                            div(Vector#{ cls("drawer-label"), text("Filter by Spec:") }),
+                            div(Vector#{
+                                cls("drawer-chips"),
+                                each(facets, tup -> {
+                                    let (code, lbl, valS, cnt) = tup;
+                                    let isSel = activeAttrOpt == Some((code, valS));
+                                    a(Vector#{
+                                        href("/?attr_code=${code}&attr_value=${valS}"),
+                                        cls(if (isSel) "drawer-chip active" else "drawer-chip"),
+                                        text("${lbl}: ${valS} (${cnt})")
+                                    })
+                                }),
+                                when(Option.nonEmpty(activeAttrOpt),
+                                    a(Vector#{ href("/"), cls("drawer-chip drawer-chip-clear"), text("Clear Spec Filter ×") })
+                                )
+                            })
+                        })),
+                        when(not List.isEmpty(collections) or not List.isEmpty(childCats), div(Vector#{
+                            cls("drawer-group"),
+                            div(Vector#{ cls("drawer-label"), text("Collections & Sub-Categories") }),
+                            div(Vector#{
+                                cls("drawer-chips"),
+                                each(collections, c ->
+                                    a(Vector#{
+                                        cls("drawer-chip"),
+                                        href("/collections/${c#handle}"),
+                                        spanText(c#title),
+                                        span(Vector#{ cls("strip-count"), text("${c#productCount}") })
+                                    })
+                                ),
+                                each(childCats, ch ->
+                                    a(Vector#{
+                                        cls(if (curCat == ch#slug) "drawer-chip active" else "drawer-chip"),
+                                        href("/?category=${ch#slug}"),
+                                        text("↳ ${ch#name}")
+                                    })
+                                )
+                            })
+                        }))
+                    })
+                }),
+                when(Option.nonEmpty(activeAttrOpt), match activeAttrOpt {
+                    case Some((_, v)) =>
+                        a(Vector#{ href("/"), cls("active-filter-pill"), text("Spec: ${v} ×") })
+                    case None => empty()
+                })
+            })
         })
+    }
 
     pub def productGridPartial(settings: StoreSettings, filter: CatalogFilter, pg: Page[Product]): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
@@ -281,23 +429,6 @@ pub mod Features.Catalog.CatalogViews {
             })
         })
 
-    def renderCollectionsStrip(collections: List[Collection]): View =
-        div(Vector#{
-            cls("collections-strip"),
-            span(Vector#{ cls("strip-label"), text("COLLECTIONS") }),
-            div(Vector#{
-                cls("strip-links"),
-                each(collections, c ->
-                    a(Vector#{
-                        cls("strip-chip"),
-                        href("/collections/${c#handle}"),
-                        spanText(c#title),
-                        span(Vector#{ cls("strip-count"), text("${c#productCount}") })
-                    })
-                )
-            })
-        })
-
     def ledgerRow(k: String, v: String): View =
         div(Vector#{
             cls("ledger-row"),
@@ -306,98 +437,6 @@ pub mod Features.Catalog.CatalogViews {
         })
 
     // --- Dynamic Category Tabs, Search & Faceted Price/Stock Controls ---
-
-    def renderFilterBar(categories: List[Category], filter: CatalogFilter): View = {
-        let curCat = Option.getWithDefault("", filter#category);
-        let curQ = Option.getWithDefault("", filter#search);
-        let minVal = Option.map(c -> "${c / 100i64}", filter#minPriceCents) |> Option.getWithDefault("");
-        let maxVal = Option.map(c -> "${c / 100i64}", filter#maxPriceCents) |> Option.getWithDefault("");
-        form(Vector#{
-            cls("filters-bar"),
-            id("catalog-filters"),
-            method("get"),
-            action("/"),
-            div(Vector#{
-                cls("category-tabs"),
-                renderCategoryTab("", "All", curCat, filter),
-                each(List.filter(c -> Option.isEmpty(c#parentId), categories), parentCat ->
-                    frag(Vector#{
-                        renderCategoryTab(parentCat#slug, parentCat#name, curCat, filter),
-                        each(List.filter(ch -> ch#parentId == Some(parentCat#id), categories), childCat ->
-                            renderCategoryTab(childCat#slug, "↳ ${childCat#name}", curCat, filter)
-                        )
-                    })
-                )
-            }),
-            div(Vector#{
-                cls("search-controls"),
-                input(Vector#{ type_("hidden"), name("category"), id("filter-category"), value(curCat) }),
-                input(Vector#{
-                    cls("search-input"),
-                    type_("search"),
-                    name("q"),
-                    value(curQ),
-                    placeholder("Search products, SKU, tag…"),
-                    hxGet("/products/grid"),
-                    hxTrigger("keyup changed delay:250ms, search"),
-                    hxTarget("#product-grid-container"),
-                    attr("hx-include", "#catalog-filters")
-                }),
-                input(Vector#{
-                    cls("facet-price-input"),
-                    type_("number"),
-                    name("min_price"),
-                    value(minVal),
-                    placeholder("Min $"),
-                    attr("min", "0"),
-                    hxGet("/products/grid"),
-                    hxTrigger("change"),
-                    hxTarget("#product-grid-container"),
-                    attr("hx-include", "#catalog-filters")
-                }),
-                input(Vector#{
-                    cls("facet-price-input"),
-                    type_("number"),
-                    name("max_price"),
-                    value(maxVal),
-                    placeholder("Max $"),
-                    attr("min", "0"),
-                    hxGet("/products/grid"),
-                    hxTrigger("change"),
-                    hxTarget("#product-grid-container"),
-                    attr("hx-include", "#catalog-filters")
-                }),
-                label(Vector#{
-                    cls("facet-check"),
-                    input(Vector#{
-                        type_("checkbox"),
-                        name("in_stock"),
-                        value("1"),
-                        attrIf(filter#inStockOnly, "checked", "checked"),
-                        hxGet("/products/grid"),
-                        hxTrigger("change"),
-                        hxTarget("#product-grid-container"),
-                        attr("hx-include", "#catalog-filters")
-                    }),
-                    spanText("In stock")
-                }),
-                select_(Vector#{
-                    cls("sort-select"),
-                    name("sort"),
-                    hxGet("/products/grid"),
-                    hxTrigger("change"),
-                    hxTarget("#product-grid-container"),
-                    attr("hx-include", "#catalog-filters"),
-                    sortOption("featured", "Featured", filter#sort),
-                    sortOption("price_asc", "Price: Low to High", filter#sort),
-                    sortOption("price_desc", "Price: High to Low", filter#sort),
-                    sortOption("newest", "Newest", filter#sort),
-                    sortOption("name", "Alphabetical", filter#sort)
-                }),
-                button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Apply") })
-            })
-        })
-    }
 
     def renderCategoryTab(slug: String, title: String, curCat: String, filter: CatalogFilter): View = {
         let qs = buildGridQuery(filter#search, if (String.isEmpty(slug)) None else Some(slug), filter#sort, 1);

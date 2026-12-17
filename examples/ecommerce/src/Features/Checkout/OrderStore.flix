@@ -482,7 +482,7 @@ pub mod Features.Checkout.OrderStore {
                                 freshGc, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote,
                                 pid -> dbProductTaxClass(pid)
                             );
-                            let orderNum = "WR-" + String.toUpperCase(Random.tokenHex(4));
+                            let orderNum = "WE-" + String.toUpperCase(Random.tokenHex(4));
                             let accessToken = Random.tokenHex(16);
                             let customerEmail = match userOpt {
                                 case Some(u) => if (String.isEmpty(String.trim(input#customerEmail))) u#email else String.trim(input#customerEmail)
@@ -762,7 +762,7 @@ pub mod Features.Checkout.OrderStore {
                     let fulStatus = match newStatus {
                         case "shipped"   => "fulfilled"
                         case "delivered" => "fulfilled"
-                        case "roasted"   => "in_progress"
+                        case "processing" => "in_progress"
                         case _           => ord#fulfillmentStatus
                     };
                     let _ = Update.table("orders")

@@ -42,11 +42,11 @@ mod Unit.TestMagentoPricingAndStoreViews {
 
         // Catalog Price Rules (percent + fixed ordered by priority)
         let rules: List[CatalogPriceRule] =
-            { id = 1i64, name = "Coffee 10% Off", category = Some("coffee"), customerGroupId = None, discountKind = "percent", discountValue = 10i64, priority = 1, active = true } ::
+            { id = 1i64, name = "Audio 10% Off", category = Some("audio"), customerGroupId = None, discountKind = "percent", discountValue = 10i64, priority = 1, active = true } ::
             { id = 2i64, name = "VIP Extra $2 Off", category = None, customerGroupId = Some(3i64), discountKind = "fixed", discountValue = 200i64, priority = 2, active = true } ::
             Nil;
-        assertEq(expected = 1980i64, PricingEngine.applyCatalogPriceRules(2200i64, "coffee", Some(1i64), rules));
-        assertEq(expected = 1780i64, PricingEngine.applyCatalogPriceRules(2200i64, "coffee", Some(3i64), rules));
+        assertEq(expected = 1980i64, PricingEngine.applyCatalogPriceRules(2200i64, "audio", Some(1i64), rules));
+        assertEq(expected = 1780i64, PricingEngine.applyCatalogPriceRules(2200i64, "audio", Some(3i64), rules));
 
         // Volume Tier Pricing
         let tiers: List[TierPrice] =
@@ -96,22 +96,22 @@ mod Unit.TestMagentoPricingAndStoreViews {
             TestAssert.bodyContains("EUR", euHome);
             TestAssert.bodyContains("€", euHome);
 
-            // 3. URL Rewrite 301 redirect (/espresso -> /products/velvet-espresso-blend)
-            let rwRes = TestSession.get("/espresso", app, client);
+            // 3. URL Rewrite 301 redirect (/audio-cable -> /products/braided-ofc-audio-cable)
+            let rwRes = TestSession.get("/audio-cable", app, client);
             TestAssert.status(301, rwRes);
-            assertEq(expected = Some("/products/velvet-espresso-blend"), Response.header("Location", rwRes));
+            assertEq(expected = Some("/products/braided-ofc-audio-cable"), Response.header("Location", rwRes));
 
-            // 4. Search Synonym ("dripper" -> "pour-over")
-            let synRes = TestSession.get("/?q=dripper", app, client);
+            // 4. Search Synonym ("gan" -> "charger")
+            let synRes = TestSession.get("/?q=gan", app, client);
             TestAssert.ok(synRes);
-            TestAssert.bodyContains("Ethiopia", synRes);
+            TestAssert.bodyContains("OLED USB-C Power Meter", synRes);
 
             // 5. Newsletter Subscribe
             let subRes = TestSession.postFormWithCsrf("/newsletter/subscribe",
-                ("email", "coffee.fan@example.com") :: ("name", "Coffee Fan") :: ("return_to", "/") :: Nil, app, client);
+                ("email", "audio.fan@example.com") :: ("name", "Audio Fan") :: ("return_to", "/") :: Nil, app, client);
             TestAssert.status(303, subRes);
 
-            // 6. Volume Tier Pricing auto-applied in Cart (3x Colombia Huila #2 @ $21.00 = $63.00 instead of $72.00)
+            // 6. Volume Tier Pricing auto-applied in Cart (3x Nova Studio #2 @ $21.00 = $63.00 instead of $72.00)
             let addRes = TestSession.postFormWithCsrf("/cart/items",
                 ("product_id", "2") :: ("quantity", "3") :: Nil, app, client);
             TestAssert.status(303, addRes);

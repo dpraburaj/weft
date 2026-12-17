@@ -31,7 +31,7 @@ mod Unit.TestAdminApi {
     @Test
     pub def testPureJwtTokenIssuanceGuardsAndKeysetPagination(): Unit \ Assert = {
         let seedOrder: Order = {
-            id = 1i64, orderNumber = "WR-SEED-1", userId = Some(1i64), customerEmail = "ada@example.com",
+            id = 1i64, orderNumber = "WE-SEED-1", userId = Some(1i64), customerEmail = "ada@example.com",
             accessToken = "tok-seed-1", idempotencyKey = None, paymentMethod = "card", currencyCode = "USD",
             shippingName = "Ada", address = "12 Engine Way", city = "Portland", stateRegion = "OR",
             postalCode = "97209", country = "United States", shippingMethod = "standard",
@@ -42,8 +42,8 @@ mod Unit.TestAdminApi {
         };
         let seedItem: OrderItem = {
             id = 1i64, orderId = 1i64, productId = 1i64, variantId = 1i64,
-            variantTitle = "250g / Whole Bean", sku = "COF-ETH-01",
-            productName = "Ethiopia Yirgacheffe Washed", unitCents = 2200i64,
+            variantTitle = "USB-C / Matte Black", sku = "AUD-DAC-01",
+            productName = "Pulse USB-C DAC & Headphone Amp", unitCents = 2200i64,
             quantity = 2, fulfilledQuantity = 0, refundedQuantity = 0, lineTotalCents = 4400i64
         };
         let _ = PureHarness.runPureShopWithOrders(seedOrder :: Nil, seedItem :: Nil, app -> {
@@ -54,7 +54,7 @@ mod Unit.TestAdminApi {
             let custTokRes = TestClient.send(
                 Request.make(Method.Post, "/api/auth/token")
                     |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withBody("{\"email\":\"ada@example.com\",\"password\":\"coffee123\"}"),
+                    |> Request.withBody("{\"email\":\"ada@example.com\",\"password\":\"tech123\"}"),
                 app
             );
             TestAssert.status(401, custTokRes);
@@ -63,7 +63,7 @@ mod Unit.TestAdminApi {
             let adminTokRes = TestClient.send(
                 Request.make(Method.Post, "/api/auth/token")
                     |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withBody("{\"email\":\"admin@weftroasters.com\",\"password\":\"admin123\"}"),
+                    |> Request.withBody("{\"email\":\"admin@weftelectronics.com\",\"password\":\"admin123\"}"),
                 app
             );
             TestAssert.ok(adminTokRes);
@@ -88,7 +88,7 @@ mod Unit.TestAdminApi {
                 app
             );
             TestAssert.ok(p2);
-            TestAssert.bodyContains("Precision 64mm Flat Burr Grinder", p2);
+            TestAssert.bodyContains("Apex 75% CNC Mechanical Keyboard", p2);
 
             // Fulfill + partial refund via Admin API
             let fulRes = TestClient.send(
@@ -121,7 +121,7 @@ mod Unit.TestAdminApi {
         assertTrue(String.contains({substr = "/api/admin/v1/orders/{id}/fulfill"}, docJson));
 
         let secret = "whsec_test_987654321";
-        let bodyJson = Json.obj(("orderNumber", Json.str("WR-HMAC-1")) :: Nil);
+        let bodyJson = Json.obj(("orderNumber", Json.str("WE-HMAC-1")) :: Nil);
         let mockResp = ClientResponse.make(200, Headers.empty(), Body.text("{\"received\":true}"));
         let reg = ShopApp.jobRegistry(Fixtures.testBaseUrl());
         let sentReqs = TestEffects.runStandard(1735689600000i64, 99i64, () ->

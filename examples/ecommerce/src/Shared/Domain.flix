@@ -916,18 +916,18 @@ pub mod Shared.Domain {
     }
 
     pub def defaultStoreSettings(): StoreSettings = {
-        storeName              = "Weft Commerce",
-        tagline                = "Modern direct-to-consumer storefront powered by Weft.",
+        storeName              = "Weft Electronics",
+        tagline                = "Precision audio, mechanical keyboards & modular desktop hardware.",
         announcementText       = "FREE SHIPPING OVER $75  ·  CODE WELCOME10 FOR 10% OFF  ·  SAVE15 ON $60+",
         freeShipThresholdCents = 7500i64,
-        supportEmail           = "support@weftcommerce.example",
-        storeAddress           = "412 NW 11th Ave, Portland, OR 97209",
+        supportEmail           = "support@weftelectronics.com",
+        storeAddress           = "548 Market St, San Francisco, CA 94104",
         currencyCode           = "USD",
         currencySymbol         = "$",
-        heroKicker             = "SEASONAL COLLECTION",
-        heroTitle              = "Curated goods crafted for everyday rituals.",
-        heroSubtitle           = "Small-batch specialty coffee, precision brew ware, and countertop essentials — shipped direct with real-time inventory and effortless checkout.",
-        accentColor            = "#9a4b26",
+        heroKicker             = "HARDWARE DROP · SERIES 04",
+        heroTitle              = "Precision electronics built for focused workspaces.",
+        heroSubtitle           = "Studio-grade audio DACs, CNC mechanical keyboards, and compact GaN power gear — shipped direct with real-time inventory and effortless checkout.",
+        accentColor            = "#1d4ed8",
         paymentMode            = "sandbox",
         guestCheckoutEnabled   = true
     }

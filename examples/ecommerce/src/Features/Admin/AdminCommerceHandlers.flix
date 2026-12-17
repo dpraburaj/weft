@@ -290,7 +290,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         let nowSec = Clock.now() / 1000i64;
         let claims = Jwt.claims()
             |> Jwt.withSubject(Auth.userId())
-            |> Jwt.withIssuer("weft-roasters")
+            |> Jwt.withIssuer("weft-electronics")
             |> Jwt.withIssuedAt(nowSec)
             |> Jwt.withExpiresAt(nowSec + 86400i64)
             |> Jwt.withClaim("name", Json.str(Auth.userName()))

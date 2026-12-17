@@ -491,8 +491,8 @@ pub mod Features.Admin.AdminMagentoViews {
                     cls("admin-inline-form"),
                     method("post"), action("/admin/search"),
                     Shared.Layout.csrfInput(csrfTok),
-                    input(Vector#{ type_("text"), name("query_text"), placeholder("Customer query (e.g. dripper)"), attr("required", "required") }),
-                    input(Vector#{ type_("text"), name("synonym_for"), placeholder("Synonym (e.g. pour-over)") }),
+                    input(Vector#{ type_("text"), name("query_text"), placeholder("Customer query (e.g. gan)"), attr("required", "required") }),
+                    input(Vector#{ type_("text"), name("synonym_for"), placeholder("Synonym (e.g. charger)") }),
                     input(Vector#{ type_("text"), name("redirect_url"), placeholder("Redirect URL (optional, e.g. /collections/featured)") }),
                     button(Vector#{ cls("admin-btn-primary"), type_("submit"), text("Save Synonym") })
                 })
@@ -904,7 +904,7 @@ pub mod Features.Admin.AdminMagentoViews {
                             cls("admin-inline-form"),
                             method("post"), action("/admin/products/${prod#id}/attributes"),
                             Shared.Layout.csrfInput(csrfTok),
-                            input(Vector#{ type_("text"), name("attr_code"), placeholder("code (e.g. roast_level)"), attr("required", "required") }),
+                            input(Vector#{ type_("text"), name("attr_code"), placeholder("code (e.g. interface)"), attr("required", "required") }),
                             input(Vector#{ type_("text"), name("attr_label"), placeholder("Label"), attr("required", "required") }),
                             input(Vector#{ type_("text"), name("attr_value"), placeholder("Value"), attr("required", "required") }),
                             button(Vector#{ cls("admin-btn-primary"), type_("submit"), text("Save Attribute") })

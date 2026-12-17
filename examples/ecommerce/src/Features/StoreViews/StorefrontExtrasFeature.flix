@@ -40,7 +40,7 @@ pub mod Features.StoreViews.StorefrontExtrasFeature {
 
     ///
     /// Magento URL Rewrite App wrapper: intercepts GET requests matching an active
-    /// `url_rewrites` record (e.g., `/espresso` -> 301 `/products/velvet-espresso-blend`)
+    /// `url_rewrites` record (e.g., `/audio-cable` -> 301 `/products/braided-ofc-audio-cable`)
     /// even when the legacy path is not a registered route.
     ///
     pub def applyUrlRewrites(app: App[ef]): App[ef + {StoreViewStore}] =

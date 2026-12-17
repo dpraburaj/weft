@@ -329,7 +329,7 @@ mod Features.Admin.AdminCatalogViews {
                             Shared.Layout.csrfInput(csrfTok),
                             div(Vector#{
                                 cls("form-row"),
-                                div(Vector#{ cls("form-group"), label(Vector#{ for_("nv-t"), text("Option Title") }), input(Vector#{ id("nv-t"), type_("text"), name("title"), placeholder("500g / Espresso"), attr("required", "required") }) }),
+                                div(Vector#{ cls("form-group"), label(Vector#{ for_("nv-t"), text("Option Title") }), input(Vector#{ id("nv-t"), type_("text"), name("title"), placeholder("USB-C / Space Gray"), attr("required", "required") }) }),
                                 div(Vector#{ cls("form-group"), label(Vector#{ for_("nv-sku"), text("SKU") }), input(Vector#{ id("nv-sku"), type_("text"), name("sku"), placeholder("SKU-500G"), attr("required", "required") }) })
                             }),
                             div(Vector#{

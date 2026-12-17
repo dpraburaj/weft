@@ -12,11 +12,11 @@ mod Integration.TestMagentoSalesDocsDownloadsAndRewrites {
         DbHarness.withTestEnv((db, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = DbHarness.loginAs("ada@example.com", "coffee123", app, ada);
-            let _ = DbHarness.loginAs("admin@weftroasters.com", "admin123", app, admin);
+            let _ = DbHarness.loginAs("ada@example.com", "tech123", app, ada);
+            let _ = DbHarness.loginAs("admin@weftelectronics.com", "admin123", app, admin);
 
-            // 1. Customer purchases seeded Downloadable Digital Product (#11: master-dial-in-handbook)
-            let dlPdp = TestSession.get("/products/master-dial-in-handbook", app, ada);
+            // 1. Customer purchases seeded Downloadable Digital Product (#11: qmk-firmware-dsp-manual)
+            let dlPdp = TestSession.get("/products/qmk-firmware-dsp-manual", app, ada);
             TestAssert.ok(dlPdp);
             TestAssert.bodyContains("Instant Digital Download", dlPdp);
             TestAssert.bodyContains("Included Digital Downloads", dlPdp);
@@ -43,14 +43,14 @@ mod Integration.TestMagentoSalesDocsDownloadsAndRewrites {
             // 2. Customer accesses /account/downloads and consumes digital file up to max_downloads (5)
             let dlPage = TestSession.get("/account/downloads", app, ada);
             TestAssert.ok(dlPage);
-            TestAssert.bodyContains("Master Dial-In Handbook", dlPage);
+            TestAssert.bodyContains("QMK Firmware", dlPage);
             let dlUrlOpt = extractHref("/downloads/", Response.body(dlPage));
             match dlUrlOpt {
                 case None => Assert.fail("Expected /downloads/<token> link on /account/downloads")
                 case Some(dlUrl) =>
                     let r1 = TestSession.get(dlUrl, app, ada);
                     TestAssert.ok(r1);
-                    TestAssert.bodyContains("Weft Master Dial-In Brewing Handbook", r1);
+                    TestAssert.bodyContains("Weft QMK Firmware & Audio DSP Manual", r1);
                     // Exhaust remaining 4 downloads (max_downloads = 5)
                     let _ = TestSession.get(dlUrl, app, ada);
                     let _ = TestSession.get(dlUrl, app, ada);
@@ -67,7 +67,7 @@ mod Integration.TestMagentoSalesDocsDownloadsAndRewrites {
             TestAssert.status(303, reRes);
             let cartAfterReorder = TestSession.get("/cart", app, ada);
             TestAssert.ok(cartAfterReorder);
-            TestAssert.bodyContains("Master Dial-In Brewing Handbook", cartAfterReorder);
+            TestAssert.bodyContains("QMK Firmware &amp; Audio DSP Manual", cartAfterReorder);
 
             // 4. Formal Sales Invoice (INV-*) was auto-created & Admin issues Credit Memo (CM-*)
             let invPage = TestSession.get("/admin/invoices", app, admin);
@@ -87,20 +87,20 @@ mod Integration.TestMagentoSalesDocsDownloadsAndRewrites {
             // 5. Admin creates a 302 URL rewrite and storefront serves live redirect
             let _ = TestSession.get("/admin/url-rewrites", app, admin);
             let rwSave = TestSession.postFormWithCsrf("/admin/url-rewrites",
-                ("request_path", "/handbook") :: ("target_path", "/products/master-dial-in-handbook") ::
+                ("request_path", "/handbook") :: ("target_path", "/products/qmk-firmware-dsp-manual") ::
                 ("redirect_code", "302") :: ("description", "Promo link") :: Nil, app, admin);
             TestAssert.status(303, rwSave);
             let rwHit = TestSession.get("/handbook", app, ada);
             TestAssert.status(302, rwHit);
-            assertEq(expected = Some("/products/master-dial-in-handbook"), Response.header("Location", rwHit));
+            assertEq(expected = Some("/products/qmk-firmware-dsp-manual"), Response.header("Location", rwHit));
 
             // 6. Storefront GraphQL against live SQLite returns seeded digital product
             let gqlReq = Request.make(Method.Post, "/graphql")
                 |> Request.withHeader("Content-Type", "application/json")
-                |> Request.withBody("{\"query\":\"{ product(slug: \\\"master-dial-in-handbook\\\") { sku productType taxClass downloadableLinks } }\"}");
+                |> Request.withBody("{\"query\":\"{ product(slug: \\\"qmk-firmware-dsp-manual\\\") { sku productType taxClass downloadableLinks } }\"}");
             let gqlRes = TestSession.send(gqlReq, app, ada);
             TestAssert.ok(gqlRes);
-            TestAssert.bodyContains("DIG-BREW-01", gqlRes);
+            TestAssert.bodyContains("DIG-DSP-01", gqlRes);
             TestAssert.bodyContains("downloadable", gqlRes);
             assertTrue(true)
         })

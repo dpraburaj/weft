@@ -43,7 +43,7 @@ mod Integration.TestSchemaDriftVerification {
 
             let mdRes = app(Request.get("/_behaviors/spec.md"));
             assertEq(expected = 200, Response.statusCode(mdRes));
-            assertTrue(String.contains({substr = "# Weft Commerce"}, Response.body(mdRes)));
+            assertTrue(String.contains({substr = "# Weft Electronics"}, Response.body(mdRes)));
 
             let oaRes = app(Request.get("/_docs/openapi.json"));
             assertEq(expected = 200, Response.statusCode(oaRes));

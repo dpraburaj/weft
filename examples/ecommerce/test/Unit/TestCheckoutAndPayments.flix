@@ -66,7 +66,7 @@ mod Unit.TestCheckoutAndPayments {
 
                 let receipt = TestSession.follow(rOk, app, guest);
                 TestAssert.ok(receipt);
-                TestAssert.bodyContains("WR-PURE-1", receipt);
+                TestAssert.bodyContains("WE-PURE-1", receipt);
                 TestAssert.bodyContains("$55.63", receipt);
 
                 // Printable guest invoice works
@@ -76,18 +76,18 @@ mod Unit.TestCheckoutAndPayments {
 
                 // Public /track lookup finds the guest order and redirects to tokenized portal
                 let _ = TestSession.get("/track", app, guest);
-                let rTrackMiss = TestSession.postFormWithCsrf("/track", ("order_number", "WR-NOPE") :: ("email", "guest@buyer.io") :: Nil, app, guest);
+                let rTrackMiss = TestSession.postFormWithCsrf("/track", ("order_number", "WE-NOPE") :: ("email", "guest@buyer.io") :: Nil, app, guest);
                 TestAssert.status(404, rTrackMiss);
 
-                let rTrackHit = TestSession.postFormWithCsrf("/track", ("order_number", "WR-PURE-1") :: ("email", "guest@buyer.io") :: Nil, app, guest);
+                let rTrackHit = TestSession.postFormWithCsrf("/track", ("order_number", "WE-PURE-1") :: ("email", "guest@buyer.io") :: Nil, app, guest);
                 TestAssert.status(303, rTrackHit);
                 TestAssert.redirectsTo(loc, rTrackHit);
 
                 // Guest submits self-service return request (RMA)
-                let rRet = TestSession.postFormWithCsrf("${loc}/return", ("reason", "Ordered wrong grind size") :: Nil, app, guest);
+                let rRet = TestSession.postFormWithCsrf("${loc}/return", ("reason", "Ordered wrong connector type") :: Nil, app, guest);
                 TestAssert.status(303, rRet);
                 let afterRet = TestSession.follow(rRet, app, guest);
-                TestAssert.bodyContains("Ordered wrong grind size", afterRet)
+                TestAssert.bodyContains("Ordered wrong connector type", afterRet)
             }
         });
         ()

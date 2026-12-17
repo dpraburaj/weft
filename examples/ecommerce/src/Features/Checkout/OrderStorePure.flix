@@ -84,7 +84,7 @@ pub mod Features.Checkout.OrderStorePure {
                                     case Ok(pay) =>
                                         let oid = Ref.get(nextOrderId);
                                         Ref.put(oid + 1i64, nextOrderId);
-                                        let orderNum = "WR-PURE-${oid}";
+                                        let orderNum = "WE-PURE-${oid}";
                                         let accessTok = "tok-pure-${oid}";
                                         let finStatus =
                                             if (pay#status == "succeeded") "paid"
@@ -230,7 +230,7 @@ pub mod Features.Checkout.OrderStorePure {
                             let fulStatus = match newStatus {
                                 case "shipped"   => "fulfilled"
                                 case "delivered" => "fulfilled"
-                                case "roasted"   => "in_progress"
+                                case "processing" => "in_progress"
                                 case _           => o#fulfillmentStatus
                             };
                             let upd = { status = newStatus, fulfillmentStatus = fulStatus | o };

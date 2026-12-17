@@ -14,7 +14,7 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin creates updates and publishes product to storefront", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
 
             let newPg = TestSession.get("/admin/products/new", app, admin);
             TestAssert.ok(newPg);
@@ -22,8 +22,8 @@ mod E2E.TestE2ECatalogAndMerchandising {
             let boundary = "----WeftE2EProdBoundary";
             let fields =
                 ("_csrf", csrfTok) :: ("sku", "COF-KEN-99") :: ("name", "Kenya Nyeri AA") ::
-                ("category", "coffee") :: ("vendor", "Weft Roasters") :: ("status", "active") ::
-                ("tags", "single-origin,washed") :: ("description", "Blackcurrant and ruby grapefruit clarity.") ::
+                ("category", "audio") :: ("vendor", "Weft Electronics") :: ("status", "active") ::
+                ("tags", "flagship-audio,washed") :: ("description", "Blackcurrant and ruby grapefruit clarity.") ::
                 ("price_cents", "2600") :: ("stock", "15") :: Nil;
             let mpBody = List.foldLeft((acc, kv) ->
                 acc + "--${boundary}\r\nContent-Disposition: form-data; name=\"${fst(kv)}\"\r\n\r\n${snd(kv)}\r\n"
@@ -51,14 +51,14 @@ mod E2E.TestE2ECatalogAndMerchandising {
     pub def testShopperSwitchesProductVariantOnDetailPageViaHtmx(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper switches product variant on detail page via HTMX", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
-            let pdp = TestSession.get("/products/ethiopia-yirgacheffe", app, shopper);
+            let pdp = TestSession.get("/products/pulse-usbc-dac-amp", app, shopper);
             TestAssert.ok(pdp);
-            TestAssert.bodyContains("250g / Whole Bean", pdp);
+            TestAssert.bodyContains("USB-C / Matte Black", pdp);
             TestAssert.bodyContains("$22.00", pdp);
 
-            let sw = TestSession.hxGet("/products/ethiopia-yirgacheffe/variant?variant_id=2", app, shopper);
+            let sw = TestSession.hxGet("/products/pulse-usbc-dac-amp/variant?variant_id=2", app, shopper);
             TestAssert.ok(sw);
-            TestAssert.bodyContains("COF-ETH-01", sw);
+            TestAssert.bodyContains("AUD-DAC-01", sw);
             assertTrue(Option.nonEmpty(Response.header("HX-Replace-Url", sw)))
         })
 
@@ -68,20 +68,20 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin manages categories and shopper filters catalog", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
 
             let _ = TestSession.get("/admin/categories", app, admin);
             let createCat = TestSession.postFormWithCsrf("/admin/categories",
-                ("slug", "merch") :: ("name", "Roastery Merch") :: ("description", "Totes and aprons") :: Nil,
+                ("slug", "merch") :: ("name", "Desk Merch") :: ("description", "Desk mats and cable ties") :: Nil,
                 app, admin);
             TestAssert.status(303, createCat);
             let catsPg = TestSession.get("/admin/categories", app, admin);
-            TestAssert.bodyContains("Roastery Merch", catsPg);
+            TestAssert.bodyContains("Desk Merch", catsPg);
 
             // Faceted filter on storefront
-            let filtered = TestSession.hxGet("/products/grid?category=coffee&min_price=20&max_price=25&in_stock=1&sort=price_asc", app, shopper);
+            let filtered = TestSession.hxGet("/products/grid?category=audio&min_price=20&max_price=25&in_stock=1&sort=price_asc", app, shopper);
             TestAssert.ok(filtered);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", filtered)
+            TestAssert.bodyContains("Pulse USB-C DAC", filtered)
         })
 
     /// MFTF Collections: Storefront smart collections + Admin creates manual collection.
@@ -93,20 +93,20 @@ mod E2E.TestE2ECatalogAndMerchandising {
 
             let idx = TestSession.get("/collections", app, shopper);
             TestAssert.ok(idx);
-            TestAssert.bodyContains("Single-Origin", idx);
-            let det = TestSession.get("/collections/single-origin", app, shopper);
+            TestAssert.bodyContains("Flagship Audio", idx);
+            let det = TestSession.get("/collections/flagship-audio", app, shopper);
             TestAssert.ok(det);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", det);
+            TestAssert.bodyContains("Pulse USB-C DAC", det);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/collections", app, admin);
             let mk = TestSession.postFormWithCsrf("/admin/collections",
-                ("handle", "barista-favorites") :: ("title", "Barista Favorites") ::
+                ("handle", "engineer-favorites") :: ("title", "Engineer Favorites") ::
                 ("description", "Staff picks") :: ("collection_type", "manual") :: Nil, app, admin);
             TestAssert.status(303, mk);
-            let pubCol = TestSession.get("/collections/barista-favorites", app, shopper);
+            let pubCol = TestSession.get("/collections/engineer-favorites", app, shopper);
             TestAssert.ok(pubCol);
-            TestAssert.bodyContains("Barista Favorites", pubCol)
+            TestAssert.bodyContains("Engineer Favorites", pubCol)
         })
 
     /// MFTF EAV Attributes & Product Type/Tax Class: Admin sets custom EAV attribute & tax class, verified on PDP.
@@ -115,7 +115,7 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin edits product EAV specs type and tax class", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
 
             let _ = TestSession.get("/admin/products/1/extras", app, admin);
             let metaRes = TestSession.postFormWithCsrf("/admin/products/1/meta",
@@ -123,16 +123,16 @@ mod E2E.TestE2ECatalogAndMerchandising {
             TestAssert.status(303, metaRes);
 
             let attrRes = TestSession.postFormWithCsrf("/admin/products/1/attributes",
-                ("attr_code", "roast_profile") :: ("attr_label", "Roast Profile") :: ("attr_value", "Nordic Light") :: Nil,
+                ("attr_code", "polling_rate") :: ("attr_label", "Polling Rate") :: ("attr_value", "1000Hz") :: Nil,
                 app, admin);
             TestAssert.status(303, attrRes);
 
-            let pdp = TestSession.get("/products/ethiopia-yirgacheffe", app, shopper);
+            let pdp = TestSession.get("/products/pulse-usbc-dac-amp", app, shopper);
             TestAssert.ok(pdp);
             TestAssert.bodyContains("Type: configurable", pdp);
             TestAssert.bodyContains("Tax: reduced", pdp);
-            TestAssert.bodyContains("Roast Profile", pdp);
-            TestAssert.bodyContains("Nordic Light", pdp)
+            TestAssert.bodyContains("Polling Rate", pdp);
+            TestAssert.bodyContains("1000Hz", pdp)
         })
 
     /// MFTF Product Links: Admin links Up-Sell & Cross-Sell products -> Up-Sell shows on PDP, Cross-Sell shows in Cart.
@@ -141,7 +141,7 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Storefront shows up sell on product page and cross sell in cart", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
 
             let _ = TestSession.get("/admin/products/2/extras", app, admin);
             let upRes = TestSession.postFormWithCsrf("/admin/products/2/links",
@@ -151,7 +151,7 @@ mod E2E.TestE2ECatalogAndMerchandising {
                 ("link_type", "crosssell") :: ("linked_product_id", "1") :: Nil, app, admin);
             TestAssert.status(303, csRes);
 
-            let pdp = TestSession.get("/products/colombia-huila-pink-bourbon", app, shopper);
+            let pdp = TestSession.get("/products/nova-studio-in-ear-monitors", app, shopper);
             TestAssert.ok(pdp);
             TestAssert.bodyContains("Recommended Upgrades (Up-Sell)", pdp);
 
@@ -160,7 +160,7 @@ mod E2E.TestE2ECatalogAndMerchandising {
             let cartPg = TestSession.get("/cart", app, shopper);
             TestAssert.ok(cartPg);
             TestAssert.bodyContains("Complete Your Setup (Cross-Sell)", cartPg);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cartPg)
+            TestAssert.bodyContains("Pulse USB-C DAC", cartPg)
         })
 
     /// MFTF Compare: Shopper adds 2 products to Compare, inspects EAV attributes & tier pricing side by side, then removes.
@@ -174,14 +174,14 @@ mod E2E.TestE2ECatalogAndMerchandising {
 
             let cmp = TestSession.get("/compare", app, shopper);
             TestAssert.ok(cmp);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cmp);
-            TestAssert.bodyContains("Colombia Huila", cmp);
-            TestAssert.bodyContains("Gedeb, Yirgacheffe, Ethiopia", cmp);
+            TestAssert.bodyContains("Pulse USB-C DAC", cmp);
+            TestAssert.bodyContains("Nova Studio", cmp);
+            TestAssert.bodyContains("USB-C 3.2 Gen 2", cmp);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/compare/remove", ("product_id", "1") :: Nil, app, shopper));
             let cmp2 = TestSession.get("/compare", app, shopper);
             TestAssert.ok(cmp2);
-            TestAssert.bodyContains("Colombia Huila", cmp2)
+            TestAssert.bodyContains("Nova Studio", cmp2)
         })
 
     /// MFTF Recently Viewed: Visiting Product #1 then Product #2 displays Product #1 in Recently Viewed shelf.
@@ -189,11 +189,11 @@ mod E2E.TestE2ECatalogAndMerchandising {
     pub def testRecentlyViewedShelfRemembersVisitedProductsInSession(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Recently viewed shelf remembers visited products in session", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
-            TestAssert.ok(TestSession.get("/products/ethiopia-yirgacheffe", app, shopper));
-            let p2 = TestSession.get("/products/colombia-huila-pink-bourbon", app, shopper);
+            TestAssert.ok(TestSession.get("/products/pulse-usbc-dac-amp", app, shopper));
+            let p2 = TestSession.get("/products/nova-studio-in-ear-monitors", app, shopper);
             TestAssert.ok(p2);
             TestAssert.bodyContains("Recently Viewed", p2);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", p2)
+            TestAssert.bodyContains("Pulse USB-C DAC", p2)
         })
 
     /// MFTF Review: Customer submits a verified review via HTMX, admin views & moderates it.
@@ -202,18 +202,18 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper submits product review and admin moderates it", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, cust);
-            let _ = TestSession.get("/products/ethiopia-yirgacheffe", app, cust);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
+            let _ = TestSession.get("/products/pulse-usbc-dac-amp", app, cust);
 
-            let revRes = TestSession.hxPostFormWithCsrf("/products/ethiopia-yirgacheffe/reviews",
+            let revRes = TestSession.hxPostFormWithCsrf("/products/pulse-usbc-dac-amp/reviews",
                 ("author_name", "Ada Lovelace") :: ("rating", "5") ::
-                ("title", "Bright jasmine cup") :: ("body", "Sweet, clean pour-over extraction.") :: Nil,
+                ("title", "Bright jasmine cup") :: ("body", "Sweet, clean usb-c extraction.") :: Nil,
                 app, cust);
             TestAssert.ok(revRes);
             TestAssert.bodyContains("Bright jasmine cup", revRes);
             TestAssert.bodyContains("Verified Buyer", revRes);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let revAdmin = TestSession.get("/admin/reviews", app, admin);
             TestAssert.ok(revAdmin);
             TestAssert.bodyContains("Bright jasmine cup", revAdmin)
@@ -225,13 +225,13 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper subscribes to back in stock alert and admin notifies", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = TestSession.get("/products/ethiopia-yirgacheffe", app, shopper);
+            let _ = TestSession.get("/products/pulse-usbc-dac-amp", app, shopper);
             TestAssert.status(303, TestSession.postFormWithCsrf("/products/1/alerts",
                 ("email", "alert-buyer@example.com") :: ("alert_type", "stock") :: Nil, app, shopper));
             TestAssert.status(303, TestSession.postFormWithCsrf("/products/1/alerts",
                 ("email", "price-watcher@example.com") :: ("alert_type", "price") :: Nil, app, shopper));
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let sysPg = TestSession.get("/admin/system", app, admin);
             TestAssert.ok(sysPg);
             TestAssert.bodyContains("alert-buyer@example.com", sysPg);
@@ -248,21 +248,21 @@ mod E2E.TestE2ECatalogAndMerchandising {
     pub def testAdminAddsWarehouseLocationAndAdjustsVariantInventory(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin adds warehouse location and adjusts variant inventory", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/inventory", app, admin);
 
             let locRes = TestSession.postFormWithCsrf("/admin/inventory/locations",
-                ("name", "Tokyo Roastery") :: ("city", "Tokyo") :: ("country", "Japan") :: Nil, app, admin);
+                ("name", "Tokyo Warehouse") :: ("city", "Tokyo") :: ("country", "Japan") :: Nil, app, admin);
             TestAssert.status(303, locRes);
 
             let adjRes = TestSession.postFormWithCsrf("/admin/variants/1/adjust",
-                ("delta", "5") :: ("reason", "restock") :: ("location", "Tokyo Roastery") :: ("note", "Weekly roast") :: Nil,
+                ("delta", "5") :: ("reason", "restock") :: ("location", "Tokyo Warehouse") :: ("note", "Weekly restock") :: Nil,
                 app, admin);
             TestAssert.status(303, adjRes);
 
             let invPg = TestSession.get("/admin/inventory", app, admin);
             TestAssert.ok(invPg);
-            TestAssert.bodyContains("Tokyo Roastery", invPg)
+            TestAssert.bodyContains("Tokyo Warehouse", invPg)
         })
 
     /// MFTF ImportExport: Admin exports catalog CSV and imports new products in bulk via RFC 4180 CSV.
@@ -271,20 +271,20 @@ mod E2E.TestE2ECatalogAndMerchandising {
         E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin exports catalog to CSV and bulk imports new products", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
 
             let csvExp = TestSession.get("/admin/products/export.csv", app, admin);
             TestAssert.ok(csvExp);
-            TestAssert.bodyContains("COF-ETH-01", csvExp);
+            TestAssert.bodyContains("AUD-DAC-01", csvExp);
 
             let _ = TestSession.get("/admin/products", app, admin);
-            let csvBody = "sku,slug,name,category,vendor,status,tags,price_cents,compare_at_price_cents,stock,description\nCOF-RW-88,rwanda-kivu-bourbon,Rwanda Kivu Bourbon,coffee,Weft Roasters,active,single-origin,2350,,12,Red plum and honey sweetness.\n";
+            let csvBody = "sku,slug,name,category,vendor,status,tags,price_cents,compare_at_price_cents,stock,description\nAUD-AMP-88,mini-desktop-headphone-amp,Mini Desktop Headphone Amp,audio,Weft Electronics,active,flagship-audio,2350,,12,Low-noise Class-A desktop amp.\n";
             let impRes = TestSession.postFormWithCsrf("/admin/products/import", ("csv_data", csvBody) :: Nil, app, admin);
             TestAssert.status(303, impRes);
 
-            let pdp = TestSession.get("/products/rwanda-kivu-bourbon", app, shopper);
+            let pdp = TestSession.get("/products/mini-desktop-headphone-amp", app, shopper);
             TestAssert.ok(pdp);
-            TestAssert.bodyContains("Rwanda Kivu Bourbon", pdp);
+            TestAssert.bodyContains("Mini Desktop Headphone Amp", pdp);
             TestAssert.bodyContains("$23.50", pdp);
             assertEq(expected = 200, Response.statusCode(pdp))
         })

@@ -137,7 +137,7 @@ pub mod Features.Api.AdminApiFeature {
     pub def protectedContractRouter(
         jwtSecret: String
     ): ContractRouter[{Req, Cache, Clock, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] = {
-        let jwtValidation = Jwt.defaultValidation() |> Jwt.withExpectedIssuer("weft-roasters");
+        let jwtValidation = Jwt.defaultValidation() |> Jwt.withExpectedIssuer("weft-electronics");
         let rawCr: ContractRouter[{Req, HttpError, ValidationError, Auth, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
             ContractRouter.empty()
                 |> ContractRouter.implement(listProductsEp(), _ -> handleListProducts())
@@ -192,7 +192,7 @@ pub mod Features.Api.AdminApiFeature {
                 let ttl = 86400i64;
                 let claims = Jwt.claims()
                     |> Jwt.withSubject("${u#id}")
-                    |> Jwt.withIssuer("weft-roasters")
+                    |> Jwt.withIssuer("weft-electronics")
                     |> Jwt.withIssuedAt(nowSec)
                     |> Jwt.withExpiresAt(nowSec + ttl)
                     |> Jwt.withClaim("name", Json.str(u#name))

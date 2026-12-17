@@ -1,10 +1,10 @@
 pub mod Shared.Money {
 
     pub def defaultCategories(): List[(String, String, String)] =
-        ("coffee",      "Single-Origin Coffee", "Seasonal washed, honey, and natural micro-lots roasted to order.") ::
-        ("grinders",    "Grinders",             "Precision burr grinders for espresso and filter brewing.") ::
-        ("brewers",     "Brewers",              "Pour-over drippers, kettles, and immersion brewers.") ::
-        ("accessories", "Accessories",          "Scales, tasting cups, and countertop essentials.") ::
+        ("audio",       "Audio & Cables",     "Studio headphones, USB-C DACs, in-ear monitors, and braided cables.") ::
+        ("keyboards",   "Keyboards & Input",  "CNC aluminum mechanical keyboards, hot-swap switches, and macro pads.") ::
+        ("displays",    "Desk & Power",       "GaN wall chargers, Thunderbolt 4 docks, and desktop power stations.") ::
+        ("accessories", "Accessories",        "OLED power meters, anodized laptop stands, and precision desk tools.") ::
         Nil
 
     pub def categories(): List[(String, String)] =
@@ -44,7 +44,7 @@ pub mod Shared.Money {
     /// Legacy-compatible fulfillment pipeline stages (plus Shopify-aligned canonical statuses).
     ///
     pub def orderStatuses(): List[String] =
-        "paid" :: "roasted" :: "shipped" :: "delivered" :: Nil
+        "paid" :: "processing" :: "shipped" :: "delivered" :: Nil
 
     pub def financialStatuses(): List[String] =
         "pending" :: "authorized" :: "paid" :: "partially_refunded" :: "refunded" :: "voided" :: Nil

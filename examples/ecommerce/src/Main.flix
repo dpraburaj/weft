@@ -197,7 +197,7 @@ mod LiveServer {
             |> noInlineApp
 
     pub def behaviorPortalUi(): BehaviorUi =
-        BehaviorUi.make("Weft Commerce", "1.0.0")
+        BehaviorUi.make("Weft Electronics", "1.0.0")
             |> BehaviorUi.withSubtitle("Every behavior below is derived directly from live dual-mode E2E tests (Pure In-Memory + Real SQLite WAL).")
             |> BehaviorUi.withEndpoints(AdminApiFeature.adminEndpointMetas())
             |> BehaviorUi.withNavLink("Storefront", "/")

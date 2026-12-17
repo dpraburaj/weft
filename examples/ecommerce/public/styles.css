@@ -1,14 +1,14 @@
 :root {
-  /* Storefront — Warm Unbleached Linen & Espresso Ink */
-  --bg: #f6f4ef;
-  --surface: #fbfaf7;
+  /* Storefront — Crisp Architectural Slate & Cobalt Hardware */
+  --bg: #f4f6f9;
+  --surface: #ffffff;
   --surface-white: #ffffff;
-  --surface-alt: #ede9e0;
-  --ink: #171614;
-  --muted: #6b665d;
-  --border: #e2ddd3;
-  --accent: #8c4a27;
-  --accent-hover: #70391c;
+  --surface-alt: #e9edf3;
+  --ink: #0f172a;
+  --muted: #5b6474;
+  --border: #dde2ea;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
   --ok: #255a3b;
   --ok-bg: #edf5ef;
   --err: #9e2a2b;
@@ -215,16 +215,93 @@ main { padding: 2.25rem 0 4.5rem; min-height: 75vh; }
 .flash-err { background: var(--err-bg); color: var(--err); border-color: #ecc6c6; }
 .field-error { color: var(--err); font-size: 0.82rem; margin: 0.3rem 0 0; font-weight: 500; }
 
-/* Underline Filter Bar */
-.filters-bar {
+/* Clean Single-Row Catalog Toolbar + Collapsible Filters Drawer */
+.catalog-toolbar-wrap {
+  margin-bottom: 1.25rem;
+}
+.catalog-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 1rem;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
-  padding-bottom: 0.85rem;
-  margin-bottom: 1.25rem;
+  padding-bottom: 0.75rem;
+}
+.toolbar-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding-top: 0.65rem;
+}
+.filter-drawer { flex: 1 1 auto; }
+.filter-drawer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  list-style: none;
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 0.32rem 0.72rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  user-select: none;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+.filter-drawer-btn::-webkit-details-marker { display: none; }
+.filter-drawer-btn::after { content: "▾"; font-size: 0.7rem; opacity: 0.7; }
+.filter-drawer[open] .filter-drawer-btn { color: var(--ink); border-color: var(--ink); }
+.filter-drawer[open] .filter-drawer-btn::after { content: "▴"; }
+.filter-drawer-btn:hover { color: var(--ink); border-color: #b4bdc9; }
+.filter-drawer-body {
+  margin-top: 0.75rem;
+  padding: 1rem 1.15rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  display: grid;
+  gap: 1rem;
+}
+.drawer-group { display: flex; flex-direction: column; gap: 0.45rem; }
+.drawer-label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.drawer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.drawer-chips { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.drawer-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.24rem 0.68rem;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.drawer-chip:hover { border-color: var(--accent); color: var(--accent); }
+.drawer-chip.active { background: var(--ink); border-color: var(--ink); color: #fff; }
+.drawer-chip-clear { background: transparent; color: var(--muted); }
+.active-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--accent);
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+  padding: 0.28rem 0.7rem;
 }
 .category-tabs { display: flex; gap: 1.35rem; flex-wrap: wrap; align-items: center; }
 .cat-tab {
@@ -498,7 +575,7 @@ th { font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercas
   background: currentColor;
 }
 .status-paid { background: #eff6ff; border-color: #dbeafe; color: #1d4ed8; }
-.status-roasted { background: #fefce8; border-color: #fef08a; color: #a16207; }
+.status-processing, .chip-processing { background: #fefce8; border-color: #fef08a; color: #a16207; }
 .status-shipped { background: #f5f3ff; border-color: #e9d5ff; color: #6d28d9; }
 .status-delivered { background: #f0fdf4; border-color: #dcfce7; color: #15803d; }
 

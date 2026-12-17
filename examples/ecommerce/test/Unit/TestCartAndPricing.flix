@@ -10,8 +10,8 @@ mod Unit.TestCartAndPricing {
     pub def testPurePricingDiscountsDynamicShippingTaxAndGiftCard(): Unit \ Assert = {
         let lines: List[CartLine] =
             {
-                lineId = 1i64, variantId = 1i64, variantTitle = "250g / Whole Bean", productId = 1i64,
-                sku = "COF-ETH-01", slug = "ethiopia-yirgacheffe", name = "Ethiopia Yirgacheffe",
+                lineId = 1i64, variantId = 1i64, variantTitle = "USB-C / Matte Black", productId = 1i64,
+                sku = "AUD-DAC-01", slug = "pulse-usbc-dac-amp", name = "Pulse USB-C DAC",
                 unitCents = 3000i64, quantity = 2, stock = 24,
                 modifiersSummary = "", modifierDeltaCents = 0i64, lineTotalCents = 6000i64
             } :: Nil;
@@ -21,7 +21,7 @@ mod Unit.TestCartAndPricing {
             expiresAt = None, automatic = false, active = true, description = "$15 off $60+"
         };
         let gc: GiftCard = {
-            id = 1i64, code = "GIFT-WR-5000", initialCents = 5000i64, balanceCents = 2000i64,
+            id = 1i64, code = "GIFT-WE-5000", initialCents = 5000i64, balanceCents = 2000i64,
             recipientEmail = "ada@example.com", note = "", active = true, createdAt = "2026-01-01"
         };
         let customRates: List[ShippingRate] =
@@ -70,7 +70,7 @@ mod Unit.TestCartAndPricing {
                 TestAssert.bodyContains("$57.00", rShip);
 
                 // Apply $50 gift card => $7.00 net
-                let rGc = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WR-5000") :: Nil, app, s);
+                let rGc = TestSession.hxPostFormWithCsrf("/cart/gift-card", ("gift_card_code", "GIFT-WE-5000") :: Nil, app, s);
                 TestAssert.ok(rGc);
                 TestAssert.bodyContains("-$50.00", rGc);
                 TestAssert.bodyContains("$7.00", rGc);

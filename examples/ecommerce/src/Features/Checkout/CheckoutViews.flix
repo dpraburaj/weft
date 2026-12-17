@@ -77,7 +77,7 @@ mod Features.Checkout.CheckoutViews {
                 div(Vector#{
                     cls("form-group"),
                     label(Vector#{ for_("trk-num"), text("Order Number") }),
-                    input(Vector#{ id("trk-num"), type_("text"), name("order_number"), value(orderNumVal), attr("placeholder", "WR-A1B2C3D4"), attr("required", "required") })
+                    input(Vector#{ id("trk-num"), type_("text"), name("order_number"), value(orderNumVal), attr("placeholder", "WE-A1B2C3D4"), attr("required", "required") })
                 }),
                 div(Vector#{
                     cls("form-group"),

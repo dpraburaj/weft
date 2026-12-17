@@ -15,7 +15,7 @@ A self-hostable, white-label e-commerce storefront, guest & member checkout, **g
 * **Gateway-Agnostic `PaymentGateway` Algebraic Effect:** Commerce logic (`OrderStore`, `CheckoutFeature`, `PaymentWebhookFeature`) depends exclusively on the provider-independent `PaymentGateway` effect and canonical `NormalizedPaymentEvent` (`PaymentSucceeded`, `PaymentAuthorized`, `PaymentFailed`, `PaymentRefunded`) with a unified `POST /webhooks/payments/:provider` endpoint. Ships with pluggable drivers under `src/Features/Payments/Drivers/`: **Stripe** (`Stripe-Signature`), **Razorpay** (`X-Razorpay-Signature`), **Generic HTTP / Bring-Your-Own-Gateway** (`X-Payment-Signature`), **Manual/COD**, and **Sandbox** (`tok_visa_ok`, `tok_authorize_only`, `tok_declined`, `tok_insufficient_funds`). Every charge, authorization, capture, and refund is recorded in `payment_transactions`.
 * **Idempotent Atomic Checkout:** Re-submitting with the same `idempotency_key` returns the existing order without double-charging or double-deducting inventory; declined cards or insufficient stock roll back the SQLite transaction atomically.
 * **Dynamic Shipping Rates & Regional Tax Rules:** Merchant-configurable shipping rates (with optional free-shipping thresholds) and country/state-region tax rules (`rate_bps`) live-recalculated via HTMX during checkout.
-* **Discounts & Gift Cards:** Percentage, fixed-amount, free-shipping, automatic, usage-limited, and expiration-checked promo codes (`WELCOME10`, `SAVE15`, `FREESHIP`) plus atomic gift card redemption (`GIFT-WR-5000`).
+* **Discounts & Gift Cards:** Percentage, fixed-amount, free-shipping, automatic, usage-limited, and expiration-checked promo codes (`WELCOME10`, `SAVE15`, `FREESHIP`) plus atomic gift card redemption (`GIFT-WE-5000`).
 * **Customer Portal, Wishlist, Password Reset & Returns/RMA:** Saved shipping addresses (`/account`), **Customer Wishlist** (`/wishlist`), token-hashed expiring **Password Reset** (`/forgot-password` -> `/reset-password/:token`), printable **Order Invoices** (`/orders/:id/invoice`), and self-service **Return Requests (RMA)** (`/orders/:id/return`).
 
 ### Magento Community Edition 2.4.x Enterprise Capabilities
@@ -111,10 +111,10 @@ flix run
 ```
 
 **Demo Credentials & Codes:**
-* **Customer:** `ada@example.com` / `coffee123`
-* **Admin:** `admin@weftroasters.com` / `admin123`
+* **Customer:** `ada@example.com` / `tech123`
+* **Admin:** `admin@weftelectronics.com` / `admin123`
 * **Discount Codes:** `WELCOME10` (10% off) · `SAVE15` ($15 off $60+) · `FREESHIP` (free shipping)
-* **Gift Card:** `GIFT-WR-5000` ($50.00 balance)
+* **Gift Card:** `GIFT-WE-5000` ($50.00 balance)
 * **Sandbox Payment Tokens:** `tok_visa_ok` (capture) · `tok_authorize_only` (authorize) · `tok_declined` (decline) · `tok_insufficient_funds` (decline)
 
 ### Production Deployment (Blank Store + Setup Wizard)
@@ -155,7 +155,7 @@ Then open `https://shop.yourdomain.com` to complete the one-time **Store Setup W
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Bind address and port. |
 | `BASE_URL` | `http://127.0.0.1:8080` | Public canonical URL used in emails, SEO links, and `sitemap.xml`. |
 | `SESSION_SECRET` | dev default | Secret used for HMAC-signed sessions, CSRF tokens, and Admin API JWTs. **Required in production.** |
-| `DB_PATH` / `DB_READ_POOL_SIZE` | `weft-roasters.db` / `4` | SQLite WAL database path and reader pool size. |
+| `DB_PATH` / `DB_READ_POOL_SIZE` | `weft-electronics.db` / `4` | SQLite WAL database path and reader pool size. |
 | `PAYMENT_PROVIDER` | `sandbox` | `stripe`, `razorpay`, `custom` (any HTTP payment gateway), `manual` (COD/invoice), or `sandbox` (dev/test tokens). |
 | `PAYMENT_WEBHOOK_SECRET` | dev default | Shared HMAC-SHA256 secret for `POST /webhooks/payments/:provider` (also accepts `STRIPE_WEBHOOK_SECRET` / `RAZORPAY_WEBHOOK_SECRET`). |
 | `STRIPE_SECRET_KEY` | — | Required when `PAYMENT_PROVIDER=stripe`. |

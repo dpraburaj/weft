@@ -14,7 +14,7 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
         E2EHarness.behavior("Store Views, Content & SEO", "Admin", "Admin creates store view and shopper switches currency live", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/stores", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/stores",
                 ("code", "ca") :: ("name", "Canada Store (CAD)") :: ("locale", "en_CA") ::
@@ -42,16 +42,16 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
         E2EHarness.behavior("Store Views, Content & SEO", "Admin", "Admin creates static CMS block and storefront renders it", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/cms-blocks", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/cms-blocks",
                 ("identifier", "home_promo") :: ("title", "Autumn Harvest Launch") ::
-                ("content", "Fresh Ethiopian & Colombian lots now roasting daily.") :: Nil, app, admin));
+                ("content", "New CNC keyboards & Studio DACs now shipping daily.") :: Nil, app, admin));
 
             let home = TestSession.get("/", app, shopper);
             TestAssert.ok(home);
             TestAssert.bodyContains("Autumn Harvest Launch", home);
-            TestAssert.bodyContains("Fresh Ethiopian &amp; Colombian lots", home)
+            TestAssert.bodyContains("New CNC keyboards &amp; Studio DACs", home)
         })
 
     /// MFTF CMS Pages: Admin creates published & draft CMS pages -> published renders 200, draft returns 404.
@@ -60,23 +60,23 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
         E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Published CMS page renders while draft page returns 404", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/pages", app, admin);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pages",
-                ("handle", "roast-calendar") :: ("title", "Weekly Roast Calendar") ::
-                ("body", "We roast every Tuesday and Friday morning.") :: ("published", "1") :: Nil, app, admin));
+                ("handle", "firmware-releases") :: ("title", "Firmware Release Notes") ::
+                ("body", "Firmware updates ship every Tuesday and Friday.") :: ("published", "1") :: Nil, app, admin));
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pages",
                 ("handle", "unreleased-faq") :: ("title", "Internal Draft FAQ") ::
                 ("body", "Draft only.") :: Nil, app, admin));
 
-            let pubPg = TestSession.get("/pages/roast-calendar", app, shopper);
+            let pubPg = TestSession.get("/pages/firmware-releases", app, shopper);
             TestAssert.ok(pubPg);
-            TestAssert.bodyContains("Weekly Roast Calendar", pubPg);
+            TestAssert.bodyContains("Firmware Release Notes", pubPg);
             TestAssert.status(404, TestSession.get("/pages/unreleased-faq", app, shopper))
         })
 
-    /// MFTF UrlRewrite: Seeded 301 `/espresso` redirects, Admin creates custom 302 `/promo-beans`, shopper follows redirect.
+    /// MFTF UrlRewrite: Seeded 301 `/audio-cable` redirects, Admin creates custom 302 `/promo-audio`, shopper follows redirect.
     @Test
     pub def testSeeded301AndAdminCreated302UrlRewritesRedirectShoppers(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Seeded 301 and admin created 302 URL rewrites redirect shoppers", (_ctx, app) -> region rc {
@@ -84,45 +84,45 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
             let shopper = TestSession.make(rc);
 
             // Seeded 301 redirect
-            let r301 = TestSession.get("/espresso", app, shopper);
+            let r301 = TestSession.get("/audio-cable", app, shopper);
             TestAssert.status(301, r301);
-            assertEq(expected = Some("/products/velvet-espresso-blend"), Response.header("Location", r301));
+            assertEq(expected = Some("/products/braided-ofc-audio-cable"), Response.header("Location", r301));
 
             // Admin creates 302 rewrite
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/url-rewrites", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/url-rewrites",
-                ("request_path", "/promo-beans") :: ("target_path", "/products/ethiopia-yirgacheffe") ::
+                ("request_path", "/promo-audio") :: ("target_path", "/products/pulse-usbc-dac-amp") ::
                 ("redirect_code", "302") :: ("description", "Campaign landing") :: Nil, app, admin));
 
-            let r302 = TestSession.get("/promo-beans", app, shopper);
+            let r302 = TestSession.get("/promo-audio", app, shopper);
             TestAssert.status(302, r302);
-            assertEq(expected = Some("/products/ethiopia-yirgacheffe"), Response.header("Location", r302))
+            assertEq(expected = Some("/products/pulse-usbc-dac-amp"), Response.header("Location", r302))
         })
 
-    /// MFTF Search: Synonym rewriting ('dripper' -> 'pour-over'), hit logging, and search redirect URL rule.
+    /// MFTF Search: Synonym rewriting ('gan' -> 'charger'), hit logging, and search redirect URL rule.
     @Test
     pub def testSearchSynonymsMatchProductsTrackHitsAndSupportRedirectUrl(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Search synonyms match products track hits and support redirect URL", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
-            // Seeded synonym: "dripper" -> "pour-over" matches Ethiopia Yirgacheffe
-            let synRes = TestSession.get("/?q=dripper", app, shopper);
+            // Seeded synonym: "gan" -> "charger" matches OLED USB-C Power Meter (and 65W GaN Charger in SQLite)
+            let synRes = TestSession.get("/?q=gan", app, shopper);
             TestAssert.ok(synRes);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", synRes);
+            TestAssert.bodyContains("OLED USB-C Power Meter", synRes);
 
             // Admin adds a direct search redirect URL for "handbook"
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let searchAdmin = TestSession.get("/admin/search", app, admin);
-            TestAssert.bodyContains("dripper", searchAdmin);
+            TestAssert.bodyContains("gan", searchAdmin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/search",
                 ("query_text", "handbook") :: ("synonym_for", "") ::
-                ("redirect_url", "/products/master-dial-in-handbook") :: Nil, app, admin));
+                ("redirect_url", "/products/qmk-firmware-dsp-manual") :: Nil, app, admin));
 
             let redirRes = TestSession.get("/?q=handbook", app, shopper);
             TestAssert.status(303, redirRes);
-            assertEq(expected = Some("/products/master-dial-in-handbook"), Response.header("Location", redirRes))
+            assertEq(expected = Some("/products/qmk-firmware-dsp-manual"), Response.header("Location", redirRes))
         })
 
     /// MFTF Newsletter: Shopper subscribes, Admin sees subscriber + token, shopper unsubscribes via token link.
@@ -133,10 +133,10 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
             let admin = TestSession.make(rc);
             let _ = TestSession.get("/", app, shopper);
             TestAssert.status(303, TestSession.postFormWithCsrf("/newsletter/subscribe",
-                ("email", "dispatch@example.com") :: ("name", "Daily Brewer") :: ("return_to", "/") :: Nil,
+                ("email", "dispatch@example.com") :: ("name", "Hardware Enthusiast") :: ("return_to", "/") :: Nil,
                 app, shopper));
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let nlAdmin = TestSession.get("/admin/newsletter", app, admin);
             TestAssert.ok(nlAdmin);
             TestAssert.bodyContains("dispatch@example.com", nlAdmin);
@@ -167,18 +167,18 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
 
             let sm = TestSession.get("/sitemap.xml", app, bot);
             TestAssert.ok(sm);
-            TestAssert.bodyContains("/products/ethiopia-yirgacheffe", sm);
-            TestAssert.bodyContains("/collections/single-origin", sm);
+            TestAssert.bodyContains("/products/pulse-usbc-dac-amp", sm);
+            TestAssert.bodyContains("/collections/flagship-audio", sm);
 
-            let htmlPdp = TestSession.get("/products/ethiopia-yirgacheffe", app, bot);
+            let htmlPdp = TestSession.get("/products/pulse-usbc-dac-amp", app, bot);
             TestAssert.ok(htmlPdp);
             TestAssert.bodyContains("application/ld+json", htmlPdp);
 
-            let jsonReq = Request.make(Method.Get, "/products/ethiopia-yirgacheffe")
+            let jsonReq = Request.make(Method.Get, "/products/pulse-usbc-dac-amp")
                 |> Request.withHeader("Accept", "application/json");
             let jsonPdp = TestSession.send(jsonReq, app, bot);
             TestAssert.ok(jsonPdp);
-            TestAssert.bodyContains("COF-ETH-01", jsonPdp)
+            TestAssert.bodyContains("AUD-DAC-01", jsonPdp)
         })
 
     /// MFTF GraphQL: Query storeConfig, storeViews, categories, collections, cmsBlocks, cmsPage & searchTerms.
@@ -192,10 +192,10 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
             );
             TestAssert.ok(res);
             TestAssert.bodyContains("currencyCode", res);
-            TestAssert.bodyContains("single-origin", res);
+            TestAssert.bodyContains("flagship-audio", res);
             TestAssert.bodyContains("home_promo", res);
             TestAssert.bodyContains("our-story", res);
-            TestAssert.bodyContains("dripper", res);
+            TestAssert.bodyContains("gan", res);
 
             // GET /graphql without query returns discovery payload
             let intro = TestSession.get("/graphql", app, client);
@@ -209,23 +209,23 @@ mod E2E.TestE2EStorefrontContentSeoAndGraphQl {
         E2EHarness.behavior("Store Views, Content & SEO", "API Client", "GraphQL returns filtered products with specs tiers and downloads", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
             let res1 = E2EHarness.postGraphQl(
-                "{ products(category: \"coffee\", pageSize: 5) { sku slug name priceCents } product(slug: \"colombia-huila-pink-bourbon\") { sku attributes tierPrices variants } }",
+                "{ products(category: \"audio\", pageSize: 5) { sku slug name priceCents } product(slug: \"nova-studio-in-ear-monitors\") { sku attributes tierPrices variants } }",
                 app, client
             );
             TestAssert.ok(res1);
-            TestAssert.bodyContains("COF-ETH-01", res1);
-            TestAssert.bodyContains("COF-COL-02", res1);
-            TestAssert.bodyContains("Huila, Colombia", res1);
+            TestAssert.bodyContains("AUD-DAC-01", res1);
+            TestAssert.bodyContains("AUD-IEM-02", res1);
+            TestAssert.bodyContains("3.5mm Balanced", res1);
             TestAssert.bodyContains("2100", res1);
 
             let res2 = E2EHarness.postGraphQl(
-                "{ product(slug: \"master-dial-in-handbook\") { sku productType taxClass downloadableLinks } }",
+                "{ product(slug: \"qmk-firmware-dsp-manual\") { sku productType taxClass downloadableLinks } }",
                 app, client
             );
             TestAssert.ok(res2);
-            TestAssert.bodyContains("DIG-BREW-01", res2);
+            TestAssert.bodyContains("DIG-DSP-01", res2);
             TestAssert.bodyContains("downloadable", res2);
-            TestAssert.bodyContains("Master Dial-In Handbook", res2)
+            TestAssert.bodyContains("QMK Firmware", res2)
         })
 
     /// MFTF GraphQL Negative Cases: Malformed JSON / syntax returns 400; unknown field returns GraphQL errors array.

@@ -44,16 +44,16 @@ pub mod Features.StoreViews.StoreViewStore {
         region rc {
             let viewsRef = Ref.fresh(rc, PricingEngine.defaultStoreViews());
             let blocksRef = Ref.fresh(rc,
-                { id = 1i64, identifier = "home_promo", title = "Volume Tier Pricing", content = "Buy 3+ bags of Colombia Huila Pink Bourbon for $21.00 each, or 6+ for $19.00 each.", active = true, updatedAt = "2026-01-01" } ::
-                { id = 2i64, identifier = "footer_guarantee", title = "Freshness Guarantee", content = "Roasted to order with 30-day self-service RMA returns.", active = true, updatedAt = "2026-01-01" } ::
+                { id = 1i64, identifier = "home_promo", title = "Volume Tier Pricing", content = "Buy 3+ units of Nova Studio In-Ear Monitors for $21.00 each, or 6+ for $19.00 each.", active = true, updatedAt = "2026-01-01" } ::
+                { id = 2i64, identifier = "footer_guarantee", title = "Hardware Warranty", content = "Tested & calibrated in San Francisco & Berlin with 30-day self-service RMA returns.", active = true, updatedAt = "2026-01-01" } ::
                 Nil
             );
             let rewritesRef = Ref.fresh(rc,
-                { id = 1i64, requestPath = "/espresso", targetPath = "/products/velvet-espresso-blend", redirectCode = 301, description = "Legacy shortcut" } ::
+                { id = 1i64, requestPath = "/audio-cable", targetPath = "/products/braided-ofc-audio-cable", redirectCode = 301, description = "Legacy shortcut" } ::
                 Nil
             );
             let searchRef = Ref.fresh(rc,
-                { id = 1i64, queryText = "dripper", synonymFor = "pour-over", redirectUrl = "", hits = 12, updatedAt = "2026-01-01" } ::
+                { id = 1i64, queryText = "gan", synonymFor = "charger", redirectUrl = "", hits = 12, updatedAt = "2026-01-01" } ::
                 Nil
             );
             let subsRef = Ref.fresh(rc, Nil);

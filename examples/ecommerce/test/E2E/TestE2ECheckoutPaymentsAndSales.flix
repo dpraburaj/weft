@@ -37,7 +37,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
 
             // Track order via /track with Order Number + Email
             match E2EHarness.extractOrderNumberFromHtml(Response.body(receipt)) {
-                case None => Assert.fail("Expected WR-* order number on guest receipt")
+                case None => Assert.fail("Expected WE-* order number on guest receipt")
                 case Some(orderNum) =>
                     let _ = TestSession.get("/track", app, guest);
                     let trk = TestSession.postFormWithCsrf("/track",
@@ -52,7 +52,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
     pub def testSubmittingSameIdempotencyKeyTwiceDoesNotCreateDuplicateOrder(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Submitting same idempotency key twice does not create duplicate order", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let _ = TestSession.get("/", app, ada);
             let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
             let _ = TestSession.get("/checkout", app, ada);
@@ -78,7 +78,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
     pub def testDeclinedCardRollsBackOrderAndKeepsCustomerCartIntact(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Declined card rolls back order and keeps customer cart intact", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_declined", "pickup", "OR", app, ada);
             TestAssert.status(422, chk);
             TestAssert.bodyContains("Payment declined", chk);
@@ -86,7 +86,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
             // Cart still contains the item after rollback
             let cart = TestSession.get("/cart", app, ada);
             TestAssert.ok(cart);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cart)
+            TestAssert.bodyContains("Pulse USB-C DAC", cart)
         })
 
     /// MFTF Authorize & Capture: Authorize-only checkout creates 'authorized' order, then Admin captures payment -> 'paid'.
@@ -95,12 +95,12 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Authorize only card places pending order and admin captures payment", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let det1 = TestSession.get("/admin/orders/${oid}", app, admin);
             TestAssert.ok(det1);
             TestAssert.bodyContains("authorized", det1);
@@ -118,12 +118,12 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Paid order auto issues formal invoice and admin can issue or void invoices", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let invPg = TestSession.get("/admin/invoices", app, admin);
             TestAssert.ok(invPg);
             TestAssert.bodyContains("INV-10001", invPg);
@@ -142,12 +142,12 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin fulfills order with carrier tracking visible to customer", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "2", "tok_visa_ok", "standard", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/orders/${oid}", app, admin);
             let ful = TestSession.postFormWithCsrf("/admin/orders/${oid}/fulfill",
                 ("carrier", "FedEx") :: ("tracking_number", "FDX-998877") :: Nil, app, admin);
@@ -166,12 +166,12 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin issues credit memo with positive and negative adjustments", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/credit-memos", app, admin);
             // Subtotal 2200 + 200 goodwill - 300 fee = 2100 ($21.00)
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/credit-memos",
@@ -192,12 +192,12 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin issues partial and full refunds tracking refunded balance", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/orders/${oid}", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/orders/${oid}/refund",
                 ("amount_cents", "1000") :: ("restock_type", "no_restock") :: ("reason", "Partial courtesy") :: Nil,
@@ -218,12 +218,12 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin cancels unfulfilled order and restocks inventory", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/orders/${oid}", app, admin);
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/orders/${oid}/cancel",
                 ("reason", "Customer changed mind") :: Nil, app, admin));
@@ -236,7 +236,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
     pub def testAdminCreatesDraftOrderSendsInvoiceAndConvertsToLiveOrder(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin creates draft order sends invoice and converts to live order", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let _ = TestSession.get("/admin/draft-orders", app, admin);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/draft-orders",
@@ -257,19 +257,19 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Customer requests return and admin approves with refund", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
             let _ = TestSession.get("/orders/${oid}", app, ada);
             TestAssert.status(303, TestSession.postFormWithCsrf("/orders/${oid}/return",
-                ("reason", "Wrong grind size ordered by mistake") :: Nil, app, ada));
+                ("reason", "Wrong connector type ordered by mistake") :: Nil, app, ada));
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let retPg = TestSession.get("/admin/returns", app, admin);
             TestAssert.ok(retPg);
-            TestAssert.bodyContains("Wrong grind size", retPg);
+            TestAssert.bodyContains("Wrong connector type", retPg);
 
             TestAssert.status(303, TestSession.postFormWithCsrf("/admin/returns/1/resolve",
                 ("decision", "approve") :: ("refund_cents", "2200") :: ("restock", "1") :: ("note", "Approved RMA") :: Nil,
@@ -284,7 +284,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "API Client", "Signed payment webhook reconciles order while bad signature returns 401", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "coffee123", app, ada);
+            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
             let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
             TestAssert.status(303, chk);
             let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
@@ -305,7 +305,7 @@ mod E2E.TestE2ECheckoutPaymentsAndSales {
             let whRes = TestSession.send(okReq, app, admin);
             TestAssert.ok(whRes);
 
-            let _ = E2EHarness.login("admin@weftroasters.com", "admin123", app, admin);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
             let det = TestSession.get("/admin/orders/${oid}", app, admin);
             TestAssert.bodyContains("paid", det)
         })

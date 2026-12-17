@@ -201,7 +201,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         let pid = Req.requireInt64Param("id");
         let form = Req.formParams();
         let name = Map.getWithDefault("name", "", form) |> String.trim;
-        let cat = Map.getWithDefault("category", "coffee", form) |> String.trim;
+        let cat = Map.getWithDefault("category", "audio", form) |> String.trim;
         let vendor = Map.getWithDefault("vendor", "Store Brand", form) |> String.trim;
         let status = Map.getWithDefault("status", "active", form) |> String.trim;
         let tags = Map.getWithDefault("tags", "", form) |> String.trim;

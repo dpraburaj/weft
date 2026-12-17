@@ -16,12 +16,12 @@ mod Unit.TestMagentoCatalogGraphQlAndSecurity {
             // 1. Storefront GraphQL API (POST /graphql) with arguments & field projection
             let gqlReq = Request.make(Method.Post, "/graphql")
                 |> Request.withHeader("Content-Type", "application/json")
-                |> Request.withBody("{\"query\":\"{ storeConfig { storeName currencyCode } storeViews { code currencyCode } product(slug: \\\"ethiopia-yirgacheffe\\\") { sku name attributes tierPrices } cmsBlocks(identifier: \\\"home_promo\\\") { identifier title } }\"}");
+                |> Request.withBody("{\"query\":\"{ storeConfig { storeName currencyCode } storeViews { code currencyCode } product(slug: \\\"pulse-usbc-dac-amp\\\") { sku name attributes tierPrices } cmsBlocks(identifier: \\\"home_promo\\\") { identifier title } }\"}");
             let gqlRes = TestSession.send(gqlReq, app, client);
             TestAssert.ok(gqlRes);
-            TestAssert.bodyContains("Weft Commerce", gqlRes);
-            TestAssert.bodyContains("COF-ETH-01", gqlRes);
-            TestAssert.bodyContains("Gedeb, Yirgacheffe, Ethiopia", gqlRes);
+            TestAssert.bodyContains("Weft Electronics", gqlRes);
+            TestAssert.bodyContains("AUD-DAC-01", gqlRes);
+            TestAssert.bodyContains("USB-C 3.2 Gen 2", gqlRes);
             TestAssert.bodyContains("home_promo", gqlRes);
 
             // Malformed GraphQL returns 400
@@ -31,11 +31,11 @@ mod Unit.TestMagentoCatalogGraphQlAndSecurity {
             TestAssert.status(400, TestSession.send(badGql, app, client));
 
             // 2. PDP renders EAV Attributes, Up-Sells (#1) & Volume Tier Pricing (#2)
-            let pdpRes = TestSession.get("/products/ethiopia-yirgacheffe", app, client);
+            let pdpRes = TestSession.get("/products/pulse-usbc-dac-amp", app, client);
             TestAssert.ok(pdpRes);
-            TestAssert.bodyContains("Gedeb, Yirgacheffe, Ethiopia", pdpRes);
+            TestAssert.bodyContains("USB-C 3.2 Gen 2", pdpRes);
             TestAssert.bodyContains("Recommended Upgrades (Up-Sell)", pdpRes);
-            let pdp2Res = TestSession.get("/products/colombia-huila-pink-bourbon", app, client);
+            let pdp2Res = TestSession.get("/products/nova-studio-in-ear-monitors", app, client);
             TestAssert.ok(pdp2Res);
             TestAssert.bodyContains("Volume Tier Pricing", pdp2Res);
 
@@ -46,9 +46,9 @@ mod Unit.TestMagentoCatalogGraphQlAndSecurity {
             TestAssert.status(303, add2);
             let cmpRes = TestSession.get("/compare", app, client);
             TestAssert.ok(cmpRes);
-            TestAssert.bodyContains("Ethiopia Yirgacheffe", cmpRes);
-            TestAssert.bodyContains("Colombia Huila", cmpRes);
-            TestAssert.bodyContains("Gedeb, Yirgacheffe, Ethiopia", cmpRes);
+            TestAssert.bodyContains("Pulse USB-C DAC", cmpRes);
+            TestAssert.bodyContains("Nova Studio", cmpRes);
+            TestAssert.bodyContains("USB-C 3.2 Gen 2", cmpRes);
             let rem1 = TestSession.postFormWithCsrf("/compare/remove", ("product_id", "1") :: Nil, app, client);
             TestAssert.status(303, rem1);
 
@@ -64,7 +64,7 @@ mod Unit.TestMagentoCatalogGraphQlAndSecurity {
     pub def testAdminAclTotp2FaAndSystemIndexersPure(): Unit \ Assert = {
         let _ = PureHarness.runPureShop(app -> region rc {
             let admin = TestSession.make(rc);
-            let _ = PureHarness.loginPure("admin@weftroasters.com", "admin123", app, admin);
+            let _ = PureHarness.loginPure("admin@weftelectronics.com", "admin123", app, admin);
 
             // 1. Admin Security page: ACL roles + TOTP 2FA Setup -> Verify -> Enable -> Disable
             let secRes = TestSession.get("/admin/security", app, admin);

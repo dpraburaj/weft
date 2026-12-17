@@ -87,7 +87,7 @@ pub mod Features.Checkout.DraftOrderStore {
                             }, dItems);
                             let inp: CheckoutInput = {
                                 customerEmail = d#customerEmail, shippingName = d#customerName,
-                                address = "Custom Invoice", city = "Portland", stateRegion = "OR",
+                                address = "Custom Invoice", city = "San Francisco", stateRegion = "CA",
                                 postalCode = "97209", country = "United States", shippingMethod = "standard",
                                 paymentMethod = "card", paymentToken = "tok_visa_ok",
                                 idempotencyKey = None, customerNote = d#note
@@ -226,7 +226,7 @@ pub mod Features.Checkout.DraftOrderStore {
                     let items = dbListDraftItems(draftId);
                     if (List.isEmpty(items)) Err(DraftOrderError.EmptyDraft)
                     else {
-                        let orderNum = "WR-" + String.toUpperCase(Random.tokenHex(4));
+                        let orderNum = "WE-" + String.toUpperCase(Random.tokenHex(4));
                         let accessToken = Random.tokenHex(16);
                         let cartLines: List[CartLine] = List.map(it -> {
                             lineId = it#id, variantId = it#variantId, variantTitle = it#title, productId = it#productId,
@@ -256,7 +256,7 @@ pub mod Features.Checkout.DraftOrderStore {
                                     |> Insert.set("currency_code", "USD")
                                     |> Insert.set("shipping_name", d#customerName)
                                     |> Insert.set("address", "Custom / B2B Draft Order")
-                                    |> Insert.set("city", "Portland")
+                                    |> Insert.set("city", "San Francisco")
                                     |> Insert.set("region", "OR")
                                     |> Insert.set("postal_code", "97209")
                                     |> Insert.set("country", "United States")

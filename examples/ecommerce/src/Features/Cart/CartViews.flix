@@ -292,7 +292,7 @@ mod Features.Cart.CartViews {
                 input(Vector#{
                     type_("text"),
                     name("gift_card_code"),
-                    placeholder("Gift card (GIFT-WR-5000)"),
+                    placeholder("Gift card (GIFT-WE-5000)"),
                     value(Option.getWithDefault("", summary#giftCardCode)),
                     attr("style", "flex:1")
                 }),

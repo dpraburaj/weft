@@ -23,7 +23,7 @@ pub mod Shared.Layout {
         if (String.startsWith({prefix = "#"}, s) and (String.length(s) == 4 or String.length(s) == 7))
             s
         else
-            "#9a4b26"
+            "#1d4ed8"
     }
 
     def renderHtmlDocumentWithMeta(
@@ -150,7 +150,7 @@ pub mod Shared.Layout {
         renderHtmlDocumentWithMeta(
             "${pageTitle} — Store Setup",
             csrfTok,
-            "#9a4b26",
+            "#1d4ed8",
             None,
             None,
             main_(Vector#{
@@ -427,14 +427,14 @@ pub mod Shared.Layout {
     pub def statusChip(status: String): View = {
         let chipCls = match status {
             case "paid"                => "chip chip-paid"
-            case "authorized"          => "chip chip-roasted"
-            case "pending"             => "chip chip-roasted"
+            case "authorized"          => "chip chip-processing"
+            case "pending"             => "chip chip-processing"
             case "fulfilled"           => "chip chip-delivered"
             case "delivered"           => "chip chip-delivered"
             case "shipped"             => "chip chip-shipped"
             case "partially_fulfilled" => "chip chip-shipped"
-            case "in_progress"         => "chip chip-roasted"
-            case "roasted"             => "chip chip-roasted"
+            case "in_progress"         => "chip chip-processing"
+            case "processing"          => "chip chip-processing"
             case "unfulfilled"         => "chip chip-unfulfilled"
             case "partially_refunded"  => "chip chip-warn"
             case "refunded"            => "chip chip-cancelled"
@@ -446,7 +446,7 @@ pub mod Shared.Layout {
             case "requested"           => "chip chip-warn"
             case "rejected"            => "chip chip-cancelled"
             case "hidden"              => "chip chip-cancelled"
-            case "draft"               => "chip chip-roasted"
+            case "draft"               => "chip chip-processing"
             case "archived"            => "chip chip-cancelled"
             case "invoice_sent"        => "chip chip-shipped"
             case "completed"           => "chip chip-delivered"

@@ -9,30 +9,30 @@ pub mod Shared.Artwork {
     ///
     pub def staticArtworkUrl(prod: Product): String =
         match prod#category {
-            case "coffee" =>
-                if (String.contains({substr = "ETH"}, prod#sku))
-                    "/static/products/coffee-eth.svg"
-                else if (String.contains({substr = "COL-02"}, prod#sku))
-                    "/static/products/coffee-col.svg"
-                else if (String.contains({substr = "ESP"}, prod#sku))
-                    "/static/products/coffee-esp.svg"
+            case "audio" =>
+                if (String.contains({substr = "DAC"}, prod#sku))
+                    "/static/products/audio-dac.jpg"
+                else if (String.contains({substr = "IEM"}, prod#sku))
+                    "/static/products/audio-iem.jpg"
+                else if (String.contains({substr = "CAB"}, prod#sku))
+                    "/static/products/audio-cable.jpg"
                 else
-                    "/static/products/coffee-dec.svg"
-            case "grinders" =>
-                if (String.contains({substr = "HND"}, prod#sku))
-                    "/static/products/grinder-hand.svg"
+                    "/static/products/audio-anc.jpg"
+            case "keyboards" =>
+                if (String.contains({substr = "MAC"}, prod#sku))
+                    "/static/products/keyboard-macropad.jpg"
                 else
-                    "/static/products/grinder-flat.svg"
-            case "brewers" =>
-                if (String.contains({substr = "KET"}, prod#sku))
-                    "/static/products/brewer-kettle.svg"
+                    "/static/products/keyboard-cnc.jpg"
+            case "displays" =>
+                if (String.contains({substr = "TB4"}, prod#sku))
+                    "/static/products/power-dock.jpg"
                 else
-                    "/static/products/brewer-dripper.svg"
+                    "/static/products/power-gan.jpg"
             case _ =>
-                if (String.contains({substr = "SCL"}, prod#sku))
-                    "/static/products/accessory-scale.svg"
+                if (String.contains({substr = "PWR"}, prod#sku))
+                    "/static/products/accessory-meter.jpg"
                 else
-                    "/static/products/accessory-cups.svg"
+                    "/static/products/accessory-stand.jpg"
         }
 
     pub def productIllustration(prod: Product): View =

@@ -362,7 +362,7 @@ pub mod Support.E2EHarness {
         }
 
     pub def extractOrderNumberFromHtml(html: String): Option[String] =
-        match String.indexOf({substr = "WR-"}, html) {
+        match String.indexOf({substr = "WE-"}, html) {
             case None => None
             case Some(idx) =>
                 let rest = String.drop(idx, html);

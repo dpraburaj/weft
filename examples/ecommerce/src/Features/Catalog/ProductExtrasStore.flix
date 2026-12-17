@@ -53,11 +53,11 @@ pub mod Features.Catalog.ProductExtrasStore {
                 13i64 => { productId = 13i64, productType = "grouped",      taxClass = "taxable", allowBackorders = false, minSaleQty = 1, maxSaleQty = 99 }
             });
             let attrsRef = Ref.fresh(rc,
-                { id = 1i64, productId = 1i64, attrCode = "origin",    attrLabel = "Origin",    attrValue = "Gedeb, Yirgacheffe, Ethiopia" } ::
-                { id = 2i64, productId = 1i64, attrCode = "elevation", attrLabel = "Elevation", attrValue = "2,050m" } ::
-                { id = 3i64, productId = 1i64, attrCode = "process",   attrLabel = "Process",   attrValue = "Washed" } ::
-                { id = 4i64, productId = 2i64, attrCode = "origin",    attrLabel = "Origin",    attrValue = "Huila, Colombia" } ::
-                { id = 5i64, productId = 2i64, attrCode = "process",   attrLabel = "Process",   attrValue = "Washed Pink Bourbon" } ::
+                { id = 1i64, productId = 1i64, attrCode = "interface", attrLabel = "Interface", attrValue = "USB-C 3.2 Gen 2" } ::
+                { id = 2i64, productId = 1i64, attrCode = "impedance", attrLabel = "Impedance", attrValue = "32 Ohm" } ::
+                { id = 3i64, productId = 1i64, attrCode = "finish",    attrLabel = "Finish",    attrValue = "Anodized" } ::
+                { id = 4i64, productId = 2i64, attrCode = "interface", attrLabel = "Interface", attrValue = "3.5mm Balanced" } ::
+                { id = 5i64, productId = 2i64, attrCode = "finish",    attrLabel = "Finish",    attrValue = "Bead-Blasted Aluminum" } ::
                 Nil
             );
             let linksRef = Ref.fresh(rc,
@@ -69,7 +69,7 @@ pub mod Features.Catalog.ProductExtrasStore {
                 Nil
             );
             let dlLinksRef = Ref.fresh(rc,
-                { id = 1i64, productId = 11i64, title = "Master Dial-In Handbook v2.4 (Complete Guide)", fileUrl = "handbook-v2.4.txt", fileContent = "# Weft Master Dial-In Brewing Handbook v2.4\n\n1. Filter Baseline: 18g coffee : 300g water (93C).\n", mimeType = "text/plain; charset=utf-8", maxDownloads = 5 } ::
+                { id = 1i64, productId = 11i64, title = "QMK Firmware & Audio DSP Manual v2.4 (Complete Guide)", fileUrl = "dsp-manual-v2.4.txt", fileContent = "# Weft QMK Firmware & Audio DSP Manual v2.4\n\n1. QMK Flashing: Hold Boot + Plug USB-C, flash via qmk flash.\n", mimeType = "text/plain; charset=utf-8", maxDownloads = 5 } ::
                 Nil
             );
             let custDlRef = Ref.fresh(rc, Nil);
