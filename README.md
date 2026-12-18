@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early Alpha / Experimental Playground:** Weft is an alpha framework for exploring web development with algebraic effects in Flix. APIs will break without notice and it is **not intended for production use**.
 
-An idiomatic, lightweight web framework for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**. See [PHILOSOPHY.md](PHILOSOPHY.md) for the design principles behind Weft.
+A **full-featured, batteries-included web framework** for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**. See [PHILOSOPHY.md](PHILOSOPHY.md) for the design principles behind Weft.
 
 ## Installation
 
@@ -92,26 +92,31 @@ let app: App[{ItemStore, Logger, Clock}] =
         |> Middleware.requestLogger;             // adds Logger & Clock
 ```
 
-### Pure, Zero-IO Testing
+### Dual-Mode E2E Testing & Living Behaviors (`/_behaviors`)
 
-Because `app` has no `IO` in its effect row, you can test routing, middleware, JSON/forms, sessions, CSRF, HTMX, and auth purely without sockets:
+Because `app` tracks every capability in its Flix effect row, the **exact same E2E test** runs in-process against both **100% pure in-memory handlers** (`E2E_MODE=pure`, zero IO/DB) and **real SQLite WAL / PostgreSQL handlers** (`E2E_MODE=real` or `both`), while automatically publishing plain-English product stories, verified assertions, and HTTP traces to `/_behaviors`:
 
 ```flix
-let (res, logs) = run {
-    TestClient.get("/api/items", app)
-} with TestEffects.runCollectingLogger
-  with TestEffects.runSteppingClock(1000i64, 5i64)
-  with ItemStore.runPure(seedItems);
+// Wire pure + real backends once with BehaviorRunner
+let runner = BehaviorRunner.make(
+    sc -> BehaviorRunner.bridgePureApp(
+        serve -> TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () -> serve(pureApp)),
+        1735689600000i64,
+        sc
+    ),
+    sc -> DbTest.withTempWalDb("my-app", 4, db -> sc(realCtx, wireRealApp(db)))
+);
 
-TestAssert.ok(res);
-
-// Stateful browser journeys with cookie jar, auto-CSRF, HTMX & redirects
-region rc {
+// Every E2E test is a living PM/QA/Eng spec (cookies, auto-CSRF, GraphQL, Bearer, JSON path)
+runner |> BehaviorRunner.record("Checkout", "Shopper", "Applies promo code at checkout", (_ctx, app) -> region rc {
     let browser = TestSession.make(rc);
-    let _       = TestSession.get("/login", app, browser);
-    let login   = TestSession.postFormWithCsrf("/login", ("email", "ada@example.com") :: ("password", "secret") :: Nil, app, browser);
-    TestAssert.redirectsTo("/", login)
-}
+    Behavior.action("Sign in and apply WELCOME10", () -> {
+        let login = TestSession.submitLoginForm("/login", ("email", "ada@example.com") :: ("password", "secret") :: Nil, app, browser);
+        TestAssert.redirectsTo("/", login);
+        let page  = TestSession.get("/cart", app, browser);
+        TestAssert.bodyContainsText("-$10.00", page)
+    })
+})
 ```
 
 ### Database, `Weft.Sql.*` & Migrations
@@ -131,15 +136,15 @@ let createdId = Db.transactionHttp(() ->
 
 | Area | Key Modules | Highlights |
 |---|---|---|
-| **HTTP & Routing** | `Router`, `Layer`, `Req`, `Res`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.toOpenApi`), `Layer.provide` 1-step effect wiring (no 11-effect unification limit), binary/streaming/SSE bodies, `ETag`/Range static files, zero-buffering uploads |
+| **HTTP & Routing** | `Router`, `Layer`, `Req`, `Res`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.toOpenApi`), `Layer.provide` + `Layer.seal` (1-step effect wiring with JVM 64KB method-limit protection), binary/streaming/SSE bodies, `ETag`/Range static files, zero-buffering uploads |
 | **Views, HTMX & Forms** | `View`, `HtmlDoc`, `Htmx`, `FormView`, `Validate`, `ValidationErrors`, `Accept`, `Compression` | Pure XSS-safe single-pass HTML ADT (`IntoResponse`), `Htmx` progressive-enhancement (`pageOrFragment`, `fragmentOrRedirect`, `oob`, `withTrigger`, `csrfHeadersAttr`), `Codec`-bound `FormView` (auto constraints, `aria-invalid`, CSRF & inline `422` errors), `Accept` negotiation, `gzip`/`deflate` |
 | **Auth & Security** | `Auth`, `OptionalAuth`, `Session`, `Csrf`, `Jwt`, `OAuth2`, `Crypto`, `Middleware` | Bearer, HS256/RS256/EdDSA JWT + JWKS, OAuth2/OIDC PKCE, signed rotating sessions, CSRF, PBKDF2, CORS, CIDR-aware throttling |
-| **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Migration`, `Weft.Sql.*`, `TableCodec` | SQLite WAL read pool, pooled Postgres, nested savepoints, reversible/advisory-locked migrations, full SQL query/DML/DDL builder, single-definition `TableCodec` + live SQLite/Postgres schema drift verification |
-| **Jobs & Scheduling** | `JobQueue`, `JobStore`, `JobBackend`, `JobWorker`, `Scheduler` | Pure/InMemory/SQLite/Postgres (`SKIP LOCKED`) backends, outbox, deduplication, retries, graceful draining, interval & UTC cron |
+| **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Migration`, `Weft.Sql.*`, `TableCodec` | SQLite WAL read pool, pooled Postgres, nested savepoints, reversible/advisory-locked migrations, full SQL query/DML/DDL builder, single-definition `TableCodec` + strict two-way SQLite (`assertAllSqliteStrict`) & Postgres schema drift verification |
+| **Jobs & Scheduling** | `JobQueue`, `JobStore`, `JobBackend`, `JobWorker`, `Scheduler` | Pure/InMemory/SQLite/Postgres (`SKIP LOCKED`) backends, transactional outbox, deduplication, retries, graceful draining, interval & UTC cron |
 | **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 HTTP client |
 | **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + PubSub, Prometheus, W3C tracing, `/healthz`/`/readyz` |
-| **Contracts & Behaviors** | `Codec`, `Endpoint`, `ContractRouter`, `Behavior`, `BehaviorUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s with compile-time reverse URLs (`Endpoint.url`), generative boundary fuzzing (`ContractRouter.fuzz`), and **E2E-as-Spec Living Behaviors** (`Behavior.record`, `Behavior.recordPure`, `Behavior.recordDual` with `E2E_MODE=pure\|real\|both`, plus zero-JS PM/QA/Eng `/_behaviors` portal, Markdown/JSON exports, and `/_docs/swagger`) |
-| **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects` | Stateless & stateful cookie/CSRF/HTMX testing, diagnostic assertions, `runStandard`/`runManualClock`, `Sqlite.withInMemory` |
+| **Contracts & Behaviors** | `Codec`, `Endpoint`, `ContractRouter`, `Behavior`, `BehaviorRunner`, `BehaviorUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s with compile-time reverse URLs (`Endpoint.url`), generative boundary fuzzing (`ContractRouter.fuzz`), dual-mode E2E-as-Spec runner (`BehaviorRunner.make`/`bridgePureApp`/`record` with `E2E_MODE=pure\|real\|both` + failure snapshots), `Behavior.action(...)` PM Story View, zero-JS `/_behaviors` portal, Markdown/JSON exports, and `/_docs/swagger` |
+| **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects`, `DbTest` | Stateless & stateful cookie/auto-CSRF/HTMX/GraphQL/Bearer/HTML testing, `bodyContainsText` & `jsonPath*` assertions, 1-call `TestEffects.runWebInfra`, temp pooled WAL SQLite lifecycle (`DbTest.withTempWalDb`), and outbox email/webhook recording (`DbTest.drainJobsRecording`) |
 
 ## Examples
 
@@ -150,7 +155,7 @@ Runnable projects live in [`examples/`](examples/README.md):
 - [`sqlite-notes`](examples/sqlite-notes/) — SQLite REST API with typed `Weft.Sql.*`, migrations, `Db.transactionHttp`, `409 Conflict` mapping
 - [`background-jobs`](examples/background-jobs/) — Virtual-thread `JobWorker`, delayed jobs, backoff retries, clock-driven tests
 - [`html-ssr`](examples/html-ssr/) — Pure `Weft.View` server-rendered HTML, forms, `Middleware.errorHtml`
-- [`ecommerce`](examples/ecommerce/) — Full **Weft Commerce** platform (Magento CE 2.4.x parity, 19 algebraic-effect domain stores, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable payment drivers, GraphQL, Admin REST API, 84 dual-mode E2E behaviors, and `/_behaviors` Living Behavior Portal)
+- [`ecommerce`](examples/ecommerce/) — Full **Weft Electronics** commerce platform (inspired by Magento CE & Shopify, 24 algebraic-effect domain stores across 58 strictly verified SQLite tables, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable Stripe/Razorpay/Generic HTTP/Manual payment drivers, GraphQL, JWT Admin REST API, 118 dual-mode E2E tests / 109 living behaviors, and `/_behaviors` Living Behavior Portal)
 
 ```bash
 cd examples/hello-world && flix test && flix run
