@@ -108,12 +108,6 @@ mod LiveServer {
                 HttpClient.runWithJdkClient(jdkHttpClient, () -> S3Storage.runWithS3(s3Cfg, f))
         }
 
-    pub def noInlineApp(app: App[ef]): App[ef] = {
-        def call(req: Request): Response \ ef =
-            if (String.length(Request.path(req)) < 0) call(req) else app(req);
-        req -> call(req)
-    }
-
     pub def wireExtendedCommerceDomain(
         app: App[ShopApp.ShopEffects]
     ): App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}] =
@@ -123,7 +117,7 @@ mod LiveServer {
             |> Layer.provide(TransferAndMetaStore.runWithDb)
             |> Layer.provide(SubscriptionStore.runWithDb)
             |> Layer.provide(ContentAndAccessStore.runWithDb)
-            |> noInlineApp
+            |> Layer.seal
 
     pub def wireCatalogDomain(
         app: App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}]
@@ -135,7 +129,7 @@ mod LiveServer {
             |> Layer.provide(ReviewStore.runWithDb)
             |> Layer.provide(ShippingTaxStore.runWithDb)
             |> Layer.provide(StoreSettingsStore.runWithDb)
-            |> noInlineApp
+            |> Layer.seal
 
     pub def wireCommerceDomain(
         app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
@@ -147,7 +141,7 @@ mod LiveServer {
             |> Layer.provide(SalesDocStore.runWithDb)
             |> Layer.provide(AdminSecurityStore.runWithDb)
             |> Layer.provide(ModifierStore.runWithDb)
-            |> noInlineApp
+            |> Layer.seal
 
     pub def wireCartAndUser(
         app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
@@ -155,12 +149,12 @@ mod LiveServer {
         app
             |> Layer.provide(CartStore.runWithDb)
             |> Layer.provide(UserStore.runWithDb)
-            |> noInlineApp
+            |> Layer.seal
 
     pub def wireOrderStoreOnly(
         app: App[{OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue}]
     ): App[{ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-        (req -> OrderStore.runWithDb(() -> app(req))) |> noInlineApp
+        (req -> OrderStore.runWithDb(() -> app(req))) |> Layer.seal
 
     pub def wirePostOrderStores(
         app: App[{ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}]
@@ -170,7 +164,7 @@ mod LiveServer {
             |> Layer.provide(DraftOrderStore.runWithDb)
             |> Layer.provide(AnalyticsStore.runWithDb)
             |> Layer.provide(WebhookStore.runWithDb)
-            |> noInlineApp
+            |> Layer.seal
 
     def wireLiveInfra(
         cfg: StoreConfig,
@@ -180,9 +174,9 @@ mod LiveServer {
         app: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}]
     ): App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] = {
         let withPay: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, IO}] =
-            (app |> Layer.provide(runConfiguredPayment(cfg, jdkHttpClient))) |> noInlineApp;
+            (app |> Layer.provide(runConfiguredPayment(cfg, jdkHttpClient))) |> Layer.seal;
         let withStor: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, StorageError, PubSub, JobQueue, IO}] =
-            (withPay |> Layer.provide(runConfiguredStorage(cfg, jdkHttpClient))) |> noInlineApp;
+            (withPay |> Layer.provide(runConfiguredStorage(cfg, jdkHttpClient))) |> Layer.seal;
         let withDbInfra: App[{Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, HttpError, PubSub, IO}] =
             withStor
                 |> Layer.provide(SessionStore.runWithDb)
@@ -190,13 +184,13 @@ mod LiveServer {
                 |> Layer.provide(Cache.runWithDb)
                 |> Layer.provide(RateLimiter.runWithDb)
                 |> Layer.provide(StorageError.runToHttpError)
-                |> noInlineApp;
+                |> Layer.seal;
         withDbInfra
             |> Layer.provide(PubSub.runInMemory(pubsubBroker))
             |> Layer.provide(Metrics.runInMemory(metricsStore))
             |> Layer.provide(Tracing.runLogging)
             |> Layer.provide(StaticStore.runFromDir(cfg#publicDir))
-            |> noInlineApp
+            |> Layer.seal
     }
 
     pub def wireSqliteAndIo(
@@ -210,7 +204,7 @@ mod LiveServer {
             |> Layer.provide(Random.runWithSecureRandom)
             |> Layer.provide(Clock.runWithIO)
             |> Layer.provide(Logger.runWithIO)
-            |> noInlineApp
+            |> Layer.seal
 
     pub def behaviorPortalUi(): BehaviorUi =
         BehaviorUi.make("Weft Electronics", "1.0.0")

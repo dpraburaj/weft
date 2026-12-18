@@ -458,6 +458,53 @@ pub mod Weft.Sql.TableCodec {
         }
 
     ///
+    /// Strict two-way SQLite schema verification:
+    /// 1. Verifies every declared `TableMeta` in `tables` against live SQLite columns.
+    /// 2. Verifies every non-internal SQLite table (ignoring `sqlite_*`, `_weft_*`, and `ignoreTables`)
+    ///    has a corresponding `TableMeta` in `tables`, catching newly migrated tables missing a codec!
+    ///
+    pub def verifyAllSqliteStrict(tables: List[TableMeta], ignoreTables: List[String]): Result[List[String], Unit] \ {Db, DbError} = {
+        let codecErrs = match verifyAllSqlite(tables) {
+            case Ok(())    => Nil
+            case Err(errs) => errs
+        };
+        let declaredNames = tables |> List.map(tm -> {
+            let TableMeta.TableMeta(r) = tm;
+            String.toLowerCase(r#name)
+        });
+        let ignoredLower = List.map(String.toLowerCase, ignoreTables);
+        let liveTables = Db.queryRows(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_weft_%' ORDER BY name",
+            Nil
+        ) |> List.map(Row.requireString("name"));
+        let uncoveredErrs = liveTables
+            |> List.filter(t -> {
+                let low = String.toLowerCase(t);
+                not List.memberOf(low, declaredNames) and not List.memberOf(low, ignoredLower)
+            })
+            |> List.map(t -> "Table '${t}' exists in SQLite but has no declared TableCodec");
+        let allErrs = List.append(codecErrs, uncoveredErrs);
+        if (List.isEmpty(allErrs)) Ok(()) else Err(allErrs)
+    }
+
+    ///
+    /// Strict two-way SQLite schema assertion (automatically ignores `sqlite_*` and `_weft_*` internal tables).
+    ///
+    pub def assertAllSqliteStrict(tables: List[TableMeta]): Unit \ {Db, DbError, Assert} =
+        assertAllSqliteStrictIgnoring(tables, Nil)
+
+    ///
+    /// Strict two-way SQLite schema assertion with an additional list of ignored table names.
+    ///
+    pub def assertAllSqliteStrictIgnoring(tables: List[TableMeta], ignoreTables: List[String]): Unit \ {Db, DbError, Assert} =
+        match verifyAllSqliteStrict(tables, ignoreTables) {
+            case Ok(())    => ()
+            case Err(errs) =>
+                let bulletList = errs |> List.map(e -> "  - ${e}") |> String.intercalate("\n");
+                fail("Strict SQLite schema drift detected (${List.length(errs)} mismatch(es)):\n${bulletList}")
+        }
+
+    ///
     /// Verifies `tc` against a live PostgreSQL database via `information_schema.columns`.
     ///
     pub def verifyPostgres(tc: TableCodec[row]): Result[List[String], Unit] \ {Db, DbError} =

@@ -5,118 +5,57 @@ pub mod Support.E2EHarness {
     use Support.PureHarness
     use weft::Weft.App
     use weft::Weft.Behavior
-    use weft::Weft.Behavior.BehaviorRecord
+    use weft::Weft.BehaviorRunner
+    use weft::Weft.BehaviorRunner.{Backend, DualRunner, RunContext}
     use weft::Weft.Db.Sqlite
     use weft::Weft.DbError
     use weft::Weft.Health
-    use weft::Weft.Method
-    use weft::Weft.Random
-    use weft::Weft.Request
     use weft::Weft.Response
-    use weft::Weft.Status
     use weft::Weft.TestSession
 
-    import java.lang.{Object => JObject}
-    import java.lang.Runnable
     import java.lang.System
-    import java.lang.Thread
-    import java.util.ArrayList
-    import java.util.concurrent.ArrayBlockingQueue
 
     ///
-    /// Execution backend for Dual-mode End-to-End tests:
-    /// - `Pure`: 100% pure, zero-IO, zero-SQLite in-memory handlers (`ShopApp.ShopEffects`)
-    /// - `RealDb`: Real SQLite WAL database + real `runWithDb` handlers + real `IO` clock/storage
+    /// Execution backend & context aliases for Dual-mode End-to-End tests:
+    /// - `Backend.Pure`: 100% pure, zero-IO, zero-SQLite in-memory handlers (`ShopApp.ShopEffects`)
+    /// - `Backend.Real`: Real SQLite WAL database + real `runWithDb` handlers + real `IO` clock/storage
     ///
     /// Controlled via `E2E_MODE` environment variable (`pure` | `real` | `both`, default: `both`).
     ///
-    pub enum E2EBackend with Eq, ToString {
-        case Pure
-        case RealDb
-    }
+    pub type alias E2EBackend = Backend
 
-    pub type alias E2EContext = {
-        backend = E2EBackend,
-        nowMs   = Int64
-    }
+    pub type alias E2EContext = RunContext
 
-    pub def configuredMode(): String \ IO = {
-        let raw = System.getenv("E2E_MODE");
-        if (Object.isNull(raw)) "both"
-        else String.toLowerCase(String.trim(raw))
-    }
+    pub def configuredMode(): String \ IO = Behavior.configuredMode()
 
-    pub def shouldRunPure(): Bool \ IO = {
-        let m = configuredMode();
-        m == "pure" or m == "both"
-    }
+    pub def shouldRunPure(): Bool \ IO = Behavior.shouldRunPure()
 
-    pub def shouldRunReal(): Bool \ IO = {
-        let m = configuredMode();
-        m == "real" or m == "both"
-    }
+    pub def shouldRunReal(): Bool \ IO = Behavior.shouldRunReal()
 
-    def executeRec(
-        freshStore: Bool,
-        scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
-    ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64) executeRec(freshStore, scenario)
-        else {
-            if (shouldRunPure()) runPureAsIoApp(freshStore, scenario) else ();
-            if (shouldRunReal()) {
-                if (freshStore) runFreshReal(scenario) else runReal(scenario)
-            } else ()
-        }
+    def standardRunner(): DualRunner =
+        BehaviorRunner.make(
+            sc -> BehaviorRunner.bridgePureApp(
+                serve -> PureHarness.runPureShopWithOrdersIO(Nil, Nil, serve),
+                1735689600000i64,
+                sc
+            ),
+            runReal
+        )
 
-    def behaviorRec(
-        freshStore: Bool,
-        area: String,
-        persona: String,
-        title: String,
-        scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
-    ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64) behaviorRec(freshStore, area, persona, title, scenario)
-        else {
-            let runP = shouldRunPure();
-            let runR = shouldRunReal();
-            let stepsList: ArrayList[JObject] = new ArrayList();
-            let pureMs = if (runP) {
-                let t0 = System.currentTimeMillis();
-                runPureAsIoApp(freshStore, (ctx, app) ->
-                    if (runR) scenario(ctx, app)
-                    else Behavior.withRecording(stepsList, app, recordedApp -> scenario(ctx, recordedApp))
-                );
-                Int64.max(0i64, System.currentTimeMillis() - t0)
-            } else 0i64;
-            let realMs = if (runR) {
-                let t0 = System.currentTimeMillis();
-                let runner = if (freshStore) runFreshReal else runReal;
-                runner((ctx, app) ->
-                    Behavior.withRecording(stepsList, app, recordedApp -> scenario(ctx, recordedApp))
-                );
-                Int64.max(0i64, System.currentTimeMillis() - t0)
-            } else 0i64;
-            let rec: BehaviorRecord = {
-                id          = Behavior.slugify("${area}-${title}"),
-                area        = area,
-                persona     = persona,
-                title       = title,
-                pureRan     = runP,
-                purePassed  = runP,
-                pureMs      = pureMs,
-                realRan     = runR,
-                realPassed  = runR,
-                realMs      = realMs,
-                steps       = Behavior.collectSteps(stepsList),
-                updatedAtMs = System.currentTimeMillis()
-            };
-            Behavior.writeBehavior(Behavior.defaultDir(), rec)
-        }
+    def freshRunner(): DualRunner =
+        BehaviorRunner.make(
+            sc -> BehaviorRunner.bridgePureApp(
+                serve -> PureHarness.runPureFreshStoreIO(serve),
+                1735689600000i64,
+                sc
+            ),
+            runFreshReal
+        )
 
     ///
     /// Primary E2E Behavior entrypoint: runs `scenario` against `E2E_MODE` (`pure` | `real` | `both`)
-    /// and automatically publishes the verified behavior + live HTTP trace to `build/behaviors/*.json`
-    /// for the PM / QA / Engineering portal (`/_behaviors`).
+    /// and automatically publishes the verified behavior + live HTTP trace (including failure snapshots)
+    /// to `build/behaviors/*.json` for the PM / QA / Engineering portal (`/_behaviors`).
     ///
     pub def behavior(
         area: String,
@@ -124,7 +63,7 @@ pub mod Support.E2EHarness {
         title: String,
         scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
     ): Unit \ {IO, Assert} =
-        behaviorRec(false, area, persona, title, scenario)
+        standardRunner() |> BehaviorRunner.record(area, persona, title, scenario)
 
     ///
     /// E2E Behavior entrypoint for First-Run Setup Wizard tests on an uninitialized store.
@@ -135,7 +74,7 @@ pub mod Support.E2EHarness {
         title: String,
         scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
     ): Unit \ {IO, Assert} =
-        behaviorRec(true, area, persona, title, scenario)
+        freshRunner() |> BehaviorRunner.record(area, persona, title, scenario)
 
     ///
     /// Single E2E entrypoint: runs `scenario` against the backend(s) configured by `E2E_MODE`
@@ -144,7 +83,7 @@ pub mod Support.E2EHarness {
     pub def execute(
         scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
     ): Unit \ {IO, Assert} =
-        executeRec(false, scenario)
+        standardRunner() |> BehaviorRunner.execute(scenario)
 
     ///
     /// Single E2E entrypoint for First-Run Setup Wizard tests on an uninitialized store.
@@ -152,46 +91,7 @@ pub mod Support.E2EHarness {
     pub def executeFreshStore(
         scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
     ): Unit \ {IO, Assert} =
-        executeRec(true, scenario)
-
-    def runPureAsIoApp(
-        freshStore: Bool,
-        scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
-    ): Unit \ {IO, Assert} = {
-        let reqQ = new ArrayBlockingQueue(1);
-        let resQ = new ArrayBlockingQueue(1);
-        let task = new Runnable {
-            def $run(_this: Runnable): Unit \ IO = {
-                let serve: App[ShopApp.ShopEffects] -> Unit \ ShopApp.ShopEffects + IO = pureApp -> {
-                    def loop(): Unit \ ShopApp.ShopEffects + IO = {
-                        let raw = reqQ.take();
-                        let reqOpt: Option[Request] = unchecked_cast(raw as Option[Request]);
-                        match reqOpt {
-                            case None => ()
-                            case Some(req) =>
-                                let resp = pureApp(req);
-                                resQ.put(unchecked_cast(resp as JObject));
-                                loop()
-                        }
-                    };
-                    loop()
-                };
-                let _ = if (freshStore) PureHarness.runPureFreshStoreIO(serve)
-                        else PureHarness.runPureShopWithOrdersIO(Nil, Nil, serve);
-                ()
-            }
-        };
-        let worker = Thread.ofVirtual().name("e2e-pure").start(task);
-        let app: App[IO] = req -> {
-            reqQ.put(unchecked_cast(Some(req) as JObject));
-            unchecked_cast(resQ.take() as Response)
-        };
-        let ctx: E2EContext = { backend = E2EBackend.Pure, nowMs = 1735689600000i64 };
-        scenario(ctx, app);
-        let stop: Option[Request] = None;
-        reqQ.put(unchecked_cast(stop as JObject));
-        worker.join(1000i64)
-    }
+        freshRunner() |> BehaviorRunner.execute(scenario)
 
     ///
     /// Runs an E2E scenario 100% purely (zero IO, zero SQLite, deterministic clock `1735689600000ms`).
@@ -199,7 +99,7 @@ pub mod Support.E2EHarness {
     pub def runPure(
         scenario: (E2EContext, App[ShopApp.ShopEffects]) -> Unit \ ShopApp.ShopEffects + Assert
     ): Unit \ Assert = {
-        let ctx: E2EContext = { backend = E2EBackend.Pure, nowMs = 1735689600000i64 };
+        let ctx: E2EContext = { backend = Backend.Pure, nowMs = 1735689600000i64 };
         let _ = PureHarness.runPureShop(app -> scenario(ctx, app));
         ()
     }
@@ -211,7 +111,7 @@ pub mod Support.E2EHarness {
         scenario: (E2EContext, App[IO]) -> Unit \ IO + Assert
     ): Unit \ {IO, Assert} =
         DbHarness.withTestEnv((_db, app) -> {
-            let ctx: E2EContext = { backend = E2EBackend.RealDb, nowMs = System.currentTimeMillis() };
+            let ctx: E2EContext = { backend = Backend.Real, nowMs = System.currentTimeMillis() };
             scenario(ctx, app)
         })
 
@@ -221,7 +121,7 @@ pub mod Support.E2EHarness {
     pub def runFreshPure(
         scenario: (E2EContext, App[ShopApp.ShopEffects]) -> Unit \ ShopApp.ShopEffects + Assert
     ): Unit \ Assert = {
-        let ctx: E2EContext = { backend = E2EBackend.Pure, nowMs = 1735689600000i64 };
+        let ctx: E2EContext = { backend = Backend.Pure, nowMs = 1735689600000i64 };
         let _ = PureHarness.runPureFreshStore(app -> scenario(ctx, app));
         ()
     }
@@ -243,7 +143,7 @@ pub mod Support.E2EHarness {
                     let drainState = Health.makeDrainState();
                     let app = ShopApp.buildWithBaseUrl(Fixtures.testSecret(), 1000, Fixtures.testBaseUrl());
                     let wired = DbHarness.wireTestApp(db, drainState, Fixtures.defaultStaticAssets(), app);
-                    let ctx: E2EContext = { backend = E2EBackend.RealDb, nowMs = System.currentTimeMillis() };
+                    let ctx: E2EContext = { backend = Backend.Real, nowMs = System.currentTimeMillis() };
                     scenario(ctx, wired)
             }
         }) {
@@ -252,7 +152,7 @@ pub mod Support.E2EHarness {
         }
 
     // =========================================================================
-    // Backend-Agnostic Polymorphic E2E HTTP Helpers (work in Pure & RealDb!)
+    // Backend-Agnostic Polymorphic E2E HTTP Helpers (delegating to Weft.TestSession)
     // =========================================================================
 
     pub def login(
@@ -260,47 +160,31 @@ pub mod Support.E2EHarness {
         password: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r = {
-        let _ = TestSession.get("/login", app, browser);
-        TestSession.postFormWithCsrf(
-            "/login",
-            ("email", email) :: ("password", password) :: Nil,
-            app,
-            browser
-        )
-    }
+    ): Response \ ef + r =
+        TestSession.submitLoginForm("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
 
     pub def postJson(
         path: String,
         bodyStr: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r = {
-        let req = Request.make(Method.Post, path)
-            |> Request.withHeader("Content-Type", "application/json")
-            |> Request.withBody(bodyStr);
-        TestSession.send(req, app, browser)
-    }
+    ): Response \ ef + r =
+        TestSession.postJsonString(path, bodyStr, app, browser)
 
     pub def postGraphQl(
         gqlQuery: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r = {
-        let escaped = gqlQuery |> String.replace({src = "\""}, {dst = "\\\""});
-        postJson("/graphql", "{\"query\":\"${escaped}\"}", app, browser)
-    }
+    ): Response \ ef + r =
+        TestSession.postGraphQl(gqlQuery, app, browser)
 
     pub def getBearer(
         path: String,
         token: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r = {
-        let req = Request.make(Method.Get, path)
-            |> Request.withHeader("Authorization", "Bearer ${token}");
-        TestSession.send(req, app, browser)
-    }
+    ): Response \ ef + r =
+        TestSession.getBearer(path, token, app, browser)
 
     pub def postBearer(
         path: String,
@@ -308,13 +192,8 @@ pub mod Support.E2EHarness {
         bodyStr: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r = {
-        let req = Request.make(Method.Post, path)
-            |> Request.withHeader("Authorization", "Bearer ${token}")
-            |> Request.withHeader("Content-Type", "application/json")
-            |> Request.withBody(bodyStr);
-        TestSession.send(req, app, browser)
-    }
+    ): Response \ ef + r =
+        TestSession.postBearerJson(path, token, bodyStr, app, browser)
 
     pub def placeQuickCardOrder(
         productId: String,
@@ -343,18 +222,8 @@ pub mod Support.E2EHarness {
             Nil, app, browser)
     }
 
-    pub def extractHrefWithPrefix(prefix: String, html: String): Option[String] = {
-        let marker = "href=\"${prefix}";
-        match String.indexOf({substr = marker}, html) {
-            case None => None
-            case Some(idx) =>
-                let rest = String.drop(idx + 6, html);
-                match String.indexOf({substr = "\""}, rest) {
-                    case None    => None
-                    case Some(e) => Some(String.slice({start = 0}, {end = e}, rest))
-                }
-        }
-    }
+    pub def extractHrefWithPrefix(prefix: String, html: String): Option[String] =
+        TestSession.extractHref(prefix, Response.html(html))
 
     pub def extractOrderIdFromLocation(res: Response): Option[Int64] =
         match Response.header("Location", res) {

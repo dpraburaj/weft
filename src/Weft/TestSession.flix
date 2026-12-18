@@ -629,6 +629,97 @@ pub mod Weft.TestSession {
         )
 
     ///
+    /// Sends `POST path` with a pre-encoded JSON string body (`Content-Type: application/json`).
+    ///
+    pub def postJsonString(path: String, rawJson: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.post(path)
+                |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
+                |> Request.withBody(rawJson),
+            app,
+            s
+        )
+
+    ///
+    /// Sends a GraphQL query/mutation to `/graphql` via `POST` with properly JSON-encoded `{"query": ...}`.
+    ///
+    pub def postGraphQl(gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        postGraphQlAt("/graphql", gqlQuery, app, s)
+
+    ///
+    /// Sends a GraphQL query/mutation to `path` via `POST` with properly JSON-encoded `{"query": ...}`.
+    ///
+    pub def postGraphQlAt(path: String, gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        postJson(path, Json.obj(("query", Json.str(gqlQuery)) :: Nil), app, s)
+
+    ///
+    /// Sends a one-shot `GET path` with `Authorization: Bearer <token>` without mutating session default headers.
+    ///
+    pub def getBearer(path: String, token: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.get(path)
+                |> Request.withHeader("Authorization", "Bearer ${token}")
+                |> Request.withHeader("Accept", "application/json"),
+            app,
+            s
+        )
+
+    ///
+    /// Sends a one-shot `POST path` with `Authorization: Bearer <token>` and a raw JSON string body
+    /// without mutating session default headers.
+    ///
+    pub def postBearerJson(path: String, token: String, rawJson: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+        send(
+            Request.post(path)
+                |> Request.withHeader("Authorization", "Bearer ${token}")
+                |> Request.withHeader("Content-Type", "application/json")
+                |> Request.withHeader("Accept", "application/json")
+                |> Request.withBody(rawJson),
+            app,
+            s
+        )
+
+    ///
+    /// Convenience login flow: performs `GET loginPath` (to establish a session & absorb CSRF token),
+    /// then `POST loginPath` with URL-encoded `fields` and the absorbed CSRF token.
+    ///
+    pub def submitLoginForm(
+        loginPath: String,
+        fields: List[(String, String)],
+        app: App[ef],
+        s: TestSession[r]
+    ): Response \ ef + r = {
+        let _ = get(loginPath, app, s);
+        postFormWithCsrf(loginPath, fields, app, s)
+    }
+
+    ///
+    /// Extracts the first `href="<prefix>..."` attribute value from an HTML response body.
+    ///
+    pub def extractHref(prefix: String, res: Response): Option[String] =
+        extractAttrWithPrefix("href=\"", prefix, Response.body(res))
+
+    ///
+    /// Extracts the first `action="<prefix>..."` attribute value from an HTML response body.
+    ///
+    pub def extractFormAction(prefix: String, res: Response): Option[String] =
+        extractAttrWithPrefix("action=\"", prefix, Response.body(res))
+
+    def extractAttrWithPrefix(attrHead: String, prefix: String, html: String): Option[String] = {
+        let marker = "${attrHead}${prefix}";
+        match String.indexOf({substr = marker}, html) {
+            case None => None
+            case Some(idx) =>
+                let rest = String.drop(idx + String.length(attrHead), html);
+                match String.indexOf({substr = "\""}, rest) {
+                    case None    => None
+                    case Some(e) => Some(String.slice({start = 0}, {end = e}, rest))
+                }
+        }
+    }
+
+    ///
     /// Like `postJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
     ///
     pub def postJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =

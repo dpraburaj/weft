@@ -26,26 +26,19 @@ pub mod Support.DbHarness {
     use Time.Clock
     use weft::Weft.App
     use weft::Weft.BehaviorUi
-    use weft::Weft.Body
     use weft::Weft.Cache
     use weft::Weft.ClientRequest
-    use weft::Weft.ClientResponse
     use weft::Weft.Db
     use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.SqliteConfig
     use weft::Weft.Db.SqliteDb
     use weft::Weft.DbError
+    use weft::Weft.DbTest
     use weft::Weft.Email
     use weft::Weft.Health
     use weft::Weft.Health.DrainState
-    use weft::Weft.Headers
-    use weft::Weft.HttpClient
     use weft::Weft.HttpError
     use weft::Weft.JobQueue
-    use weft::Weft.JobStore
-    use weft::Weft.JobWorker
     use weft::Weft.Layer
-    use weft::Weft.Mailer
     use weft::Weft.Metrics
     use weft::Weft.Method
     use weft::Weft.PubSub
@@ -57,15 +50,10 @@ pub mod Support.DbHarness {
     use weft::Weft.SessionStore
     use weft::Weft.SqlValue
     use weft::Weft.StaticStore
-    use weft::Weft.Status
     use weft::Weft.Storage
     use weft::Weft.StorageError
     use weft::Weft.TestSession
     use weft::Weft.Tracing
-    use weft::Weft.WorkerConfig
-
-    import java.io.{File => JFile}
-    import java.lang.System
 
     pub def withTestEnv(f: (SqliteDb, App[IO]) -> Unit \ {IO, Assert}): Unit \ {IO, Assert} =
         withTestEnvDrain((db, _drain, app) -> f(db, app))
@@ -90,37 +78,22 @@ pub mod Support.DbHarness {
             case Err(msg) => Assert.fail("Failed to open in-memory SQLite: ${msg}")
         }
 
-    pub def withPooledWalTestEnv(f: (SqliteDb, DrainState, App[IO]) -> Unit \ {IO, Assert}): Unit \ {IO, Assert} = {
-        let tmpDir = System.getProperty("java.io.tmpdir");
-        let dbFile = new JFile(tmpDir, "weft-ecommerce-wal-${System.nanoTime()}.db");
-        let dbPath = dbFile.getAbsolutePath();
-        let cfg = SqliteConfig.file(dbPath) |> SqliteConfig.withReadPoolSize(4);
-        match Sqlite.open(cfg) {
-            case Err(msg) =>
-                cleanupSqliteFiles(dbPath);
-                assertTrue(false);
-                println("Failed to open pooled WAL SQLite: ${msg}")
-            case Ok(db) =>
-                let initRes = run {
-                    Schema.initAndSeed(1000)
-                } with Sqlite.runWith(db)
-                  with DbError.runToResult
-                  with Random.runWithSecureRandom;
-                match initRes {
-                    case Err((k, msg)) =>
-                        Sqlite.close(db);
-                        cleanupSqliteFiles(dbPath);
-                        Assert.fail("Pooled WAL init failed (${k}): ${msg}")
-                    case Ok(()) =>
-                        let drainState = Health.makeDrainState();
-                        let app = ShopApp.buildWithBaseUrl(Fixtures.testSecret(), 1000, Fixtures.testBaseUrl());
-                        let wired = wireTestApp(db, drainState, Fixtures.defaultStaticAssets(), app);
-                        f(db, drainState, wired);
-                        Sqlite.close(db);
-                        cleanupSqliteFiles(dbPath)
-                }
-        }
-    }
+    pub def withPooledWalTestEnv(f: (SqliteDb, DrainState, App[IO]) -> Unit \ {IO, Assert}): Unit \ {IO, Assert} =
+        DbTest.withTempWalDb("weft-ecommerce-wal", 4, db -> {
+            let initRes = run {
+                Schema.initAndSeed(1000)
+            } with Sqlite.runWith(db)
+              with DbError.runToResult
+              with Random.runWithSecureRandom;
+            match initRes {
+                case Err((k, msg)) => Assert.fail("Pooled WAL init failed (${k}): ${msg}")
+                case Ok(()) =>
+                    let drainState = Health.makeDrainState();
+                    let app = ShopApp.buildWithBaseUrl(Fixtures.testSecret(), 1000, Fixtures.testBaseUrl());
+                    let wired = wireTestApp(db, drainState, Fixtures.defaultStaticAssets(), app);
+                    f(db, drainState, wired)
+            }
+        })
 
     pub def wireTestApp(
         db: SqliteDb,
@@ -149,7 +122,7 @@ pub mod Support.DbHarness {
                 |> Layer.provide(RateLimiter.runWithDb)
                 |> Layer.provide(Storage.runInMemory(storageStore))
                 |> Layer.provide(StorageError.runToHttpError)
-                |> LiveServer.noInlineApp;
+                |> Layer.seal;
 
         let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
             infraStep1
@@ -157,7 +130,7 @@ pub mod Support.DbHarness {
                 |> Layer.provide(Metrics.runInMemory(metricsStore))
                 |> Layer.provide(Tracing.runNoop)
                 |> Layer.provide(StaticStore.runPure(staticAssets))
-                |> LiveServer.noInlineApp;
+                |> Layer.seal;
 
         let wiredShopApp: App[IO] =
             infraWired |> LiveServer.wireSqliteAndIo(db);
@@ -181,35 +154,15 @@ pub mod Support.DbHarness {
         emails
     }
 
-    pub def drainJobsWithHttp(db: SqliteDb): (List[Email], List[ClientRequest]) \ IO = {
-        let reg = ShopApp.jobRegistry(Fixtures.testBaseUrl());
-        let cfg = WorkerConfig.default();
-        let mockResp = ClientResponse.make(200, Headers.empty(), Body.text("{\"ok\":true}"));
-        let step1 = () -> {
-            let ((_, sentEmails), sentReqs) =
-                HttpClient.runRecording(_ -> Ok(mockResp), () ->
-                    Mailer.runRecording(() -> JobWorker.drain(cfg, reg))
-                );
-            (sentEmails, sentReqs)
-        };
-        let res = run {
-            step1()
-        } with WebhookStore.runWithDb
-          with JobStore.runWithDb
-          with Sqlite.runWith(db)
-          with DbError.runToResult
-          with Clock.runWithIO
-          with Logger.runWithIO;
-        match res {
-            case Ok(pair) => pair
-            case Err(_)   => (Nil, Nil)
-        }
-    }
+    pub def drainJobsWithHttp(db: SqliteDb): (List[Email], List[ClientRequest]) \ IO =
+        DbTest.drainJobsRecordingWith(
+            db,
+            ShopApp.jobRegistry(Fixtures.testBaseUrl()),
+            f -> WebhookStore.runWithDb(f)
+        )
 
-    pub def loginAs(email: String, password: String, app: App[IO], browser: TestSession[r]): Response \ {IO, r} = {
-        let _ = TestSession.get("/login", app, browser);
-        TestSession.postFormWithCsrf("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
-    }
+    pub def loginAs(email: String, password: String, app: App[IO], browser: TestSession[r]): Response \ {IO, r} =
+        TestSession.submitLoginForm("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
 
     // --- SQLite Inspection Helpers ---
 
@@ -294,13 +247,6 @@ pub mod Support.DbHarness {
             }) |> Option.getWithDefault(fallback)
         } with Sqlite.runWith(db) with DbError.runToResult;
         Result.getWithDefault(fallback, res)
-    }
-
-    def cleanupSqliteFiles(dbPath: String): Unit \ IO = {
-        let _ = (new JFile(dbPath)).delete();
-        let _ = (new JFile("${dbPath}-wal")).delete();
-        let _ = (new JFile("${dbPath}-shm")).delete();
-        ()
     }
 
 }

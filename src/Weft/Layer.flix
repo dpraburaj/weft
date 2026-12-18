@@ -2,6 +2,7 @@ pub mod Weft.Layer {
     use Weft.App
     use Weft.Handler
     use Weft.Layer
+    use Weft.Request
     use Weft.Response
 
     ///
@@ -66,6 +67,26 @@ pub mod Weft.Layer {
     ///
     pub def execThunk(thunk: Unit -> a \ ef): a \ ef =
         thunk()
+
+    ///
+    /// Prevents Flix from inlining an `App[ef]` across deep `Layer.provide` chains,
+    /// avoiding the JVM 64KB bytecode method-size limit (`MethodTooLargeException`) on
+    /// large multi-effect applications while preserving zero-overhead dispatch.
+    ///
+    pub def seal(app: App[ef]): App[ef] = {
+        def call(req: Request): Response \ ef =
+            if (String.length(Request.path(req)) < 0) call(req) else app(req);
+        req -> call(req)
+    }
+
+    ///
+    /// Prevents Flix from inlining a zero-argument thunk across deep `Layer.provideThunk` chains.
+    ///
+    pub def sealThunk(thunk: Unit -> a \ ef): Unit -> a \ ef = {
+        def call(depth: Int32): a \ ef =
+            if (depth < 0) call(depth + 1) else thunk();
+        () -> call(0)
+    }
 
     // --- Reusable Composable `Layer[efIn, efOut]` Bundles ---
 

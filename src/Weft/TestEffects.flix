@@ -2,7 +2,14 @@ pub mod Weft.TestEffects {
     use Logger.Severity
     use Time.Clock
     use Time.TimeUnit
+    use Weft.Cache
+    use Weft.Metrics
     use Weft.Random
+    use Weft.RateLimiter
+    use Weft.SessionStore
+    use Weft.Span
+    use Weft.StaticStore
+    use Weft.Tracing
 
     ///
     /// Pure handler for Flix's `Logger` effect that discards all log messages.
@@ -102,6 +109,32 @@ pub mod Weft.TestEffects {
         } with runSilentLogger
           with runFixedClock(nowMs)
           with Random.runDeterministic(seed)
+
+    ///
+    /// One-call pure runner discharging the full standard Weft web infrastructure stack
+    /// (`Logger`, `Clock`, `Random`, `Tracing`, `Metrics`, `SessionStore`, `Cache`,
+    /// `RateLimiter`, and `StaticStore`) with zero IO and zero SQLite, returning
+    /// `(result, recordedSpans)`.
+    ///
+    pub def runWebInfra(
+        nowMs: Int64,
+        seed: Int64,
+        staticAssets: Map[String, Vector[Int8]],
+        f: Unit -> a \ ef
+    ): (a, List[Span]) \ (ef - Logger - Clock - Random - Tracing - Metrics - SessionStore - Cache - RateLimiter - StaticStore) =
+        runStandard(nowMs, seed, () ->
+            Tracing.runRecording(() ->
+                Metrics.runPure(() ->
+                    SessionStore.runPure(() ->
+                        Cache.runPure(() ->
+                            RateLimiter.runPure(() ->
+                                StaticStore.runPure(staticAssets, f)
+                            )
+                        )
+                    )
+                )
+            )
+        )
 
     def convertFromMillis(ms: Int64, unit: TimeUnit): Int64 = match unit {
         case TimeUnit.Nanoseconds  => ms * 1000000i64

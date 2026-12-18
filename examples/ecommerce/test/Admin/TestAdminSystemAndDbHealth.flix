@@ -59,12 +59,12 @@ mod Tests.Admin.SystemAndDbHealth {
             TestAssert.bodyContains("event: catalog.summary", sse)
         })
 
-    /// Verifies that all 39 declared SQLite TableCodecs match the live migrated database schema with zero drift.
+    /// Verifies that all 58 live SQLite tables match their declared TableCodecs with zero drift and zero uncovered tables.
     @Test
     pub def testLiveSqliteSchemaMatchesAllTableCodecs(): Unit \ {IO, Assert} =
         DbHarness.withTestEnv((db, _app) -> {
             let checkRes = run {
-                TableCodec.assertAllSqlite(TableCodecs.allTableMetas())
+                TableCodec.assertAllSqliteStrict(TableCodecs.allTableMetas())
             } with Sqlite.runWith(db)
               with DbError.runToResult;
             match checkRes {

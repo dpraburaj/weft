@@ -71,6 +71,26 @@ pub mod Weft.TestAssert {
     }
 
     ///
+    /// Asserts that `res` is an HTTP redirect (`301`/`302`/`303`/`307`/`308`) and returns
+    /// its `Location` header value (recording it as a verified behavior assertion).
+    ///
+    pub def redirectLocation(res: Response): String \ Assert = {
+        let loc = requireRedirectLocation(res);
+        Behavior.noteAssertion("Redirects to ${loc}");
+        loc
+    }
+
+    ///
+    /// Behavior-aware equality assertion that both verifies `actual == expected` and records
+    /// a plain-English assertion for `Weft.BehaviorUi` (`/_behaviors`).
+    ///
+    pub def eq(label: String, expected: a, actual: a): Unit \ Assert with Eq[a], ToString[a] =
+        if (actual == expected)
+            Behavior.noteAssertion("${label} equals ${expected}")
+        else
+            Assert.fail("Expected ${label} to equal '${expected}', got '${actual}'")
+
+    ///
     /// Asserts that `res` carries an HTMX `HX-Redirect` header equal to `expectedLocation`.
     ///
     pub def hxRedirectsTo(expectedLocation: String, res: Response): Unit \ Assert =
@@ -87,6 +107,20 @@ pub mod Weft.TestAssert {
             Behavior.noteAssertion("Response contains \"${substr}\"")
         else Assert.fail(
             "Expected body to contain '${substr}' (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}"
+        )
+    }
+
+    ///
+    /// Asserts that the HTML-unescaped text of `res` contains `plainText`
+    /// (decodes `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&#x27;`, and `&nbsp;` so plain-English
+    /// checks like `"Subscribe & Save"` or `"'archived'"` match rendered HTML naturally).
+    ///
+    pub def bodyContainsText(plainText: String, res: Response): Unit \ Assert = {
+        let b = unescapeHtmlEntities(Response.body(res));
+        if (String.contains({substr = plainText}, b))
+            Behavior.noteAssertion("Response text contains \"${plainText}\"")
+        else Assert.fail(
+            "Expected unescaped body text to contain '${plainText}' (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}"
         )
     }
 
@@ -210,6 +244,63 @@ pub mod Weft.TestAssert {
         }
     }
 
+    ///
+    /// Traverses a dot-separated path (e.g. `"data.product.slug"`) inside a JSON response,
+    /// failing with a diagnostic message if any segment is missing.
+    ///
+    pub def jsonPath(dottedPath: String, res: Response): Json \ Assert = {
+        let root = json(res);
+        let segs = String.splitOn({substr = "."}, dottedPath) |> List.filter(s -> not String.isEmpty(s));
+        def step(cur: Json, rem: List[String]): Option[Json] =
+            match rem {
+                case Nil       => Some(cur)
+                case k :: rest =>
+                    match Json.getField(k, cur) {
+                        case Some(next) => step(next, rest)
+                        case None       => None
+                    }
+            };
+        match step(root, segs) {
+            case Some(v) => v
+            case None =>
+                Assert.fail("Expected JSON path '${dottedPath}' to exist (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}");
+                Json.nullValue()
+        }
+    }
+
+    ///
+    /// Asserts that the nested JSON value at `dottedPath` equals `expected`.
+    ///
+    pub def jsonPathEq(dottedPath: String, expected: Json, res: Response): Unit \ Assert = {
+        let actual = jsonPath(dottedPath, res);
+        if (actual == expected)
+            Behavior.noteAssertion("JSON '${dottedPath}' = ${Json.encode(expected)}")
+        else
+            Assert.fail("Expected JSON '${dottedPath}' = ${Json.encode(expected)}, got ${Json.encode(actual)} (HTTP ${Response.statusCode(res)})")
+    }
+
+    ///
+    /// Extracts a JSON string at `dottedPath`, failing with a diagnostic message if missing or non-string.
+    ///
+    pub def jsonPathString(dottedPath: String, res: Response): String \ Assert =
+        match jsonPath(dottedPath, res) {
+            case Json.JString(s) => s
+            case other =>
+                Assert.fail("Expected JSON string at '${dottedPath}', got ${Json.encode(other)}");
+                ""
+        }
+
+    ///
+    /// Extracts a JSON integer (`Int64`) at `dottedPath`, failing with a diagnostic message if missing or non-integer.
+    ///
+    pub def jsonPathInt64(dottedPath: String, res: Response): Int64 \ Assert =
+        match jsonPath(dottedPath, res) {
+            case Json.JInt(n) => n
+            case other =>
+                Assert.fail("Expected JSON integer at '${dottedPath}', got ${Json.encode(other)}");
+                0i64
+        }
+
     // --- HTML / Form Assertions ---
 
     ///
@@ -255,6 +346,16 @@ pub mod Weft.TestAssert {
             }
         }
     }
+
+    def unescapeHtmlEntities(raw: String): String =
+        raw
+            |> String.replace({src = "&amp;"},  {dst = "&"})
+            |> String.replace({src = "&lt;"},   {dst = "<"})
+            |> String.replace({src = "&gt;"},   {dst = ">"})
+            |> String.replace({src = "&quot;"}, {dst = "\""})
+            |> String.replace({src = "&#39;"},  {dst = "'"})
+            |> String.replace({src = "&#x27;"}, {dst = "'"})
+            |> String.replace({src = "&nbsp;"}, {dst = " "})
 
     def bodyPreview(res: Response): String = {
         let raw = Response.body(res);

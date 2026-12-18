@@ -174,19 +174,7 @@ pub mod Support.PureHarness {
                     )
                 )
             };
-        TestEffects.runStandard(1735689600000i64, 42i64, () ->
-            Tracing.runRecording(() ->
-                Metrics.runPure(() ->
-                    SessionStore.runPure(() ->
-                        Cache.runPure(() ->
-                            RateLimiter.runPure(() ->
-                                StaticStore.runPure(Fixtures.defaultStaticAssets(), s2)
-                            )
-                        )
-                    )
-                )
-            )
-        )
+        TestEffects.runWebInfra(1735689600000i64, 42i64, Fixtures.defaultStaticAssets(), s2)
     }
 
     def runConcreteIO(
@@ -255,19 +243,7 @@ pub mod Support.PureHarness {
                     )
                 )
             };
-        TestEffects.runStandard(1735689600000i64, 42i64, () ->
-            Tracing.runRecording(() ->
-                Metrics.runPure(() ->
-                    SessionStore.runPure(() ->
-                        Cache.runPure(() ->
-                            RateLimiter.runPure(() ->
-                                StaticStore.runPure(Fixtures.defaultStaticAssets(), s2)
-                            )
-                        )
-                    )
-                )
-            )
-        )
+        TestEffects.runWebInfra(1735689600000i64, 42i64, Fixtures.defaultStaticAssets(), s2)
     }
 
     pub def loginPure(
@@ -275,14 +251,7 @@ pub mod Support.PureHarness {
         password: String,
         app: App[ShopApp.ShopEffects],
         browser: TestSession[r]
-    ): Response \ ShopApp.ShopEffects + r = {
-        let _ = TestSession.get("/login", app, browser);
-        TestSession.postFormWithCsrf(
-            "/login",
-            ("email", email) :: ("password", password) :: Nil,
-            app,
-            browser
-        )
-    }
+    ): Response \ ShopApp.ShopEffects + r =
+        TestSession.submitLoginForm("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
 
 }
