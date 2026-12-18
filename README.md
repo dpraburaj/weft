@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Early Alpha / Experimental Playground:** Weft is an alpha framework for exploring web development with algebraic effects in Flix. APIs will break without notice and it is **not intended for production use**.
 
-A **full-featured, batteries-included web framework** for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**. See [PHILOSOPHY.md](PHILOSOPHY.md) for the design principles behind Weft.
+A **full-featured, batteries-included web framework** for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**. See [PHILOSOPHY.md](PHILOSOPHY.md) for the design principles behind Weft and [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md) for best practices on writing Living Behaviors.
 
 ## Installation
 
@@ -94,7 +94,7 @@ let app: App[{ItemStore, Logger, Clock}] =
 
 ### Dual-Mode E2E Testing & Living Behaviors (`/_behaviors`)
 
-Because `app` tracks every capability in its Flix effect row, the **exact same E2E test** runs in-process against both **100% pure in-memory handlers** (`E2E_MODE=pure`, zero IO/DB) and **real SQLite WAL / PostgreSQL handlers** (`E2E_MODE=real` or `both`), while automatically publishing plain-English product stories, verified assertions, and HTTP traces to `/_behaviors`:
+Because `app` tracks every capability in its Flix effect row, the **exact same E2E test** runs in-process against both **100% pure in-memory handlers** (`E2E_MODE=pure`, zero IO/DB) and **real SQLite WAL / PostgreSQL handlers** (`E2E_MODE=real` or `both`), while automatically publishing plain-English product stories, verified assertions, and HTTP traces to `/_behaviors` (see [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md) for authoring guidelines):
 
 ```flix
 // Wire pure + real backends once with BehaviorRunner
