@@ -1,7 +1,7 @@
 pub mod Shared.PricingEngine {
 
     ///
-    /// Pure Magento CE pricing, volume tier pricing, catalog price rules,
+    /// Pure Enterprise Commerce pricing, volume tier pricing, catalog price rules,
     /// multi-currency store-view conversion, tax-class resolution, and table-rate shipping engine.
     ///
 
@@ -108,7 +108,7 @@ pub mod Shared.PricingEngine {
     }
 
     ///
-    /// Resolves the lowest applicable Magento Tier Price for `(productId, qty, customerGroupId)`
+    /// Resolves the lowest applicable Commerce Tier Price for `(productId, qty, customerGroupId)`
     /// compared against the already-computed effective catalog price.
     ///
     pub def resolveTierUnitPrice(
@@ -127,7 +127,7 @@ pub mod Shared.PricingEngine {
     }
 
     ///
-    /// Resolves Magento Table-Rate Shipping matrix by destination (`country`, `stateRegion`) and
+    /// Resolves Commerce Table-Rate Shipping matrix by destination (`country`, `stateRegion`) and
     /// weight (grams) or subtotal (cents), preferring most-specific destination matches.
     ///
     pub def resolveTableRateShipping(
@@ -171,7 +171,7 @@ pub mod Shared.PricingEngine {
     }
 
     ///
-    /// Resolves tax basis points adjusted for Magento Product Tax Class (`taxable`, `reduced`, `exempt`)
+    /// Resolves tax basis points adjusted for Commerce Product Tax Class (`taxable`, `reduced`, `exempt`)
     /// and Customer Group tax-exemption (e.g. Wholesale resale certificate).
     ///
     pub def adjustTaxBpsForClassAndGroup(

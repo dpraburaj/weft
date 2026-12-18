@@ -24,7 +24,7 @@ pub mod Support.E2EHarness {
     import java.util.concurrent.ArrayBlockingQueue
 
     ///
-    /// Execution backend for Magento CE MFTF-style End-to-End tests:
+    /// Execution backend for Dual-mode End-to-End tests:
     /// - `Pure`: 100% pure, zero-IO, zero-SQLite in-memory handlers (`ShopApp.ShopEffects`)
     /// - `RealDb`: Real SQLite WAL database + real `runWithDb` handlers + real `IO` clock/storage
     ///
@@ -82,16 +82,18 @@ pub mod Support.E2EHarness {
             let stepsList: ArrayList[JObject] = new ArrayList();
             let pureMs = if (runP) {
                 let t0 = System.currentTimeMillis();
-                runPureAsIoApp(freshStore, (ctx, app) -> {
-                    let wrapped = if (runR) app else Behavior.wrapRecording(stepsList, app);
-                    scenario(ctx, wrapped)
-                });
+                runPureAsIoApp(freshStore, (ctx, app) ->
+                    if (runR) scenario(ctx, app)
+                    else Behavior.withRecording(stepsList, app, recordedApp -> scenario(ctx, recordedApp))
+                );
                 Int64.max(0i64, System.currentTimeMillis() - t0)
             } else 0i64;
             let realMs = if (runR) {
                 let t0 = System.currentTimeMillis();
                 let runner = if (freshStore) runFreshReal else runReal;
-                runner((ctx, app) -> scenario(ctx, Behavior.wrapRecording(stepsList, app)));
+                runner((ctx, app) ->
+                    Behavior.withRecording(stepsList, app, recordedApp -> scenario(ctx, recordedApp))
+                );
                 Int64.max(0i64, System.currentTimeMillis() - t0)
             } else 0i64;
             let rec: BehaviorRecord = {

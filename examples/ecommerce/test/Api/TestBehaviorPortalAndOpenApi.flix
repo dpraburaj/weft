@@ -42,8 +42,8 @@ mod Tests.Api.BehaviorPortalAndOpenApi {
                 pureRan = true, purePassed = true, pureMs = 3i64,
                 realRan = true, realPassed = true, realMs = 11i64,
                 steps =
-                    { method = "POST", path = "/cart/add", status = 303, durationMs = 2i64, reqBody = "product_id=1&qty=2", resContentType = "text/plain", resLocation = "/cart", resBody = "" } ::
-                    { method = "GET",  path = "/cart",     status = 200, durationMs = 4i64, reqBody = "", resContentType = "text/html", resLocation = "", resBody = "<div>BOGO Applied</div>" } :: Nil,
+                    { stage = "Add 2 qualifying accessories to cart", method = "POST", path = "/cart/add", status = 303, durationMs = 2i64, reqBody = "product_id=1&qty=2", resContentType = "text/plain", resLocation = "/cart", resBody = "", assertions = "Redirects to /cart" :: Nil } ::
+                    { stage = "Review cart with automatic BOGO discount", method = "GET", path = "/cart", status = 200, durationMs = 4i64, reqBody = "", resContentType = "text/html", resLocation = "", resBody = "<div>BOGO Applied</div>", assertions = "Response contains \"BOGO Applied\"" :: Nil } :: Nil,
                 updatedAtMs = 1700000000000i64
             };
             let rec2 = {
@@ -53,7 +53,7 @@ mod Tests.Api.BehaviorPortalAndOpenApi {
                 title = "Restricted staff cannot open denied admin modules",
                 pureRan = true, purePassed = true, pureMs = 2i64,
                 realRan = true, realPassed = true, realMs = 9i64,
-                steps = { method = "GET", path = "/admin/system", status = 403, durationMs = 1i64, reqBody = "", resContentType = "text/html", resLocation = "", resBody = "Forbidden" } :: Nil,
+                steps = { stage = "", method = "GET", path = "/admin/system", status = 403, durationMs = 1i64, reqBody = "", resContentType = "text/html", resLocation = "", resBody = "Forbidden", assertions = "Status is 403 Forbidden" :: Nil } :: Nil,
                 updatedAtMs = 1700000000000i64
             };
             Behavior.writeBehavior(tmpDir, rec1);
@@ -66,7 +66,10 @@ mod Tests.Api.BehaviorPortalAndOpenApi {
             assertTrue(String.contains({substr = "2 / 2"}, allHtml));
             assertTrue(String.contains({substr = "Pure ✓ 3ms"}, allHtml));
             assertTrue(String.contains({substr = "Real ✓ 11ms"}, allHtml));
-            assertTrue(String.contains({substr = "Verified User Journey (2 HTTP steps)"}, allHtml));
+            assertTrue(String.contains({substr = "Story &amp; Verification (2 steps"}, allHtml));
+            assertTrue(String.contains({substr = "Add 2 qualifying accessories to cart"}, allHtml));
+            assertTrue(String.contains({substr = "What happened"}, allHtml));
+            assertTrue(String.contains({substr = "Status is 403 Forbidden"}, allHtml));
             assertTrue(String.contains({substr = "/cart/add"}, allHtml));
             assertTrue(String.contains({substr = "product_id=1&amp;qty=2"}, allHtml));
             assertTrue(String.contains({substr = "BOGO Applied"}, allHtml));

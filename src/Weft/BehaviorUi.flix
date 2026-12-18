@@ -20,7 +20,9 @@ pub mod Weft.BehaviorUi {
     /// Configuration for the Living E2E Behavior Portal (`/_behaviors`) and OpenAPI / Swagger UI (`/_docs/swagger`).
     ///
     /// Calm, high-density left-sidebar workspace (zero custom JavaScript, server-rendered via `Weft.View`)
-    /// driven directly by `Weft.Behavior` records emitted during `flix test`.
+    /// driven directly by `Weft.Behavior` records emitted during `flix test`:
+    /// - **Product Managers** see plain-English story steps and `✓` verified assertions at a glance.
+    /// - **QA & Engineering** can expand any step's HTTP trace and inspect Request/Response payloads.
     ///
     pub enum BehaviorUi {
         case BehaviorUi({
@@ -35,6 +37,13 @@ pub mod Weft.BehaviorUi {
         })
     }
 
+    type alias StoryGroup = {
+        label      = String,
+        steps      = List[BehaviorStep],
+        assertions = List[String],
+        totalMs    = Int64
+    }
+
     // =========================================================================
     // Builder API
     // =========================================================================
@@ -43,7 +52,7 @@ pub mod Weft.BehaviorUi {
         BehaviorUi.BehaviorUi({
             title        = title,
             version      = version,
-            subtitle     = "Every behavior below is automatically generated and verified by the live E2E test suite.",
+            subtitle     = "Every behavior, step, and assertion below is automatically proven by the live E2E test suite.",
             basePath     = "/_behaviors",
             docsPath     = "/_docs",
             behaviorsDir = Behavior.defaultDir(),
@@ -300,7 +309,7 @@ pub mod Weft.BehaviorUi {
                     View.type_("search"),
                     View.name("q"),
                     View.value(searchFilter),
-                    View.placeholder("Search behaviors, endpoints, payloads...")
+                    View.placeholder("Search behaviors, steps, assertions...")
                 }),
                 View.button(Vector#{ View.cls("beh-btn-primary"), View.type_("submit"), View.text("Search") }),
                 View.when(hasActive, View.a(Vector#{ View.cls("beh-btn-secondary"), View.href(r#basePath), View.text("Reset") }))
@@ -338,12 +347,13 @@ pub mod Weft.BehaviorUi {
         let pureOk = List.count(rec -> rec#pureRan and rec#purePassed, allRecords);
         let realOk = List.count(rec -> rec#realRan and rec#realPassed, allRecords);
         let totalSteps = List.foldLeft((acc, rec) -> acc + List.length(rec#steps), 0, allRecords);
+        let totalAssertions = List.foldLeft((acc, rec) -> acc + countAssertions(rec#steps), 0, allRecords);
         View.section(Vector#{
             View.cls("kpi-grid"),
             kpiCard("Verified Behaviors", "${passing} / ${total}", "${pct}% passing"),
             kpiCard("Backends", "Pure ${pureOk} · Real ${realOk}", "Dual-handler parity"),
-            kpiCard("Coverage", "${List.length(areas)} Areas", "${List.length(personas)} personas"),
-            kpiCard("HTTP Steps", "${totalSteps}", "Recorded journeys")
+            kpiCard("Verified Assertions", "${totalAssertions}", "Across ${totalSteps} HTTP calls"),
+            kpiCard("Coverage", "${List.length(areas)} Areas", "${List.length(personas)} personas")
         })
     }
 
@@ -396,9 +406,26 @@ pub mod Weft.BehaviorUi {
             })
         })
 
+    // =========================================================================
+    // Behavior Card: PM Story + Assertions + Expandable QA/Eng HTTP Trace
+    // =========================================================================
+
     def renderBehaviorCard(r: BehaviorRecord): View = {
         let passing = Behavior.isPassing(r);
         let stepCount = List.length(r#steps);
+        let assertionCount = countAssertions(r#steps);
+        let hasNamedStages = List.exists(st -> not String.isEmpty(st#stage), r#steps);
+        let storyGroups = if (hasNamedStages) groupByStage(r#steps) else Nil;
+        let journeyLabel =
+            if (hasNamedStages) {
+                let nStages = List.length(storyGroups);
+                let aPart = if (assertionCount > 0) " · ${assertionCount} assertions" else "";
+                "Story & Verification (${nStages} steps${aPart} · ${stepCount} HTTP calls)"
+            } else if (assertionCount > 0) {
+                "Verified User Journey (${stepCount} HTTP steps · ${assertionCount} assertions)"
+            } else {
+                "Verified User Journey (${stepCount} HTTP steps)"
+            };
         View.article(Vector#{
             View.cls("card"),
             View.clsIf(not passing, "card-fail"),
@@ -421,8 +448,9 @@ pub mod Weft.BehaviorUi {
             }),
             View.when(stepCount > 0, View.details(Vector#{
                 View.cls("journey"),
-                View.summary(Vector#{ View.text("Verified User Journey (${stepCount} HTTP steps)") }),
-                renderStepsList(r#steps)
+                View.summary(Vector#{ View.text(journeyLabel) }),
+                if (hasNamedStages) renderStoryGroups(storyGroups)
+                else renderStepsList(r#steps)
             }))
         })
     }
@@ -435,6 +463,87 @@ pub mod Weft.BehaviorUi {
         else
             View.span(Vector#{ View.cls("badge badge-fail"), View.text("${labelText} ✗") })
 
+    // --- Mode A: Grouped Plain-English PM Story Steps ---
+
+    def renderStoryGroups(groups: List[StoryGroup]): View = {
+        let indexed = List.zipWithIndex(groups);
+        View.div(Vector#{
+            View.cls("story-list"),
+            View.each(indexed, match (idx, g) -> renderStoryGroup(idx + 1, g))
+        })
+    }
+
+    def renderStoryGroup(num: Int32, g: StoryGroup): View = {
+        let reqCount = List.length(g#steps);
+        let reqWord = if (reqCount == 1) "request" else "requests";
+        let displayChecks = prioritizeAssertions(g#assertions);
+        View.div(Vector#{
+            View.cls("story-step"),
+            View.div(Vector#{
+                View.cls("story-step-head"),
+                View.span(Vector#{ View.cls("story-num"), View.text("${num}") }),
+                View.span(Vector#{ View.cls("story-label"), View.text(g#label) }),
+                View.span(Vector#{ View.cls("story-meta"), View.text("${reqCount} ${reqWord} · ${g#totalMs}ms") })
+            }),
+            View.div(Vector#{
+                View.cls("story-subblock"),
+                View.div(Vector#{ View.cls("story-subhead"), View.text("What happened") }),
+                View.ul(Vector#{
+                    View.cls("action-list"),
+                    View.each(g#steps, st -> {
+                        let desc = humanizeHttpStep(st#method, st#path);
+                        let inputs = formatActionInputs(st#method, st#path, st#reqBody);
+                        View.li(Vector#{
+                            View.cls("action-item"),
+                            View.span(Vector#{ View.cls("action-arrow"), View.text("→") }),
+                            View.span(Vector#{ View.cls("action-desc"), View.text(desc) }),
+                            View.when(not List.isEmpty(inputs), View.span(Vector#{
+                                View.cls("input-chips"),
+                                View.each(inputs, match (k, v) ->
+                                    View.span(Vector#{
+                                        View.cls("input-chip"),
+                                        View.span(Vector#{ View.cls("input-k"), View.text("${k}:") }),
+                                        View.span(Vector#{ View.cls("input-v"), View.text(v) })
+                                    })
+                                )
+                            })),
+                            View.when(not String.isEmpty(st#resLocation), View.span(Vector#{
+                                View.cls("action-redir"),
+                                View.text("→ ${st#resLocation}")
+                            })),
+                            View.when(st#status >= 400, View.span(Vector#{
+                                View.cls("status-pill"),
+                                View.cls(statusClass(st#status)),
+                                View.text("${st#status}")
+                            }))
+                        })
+                    })
+                })
+            }),
+            View.when(not List.isEmpty(displayChecks), View.div(Vector#{
+                View.cls("story-subblock"),
+                View.div(Vector#{ View.cls("story-subhead"), View.text("Verified") }),
+                View.ul(Vector#{
+                    View.cls("assert-list"),
+                    View.each(displayChecks, a ->
+                        View.li(Vector#{
+                            View.cls("assert-item"),
+                            View.span(Vector#{ View.cls("check-icon"), View.text("✓") }),
+                            View.span(Vector#{ View.text(a) })
+                        })
+                    )
+                })
+            })),
+            View.details(Vector#{
+                View.cls("trace-details"),
+                View.summary(Vector#{ View.text("Technical HTTP Trace (${reqCount} ${reqWord})") }),
+                renderStepsList(g#steps)
+            })
+        })
+    }
+
+    // --- Mode B: Auto-Labeled Steps + Verified Assertions + Payload Inspector ---
+
     def renderStepsList(steps: List[BehaviorStep]): View = {
         let indexed = List.zipWithIndex(steps);
         View.div(Vector#{
@@ -443,7 +552,7 @@ pub mod Weft.BehaviorUi {
                 View.cls("steps-head"),
                 View.span(Vector#{ View.cls("col-idx"), View.text("#") }),
                 View.span(Vector#{ View.cls("col-meth"), View.text("Method") }),
-                View.span(Vector#{ View.cls("col-path"), View.text("Endpoint") }),
+                View.span(Vector#{ View.cls("col-path"), View.text("Action & Endpoint") }),
                 View.span(Vector#{ View.cls("col-status"), View.text("Status") }),
                 View.span(Vector#{ View.cls("col-ms"), View.text("Time") })
             }),
@@ -456,6 +565,9 @@ pub mod Weft.BehaviorUi {
             not String.isEmpty(st#reqBody) or
             not String.isEmpty(st#resLocation) or
             not String.isEmpty(st#resBody);
+        let hasAssertions = not List.isEmpty(st#assertions);
+        let humanLabel = humanizeHttpStep(st#method, st#path);
+        let inputs = formatActionInputs(st#method, st#path, st#reqBody);
         View.div(Vector#{
             View.cls("step-item"),
             View.div(Vector#{
@@ -464,12 +576,33 @@ pub mod Weft.BehaviorUi {
                 View.span(Vector#{ View.cls("col-meth"), View.span(Vector#{ View.cls("meth"), View.cls(methodClass(st#method)), View.text(st#method) }) }),
                 View.div(Vector#{
                     View.cls("col-path"),
+                    View.span(Vector#{ View.cls("step-human"), View.text(humanLabel) }),
                     View.code(Vector#{ View.cls("step-path"), View.text(st#path) }),
                     View.when(not String.isEmpty(st#resLocation), View.span(Vector#{ View.cls("redir-hint"), View.text("→ ${st#resLocation}") }))
                 }),
                 View.span(Vector#{ View.cls("col-status"), View.span(Vector#{ View.cls("status-pill"), View.cls(statusClass(st#status)), View.text("${st#status}") }) }),
                 View.span(Vector#{ View.cls("col-ms"), View.text("${st#durationMs}ms") })
             }),
+            View.when(not List.isEmpty(inputs), View.div(Vector#{
+                View.cls("step-inputs"),
+                View.each(inputs, match (k, v) ->
+                    View.span(Vector#{
+                        View.cls("input-chip"),
+                        View.span(Vector#{ View.cls("input-k"), View.text("${k}:") }),
+                        View.span(Vector#{ View.cls("input-v"), View.text(v) })
+                    })
+                )
+            })),
+            View.when(hasAssertions, View.ul(Vector#{
+                View.cls("step-asserts"),
+                View.each(st#assertions, a ->
+                    View.li(Vector#{
+                        View.cls("assert-item"),
+                        View.span(Vector#{ View.cls("check-icon"), View.text("✓") }),
+                        View.span(Vector#{ View.text(a) })
+                    })
+                )
+            })),
             View.when(hasPayload, renderStepPayloadToggle(st))
         })
     }
@@ -510,6 +643,213 @@ pub mod Weft.BehaviorUi {
         })
     }
 
+    // =========================================================================
+    // Story Grouping, Assertion Filtering & Human-Readable Step Synthesis
+    // =========================================================================
+
+    def countAssertions(steps: List[BehaviorStep]): Int32 =
+        List.foldLeft((acc, st) -> acc + List.length(st#assertions), 0, steps)
+
+    def isRoutineStatusAssertion(s: String): Bool =
+        s == "Status is 200 OK" or s == "Status is 303 See Other"
+
+    def prioritizeAssertions(xs: List[String]): List[String] = {
+        let dedup = Behavior.distinctStrings(xs);
+        let rich = List.filter(a -> not isRoutineStatusAssertion(a), dedup);
+        if (List.isEmpty(rich)) dedup else rich
+    }
+
+    def groupByStage(steps: List[BehaviorStep]): List[StoryGroup] = {
+        def pushStep(acc: List[StoryGroup], st: BehaviorStep): List[StoryGroup] = {
+            let lbl = if (String.isEmpty(st#stage)) humanizeHttpStep(st#method, st#path) else st#stage;
+            match acc {
+                case cur :: rest if not String.isEmpty(st#stage) and cur#label == lbl =>
+                    let merged: StoryGroup = {
+                        label      = cur#label,
+                        steps      = List.append(cur#steps, st :: Nil),
+                        assertions = Behavior.distinctStrings(List.append(cur#assertions, st#assertions)),
+                        totalMs    = cur#totalMs + st#durationMs
+                    };
+                    merged :: rest
+                case _ =>
+                    let fresh: StoryGroup = {
+                        label      = lbl,
+                        steps      = st :: Nil,
+                        assertions = Behavior.distinctStrings(st#assertions),
+                        totalMs    = st#durationMs
+                    };
+                    fresh :: acc
+            }
+        };
+        List.foldLeft(pushStep, Nil, steps) |> List.reverse
+    }
+
+    def humanizeHttpStep(method: String, fullPath: String): String = {
+        let pathOnly = match String.indexOf({substr = "?"}, fullPath) {
+            case Some(i) => String.sliceLeft({end = i}, fullPath)
+            case None    => fullPath
+        };
+        let m = String.toUpperCase(method);
+        if (pathOnly == "/" and m == "GET") "Open storefront home"
+        else if (pathOnly == "/login" and m == "GET") "Open sign-in page"
+        else if (pathOnly == "/login" and m == "POST") "Sign in"
+        else if (pathOnly == "/login/2fa" and m == "GET") "Open 2FA challenge"
+        else if (pathOnly == "/login/2fa" and m == "POST") "Verify 2FA code"
+        else if (pathOnly == "/logout" and m == "POST") "Sign out"
+        else if (pathOnly == "/setup" and m == "GET") "Open setup wizard"
+        else if (pathOnly == "/setup" and m == "POST") "Complete store setup"
+        else if (pathOnly == "/register" and m == "GET") "Open registration page"
+        else if (pathOnly == "/register" and m == "POST") "Create customer account"
+        else if (pathOnly == "/cart" and m == "GET") "View shopping cart"
+        else if (pathOnly == "/cart/items" and m == "POST") "Add item to cart"
+        else if (pathOnly == "/cart/grouped" and m == "POST") "Add grouped items to cart"
+        else if (pathOnly == "/cart/promo" and m == "POST") "Apply promo code"
+        else if (pathOnly == "/cart/gift-card" and m == "POST") "Apply gift card"
+        else if (pathOnly == "/cart/note" and m == "POST") "Save order note"
+        else if (pathOnly == "/checkout" and m == "GET") "Open checkout"
+        else if (pathOnly == "/checkout" and m == "POST") "Submit checkout order"
+        else if (pathOnly == "/checkout/summary" and m == "GET") "Recalculate checkout totals"
+        else if (pathOnly == "/track" and m == "GET") "Open order tracking"
+        else if (pathOnly == "/track" and m == "POST") "Look up order"
+        else if (pathOnly == "/graphql" and m == "POST") "Execute GraphQL operation"
+        else if (pathOnly == "/wishlist" and m == "GET") "View wishlist"
+        else if (pathOnly == "/wishlist/toggle" and m == "POST") "Toggle wishlist item"
+        else if (pathOnly == "/store/switch" and m == "POST") "Switch store view / currency"
+        else if (String.startsWith({prefix = "/products/"}, pathOnly) and m == "GET" and not String.contains({substr = "/"}, String.drop(10, pathOnly))) {
+            let slug = String.drop(10, pathOnly) |> String.replace({src = "-"}, {dst = " "});
+            "Open product \"${slug}\""
+        } else if (String.startsWith({prefix = "/collections/"}, pathOnly) and m == "GET") {
+            let slug = String.drop(13, pathOnly) |> String.replace({src = "-"}, {dst = " "});
+            "Browse collection \"${slug}\""
+        } else if (String.startsWith({prefix = "/orders/"}, pathOnly) and String.endsWith({suffix = "/invoice"}, pathOnly) and m == "GET") {
+            "View printable invoice"
+        } else if (String.startsWith({prefix = "/orders/"}, pathOnly) and m == "GET" and not String.contains({substr = "/"}, String.drop(8, pathOnly))) {
+            "View order receipt"
+        } else if (String.startsWith({prefix = "/orders/t/"}, pathOnly) and m == "GET" and not String.contains({substr = "/"}, String.drop(10, pathOnly))) {
+            "View guest order receipt"
+        } else if (String.startsWith({prefix = "/webhooks/payments/"}, pathOnly) and m == "POST") {
+            let prov = String.drop(19, pathOnly);
+            "Deliver ${prov} payment webhook"
+        } else {
+            let segs = String.splitOn({substr = "/"}, pathOnly)
+                |> List.filter(s -> not String.isEmpty(s))
+                |> List.map(s -> String.replace({src = "-"}, {dst = " "}, s) |> String.replace({src = "_"}, {dst = " "}));
+            let target = String.intercalate(" ", segs);
+            let verb = match m {
+                case "GET"    => "Open"
+                case "POST"   => "Submit"
+                case "PUT"    => "Update"
+                case "PATCH"  => "Update"
+                case "DELETE" => "Delete"
+                case _        => m
+            };
+            if (String.isEmpty(target)) "${verb} root" else "${verb} ${target}"
+        }
+    }
+
+    def isHiddenInputKey(k: String): Bool = {
+        let lower = String.toLowerCase(k);
+        lower == "_csrf" or lower == "csrf" or lower == "return_to"
+    }
+
+    def isSensitiveInputKey(k: String): Bool = {
+        let lower = String.toLowerCase(k);
+        String.contains({substr = "password"}, lower) or lower == "secret"
+    }
+
+    def trimInputVal(v: String): String =
+        if (String.length(v) <= 48) v
+        else String.sliceLeft({end = 45}, v) + "…"
+
+    def parseUrlEncodedPairs(raw: String): List[(String, String)] =
+        String.splitOn({substr = "&"}, raw)
+            |> List.filterMap(part ->
+                match String.indexOf({substr = "="}, part) {
+                    case None => None
+                    case Some(eqIdx) =>
+                        let k = Url.decodeQueryComponent(String.sliceLeft({end = eqIdx}, part)) |> String.trim;
+                        let v = Url.decodeQueryComponent(String.drop(eqIdx + 1, part)) |> String.trim;
+                        if (String.isEmpty(k) or String.isEmpty(v) or isHiddenInputKey(k)) None
+                        else Some((k, if (isSensitiveInputKey(k)) "••••" else trimInputVal(v)))
+                }
+            )
+            |> List.take(6)
+
+    def parseJsonInputPairs(raw: String): List[(String, String)] =
+        match Json.parse(raw) {
+            case Ok(Json.JObject(m)) =>
+                match Map.get("query", m) {
+                    case Some(Json.JString(q)) => ("query", trimInputVal(String.trim(q))) :: Nil
+                    case _ =>
+                        Map.toList(m)
+                            |> List.filterMap(match (k, v) ->
+                                if (isHiddenInputKey(k)) None
+                                else if (isSensitiveInputKey(k)) Some((k, "••••"))
+                                else match v {
+                                    case Json.JString(s) if not String.isEmpty(s) => Some((k, trimInputVal(s)))
+                                    case Json.JInt(n)                             => Some((k, "${n}"))
+                                    case Json.JBool(b)                            => Some((k, if (b) "true" else "false"))
+                                    case _                                        => None
+                                }
+                            )
+                            |> List.take(6)
+                }
+            case _ => Nil
+        }
+
+    def parseMultipartInputPairs(raw: String): List[(String, String)] = {
+        let parts = String.splitOn({substr = "Content-Disposition: form-data; "}, raw) |> List.drop(1);
+        List.filterMap(part -> {
+            let nameMarker = "name=\"";
+            match String.indexOf({substr = nameMarker}, part) {
+                case None => None
+                case Some(ni) =>
+                    let afterN = String.drop(ni + String.length(nameMarker), part);
+                    match String.indexOf({substr = "\""}, afterN) {
+                        case None => None
+                        case Some(ne) =>
+                            let k = String.sliceLeft({end = ne}, afterN);
+                            if (isHiddenInputKey(k)) None
+                            else {
+                                let fnMarker = "filename=\"";
+                                match String.indexOf({substr = fnMarker}, part) {
+                                    case Some(fi) =>
+                                        let afterF = String.drop(fi + String.length(fnMarker), part);
+                                        let fe = String.indexOf({substr = "\""}, afterF) |> Option.getWithDefault(String.length(afterF));
+                                        Some((k, String.sliceLeft({end = fe}, afterF)))
+                                    case None =>
+                                        match String.indexOf({substr = "\r\n\r\n"}, part) {
+                                            case None => None
+                                            case Some(bi) =>
+                                                let afterB = String.drop(bi + 4, part);
+                                                let be = String.indexOf({substr = "\r\n"}, afterB) |> Option.getWithDefault(String.length(afterB));
+                                                let v = String.trim(String.sliceLeft({end = be}, afterB));
+                                                if (String.isEmpty(v)) None
+                                                else Some((k, if (isSensitiveInputKey(k)) "••••" else trimInputVal(v)))
+                                        }
+                                }
+                            }
+                    }
+            }
+        }, parts) |> List.take(6)
+    }
+
+    def formatActionInputs(method: String, fullPath: String, reqBody: String): List[(String, String)] = {
+        let trimmed = String.trim(reqBody);
+        if (not String.isEmpty(trimmed)) {
+            if (String.startsWith({prefix = "{"}, trimmed)) parseJsonInputPairs(trimmed)
+            else if (String.startsWith({prefix = "--"}, trimmed)) parseMultipartInputPairs(trimmed)
+            else if (String.contains({substr = "="}, trimmed)) parseUrlEncodedPairs(trimmed)
+            else Nil
+        } else {
+            let _ = method;
+            match String.indexOf({substr = "?"}, fullPath) {
+                case Some(qi) => parseUrlEncodedPairs(String.drop(qi + 1, fullPath))
+                case None     => Nil
+            }
+        }
+    }
+
     // --- URL & Filtering Helpers ---
 
     def buildFilterUrl(basePath: String, area: String, persona: String, q: String): String = {
@@ -548,9 +888,11 @@ pub mod Weft.BehaviorUi {
         String.contains({substr = needle}, String.toLowerCase(r#persona)) or
         String.contains({substr = needle}, String.toLowerCase(r#id)) or
         List.exists(st ->
+            String.contains({substr = needle}, String.toLowerCase(st#stage)) or
             String.contains({substr = needle}, String.toLowerCase(st#path)) or
             String.contains({substr = needle}, String.toLowerCase(st#reqBody)) or
-            String.contains({substr = needle}, String.toLowerCase(st#resBody)),
+            String.contains({substr = needle}, String.toLowerCase(st#resBody)) or
+            List.exists(a -> String.contains({substr = needle}, String.toLowerCase(a)), st#assertions),
             r#steps
         )
 
@@ -626,16 +968,40 @@ pub mod Weft.BehaviorUi {
         ".p-shopper{background:#e0f2fe;color:#075985}.p-customer{background:#ede9fe;color:#5b21b6}.p-guest{background:#fef3c7;color:#92400e}.p-admin{background:#fce7f3;color:#9d174d}.p-api{background:#e0e7ff;color:#3730a3}" +
         ".badges{display:flex;flex-wrap:wrap;gap:6px}.badge{font-family:var(--mono);font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}" +
         ".badge-pass{background:var(--pass-bg);color:var(--pass-fg)}.badge-fail{background:var(--fail-bg);color:var(--fail-fg)}.badge-muted{background:#f4f4f5;color:var(--muted)}" +
+        ".check-icon{color:#16a34a;font-weight:700;flex-shrink:0}" +
         ".journey{margin-top:10px;border-top:1px solid #f1f1ef;padding-top:8px}" +
         ".journey>summary{cursor:pointer;font-size:12px;font-weight:600;color:#52525b;user-select:none}.journey>summary:hover{color:var(--ink)}" +
-        ".steps-wrap{margin-top:8px;border:1px solid var(--border);border-radius:6px;overflow:hidden}" +
+        ".story-list{margin-top:10px;display:flex;flex-direction:column;gap:8px}" +
+        ".story-step{background:var(--subtle);border:1px solid var(--border);border-radius:6px;padding:10px 12px}" +
+        ".story-step-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}" +
+        ".story-num{width:20px;height:20px;border-radius:999px;background:var(--ink);color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}" +
+        ".story-label{font-size:13px;font-weight:600;color:var(--ink);flex:1 1 260px}" +
+        ".story-meta{font-family:var(--mono);font-size:11px;color:var(--muted)}" +
+        ".story-subblock{margin:9px 0 0 28px}" +
+        ".story-subhead{font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#a1a1aa;margin-bottom:4px}" +
+        ".action-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}" +
+        ".action-item{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12.5px;color:var(--ink)}" +
+        ".action-arrow{color:#71717a;font-weight:700;flex-shrink:0}" +
+        ".action-desc{font-weight:500;color:var(--ink)}" +
+        ".action-redir{font-family:var(--mono);font-size:11px;color:#075985}" +
+        ".input-chips{display:inline-flex;flex-wrap:wrap;gap:4px}" +
+        ".step-inputs{display:flex;flex-wrap:wrap;gap:4px;margin:0 10px 6px 44px}" +
+        ".input-chip{display:inline-flex;align-items:center;gap:3px;font-family:var(--mono);font-size:11px;background:#fff;border:1px solid var(--border);padding:1px 6px;border-radius:4px;color:var(--ink)}" +
+        ".input-k{color:var(--muted)}.input-v{color:var(--ink);font-weight:500}" +
+        ".assert-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px}" +
+        ".step-asserts{list-style:none;margin:0 10px 7px 44px;padding:0;display:flex;flex-direction:column;gap:2px}" +
+        ".assert-item{display:flex;align-items:baseline;gap:6px;font-size:12px;color:#14532d}" +
+        ".trace-details{margin:8px 0 0 28px}" +
+        ".trace-details>summary{cursor:pointer;font-size:11.5px;font-weight:600;color:var(--muted);user-select:none}.trace-details>summary:hover{color:var(--ink)}" +
+        ".steps-wrap{margin-top:8px;border:1px solid var(--border);border-radius:6px;overflow:hidden;background:#fff}" +
         ".steps-head{display:grid;grid-template-columns:34px 62px minmax(0,1fr) 62px 58px;gap:8px;padding:6px 10px;background:var(--subtle);border-bottom:1px solid var(--border);font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}" +
         ".step-item{border-bottom:1px solid #f4f4f2}.step-item:last-child{border-bottom:none}" +
         ".step-row{display:grid;grid-template-columns:34px 62px minmax(0,1fr) 62px 58px;gap:8px;align-items:center;padding:6px 10px;font-size:12px}" +
         ".col-idx,.col-ms{color:var(--muted);font-family:var(--mono);font-size:11.5px;font-variant-numeric:tabular-nums}" +
         ".col-ms{text-align:right}.col-path{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}" +
+        ".step-human{font-size:12.5px;font-weight:600;color:var(--ink)}" +
         ".meth{font-family:var(--mono);font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px}.m-get{background:#dbeafe;color:#1e40af}.m-post{background:#dcfce7;color:#166534}.m-put{background:#fef3c7;color:#92400e}.m-del{background:#fee2e2;color:#991b1b}" +
-        ".step-path{font-family:var(--mono);font-size:12px;word-break:break-all;color:var(--ink)}.redir-hint{font-family:var(--mono);font-size:11px;color:var(--muted)}" +
+        ".step-path{font-family:var(--mono);font-size:11.5px;word-break:break-all;color:var(--muted)}.redir-hint{font-family:var(--mono);font-size:11px;color:var(--muted)}" +
         ".status-pill{font-family:var(--mono);font-weight:700;padding:1px 6px;border-radius:4px;font-size:11px}.st-2xx{background:#dcfce7;color:#166534}.st-3xx{background:#e0f2fe;color:#075985}.st-4xx{background:#fef3c7;color:#92400e}.st-5xx{background:#fee2e2;color:#991b1b}" +
         ".payload-details{padding:0 10px 8px 44px}" +
         ".payload-details>summary{display:inline-block;cursor:pointer;font-size:11px;font-weight:600;color:var(--muted);background:#f4f4f5;border:1px solid var(--border);padding:1px 8px;border-radius:4px;user-select:none}" +

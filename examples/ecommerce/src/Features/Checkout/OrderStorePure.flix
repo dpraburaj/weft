@@ -340,6 +340,124 @@ pub mod Features.Checkout.OrderStorePure {
                     }
                 }
                 def listOrderEvents(oid, k) = k(List.filter(e -> e#orderId == oid, Ref.get(eventsRef)))
+                def editOrderAddItem(oid, pid, vid, vt, sku, pnm, uc, qty, actor, k) = {
+                    match List.find(o -> o#id == oid, Ref.get(ordersRef)) {
+                        case None => k(Err("Order #${oid} not found"))
+                        case Some(o) if o#fulfillmentStatus == "fulfilled" or o#fulfillmentStatus == "cancelled" =>
+                            k(Err("Cannot edit a fulfilled or cancelled order"))
+                        case Some(o) =>
+                            let q = Int32.max(1, qty);
+                            let iid = Ref.get(nextItemId);
+                            Ref.put(iid + 1i64, nextItemId);
+                            let lineTot = uc * Int32.toInt64(q);
+                            let it: OrderItem = {
+                                id = iid, orderId = oid, productId = pid, variantId = vid,
+                                variantTitle = vt, sku = sku, productName = pnm, unitCents = uc,
+                                quantity = q, fulfilledQuantity = 0, refundedQuantity = 0, lineTotalCents = lineTot
+                            };
+                            Ref.transform(xs -> List.append(xs, it :: Nil), itemsRef);
+                            let _ = InventoryStore.adjustVariantStock(vid, -q, "order_edit", "Main Warehouse", "Order #${oid} edit add");
+                            let newSub = o#subtotalCents + lineTot;
+                            let newTot = Int64.max(0i64, newSub - o#discountCents + o#shippingCents + o#taxCents - o#giftCardCents);
+                            let upd = { subtotalCents = newSub, totalCents = newTot | o };
+                            Ref.transform(xs -> List.map(x -> if (x#id == oid) upd else x, xs), ordersRef);
+                            pushEvent(oid, "order_edited", "Added ${q}x ${pnm} (${sku}) to order", actor);
+                            k(Ok(upd))
+                    }
+                }
+                def editOrderUpdateItemQty(oid, itemId, newQty, actor, k) = {
+                    match List.find(o -> o#id == oid, Ref.get(ordersRef)) {
+                        case None => k(Err("Order #${oid} not found"))
+                        case Some(o) if o#fulfillmentStatus == "fulfilled" or o#fulfillmentStatus == "cancelled" =>
+                            k(Err("Cannot edit a fulfilled or cancelled order"))
+                        case Some(o) =>
+                            match List.find(it -> it#id == itemId and it#orderId == oid, Ref.get(itemsRef)) {
+                                case None => k(Err("Order line #${itemId} not found"))
+                                case Some(it) =>
+                                    let q = Int32.max(1, newQty);
+                                    let delta = q - it#quantity;
+                                    let newLineTot = it#unitCents * Int32.toInt64(q);
+                                    Ref.transform(xs -> List.map(x ->
+                                        if (x#id == itemId) { quantity = q, lineTotalCents = newLineTot | x } else x
+                                    , xs), itemsRef);
+                                    if (delta != 0) {
+                                        let _ = InventoryStore.adjustVariantStock(it#variantId, -delta, "order_edit", "Main Warehouse", "Order #${oid} qty edit");
+                                        ()
+                                    } else ();
+                                    let newSub = List.filter(x -> x#orderId == oid, Ref.get(itemsRef))
+                                        |> List.foldLeft((acc, x) -> acc + x#lineTotalCents, 0i64);
+                                    let newTot = Int64.max(0i64, newSub - o#discountCents + o#shippingCents + o#taxCents - o#giftCardCents);
+                                    let upd = { subtotalCents = newSub, totalCents = newTot | o };
+                                    Ref.transform(xs -> List.map(x -> if (x#id == oid) upd else x, xs), ordersRef);
+                                    pushEvent(oid, "order_edited", "Updated ${it#productName} qty ${it#quantity} -> ${q}", actor);
+                                    k(Ok(upd))
+                            }
+                    }
+                }
+                def editOrderRemoveItem(oid, itemId, actor, k) = {
+                    match List.find(o -> o#id == oid, Ref.get(ordersRef)) {
+                        case None => k(Err("Order #${oid} not found"))
+                        case Some(o) if o#fulfillmentStatus == "fulfilled" or o#fulfillmentStatus == "cancelled" =>
+                            k(Err("Cannot edit a fulfilled or cancelled order"))
+                        case Some(o) =>
+                            let ordItems = List.filter(x -> x#orderId == oid, Ref.get(itemsRef));
+                            if (List.length(ordItems) <= 1) k(Err("Order must retain at least 1 line item (cancel order instead)"))
+                            else match List.find(it -> it#id == itemId, ordItems) {
+                                case None => k(Err("Order line #${itemId} not found"))
+                                case Some(it) =>
+                                    Ref.transform(xs -> List.filter(x -> x#id != itemId, xs), itemsRef);
+                                    let _ = InventoryStore.adjustVariantStock(it#variantId, it#quantity, "order_edit", "Main Warehouse", "Order #${oid} item removed");
+                                    let newSub = List.filter(x -> x#orderId == oid, Ref.get(itemsRef))
+                                        |> List.foldLeft((acc, x) -> acc + x#lineTotalCents, 0i64);
+                                    let newTot = Int64.max(0i64, newSub - o#discountCents + o#shippingCents + o#taxCents - o#giftCardCents);
+                                    let upd = { subtotalCents = newSub, totalCents = newTot | o };
+                                    Ref.transform(xs -> List.map(x -> if (x#id == oid) upd else x, xs), ordersRef);
+                                    pushEvent(oid, "order_edited", "Removed ${it#quantity}x ${it#productName} from order", actor);
+                                    k(Ok(upd))
+                            }
+                    }
+                }
+                def addOrderTip(oid, tipCents, k) =
+                    if (tipCents <= 0i64) k(List.find(o -> o#id == oid, Ref.get(ordersRef)))
+                    else match List.find(o -> o#id == oid, Ref.get(ordersRef)) {
+                        case None => k(None)
+                        case Some(o) =>
+                            let upd = { totalCents = o#totalCents + tipCents | o };
+                            Ref.transform(xs -> List.map(x -> if (x#id == oid) upd else x, xs), ordersRef);
+                            Ref.transform(xs -> List.map(tx -> if (tx#orderId == oid) { amountCents = tx#amountCents + tipCents | tx } else tx, xs), txRef);
+                            pushEvent(oid, "tip_added", "Customer added checkout tip of ${Money.formatCents(tipCents)}", o#customerEmail);
+                            k(Some(upd))
+                    }
+                def createRenewalOrder(uidOpt, email, pid, vid, vt, sku, pnm, uc, qty, planName, k) = {
+                    let q = Int32.max(1, qty);
+                    let sub = uc * Int32.toInt64(q);
+                    let oid = Ref.get(nextOrderId);
+                    Ref.put(oid + 1i64, nextOrderId);
+                    let iid = Ref.get(nextItemId);
+                    Ref.put(iid + 1i64, nextItemId);
+                    let orderNum = "WE-REN-${oid}";
+                    let o: Order = {
+                        id = oid, orderNumber = orderNum, userId = uidOpt, customerEmail = email,
+                        accessToken = "ren-tok-${oid}", idempotencyKey = None, paymentMethod = "subscription_autopay",
+                        currencyCode = "USD", shippingName = email, address = "Subscription Address On File",
+                        city = "Portland", stateRegion = "OR", postalCode = "97209", country = "United States",
+                        shippingMethod = "standard", promoCode = None, giftCardCode = None,
+                        subtotalCents = sub, discountCents = 0i64, shippingCents = 0i64, taxCents = 0i64,
+                        giftCardCents = 0i64, totalCents = sub, refundedCents = 0i64,
+                        status = "paid", financialStatus = "paid", fulfillmentStatus = "unfulfilled",
+                        customerNote = "Auto-renewal: ${planName}", internalNote = "", createdAt = "2026-02-01"
+                    };
+                    let it: OrderItem = {
+                        id = iid, orderId = oid, productId = pid, variantId = vid,
+                        variantTitle = vt, sku = sku, productName = pnm, unitCents = uc,
+                        quantity = q, fulfilledQuantity = 0, refundedQuantity = 0, lineTotalCents = sub
+                    };
+                    Ref.transform(xs -> o :: xs, ordersRef);
+                    Ref.transform(xs -> List.append(xs, it :: Nil), itemsRef);
+                    let _ = InventoryStore.adjustVariantStock(vid, -q, "subscription_renewal", "Main Warehouse", "Renewal ${orderNum}");
+                    pushEvent(oid, "subscription_renewal", "Subscription auto-renewal order generated for '${planName}'", "system");
+                    k(o)
+                }
             }
         }
 

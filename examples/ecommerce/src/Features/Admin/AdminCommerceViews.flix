@@ -36,7 +36,14 @@ mod Features.Admin.AdminCommerceViews {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
-            div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Customers CRM & Staff"), p(Vector#{ cls("muted"), text("Ranked by SQL CTE + Window lifetime spend, with segmentation tags and staff role controls.") }) }) }),
+            div(Vector#{
+                cls("admin-page-head"),
+                div(Vector#{ h1Text("Customers CRM & Staff"), p(Vector#{ cls("muted"), text("Ranked by SQL CTE + Window lifetime spend, with segmentation tags and staff role controls.") }) }),
+                div(Vector#{
+                    cls("admin-head-actions"),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/customers/export.csv"), text("Export CSV") })
+                })
+            }),
             div(Vector#{
                 cls("admin-card"),
                 table(Vector#{
@@ -67,6 +74,7 @@ mod Features.Admin.AdminCommerceViews {
         cust: User,
         addresses: List[CustomerAddress],
         custOrders: List[Order],
+        creditBalanceCents: Int64,
         flashOk: Option[String],
         flashErr: Option[String]
     ): HtmlDoc \ {Session, Random} = {
@@ -114,6 +122,18 @@ mod Features.Admin.AdminCommerceViews {
                             div(Vector#{ cls("form-group"), label(Vector#{ for_("crm-t"), text("Tags") }), input(Vector#{ id("crm-t"), type_("text"), name("tags"), value(cust#tags) }) }),
                             div(Vector#{ cls("form-group"), label(Vector#{ for_("crm-n"), text("Merchant Notes") }), textarea(Vector#{ id("crm-n"), name("notes"), attr("rows", "3"), text(cust#notes) }) }),
                             button(Vector#{ cls("btn-sm"), type_("submit"), text("Save CRM Profile") })
+                        })
+                    }),
+                    div(Vector#{
+                        cls("admin-card"),
+                        attr("style", "margin-top:1rem"),
+                        h2Text("Store Credit · ${Money.formatCentsIn(sym, creditBalanceCents)}"),
+                        form(Vector#{
+                            method("post"), action("/admin/customers/${cust#id}/store-credit"),
+                            Shared.Layout.csrfInput(csrfTok),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Delta (cents, e.g. 2500 for +$25.00)") }), input(Vector#{ type_("number"), name("delta_cents"), value("2500") }) }),
+                            div(Vector#{ cls("form-group"), label(Vector#{ text("Note") }), input(Vector#{ type_("text"), name("note"), value("Loyalty store credit") }) }),
+                            button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Apply Store Credit") })
                         })
                     }),
                     div(Vector#{

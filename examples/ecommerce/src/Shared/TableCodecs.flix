@@ -197,7 +197,8 @@ pub mod Shared.TableCodecs {
             coreTableMetas() ::
             catalogTableMetas() ::
             commerceTableMetas() ::
-            Shared.MagentoTableCodecs.allMetas() ::
+            Shared.CommerceTableCodecs.allMetas() ::
+            Shared.StorefrontTableCodecs.allMetas() ::
             Nil
         )
 

@@ -9,7 +9,7 @@ pub mod Features.Checkout.SalesDocStore {
     use weft::Weft.Sql.Update
 
     ///
-    /// Focused domain effect for Magento CE formal Sales Documents:
+    /// Focused domain effect for Enterprise Commerce formal Sales Documents:
     /// numbered Sales Invoices (`INV-*`) and Credit Memos (`CM-*`).
     ///
     pub eff SalesDocStore {

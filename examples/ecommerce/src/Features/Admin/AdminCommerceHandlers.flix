@@ -1,5 +1,6 @@
 pub mod Features.Admin.AdminCommerceHandlers {
     use Features.Admin.AdminCommerceViews
+    use Features.Auth.StoreCreditAndSegmentStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
@@ -22,7 +23,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
     use weft::Weft.Router
     use weft::Weft.Session
 
-    pub def routes(jwtSecret: String): Router[{Req, HttpError, Auth, Session, Random, Clock, CatalogStore, ShippingTaxStore, StoreSettingsStore, OrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore}] =
+    pub def routes(jwtSecret: String): Router[{Req, HttpError, Auth, Session, Random, Clock, CatalogStore, ShippingTaxStore, StoreSettingsStore, OrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, StoreCreditAndSegmentStore}] =
         Router.empty()
             |> Router.get("/customers", customersPage)
             |> Router.get("/customers/:id", customerDetailPage)
@@ -63,7 +64,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         AdminCommerceViews.customersPage(settings, Some(Auth.current()), prods, orders, insights, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def customerDetailPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore} = {
+    pub def customerDetailPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, StoreCreditAndSegmentStore} = {
         let uid = Req.requireInt64Param("id");
         let cust = UserStore.findById(uid) |> HttpError.orNotFound("Customer #${uid} not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -71,7 +72,8 @@ pub mod Features.Admin.AdminCommerceHandlers {
         let allOrders = OrderStore.listAllOrders();
         let addrs = UserStore.listAddresses(uid);
         let custOrders = OrderStore.listOrdersForUser(uid);
-        AdminCommerceViews.customerDetailPage(settings, Some(Auth.current()), prods, allOrders, cust, addrs, custOrders, Session.takeFlash("ok"), Session.takeFlash("err"))
+        let creditBal = StoreCreditAndSegmentStore.getStoreCreditBalance(uid);
+        AdminCommerceViews.customerDetailPage(settings, Some(Auth.current()), prods, allOrders, cust, addrs, custOrders, creditBal, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
     pub def updateCustomerCrm(): Response \ {Req, HttpError, Session, UserStore} = {

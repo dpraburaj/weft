@@ -12,7 +12,7 @@ pub mod Features.Admin.AdminSecurityStore {
     use weft::Weft.ToSql
 
     ///
-    /// Focused domain effect for Magento CE Enterprise Admin Security & System Ops:
+    /// Focused domain effect for Enterprise Commerce Enterprise Admin Security & System Ops:
     /// Granular Admin ACL Roles, TOTP Two-Factor Authentication (RFC 6238), and Indexer Management.
     ///
     pub eff AdminSecurityStore {

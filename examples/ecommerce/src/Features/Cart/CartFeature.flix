@@ -57,7 +57,7 @@ pub mod Features.Cart.CartFeature {
                 );
                 (s, baseShipRates)
             case Some(owner) =>
-                let (s, _, ratesWithTr, _, _) = Cart.summaryForOwnerWithMagentoPricing(
+                let (s, _, ratesWithTr, _, _) = Cart.summaryForOwnerWithPricingRules(
                     uidOpt, owner, Cart.activeShippingMethod(), "", "",
                     settings#freeShipThresholdCents, baseShipRates, taxRules
                 );
@@ -224,13 +224,21 @@ pub mod Features.Cart.CartFeature {
         let (okOpt, errOpt) =
             if (String.isEmpty(rawCode)) {
                 Session.remove("promo_code");
+                Session.remove("free_ship_code");
                 (Some("Promo code cleared."), None)
             } else {
                 match CartStore.findPromo(rawCode) {
                     case Some(p) =>
-                        Session.put("promo_code", p#code);
-                        let minHint = if (p#minSubtotalCents > 0i64) " (min ${Money.formatCentsIn(settings#currencySymbol, p#minSubtotalCents)})" else "";
-                        (Some("Promo '${p#code}' applied: ${p#description}${minHint}"), None)
+                        if (p#kind == "free_shipping" or p#freeShip) {
+                            Session.put("free_ship_code", p#code);
+                            let stackedWith = Session.get("promo_code") |> Option.map(c -> " (combined with ${c})") |> Option.getWithDefault("");
+                            (Some("Shipping promo '${p#code}' applied: ${p#description}${stackedWith}"), None)
+                        } else {
+                            Session.put("promo_code", p#code);
+                            let minHint = if (p#minSubtotalCents > 0i64) " (min ${Money.formatCentsIn(settings#currencySymbol, p#minSubtotalCents)})" else "";
+                            let stackedWith = Session.get("free_ship_code") |> Option.map(c -> " (combined with ${c})") |> Option.getWithDefault("");
+                            (Some("Promo '${p#code}' applied: ${p#description}${minHint}${stackedWith}"), None)
+                        }
                     case None =>
                         (None, Some("Unknown promo code '${rawCode}'. Try WELCOME10, SAVE15, or FREESHIP."))
                 }
@@ -284,7 +292,7 @@ pub mod Features.Cart.CartFeature {
         let taxRules = ShippingTaxStore.listTaxRules(true);
         let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
         let (summary, allRates) = {
-            let (s, _, r, _, _) = Cart.summaryForOwnerWithMagentoPricing(uidOpt, owner, Cart.activeShippingMethod(), "", "", settings#freeShipThresholdCents, baseShipRates, taxRules);
+            let (s, _, r, _, _) = Cart.summaryForOwnerWithPricingRules(uidOpt, owner, Cart.activeShippingMethod(), "", "", settings#freeShipThresholdCents, baseShipRates, taxRules);
             (s, r)
         };
         if (Htmx.wantsFragment())

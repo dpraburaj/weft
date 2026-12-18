@@ -41,7 +41,7 @@ pub mod Shared.Money {
         "active" :: "draft" :: "archived" :: Nil
 
     ///
-    /// Legacy-compatible fulfillment pipeline stages (plus Shopify-aligned canonical statuses).
+    /// Legacy-compatible fulfillment pipeline stages (plus standard canonical statuses).
     ///
     pub def orderStatuses(): List[String] =
         "paid" :: "processing" :: "shipped" :: "delivered" :: Nil

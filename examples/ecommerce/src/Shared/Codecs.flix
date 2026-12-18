@@ -128,7 +128,7 @@ pub mod Shared.Codecs {
             |> Codec.finish
 
     // =========================================================================
-    // Shopify-Style Admin REST API Codecs (Used by Router.implement + Fuzzing)
+    // Modern Admin REST API Codecs (Used by Router.implement + Fuzzing)
     // =========================================================================
 
     pub enum ApiTokenRequest {

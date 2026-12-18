@@ -1035,7 +1035,7 @@ pub mod Shared.Domain {
         )
 
     // =========================================================================
-    // Magento CE 2.4.x Domain Records (Attributes, Links, Downloads, Alerts,
+    // Enterprise Commerce Domain Records (Attributes, Links, Downloads, Alerts,
     // Store Views, CMS Blocks, URL Rewrites, Search, Newsletter, Invoices,
     // Credit Memos, Granular Admin ACL, TOTP 2FA & Indexers)
     // =========================================================================
@@ -1209,6 +1209,267 @@ pub mod Shared.Domain {
         { code = "catalog_category_tree",  title = "Category Hierarchy & Flat Tree", status = "ready", lastRunAt = "2026-01-01", recordCount = 4i64 } ::
         { code = "catalog_search_fulltext", title = "Catalog Search & Synonyms",     status = "ready", lastRunAt = "2026-01-01", recordCount = 10i64 } ::
         { code = "inventory_stock_ledger", title = "Multi-Location Inventory Stock", status = "ready", lastRunAt = "2026-01-01", recordCount = 24i64 } ::
+        Nil
+
+    // =========================================================================
+    // Extended Commerce Domain Records (Abandoned Checkouts, Store Credit,
+    // Segments, Transfers, Selling Plans, Subscriptions, Blog, Menus, Policies,
+    // Password Gate, Metafields/Metaobjects, Order Exchanges)
+    // =========================================================================
+
+    pub type alias AbandonedCheckout = {
+        id             = Int64,
+        recoveryToken  = String,
+        userId         = Option[Int64],
+        customerEmail  = String,
+        itemsJson      = String,
+        subtotalCents  = Int64,
+        currencyCode   = String,
+        status         = String, // "open" | "recovered"
+        recoverySentAt = String,
+        createdAt      = String,
+        updatedAt      = String
+    }
+
+    pub type alias StoreCreditEntry = {
+        id                = Int64,
+        userId            = Int64,
+        deltaCents        = Int64,
+        balanceAfterCents = Int64,
+        kind              = String, // "grant" | "checkout_debit" | "return_credit" | "adjustment"
+        note              = String,
+        actor             = String,
+        createdAt         = String
+    }
+
+    pub type alias CustomerSegment = {
+        id          = Int64,
+        name        = String,
+        code        = String,
+        ruleKind    = String, // "min_spent" | "min_orders" | "tag" | "marketing_opt_in" | "zero_orders"
+        ruleValue   = String,
+        description = String,
+        createdAt   = String
+    }
+
+    pub type alias InventoryTransfer = {
+        id                  = Int64,
+        reference           = String,
+        sourceLocation      = String,
+        destinationLocation = String,
+        supplierName        = String,
+        variantId           = Int64,
+        qtyOrdered          = Int32,
+        qtyReceived         = Int32,
+        status              = String, // "draft" | "in_transit" | "received" | "cancelled"
+        note                = String,
+        createdAt           = String
+    }
+
+    pub type alias SellingPlan = {
+        id            = Int64,
+        name          = String,
+        intervalUnit  = String, // "week" | "month"
+        intervalCount = Int32,
+        discountPct   = Int32,
+        active        = Bool,
+        createdAt     = String
+    }
+
+    pub type alias SubscriptionContract = {
+        id            = Int64,
+        userId        = Option[Int64],
+        customerEmail = String,
+        productId     = Int64,
+        variantId     = Int64,
+        sellingPlanId = Int64,
+        quantity      = Int32,
+        unitCents     = Int64,
+        status        = String, // "active" | "paused" | "cancelled"
+        skippedCycles = Int32,
+        nextBillingAt = String,
+        createdAt     = String
+    }
+
+    pub type alias BlogArticle = {
+        id        = Int64,
+        slug      = String,
+        title     = String,
+        author    = String,
+        tags      = String,
+        excerpt   = String,
+        body      = String,
+        published = Bool,
+        createdAt = String
+    }
+
+    pub type alias BlogComment = {
+        id          = Int64,
+        articleId   = Int64,
+        authorName  = String,
+        authorEmail = String,
+        body        = String,
+        status      = String, // "published" | "hidden"
+        createdAt   = String
+    }
+
+    pub type alias NavMenuItem = {
+        id        = Int64,
+        location  = String, // "header" | "footer"
+        label     = String,
+        url       = String,
+        position  = Int32,
+        createdAt = String
+    }
+
+    pub type alias StorePolicy = {
+        kind      = String, // "refund" | "privacy" | "terms" | "shipping"
+        title     = String,
+        body      = String,
+        updatedAt = String
+    }
+
+    pub type alias MetaobjectDef = {
+        id         = Int64,
+        typeCode   = String,
+        name       = String,
+        fieldsSpec = String,
+        createdAt  = String
+    }
+
+    pub type alias MetaobjectEntry = {
+        id                = Int64,
+        typeCode          = String,
+        handle            = String,
+        fieldsJson        = String,
+        storefrontVisible = Bool,
+        createdAt         = String
+    }
+
+    pub type alias Metafield = {
+        id                = Int64,
+        ownerType         = String, // "product" | "customer" | "order"
+        ownerId           = Int64,
+        namespace         = String,
+        fieldKey          = String,
+        valueType         = String, // "single_line_text" | "number_integer" | "json" | "url"
+        fieldValue        = String,
+        storefrontVisible = Bool,
+        createdAt         = String
+    }
+
+    pub type alias StorefrontAccess = {
+        passwordEnabled = Bool,
+        passwordHash    = String,
+        gateMessage     = String,
+        updatedAt       = String
+    }
+
+    pub type alias OrderExchange = {
+        id                = Int64,
+        returnId          = Int64,
+        orderId           = Int64,
+        returnedVariantId = Int64,
+        exchangeVariantId = Int64,
+        quantity          = Int32,
+        priceDiffCents    = Int64,
+        status            = String, // "completed" | "cancelled"
+        createdAt         = String
+    }
+
+    pub type alias InventoryLevel = {
+        id           = Int64,
+        variantId    = Int64,
+        locationId   = Int64,
+        locationName = String,
+        available    = Int32,
+        committed    = Int32,
+        updatedAt    = String
+    }
+
+    pub type alias OrderAttribution = {
+        id          = Int64,
+        orderId     = Int64,
+        utmSource   = String,
+        utmMedium   = String,
+        utmCampaign = String,
+        landingPath = String,
+        tipCents    = Int64,
+        orderTags   = String,
+        createdAt   = String
+    }
+
+    pub type alias ContactInquiry = {
+        id        = Int64,
+        name      = String,
+        email     = String,
+        subject   = String,
+        message   = String,
+        status    = String, // "open" | "replied" | "closed"
+        replyNote = String,
+        createdAt = String
+    }
+
+    pub type alias MarketConfig = {
+        id            = Int64,
+        storeViewCode = String,
+        countriesCsv  = String,
+        taxInclusive  = Bool,
+        dutyRateBps   = Int64,
+        createdAt     = String
+    }
+
+    pub def defaultMarketConfigs(): List[MarketConfig] =
+        { id = 1i64, storeViewCode = "default", countriesCsv = "United States,Canada", taxInclusive = false, dutyRateBps = 0i64, createdAt = "2026-01-01" } ::
+        { id = 2i64, storeViewCode = "eu",      countriesCsv = "Germany,France,Denmark,Netherlands", taxInclusive = true, dutyRateBps = 350i64, createdAt = "2026-01-01" } ::
+        { id = 3i64, storeViewCode = "uk",      countriesCsv = "United Kingdom", taxInclusive = true, dutyRateBps = 250i64, createdAt = "2026-01-01" } ::
+        Nil
+
+    pub def defaultStorePolicies(): List[StorePolicy] =
+        { kind = "refund",   title = "Refund & Return Policy", body = "All hardware carries a 30-day self-service return and variant exchange window. Refunds can be issued to your original payment method or instantly as Store Credit.", updatedAt = "2026-01-01" } ::
+        { kind = "privacy",  title = "Privacy Policy",         body = "We collect only the contact, shipping, and order details required to fulfill purchases and support warranty claims. We never sell customer data.", updatedAt = "2026-01-01" } ::
+        { kind = "terms",    title = "Terms of Service",       body = "By placing an order with Weft Electronics, you agree to our hardware warranty terms, fair-use digital download limits, and transparent pricing policies.", updatedAt = "2026-01-01" } ::
+        { kind = "shipping", title = "Shipping Policy",        body = "Orders ship within 1-2 business days from our Portland and Berlin fulfillment centers. Digital downloads are delivered instantly with zero shipping cost.", updatedAt = "2026-01-01" } ::
+        Nil
+
+    pub def defaultNavMenuItems(): List[NavMenuItem] =
+        { id = 1i64, location = "header", label = "Shop",        url = "/",            position = 1, createdAt = "2026-01-01" } ::
+        { id = 2i64, location = "header", label = "Collections", url = "/collections", position = 2, createdAt = "2026-01-01" } ::
+        { id = 3i64, location = "header", label = "Journal",     url = "/blog",        position = 3, createdAt = "2026-01-01" } ::
+        { id = 4i64, location = "footer", label = "Track Order", url = "/track",       position = 1, createdAt = "2026-01-01" } ::
+        { id = 5i64, location = "footer", label = "Journal",     url = "/blog",        position = 2, createdAt = "2026-01-01" } ::
+        Nil
+
+    pub def defaultSellingPlans(): List[SellingPlan] =
+        { id = 1i64, name = "Monthly Auto-Refill (Save 15%)",   intervalUnit = "month", intervalCount = 1, discountPct = 15, active = true, createdAt = "2026-01-01" } ::
+        { id = 2i64, name = "Quarterly Auto-Refill (Save 10%)", intervalUnit = "month", intervalCount = 3, discountPct = 10, active = true, createdAt = "2026-01-01" } ::
+        Nil
+
+    pub def defaultCustomerSegments(): List[CustomerSegment] =
+        { id = 1i64, name = "High-Value Buyers ($50+)", code = "high-value",    ruleKind = "min_spent",        ruleValue = "5000", description = "Customers with $50.00+ lifetime spend.", createdAt = "2026-01-01" } ::
+        { id = 2i64, name = "Repeat Customers (2+)",    code = "repeat-buyers", ruleKind = "min_orders",       ruleValue = "2",    description = "Customers who have placed at least 2 orders.", createdAt = "2026-01-01" } ::
+        { id = 3i64, name = "Marketing Opt-In",         code = "marketing-opt", ruleKind = "marketing_opt_in", ruleValue = "1",    description = "Customers opted in to promotional dispatches.", createdAt = "2026-01-01" } ::
+        Nil
+
+    pub def defaultBlogArticles(): List[BlogArticle] =
+        {
+            id = 1i64, slug = "usb-c-dac-impedance-matching",
+            title = "Matching Portable USB-C DAC Impedance to Studio IEMs",
+            author = "Weft Audio Lab", tags = "audio,engineering,dac",
+            excerpt = "Why sub-1-ohm output impedance preserves frequency linearity across multi-driver balanced armature monitors.",
+            body = "Low output impedance keeps multi-driver in-ear monitors faithful to the mastering room curve. Our Pulse USB-C DAC targets 0.4 ohms across both 3.5mm single-ended and 4.4mm balanced outputs.",
+            published = true, createdAt = "2026-01-01"
+        } :: Nil
+
+    pub def defaultMetaobjectDefs(): List[MetaobjectDef] =
+        { id = 1i64, typeCode = "warranty_tier", name = "Hardware Warranty Tier", fieldsSpec = "duration_years,coverage,replacement_sla", createdAt = "2026-01-01" } :: Nil
+
+    pub def defaultMetaobjectEntries(): List[MetaobjectEntry] =
+        { id = 1i64, typeCode = "warranty_tier", handle = "pro-2yr", fieldsJson = "{\"duration_years\":2,\"coverage\":\"Full electronics & switches\",\"replacement_sla\":\"48h express\"}", storefrontVisible = true, createdAt = "2026-01-01" } :: Nil
+
+    pub def defaultMetafields(): List[Metafield] =
+        { id = 1i64, ownerType = "product", ownerId = 1i64, namespace = "hardware", fieldKey = "dac_chipset", valueType = "single_line_text", fieldValue = "Dual CS43131 MasterHIFI", storefrontVisible = true, createdAt = "2026-01-01" } ::
+        { id = 2i64, ownerType = "product", ownerId = 1i64, namespace = "warranty", fieldKey = "tier_handle", valueType = "single_line_text", fieldValue = "pro-2yr", storefrontVisible = true, createdAt = "2026-01-01" } ::
         Nil
 
 }

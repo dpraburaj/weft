@@ -3,6 +3,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
     use weft::Weft.App
+    use weft::Weft.Behavior
     use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
@@ -26,35 +27,43 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     pub def testGuestCompletesCheckoutViewsReceiptInvoiceAndTracksOrder(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Guest", "Guest completes checkout views receipt invoice and tracks order", (_ctx, app) -> region rc {
             let guest = TestSession.make(rc);
-            let _ = TestSession.get("/", app, guest);
-            let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, guest);
-            let _ = TestSession.get("/checkout", app, guest);
-            let chk = TestSession.postFormWithCsrf("/checkout",
-                ("customer_email", "guest.buyer@example.com") :: ("shipping_name", "Guest Buyer") ::
-                ("address", "100 Main St") :: ("city", "Portland") :: ("region", "OR") ::
-                ("postal_code", "97201") :: ("country", "United States") ::
-                ("shipping_method", "pickup") :: ("payment_method", "card") :: ("payment_token", "tok_visa_ok") :: Nil,
-                app, guest);
-            TestAssert.status(303, chk);
-            let loc = Response.header("Location", chk) |> Option.getWithDefault("");
-            assertTrue(String.startsWith({prefix = "/orders/t/"}, loc));
+            let loc = Behavior.action("Guest adds Pulse USB-C DAC and completes card checkout", () -> {
+                let _ = TestSession.get("/", app, guest);
+                let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, guest);
+                let _ = TestSession.get("/checkout", app, guest);
+                let chk = TestSession.postFormWithCsrf("/checkout",
+                    ("customer_email", "guest.buyer@example.com") :: ("shipping_name", "Guest Buyer") ::
+                    ("address", "100 Main St") :: ("city", "Portland") :: ("region", "OR") ::
+                    ("postal_code", "97201") :: ("country", "United States") ::
+                    ("shipping_method", "pickup") :: ("payment_method", "card") :: ("payment_token", "tok_visa_ok") :: Nil,
+                    app, guest);
+                TestAssert.status(303, chk);
+                let target = Response.header("Location", chk) |> Option.getWithDefault("");
+                Behavior.verify("Redirects to private tokenized order URL (/orders/t/...)", String.startsWith({prefix = "/orders/t/"}, target));
+                target
+            });
 
-            let receipt = TestSession.get(loc, app, guest);
-            TestAssert.ok(receipt);
-            TestAssert.bodyContains("Guest Buyer", receipt);
-            let inv = TestSession.get("${loc}/invoice", app, guest);
-            TestAssert.ok(inv);
-            TestAssert.bodyContains("INVOICE", inv);
+            let receiptBody = Behavior.action("Guest views tokenized order receipt and printable invoice", () -> {
+                let receipt = TestSession.get(loc, app, guest);
+                TestAssert.ok(receipt);
+                TestAssert.bodyContains("Guest Buyer", receipt);
+                let inv = TestSession.get("${loc}/invoice", app, guest);
+                TestAssert.ok(inv);
+                TestAssert.bodyContains("INVOICE", inv);
+                Response.body(receipt)
+            });
 
-            match E2EHarness.extractOrderNumberFromHtml(Response.body(receipt)) {
-                case None => Assert.fail("Expected WE-* order number on guest receipt")
-                case Some(orderNum) =>
-                    let _ = TestSession.get("/track", app, guest);
-                    let trk = TestSession.postFormWithCsrf("/track",
-                        ("order_number", orderNum) :: ("email", "guest.buyer@example.com") :: Nil, app, guest);
-                    TestAssert.status(303, trk);
-                    assertEq(expected = Some(loc), Response.header("Location", trk))
-            }
+            Behavior.action("Guest looks up order by order number and email on /track", () -> {
+                match E2EHarness.extractOrderNumberFromHtml(receiptBody) {
+                    case None => Assert.fail("Expected WE-* order number on guest receipt")
+                    case Some(orderNum) =>
+                        let _ = TestSession.get("/track", app, guest);
+                        let trk = TestSession.postFormWithCsrf("/track",
+                            ("order_number", orderNum) :: ("email", "guest.buyer@example.com") :: Nil, app, guest);
+                        TestAssert.status(303, trk);
+                        TestAssert.redirectsTo(loc, trk)
+                }
+            })
         })
 
     /// Submitting the same idempotency_key twice returns the exact same order without double-charging.
@@ -71,7 +80,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
                 ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
                 ("postal_code", "97209") :: ("country", "United States") ::
                 ("shipping_method", "pickup") :: ("payment_method", "card") ::
-                ("payment_token", "tok_visa_ok") :: ("idempotency_key", "idem-mftf-001") :: Nil;
+                ("payment_token", "tok_visa_ok") :: ("idempotency_key", "idem-checkout-001") :: Nil;
             let r1 = TestSession.postFormWithCsrf("/checkout", fields, app, ada);
             TestAssert.status(303, r1);
             let loc1 = Response.header("Location", r1);

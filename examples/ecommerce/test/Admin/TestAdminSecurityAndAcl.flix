@@ -3,6 +3,7 @@ mod Tests.Admin.SecurityAndAcl {
     use Shared.Totp
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
+    use weft::Weft.Behavior
     use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
@@ -111,43 +112,46 @@ mod Tests.Admin.SecurityAndAcl {
     pub def testAdminWithTotpEnabledMustPassTwoFactorChallengeBeforeAdminAccess(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin with TOTP enabled must pass 2FA challenge before admin access", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let _ = TestSession.get("/admin/security", app, admin);
+            let validCode = Behavior.action("Admin enables RFC 6238 TOTP 2FA on their account", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/security", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/setup", Nil, app, admin));
+                let setupPg = TestSession.get("/admin/security", app, admin);
+                match E2EHarness.extractTotpSecret(Response.body(setupPg)) {
+                    case None => { Assert.fail("Expected TOTP secret on /admin/security"); "" }
+                    case Some(secret) =>
+                        match Totp.generateCode(secret, ctx#nowMs) {
+                            case Err(e) => { Assert.fail("Totp.generateCode failed: ${e}"); "" }
+                            case Ok(code) =>
+                                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/enable",
+                                    ("totp_code", code) :: Nil, app, admin));
+                                code
+                        }
+                }
+            });
 
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/setup", Nil, app, admin));
-            let setupPg = TestSession.get("/admin/security", app, admin);
-            match E2EHarness.extractTotpSecret(Response.body(setupPg)) {
-                case None => Assert.fail("Expected TOTP secret on /admin/security")
-                case Some(secret) =>
-                    match Totp.generateCode(secret, ctx#nowMs) {
-                        case Err(e) => Assert.fail("Totp.generateCode failed: ${e}")
-                        case Ok(validCode) =>
-                            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/enable",
-                                ("totp_code", validCode) :: Nil, app, admin));
+            Behavior.action("Signing back in redirects to /login/2fa and blocks /admin until verified", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/logout", Nil, app, admin));
+                let _ = TestSession.get("/login", app, admin);
+                let loginResp = TestSession.postFormWithCsrf("/login",
+                    ("email", "admin@weftelectronics.com") :: ("password", "admin123") :: Nil, app, admin);
+                TestAssert.redirectsTo("/login/2fa", loginResp);
 
-                            TestAssert.status(303, TestSession.postFormWithCsrf("/logout", Nil, app, admin));
-                            let _ = TestSession.get("/login", app, admin);
-                            let loginResp = TestSession.postFormWithCsrf("/login",
-                                ("email", "admin@weftelectronics.com") :: ("password", "admin123") :: Nil, app, admin);
-                            TestAssert.status(303, loginResp);
-                            assertEq(expected = Some("/login/2fa"), Response.header("Location", loginResp));
+                let blocked = TestSession.get("/admin", app, admin);
+                TestAssert.redirectsTo("/login", blocked)
+            });
 
-                            let blocked = TestSession.get("/admin", app, admin);
-                            TestAssert.status(303, blocked);
-                            assertEq(expected = Some("/login"), Response.header("Location", blocked));
+            Behavior.action("Wrong TOTP code is rejected (422) while valid code unlocks /admin", () -> {
+                let chalPg = TestSession.get("/login/2fa", app, admin);
+                TestAssert.ok(chalPg);
+                TestAssert.bodyContains("Two-Factor", chalPg);
+                let badPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", "000000") :: Nil, app, admin);
+                TestAssert.status(422, badPost);
 
-                            let chalPg = TestSession.get("/login/2fa", app, admin);
-                            TestAssert.ok(chalPg);
-                            TestAssert.bodyContains("Two-Factor", chalPg);
-                            let badPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", "000000") :: Nil, app, admin);
-                            TestAssert.status(422, badPost);
-
-                            let okPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", validCode) :: Nil, app, admin);
-                            TestAssert.status(303, okPost);
-                            assertEq(expected = Some("/admin"), Response.header("Location", okPost));
-                            TestAssert.ok(TestSession.get("/admin", app, admin))
-                    }
-            }
+                let okPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", validCode) :: Nil, app, admin);
+                TestAssert.redirectsTo("/admin", okPost);
+                TestAssert.ok(TestSession.get("/admin", app, admin))
+            })
         })
 
     /// Pure RFC 4648 Base32 & RFC 6238 Appendix B SHA-1 TOTP test vector check.

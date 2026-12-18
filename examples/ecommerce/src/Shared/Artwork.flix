@@ -45,7 +45,7 @@ pub mod Shared.Artwork {
         )
 
     // =========================================================================
-    // Crisp 15px Stroke SVG Icons for Shopify-Style Admin Sidebar
+    // Crisp 15px Stroke SVG Icons for Modern Admin Sidebar
     // =========================================================================
 
     pub def iconHome(): View =

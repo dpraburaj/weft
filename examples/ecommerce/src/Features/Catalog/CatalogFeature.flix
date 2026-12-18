@@ -9,7 +9,10 @@ pub mod Features.Catalog.CatalogFeature {
     use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ReviewStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Catalog.TransferAndMetaStore
     use Features.Pricing.PricingRuleStore
+    use Features.Pricing.SubscriptionStore
+    use Features.StoreViews.ContentAndAccessStore
     use Features.StoreViews.StorefrontExtrasFeature
     use Features.StoreViews.StoreViewStore
     use Shared.Codecs
@@ -42,7 +45,7 @@ pub mod Features.Catalog.CatalogFeature {
 
     // --- Slice Route Builders ---
 
-    pub def publicReadRoutes(baseUrl: String): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore}] =
+    pub def publicReadRoutes(baseUrl: String): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
         Router.empty()
             |> Router.get("/", homePage)
             |> Router.get("/products/grid", productGridPartial)
@@ -73,7 +76,7 @@ pub mod Features.Catalog.CatalogFeature {
 
     // --- Storefront Handlers ---
 
-    pub def homePage(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore} = {
+    pub def homePage(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, ContentAndAccessStore} = {
         if (not UserStore.hasAnyAdmin()) {
             Response.seeOther("/setup")
         } else {
@@ -84,7 +87,7 @@ pub mod Features.Catalog.CatalogFeature {
             let categories = CatalogStore.listCategories();
             let rawFilter = parseCatalogFilter(6);
             let activeAttrOpt = parseActiveAttributeFilter();
-            // Magento Search Terms Analytics, Redirects & Synonyms
+            // Commerce Search Terms Analytics, Redirects & Synonyms
             let searchRedirectOpt = match rawFilter#search {
                 case Some(q) =>
                     match StoreViewStore.recordSearchQuery(q) {
@@ -102,6 +105,7 @@ pub mod Features.Catalog.CatalogFeature {
                     let collections = CollectionStore.listCollections();
                     let promoBlock = StoreViewStore.findCmsBlock("home_promo");
                     let facets = ProductExtrasStore.listAllAttributeFacets();
+                    let navMenus = ContentAndAccessStore.listNavMenuItems(Some("header"));
                     let cartCount = Shared.CartContext.currentCount();
                     let flashOk = Session.takeFlash("ok");
                     let flashErr = Session.takeFlash("err");
@@ -109,7 +113,7 @@ pub mod Features.Catalog.CatalogFeature {
                         CatalogViews.catalogPage(
                             settings, storeViews, activeView, promoBlock, categories,
                             OptionalAuth.current(), cartCount, effFilter, collections,
-                            facets, activeAttrOpt, pg, flashOk, flashErr
+                            facets, activeAttrOpt, navMenus, pg, flashOk, flashErr
                         )
                     )
             }
@@ -155,9 +159,9 @@ pub mod Features.Catalog.CatalogFeature {
     ///
     /// Product detail with RFC 9110 `Accept` content negotiation (`Weft.Accept`),
     /// multi-image gallery, wishlist state, related products, JSON-LD SEO markup,
-    /// and Magento CE Tier Pricing, EAV Attributes, Downloadable Links, Up-Sells & Recently Viewed.
+    /// and Enterprise Commerce Tier Pricing, EAV Attributes, Downloadable Links, Up-Sells & Recently Viewed.
     ///
-    pub def productDetail(baseUrl: String): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore} = {
+    pub def productDetail(baseUrl: String): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, TransferAndMetaStore, SubscriptionStore} = {
         let slug = Req.requireParam("slug");
         let prod = CatalogStore.findBySlug(slug)
             |> HttpError.orNotFound("Product '${slug}' not found");
@@ -192,6 +196,8 @@ pub mod Features.Catalog.CatalogFeature {
                     |> List.filterMap(l -> CatalogStore.findById(l#linkedProductId))
             else Nil;
             let modifierGroups = ModifierStore.listModifierGroupsForProduct(prod#id);
+            let metafields = TransferAndMetaStore.listMetafields("product", prod#id, true);
+            let sellingPlans = SubscriptionStore.listSellingPlans(true);
             let recentIds = StorefrontExtrasFeature.recordRecentlyViewed(prod#id);
             let recentlyViewed = List.filterMap(rid -> CatalogStore.findById(rid), recentIds);
             let isWishlisted = match Option.flatMap(Int64.fromString, OptionalAuth.userId()) {
@@ -212,7 +218,7 @@ pub mod Features.Catalog.CatalogFeature {
                     settings, activeView, OptionalAuth.current(), cartCount, convProd, convVariants, selectedVariant,
                     gallery, selectedImgId, isWishlisted, reviews, related,
                     meta, attrs, tiers, dlLinks, upsells, recentlyViewed,
-                    modifierGroups, groupedChildren,
+                    modifierGroups, groupedChildren, metafields, sellingPlans,
                     reviewForm, jsonLd, flashOk, flashErr
                 )
             )
@@ -307,11 +313,13 @@ pub mod Features.Catalog.CatalogFeature {
         Response.text(Seo.robotsTxt(baseUrl))
             |> Response.withHeader("Content-Type", "text/plain; charset=utf-8")
 
-    pub def sitemapXml(baseUrl: String): Response \ {CatalogStore, CollectionStore, StoreSettingsStore} = {
+    pub def sitemapXml(baseUrl: String): Response \ {CatalogStore, CollectionStore, StoreSettingsStore, ContentAndAccessStore} = {
         let prods = CatalogStore.listAllProducts();
         let cols = CollectionStore.listCollections();
         let pages = StoreSettingsStore.listCmsPages(false);
-        Response.text(Seo.sitemapXml(baseUrl, prods, cols, pages))
+        let articles = ContentAndAccessStore.listBlogArticles(false);
+        let policies = ContentAndAccessStore.listPolicies();
+        Response.text(Seo.sitemapXml(baseUrl, prods, cols, pages, articles, policies))
             |> Response.withHeader("Content-Type", "application/xml; charset=utf-8")
     }
 

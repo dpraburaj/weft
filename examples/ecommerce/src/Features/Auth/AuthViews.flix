@@ -1,7 +1,7 @@
 mod Features.Auth.AuthViews {
     use Features.Catalog.CatalogViews
     use Shared.Codecs.{AddressFormInput, SetupWizardInput}
-    use Shared.Domain.{CustomerAddress, CustomerDownload, Product, StoreSettings, User}
+    use Shared.Domain.{CustomerAddress, CustomerDownload, Product, StoreCreditEntry, StoreSettings, User}
     use Shared.Money
     use weft::Weft.Csrf
     use weft::Weft.FormView
@@ -14,7 +14,7 @@ mod Features.Auth.AuthViews {
     use weft::Weft.View.{
         a, action, attr, button, cls, codeText, div, each, for_, form, frag,
         h1Text, h2Text, h3Text, href, id, input, label, link, method, name, p,
-        pText, span, strongText, text, type_, value, when, whenSome
+        pText, span, spanText, strongText, text, type_, value, when, whenSome
     }
 
     pub def setupWizardPage(
@@ -228,6 +228,8 @@ mod Features.Auth.AuthViews {
         cartCount: Int32,
         user: User,
         addresses: List[CustomerAddress],
+        creditBalanceCents: Int64,
+        creditLedger: List[StoreCreditEntry],
         addressForm: FormView[AddressFormInput],
         flashOk: Option[String],
         flashErr: Option[String]
@@ -357,8 +359,21 @@ mod Features.Auth.AuthViews {
                         )
                     },
                     div(Vector#{
+                        attr("style", "margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--border)"),
+                        h3Text("Store Credit Balance: ${Money.formatCentsIn(settings#currencySymbol, creditBalanceCents)}"),
+                        when(List.isEmpty(creditLedger), p(Vector#{ cls("muted"), text("No store credit transactions yet.") })),
+                        each(creditLedger, e ->
+                            div(Vector#{
+                                cls("summary-line"),
+                                spanText("${e#kind}: ${e#note}"),
+                                spanText("${if (e#deltaCents >= 0i64) "+" else ""}${Money.formatCentsIn(settings#currencySymbol, e#deltaCents)} (bal ${Money.formatCentsIn(settings#currencySymbol, e#balanceAfterCents)})")
+                            })
+                        )
+                    }),
+                    div(Vector#{
                         attr("style", "margin-top:1rem;padding-top:1rem;border-top:1px solid var(--border);display:flex;gap:1rem;flex-wrap:wrap"),
                         link("/orders", "Order History →"),
+                        link("/account/subscriptions", "My Subscriptions →"),
                         link("/account/downloads", "My Digital Downloads →"),
                         link("/wishlist", "Saved Wishlist →")
                     })

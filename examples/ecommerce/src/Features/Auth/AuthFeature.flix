@@ -1,6 +1,7 @@
 pub mod Features.Auth.AuthFeature {
     use Features.Admin.AdminSecurityStore
     use Features.Auth.AuthViews
+    use Features.Auth.StoreCreditAndSegmentStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
@@ -60,8 +61,8 @@ pub mod Features.Auth.AuthFeature {
         throttledAuth |> Router.post("/logout", logoutPost)
     }
 
-    pub def accountRoutes(csrfCfg: CsrfConfig, passwordIterations: Int32): Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] = {
-        let base: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
+    pub def accountRoutes(csrfCfg: CsrfConfig, passwordIterations: Int32): Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore, StoreCreditAndSegmentStore}] = {
+        let base: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore, StoreCreditAndSegmentStore}] =
             Router.empty()
                 |> Router.get("/account", accountPage)
                 |> Router.get("/account/downloads", downloadsPage)
@@ -75,7 +76,7 @@ pub mod Features.Auth.AuthFeature {
                 |> Router.post("/wishlist/toggle", toggleWishlistPost)
                 |> Router.post("/wishlist/:pid/move-to-cart", moveWishlistItemToCartPost)
                 |> Router.post("/wishlist/add-all-to-cart", addAllWishlistToCartPost);
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore, StoreCreditAndSegmentStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
@@ -373,18 +374,20 @@ pub mod Features.Auth.AuthFeature {
 
     // --- Customer Account Portal & Wishlist Handlers ---
 
-    pub def accountPage(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, UserStore, CartStore} = {
+    pub def accountPage(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, UserStore, CartStore, StoreCreditAndSegmentStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
         let user = UserStore.findById(uid) |> HttpError.orUnauthorized("Account not found");
         let settings = StoreSettingsStore.getStoreSettings();
         let addrs = UserStore.listAddresses(uid);
+        let creditBal = StoreCreditAndSegmentStore.getStoreCreditBalance(uid);
+        let creditLedger = StoreCreditAndSegmentStore.listStoreCreditLedger(uid);
         let initMap = Map#{ "shipping_name" => user#name, "country" => "United States" };
         let addrForm = FormView.fromMap(Codecs.addressFormCodec(), initMap, ValidationErrors.empty())
             |> FormView.withSessionCsrf
             |> FormView.withIdPrefix("addr-");
         let flashOk = Session.takeFlash("ok");
         let flashErr = Session.takeFlash("err");
-        AuthViews.accountPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), user, addrs, addrForm, flashOk, flashErr)
+        AuthViews.accountPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), user, addrs, creditBal, creditLedger, addrForm, flashOk, flashErr)
     }
 
     pub def updateProfilePost(): Response \ {Req, HttpError, Auth, Session, UserStore} = {
@@ -403,7 +406,7 @@ pub mod Features.Auth.AuthFeature {
         }
     }
 
-    pub def addAddressPost(): Response \ {Req, HttpError, Auth, Session, Random, StoreSettingsStore, UserStore, CartStore} = {
+    pub def addAddressPost(): Response \ {Req, HttpError, Auth, Session, Random, StoreSettingsStore, UserStore, CartStore, StoreCreditAndSegmentStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
         let user = UserStore.findById(uid) |> HttpError.orUnauthorized("Account not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -415,7 +418,9 @@ pub mod Features.Auth.AuthFeature {
                     |> FormView.withSessionCsrf
                     |> FormView.withIdPrefix("addr-");
                 let addrs = UserStore.listAddresses(uid);
-                let doc = AuthViews.accountPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), user, addrs, addrForm, None, None);
+                let creditBal = StoreCreditAndSegmentStore.getStoreCreditBalance(uid);
+                let creditLedger = StoreCreditAndSegmentStore.listStoreCreditLedger(uid);
+                let doc = AuthViews.accountPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), user, addrs, creditBal, creditLedger, addrForm, None, None);
                 IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
             case Ok(inp) =>
                 let _ = UserStore.addAddress(uid, inp#label, inp#shippingName, inp#address, inp#city, inp#stateRegion, inp#postalCode, inp#country, false);

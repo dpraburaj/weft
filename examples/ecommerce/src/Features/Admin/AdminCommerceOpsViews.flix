@@ -1,4 +1,4 @@
-pub mod Features.Admin.AdminMagentoViews {
+pub mod Features.Admin.AdminCommerceOpsViews {
     use Shared.Domain.{
         AdminRole, AdminTwoFactor, CmsBlock, CreditMemo, CustomerInsight, DownloadableLink,
         NewsletterSubscriber, Order, Product, ProductAttribute, ProductLink,
@@ -816,7 +816,7 @@ pub mod Features.Admin.AdminMagentoViews {
         )
 
     // =========================================================================
-    // 5. Product Magento Extras (Type, Tax Class, EAV Attributes, Links, Downloads)
+    // 5. Product Commerce Extras (Type, Tax Class, EAV Attributes, Links, Downloads)
     // =========================================================================
 
     pub def productExtrasPage(

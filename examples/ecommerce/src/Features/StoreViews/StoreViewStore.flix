@@ -12,7 +12,7 @@ pub mod Features.StoreViews.StoreViewStore {
     use weft::Weft.Sql.Update
 
     ///
-    /// Focused domain effect for Magento CE Multi-Store Views & Currencies,
+    /// Focused domain effect for Enterprise Commerce Multi-Store Views & Currencies,
     /// CMS Static Blocks, URL Rewrites (301/302), Search Terms/Synonyms & Newsletter Subscriptions.
     ///
     pub eff StoreViewStore {

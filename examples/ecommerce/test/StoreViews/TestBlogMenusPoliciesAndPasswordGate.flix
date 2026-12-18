@@ -1,0 +1,233 @@
+mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
+    use Assert.assertEq
+    use Support.E2EHarness
+    use weft::Weft.Behavior
+    use weft::Weft.Response
+    use weft::Weft.TestAssert
+    use weft::Weft.TestSession
+
+    /// Admin publishes a blog article, keeps drafts hidden, and moderates reader comments.
+    @Test
+    pub def testAdminPublishesBlogArticleAndModeratesReaderComments(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Content, Policies & Access", "Shopper", "Admin publishes blog articles and moderates reader comments", (_ctx, app) -> region rc {
+            let admin = TestSession.make(rc);
+            let reader = TestSession.make(rc);
+
+            Behavior.action("Admin saves a hidden draft article and a published engineering article", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/blog", app, admin);
+
+                let draftRes = TestSession.postFormWithCsrf("/admin/blog",
+                    ("slug", "unreleased-amp-notes") :: ("title", "Unreleased Amp Notes") ::
+                    ("author", "Lab") :: ("body", "Internal prototype specs") :: Nil,
+                    app, admin);
+                TestAssert.status(303, draftRes);
+
+                let pubRes = TestSession.postFormWithCsrf("/admin/blog",
+                    ("slug", "balanced-dac-architecture") :: ("title", "Balanced 4.4mm DAC Architecture") ::
+                    ("author", "Audio Lab") :: ("tags", "audio,dac") ::
+                    ("excerpt", "Why differential output halves noise floor.") ::
+                    ("body", "Differential amplification cancels common-mode interference across studio monitors.") ::
+                    ("published", "1") :: Nil,
+                    app, admin);
+                TestAssert.status(303, pubRes)
+            });
+
+            Behavior.action("Reader sees published article, receives 404 for draft, and posts a comment", () -> {
+                let draftPublic = TestSession.get("/blog/unreleased-amp-notes", app, reader);
+                TestAssert.status(404, draftPublic);
+
+                let indexRes = TestSession.get("/blog", app, reader);
+                TestAssert.ok(indexRes);
+                TestAssert.bodyContains("Balanced 4.4mm DAC Architecture", indexRes);
+
+                let artRes = TestSession.get("/blog/balanced-dac-architecture", app, reader);
+                TestAssert.ok(artRes);
+                TestAssert.bodyContains("Differential amplification cancels", artRes);
+
+                let cmtRes = TestSession.postFormWithCsrf("/blog/balanced-dac-architecture/comments",
+                    ("author_name", "Grace Hopper") :: ("author_email", "grace@example.com") ::
+                    ("body", "Brilliant explanation of balanced output stages!") :: Nil,
+                    app, reader);
+                TestAssert.status(303, cmtRes);
+
+                let artWithCmt = TestSession.get("/blog/balanced-dac-architecture", app, reader);
+                TestAssert.bodyContains("Grace Hopper", artWithCmt);
+                TestAssert.bodyContains("Brilliant explanation", artWithCmt)
+            });
+
+            Behavior.action("Admin hides the comment and confirms it disappears from the public article", () -> {
+                let modRes = TestSession.postFormWithCsrf("/admin/blog/comments/1/status",
+                    ("status", "hidden") :: Nil,
+                    app, admin);
+                TestAssert.status(303, modRes);
+
+                let artAfter = TestSession.get("/blog/balanced-dac-architecture", app, reader);
+                TestAssert.ok(artAfter);
+                TestAssert.bodyNotContains("Brilliant explanation", artAfter)
+            })
+        })
+
+    /// Admin manages Navigation Menus and Legal Policies, exposed publicly and via Storefront GraphQL.
+    @Test
+    pub def testAdminEditsNavigationMenusAndLegalPoliciesExposedOnStorefrontAndGraphQl(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Content, Policies & Access", "Merchant Admin", "Admin manages navigation menus and legal policies exposed on storefront and GraphQL", (_ctx, app) -> region rc {
+            let admin = TestSession.make(rc);
+            let visitor = TestSession.make(rc);
+
+            Behavior.action("Admin adds a header navigation link and updates the Refund Policy", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/menus", app, admin);
+                let menuRes = TestSession.postFormWithCsrf("/admin/menus",
+                    ("menu_location", "header") :: ("label", "Audio Deals") ::
+                    ("url", "/collections/seasonal-deals") :: ("position", "9") :: Nil,
+                    app, admin);
+                TestAssert.status(303, menuRes);
+
+                let _ = TestSession.get("/admin/policies", app, admin);
+                let polRes = TestSession.postFormWithCsrf("/admin/policies",
+                    ("kind", "refund") :: ("title", "60-Day Studio Return Guarantee") ::
+                    ("body", "Unopened or bench-tested hardware may be returned within 60 days for full refund or store credit.") :: Nil,
+                    app, admin);
+                TestAssert.status(303, polRes)
+            });
+
+            Behavior.action("Public visitor views live dynamic menu on home, updated policy, sitemap entries, and GraphQL markets", () -> {
+                let homePage = TestSession.get("/", app, visitor);
+                TestAssert.ok(homePage);
+                TestAssert.bodyContains("Audio Deals", homePage);
+
+                let polPage = TestSession.get("/policies/refund", app, visitor);
+                TestAssert.ok(polPage);
+                TestAssert.bodyContains("60-Day Studio Return Guarantee", polPage);
+                TestAssert.bodyContains("within 60 days", polPage);
+
+                let sitemap = TestSession.get("/sitemap.xml", app, visitor);
+                TestAssert.ok(sitemap);
+                TestAssert.bodyContains("/blog/usb-c-dac-impedance-matching", sitemap);
+                TestAssert.bodyContains("/policies/refund", sitemap);
+
+                let resp = E2EHarness.postGraphQl(
+                    "{ menus(location: \"header\") { label url } policies { kind title } blogArticles { slug title } markets { storeViewCode countriesCsv dutyRateBps } }",
+                    app, visitor
+                );
+                TestAssert.ok(resp);
+                TestAssert.bodyContains("Audio Deals", resp);
+                TestAssert.bodyContains("60-Day Studio Return Guarantee", resp);
+                TestAssert.bodyContains("United States,Canada", resp)
+            })
+        })
+
+    /// Admin enables Password-Protected Storefront Mode; anonymous traffic redirects to /password while unlock and /healthz work.
+    @Test
+    pub def testAdminEnablesPasswordGateProtectingStorefrontWhileAllowingUnlockAndAdmin(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Content, Policies & Access", "Merchant Admin", "Storefront password gate protects preview store until unlocked with valid passphrase", (_ctx, app) -> region rc {
+            let admin = TestSession.make(rc);
+            let guest = TestSession.make(rc);
+
+            Behavior.action("Admin enables the storefront password gate with a custom passphrase", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/policies", app, admin);
+                let gateRes = TestSession.postFormWithCsrf("/admin/settings/password-gate",
+                    ("password_enabled", "1") :: ("passphrase", "vip-preview-2026") ::
+                    ("gate_message", "Private hardware launch preview.") :: Nil,
+                    app, admin);
+                TestAssert.status(303, gateRes)
+            });
+
+            Behavior.action("Anonymous visitor is redirected to /password while /healthz stays open", () -> {
+                let blocked = TestSession.get("/", app, guest);
+                TestAssert.status(303, blocked);
+                let loc = Response.header("Location", blocked) |> Option.getWithDefault("");
+                assertEq(expected = "/password", loc);
+
+                let health = TestSession.get("/healthz", app, guest);
+                TestAssert.ok(health)
+            });
+
+            Behavior.action("Wrong passphrase returns 401 and valid passphrase unlocks storefront browsing", () -> {
+                let pwPage = TestSession.get("/password", app, guest);
+                TestAssert.ok(pwPage);
+                TestAssert.bodyContains("Private hardware launch preview", pwPage);
+
+                let badTry = TestSession.postFormWithCsrf("/password",
+                    ("passphrase", "wrong-secret") :: Nil,
+                    app, guest);
+                TestAssert.status(401, badTry);
+                TestAssert.bodyContains("Incorrect storefront passphrase", badTry);
+
+                let okTry = TestSession.postFormWithCsrf("/password",
+                    ("passphrase", "vip-preview-2026") :: Nil,
+                    app, guest);
+                TestAssert.status(303, okTry);
+
+                let homeUnlocked = TestSession.get("/", app, guest);
+                TestAssert.ok(homeUnlocked);
+                TestAssert.bodyContains("Pulse USB-C DAC", homeUnlocked)
+            })
+        })
+
+    /// Shareable discount links, predictive live search JSON API, storefront contact form inbox, and international markets.
+    @Test
+    pub def testShareableDiscountLinkPredictiveSearchContactInboxAndMarkets(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Content, Policies & Access", "Shopper", "Shareable discount links, predictive live search, contact inbox, and markets work end-to-end", (_ctx, app) -> region rc {
+            let shopper = TestSession.make(rc);
+            let admin = TestSession.make(rc);
+
+            Behavior.action("Shopper clicks shareable /discount/WELCOME10 link and gets redirected with promo auto-applied", () -> {
+                let dRes = TestSession.get("/discount/WELCOME10?redirect=/products/pulse-usbc-dac-amp", app, shopper);
+                TestAssert.status(303, dRes);
+                assertEq(expected = "/products/pulse-usbc-dac-amp", Response.header("Location", dRes) |> Option.getWithDefault(""));
+
+                // Open-redirect guard: external protocol-relative URLs fall back to /
+                let safeRes = TestSession.get("/discount/WELCOME10?redirect=//evil.example.com", app, shopper);
+                TestAssert.status(303, safeRes);
+                assertEq(expected = "/", Response.header("Location", safeRes) |> Option.getWithDefault(""));
+
+                let _ = TestSession.get("/", app, shopper);
+                let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper);
+                let cartRes = TestSession.get("/cart", app, shopper);
+                TestAssert.ok(cartRes);
+                TestAssert.bodyContains("-$2.20", cartRes)
+            });
+
+            Behavior.action("Predictive search API (/search/suggest.json) returns matching products and blog articles", () -> {
+                let sugRes = TestSession.get("/search/suggest.json?q=DAC", app, shopper);
+                TestAssert.ok(sugRes);
+                TestAssert.bodyContains("pulse-usbc-dac-amp", sugRes);
+                TestAssert.bodyContains("usb-c-dac-impedance-matching", sugRes)
+            });
+
+            Behavior.action("Visitor submits Contact Us form and Admin resolves it in the Inquiries Inbox", () -> {
+                let _ = TestSession.get("/contact", app, shopper);
+                let cRes = TestSession.postFormWithCsrf("/contact",
+                    ("name", "Ada Lovelace") :: ("email", "ada@example.com") ::
+                    ("subject", "Studio Bulk Quote") :: ("message", "Need 20 DACs for our mastering lab.") :: Nil,
+                    app, shopper);
+                TestAssert.status(303, cRes);
+
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let inbox1 = TestSession.get("/admin/inquiries", app, admin);
+                TestAssert.ok(inbox1);
+                TestAssert.bodyContains("Studio Bulk Quote", inbox1);
+
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/inquiries/1/resolve",
+                    ("status", "replied") :: ("reply_note", "Sent 15% volume quote.") :: Nil,
+                    app, admin));
+                let inbox2 = TestSession.get("/admin/inquiries", app, admin);
+                TestAssert.bodyContains("Sent 15% volume quote.", inbox2)
+            });
+
+            Behavior.action("Admin configures an APAC international market with tax-inclusive pricing and 500 bps duty", () -> {
+                let _ = TestSession.get("/admin/markets", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/markets",
+                    ("store_view_code", "apac") :: ("countries_csv", "Japan,Singapore,Australia") ::
+                    ("tax_inclusive", "1") :: ("duty_rate_bps", "500") :: Nil,
+                    app, admin));
+                let mPage = TestSession.get("/admin/markets", app, admin);
+                TestAssert.ok(mPage);
+                TestAssert.bodyContains("Japan,Singapore,Australia", mPage);
+                TestAssert.bodyContains("500 bps", mPage)
+            })
+        })
+}

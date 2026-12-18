@@ -12,7 +12,7 @@ pub mod Features.Pricing.PricingRuleStore {
     use weft::Weft.SqlValue
 
     ///
-    /// Focused domain effect for Magento CE Customer Groups, Volume Tier Pricing,
+    /// Focused domain effect for Enterprise Commerce Customer Groups, Volume Tier Pricing,
     /// Catalog Price Rules, and Table-Rate Shipping Matrices.
     ///
     pub eff PricingRuleStore {

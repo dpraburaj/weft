@@ -1,7 +1,7 @@
 mod Features.Checkout.CheckoutViews {
     use Shared.Domain.{
         CartSummary, CheckoutInput, Fulfillment, Order, OrderEvent, OrderExtras, OrderItem,
-        Refund, ReturnRequest, ShippingRate, StoreSettings
+        Refund, ReturnRequest, SellingPlan, ShippingRate, StoreSettings
     }
     use Shared.Money
     use weft::Weft.Csrf
@@ -13,7 +13,7 @@ mod Features.Checkout.CheckoutViews {
     use weft::Weft.View
     use weft::Weft.View.{
         a, action, attr, button, cls, div, each, for_, form, frag, h1Text,
-        h2Text, h3, h3Text, href, hxGet, hxInclude, hxTarget, hxTrigger, id,
+        h2Text, h3, h3Text, href, hxGet, hxInclude, hxPost, hxSwap, hxTarget, hxTrigger, id,
         input, label, link, method, name, option, p, pText, select_, selected,
         span, spanText, strongText, table, tbody, td, tdText, text, textarea,
         thText, thead, tr, type_, value, when, whenSome
@@ -26,9 +26,14 @@ mod Features.Checkout.CheckoutViews {
         shippingRates: List[ShippingRate],
         summary: CartSummary,
         checkoutForm: FormView[CheckoutInput],
-        conflictErr: Option[String]
+        conflictErr: Option[String],
+        creditBalCents: Int64,
+        applyStoreCredit: Bool,
+        activePlanOpt: Option[SellingPlan],
+        flashOk: Option[String]
     ): HtmlDoc \ {Session, Random} = {
         let csrfTok = Csrf.token();
+        let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
             div(Vector#{
                 attr("style", "display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem"),
@@ -38,6 +43,32 @@ mod Features.Checkout.CheckoutViews {
                 )
             }),
             whenSome(conflictErr, msg -> div(Vector#{ cls("flash flash-err"), text(msg) })),
+            whenSome(activePlanOpt, plan ->
+                div(Vector#{
+                    cls("panel"),
+                    attr("style", "margin-bottom:1rem;padding:0.75rem 1rem;border-left:3px solid var(--accent)"),
+                    strongText("Subscribe & Save Active: "),
+                    spanText("${plan#name} (${plan#discountPct}% off · every ${plan#intervalCount} ${plan#intervalUnit}) ")
+                })
+            ),
+            when(creditBalCents > 0i64,
+                div(Vector#{
+                    cls("panel"),
+                    attr("style", "margin-bottom:1rem;padding:0.75rem 1rem;display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap"),
+                    div(Vector#{
+                        strongText("Store Credit Available: ${Money.formatCentsIn(sym, creditBalCents)} "),
+                        span(Vector#{ cls("muted"), text(if (applyStoreCredit) "— Applied to this order" else "— Click to apply at checkout") })
+                    }),
+                    form(Vector#{
+                        method("post"),
+                        action("/cart/store-credit"),
+                        Shared.Layout.csrfInput(csrfTok),
+                        input(Vector#{ type_("hidden"), name("apply"), value(if (applyStoreCredit) "0" else "1") }),
+                        input(Vector#{ type_("hidden"), name("return_to"), value("/checkout") }),
+                        button(Vector#{ type_("submit"), cls("btn-secondary btn-sm"), text(if (applyStoreCredit) "Remove Store Credit" else "Apply Store Credit") })
+                    })
+                })
+            ),
             div(Vector#{
                 cls("two-col"),
                 renderCheckoutForm(settings, isGuest, shippingRates, summary#totalCents, checkoutForm),
@@ -47,7 +78,7 @@ mod Features.Checkout.CheckoutViews {
                 })
             })
         });
-        Shared.Layout.renderShellWithSettings(settings, "Checkout", csrfTok, userOpt, summary#itemCount, None, None, bodyView)
+        Shared.Layout.renderShellWithSettings(settings, "Checkout", csrfTok, userOpt, summary#itemCount, flashOk, None, bodyView)
     }
 
     pub def checkoutSummaryPartial(settings: StoreSettings, summary: CartSummary): View =
@@ -215,7 +246,20 @@ mod Features.Checkout.CheckoutViews {
                 FormView.csrfInput(fv),
                 input(Vector#{ type_("hidden"), name("idempotency_key"), value(FormView.valueOf("idempotency_key", fv)) }),
                 when(isGuest,
-                    FormView.inputField("customer_email", "Contact Email (for receipt & order tracking)", "email", Vector#{ attr("required", "required"), attr("placeholder", "you@example.com") }, fv)
+                    FormView.inputField(
+                        "customer_email",
+                        "Contact Email (for receipt & order tracking)",
+                        "email",
+                        Vector#{
+                            attr("required", "required"),
+                            attr("placeholder", "you@example.com"),
+                            hxPost("/checkout/save-progress"),
+                            hxTrigger("change"),
+                            hxSwap("none"),
+                            hxInclude("#checkout-form")
+                        },
+                        fv
+                    )
                 ),
                 FormView.textField("shipping_name", "Full Name", fv),
                 FormView.textField("address", "Street Address", fv),
@@ -322,6 +366,25 @@ mod Features.Checkout.CheckoutViews {
                         })
                     }),
                     p(Vector#{ cls("muted"), attr("style", "font-size:0.78rem;margin:0"), text("Sandbox test tokens: tok_visa_ok (approve), tok_authorize_only (manual capture), tok_declined (decline).") })
+                }),
+                div(Vector#{
+                    cls("payment-box"),
+                    h3Text("Support Our Team (Optional Tip)"),
+                    div(Vector#{
+                        cls("form-group"),
+                        label(Vector#{ for_("chk-tip_cents"), text("Tip Amount (cents, e.g. 300 for $3.00 — leave 0 for none)") }),
+                        input(Vector#{
+                            id("chk-tip_cents"),
+                            type_("number"),
+                            name("tip_cents"),
+                            value("0"),
+                            attr("min", "0"),
+                            hxGet("/checkout/summary"),
+                            hxTrigger("change, keyup changed delay:350ms"),
+                            hxTarget("#checkout-summary-panel"),
+                            hxInclude("#checkout-form")
+                        })
+                    })
                 }),
                 FormView.textareaField("customer_note", "Order Note / Gift Message (Optional)", 2, fv),
                 button(Vector#{

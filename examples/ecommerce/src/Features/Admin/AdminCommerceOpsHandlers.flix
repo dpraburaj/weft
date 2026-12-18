@@ -1,5 +1,5 @@
-pub mod Features.Admin.AdminMagentoHandlers {
-    use Features.Admin.AdminMagentoViews
+pub mod Features.Admin.AdminCommerceOpsHandlers {
+    use Features.Admin.AdminCommerceOpsViews
     use Features.Admin.AdminSecurityStore
     use Features.Auth.UserStore
     use Features.Catalog.CatalogStore
@@ -24,7 +24,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     use weft::Weft.Session
 
     ///
-    /// Magento CE Admin routes split into two clean sub-routers to stay well below JVM method limits.
+    /// Enterprise Commerce Admin routes split into two clean sub-routers to stay well below JVM method limits.
     ///
     pub def pricingAndContentRoutes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore}] =
         Router.empty()
@@ -93,7 +93,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     // =========================================================================
 
     pub def pricingPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, ModifierStore} =
-        AdminMagentoViews.pricingPage(
+        AdminCommerceOpsViews.pricingPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             PricingRuleStore.listCustomerGroups(), PricingRuleStore.listAllTierPrices(),
@@ -246,7 +246,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     // =========================================================================
 
     pub def storesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
-        AdminMagentoViews.storesPage(
+        AdminCommerceOpsViews.storesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             StoreViewStore.listStoreViews(false), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -270,7 +270,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     }
 
     pub def cmsBlocksPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
-        AdminMagentoViews.cmsBlocksPage(
+        AdminCommerceOpsViews.cmsBlocksPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             StoreViewStore.listCmsBlocks(false), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -298,7 +298,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     }
 
     pub def urlRewritesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
-        AdminMagentoViews.urlRewritesPage(
+        AdminCommerceOpsViews.urlRewritesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             StoreViewStore.listUrlRewrites(), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -327,7 +327,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     }
 
     pub def searchTermsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
-        AdminMagentoViews.searchTermsPage(
+        AdminCommerceOpsViews.searchTermsPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             StoreViewStore.listSearchTerms(), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -355,7 +355,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     }
 
     pub def newsletterPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
-        AdminMagentoViews.newsletterPage(
+        AdminCommerceOpsViews.newsletterPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             StoreViewStore.listNewsletterSubscribers(), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -368,7 +368,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     pub def productExtrasPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ProductExtrasStore, ModifierStore} = {
         let pid = Req.requireInt64Param("id");
         let prod = CatalogStore.findById(pid) |> HttpError.orNotFound("Product #${pid} not found");
-        AdminMagentoViews.productExtrasPage(
+        AdminCommerceOpsViews.productExtrasPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             prod,
@@ -526,7 +526,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     // =========================================================================
 
     pub def invoicesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SalesDocStore} =
-        AdminMagentoViews.invoicesPage(
+        AdminCommerceOpsViews.invoicesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             SalesDocStore.listInvoices(), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -571,7 +571,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     }
 
     pub def creditMemosPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SalesDocStore} =
-        AdminMagentoViews.creditMemosPage(
+        AdminCommerceOpsViews.creditMemosPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             SalesDocStore.listCreditMemos(), Session.takeFlash("ok"), Session.takeFlash("err")
@@ -616,7 +616,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
         let email = UserStore.findById(uid) |> Option.map(u -> u#email) |> Option.getWithDefault("admin@store.local");
         let roleCode = AdminSecurityStore.getUserAdminRole(uid);
         let twoFa = AdminSecurityStore.getTwoFactor(uid);
-        AdminMagentoViews.securityPage(
+        AdminCommerceOpsViews.securityPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             AdminSecurityStore.listAdminRoles(), UserStore.listCustomerInsights(),
@@ -694,7 +694,7 @@ pub mod Features.Admin.AdminMagentoHandlers {
     }
 
     pub def systemPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ProductExtrasStore, AdminSecurityStore} =
-        AdminMagentoViews.systemPage(
+        AdminCommerceOpsViews.systemPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
             AdminSecurityStore.listIndexers(), ProductExtrasStore.listStockAlerts(None),

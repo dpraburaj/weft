@@ -1,11 +1,12 @@
 pub mod Features.Catalog.CatalogViews {
+    use Features.StoreViews.ContentAndAccessViews
     use Features.StoreViews.StorefrontExtrasViews
     use Shared.Artwork
     use Shared.Codecs.ReviewFormInput
     use Shared.Domain.{
-        CatalogFilter, Category, CmsBlock, CmsPage, Collection, DownloadableLink,
-        Product, ProductAttribute, ProductImageMeta, ProductMetaInfo, ProductReview,
-        ProductVariant, StoreSettings
+        CatalogFilter, Category, CmsBlock, CmsPage, Collection, DownloadableLink, Metafield,
+        NavMenuItem, Product, ProductAttribute, ProductImageMeta, ProductMetaInfo, ProductReview,
+        ProductVariant, SellingPlan, StoreSettings
     }
     use Shared.ModifierEngine.{ModifierGroup, ModifierOption}
     use Shared.Money
@@ -39,6 +40,7 @@ pub mod Features.Catalog.CatalogViews {
         collections: List[Collection],
         facets: List[(String, String, String, Int32)],
         activeAttrOpt: Option[(String, String)],
+        headerMenus: List[NavMenuItem],
         pg: Page[Product],
         flashOk: Option[String],
         flashErr: Option[String]
@@ -46,6 +48,13 @@ pub mod Features.Catalog.CatalogViews {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             StorefrontExtrasViews.storeViewBar(storeViews, activeView, csrfTok, "/"),
+            when(not List.isEmpty(headerMenus),
+                div(Vector#{
+                    cls("breadcrumb-bar"),
+                    attr("style", "display:flex;gap:1rem;align-items:center;flex-wrap:wrap;margin-bottom:0.5rem"),
+                    each(headerMenus, m -> a(Vector#{ href(m#url), text(m#label) }))
+                })
+            ),
             renderEditorialMasthead(settings),
             StorefrontExtrasViews.cmsStaticBlockBanner(promoBlockOpt),
             renderCatalogToolbar(categories, collections, facets, activeAttrOpt, filter),
@@ -257,6 +266,8 @@ pub mod Features.Catalog.CatalogViews {
         recentlyViewed: List[Product],
         modifierGroups: List[(ModifierGroup, List[ModifierOption])],
         groupedChildren: List[Product],
+        metafields: List[Metafield],
+        sellingPlans: List[SellingPlan],
         reviewForm: FormView[ReviewFormInput],
         jsonLd: String,
         flashOk: Option[String],
@@ -278,7 +289,8 @@ pub mod Features.Catalog.CatalogViews {
             flashErr,
             frag(Vector#{
                 renderProductDetailBody(settings, csrfTok, userOpt, prod, variants, selectedVariant, gallery, selectedImgId, isWishlisted, reviews, relatedProducts, modifierGroups, groupedChildren, reviewForm),
-                StorefrontExtrasViews.pdpMagentoExtras(settings, activeView, csrfTok, prod, meta, attrs, tiers, dlLinks, upsells, recentlyViewed)
+                ContentAndAccessViews.pdpMetafieldsAndSellingPlans(settings, csrfTok, prod, metafields, sellingPlans),
+                StorefrontExtrasViews.pdpProductExtras(settings, activeView, csrfTok, prod, meta, attrs, tiers, dlLinks, upsells, recentlyViewed)
             })
         )
     }

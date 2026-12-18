@@ -34,7 +34,11 @@ pub mod Features.Catalog.InventoryStore {
     pub def runPure(seedVariants: List[ProductVariant], f: Unit -> a \ ef): a \ (ef - InventoryStore) =
         region rc {
             let varsRef = Ref.fresh(rc, seedVariants);
-            let locsRef = Ref.fresh(rc, { id = 1i64, name = "San Francisco Hub", city = "San Francisco, CA", country = "United States", isDefault = true } :: Nil);
+            let locsRef = Ref.fresh(rc,
+                { id = 1i64, name = "San Francisco Hub", city = "San Francisco, CA", country = "United States", isDefault = true } ::
+                { id = 2i64, name = "Berlin Logistics", city = "Berlin", country = "Germany", isDefault = false } ::
+                Nil
+            );
             let adjsRef = Ref.fresh(rc, Nil);
             let nextVarId = Ref.fresh(rc, 200i64);
             let nextLocId = Ref.fresh(rc, 10i64);

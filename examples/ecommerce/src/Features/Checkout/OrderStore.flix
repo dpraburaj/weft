@@ -73,6 +73,13 @@ pub mod Features.Checkout.OrderStore {
         def cancelOrder(orderId: Int64, restock: Bool, reason: String, actor: String): Result[String, Order]
         def addOrderNote(orderId: Int64, note: String, actor: String): Option[Order]
         def listOrderEvents(orderId: Int64): List[OrderEvent]
+
+        // Pre-fulfillment Order Editing, Tipping & Subscription Renewals
+        def editOrderAddItem(orderId: Int64, productId: Int64, variantId: Int64, variantTitle: String, sku: String, productName: String, unitCents: Int64, qty: Int32, actor: String): Result[String, Order]
+        def editOrderUpdateItemQty(orderId: Int64, itemId: Int64, newQty: Int32, actor: String): Result[String, Order]
+        def editOrderRemoveItem(orderId: Int64, itemId: Int64, actor: String): Result[String, Order]
+        def addOrderTip(orderId: Int64, tipCents: Int64): Option[Order]
+        def createRenewalOrder(userIdOpt: Option[Int64], email: String, productId: Int64, variantId: Int64, variantTitle: String, sku: String, productName: String, unitCents: Int64, qty: Int32, planName: String): Order
     }
 
     pub def runPure(
@@ -110,6 +117,17 @@ pub mod Features.Checkout.OrderStore {
             def cancelOrder(oid, rst, rsn, act, k) = k(dbCancelOrder(oid, rst, rsn, act))
             def addOrderNote(oid, n, act, k)   = k(dbAddOrderNote(oid, n, act))
             def listOrderEvents(oid, k)        = k(dbListOrderEvents(oid))
+
+            def editOrderAddItem(oid, pid, vid, vt, sku, pnm, uc, q, act, k) =
+                k(dbEditOrderAddItem(oid, pid, vid, vt, sku, pnm, uc, q, act))
+            def editOrderUpdateItemQty(oid, iid, nq, act, k) =
+                k(dbEditOrderUpdateItemQty(oid, iid, nq, act))
+            def editOrderRemoveItem(oid, iid, act, k) =
+                k(dbEditOrderRemoveItem(oid, iid, act))
+            def addOrderTip(oid, tip, k) =
+                k(dbAddOrderTip(oid, tip))
+            def createRenewalOrder(uidOpt, em, pid, vid, vt, sku, pnm, uc, q, pl, k) =
+                k(dbCreateRenewalOrder(uidOpt, em, pid, vid, vt, sku, pnm, uc, q, pl))
         }
 
     // =========================================================================
@@ -1110,5 +1128,187 @@ pub mod Features.Checkout.OrderStore {
             |> Query.whereEq("id", pid)
             |> Query.fetchOneWith(Row.requireString("tax_class"))
             |> Option.getWithDefault("taxable")
+
+    def dbRecalculateEditedOrder(oid: Int64): Option[Order] \ {Db, DbError} =
+        match dbFindOrderById(oid) {
+            case None => None
+            case Some(o) =>
+                let items = dbListOrderItems(oid);
+                let newSub = List.foldLeft((acc, it) -> acc + it#lineTotalCents, 0i64, items);
+                let newTot = Int64.max(0i64, newSub - o#discountCents + o#shippingCents + o#taxCents - o#giftCardCents);
+                let _ = Update.table("orders")
+                    |> Update.set("subtotal_cents", newSub)
+                    |> Update.set("total_cents", newTot)
+                    |> Update.whereEq("id", oid)
+                    |> Update.execute;
+                dbFindOrderById(oid)
+        }
+
+    def dbEditOrderAddItem(
+        oid: Int64, pid: Int64, vid: Int64, vt: String, sku: String, pnm: String, uc: Int64, qty: Int32, actor: String
+    ): Result[String, Order] \ {Db, DbError} =
+        Db.transaction(() -> {
+            match dbFindOrderById(oid) {
+                case None => Err("Order #${oid} not found")
+                case Some(o) if o#fulfillmentStatus == "fulfilled" or o#fulfillmentStatus == "cancelled" =>
+                    Err("Cannot edit a fulfilled or cancelled order")
+                case Some(_) =>
+                    let q = Int32.max(1, qty);
+                    let lineTot = uc * Int32.toInt64(q);
+                    let _ = Insert.table("order_items")
+                        |> Insert.set("order_id", oid)
+                        |> Insert.set("product_id", pid)
+                        |> Insert.set("variant_id", vid)
+                        |> Insert.set("variant_title", vt)
+                        |> Insert.set("sku", sku)
+                        |> Insert.set("product_name", pnm)
+                        |> Insert.set("unit_cents", uc)
+                        |> Insert.set("quantity", q)
+                        |> Insert.set("line_total_cents", lineTot)
+                        |> Insert.execute;
+                    let _ = Db.execute("UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?", SqlValue.int(q) :: SqlValue.int64(vid) :: Nil);
+                    dbLogEvent(oid, "order_edited", "Added ${q}x ${pnm} (${sku}) to order", actor);
+                    match dbRecalculateEditedOrder(oid) {
+                        case Some(upd) => Ok(upd)
+                        case None      => Err("Order reload failed")
+                    }
+            }
+        })
+
+    def dbEditOrderUpdateItemQty(oid: Int64, itemId: Int64, newQty: Int32, actor: String): Result[String, Order] \ {Db, DbError} =
+        Db.transaction(() -> {
+            match dbFindOrderById(oid) {
+                case None => Err("Order #${oid} not found")
+                case Some(o) if o#fulfillmentStatus == "fulfilled" or o#fulfillmentStatus == "cancelled" =>
+                    Err("Cannot edit a fulfilled or cancelled order")
+                case Some(_) =>
+                    let items = dbListOrderItems(oid);
+                    match List.find(it -> it#id == itemId, items) {
+                        case None => Err("Order line #${itemId} not found")
+                        case Some(it) =>
+                            let q = Int32.max(1, newQty);
+                            let delta = q - it#quantity;
+                            let newLineTot = it#unitCents * Int32.toInt64(q);
+                            let _ = Update.table("order_items")
+                                |> Update.set("quantity", q)
+                                |> Update.set("line_total_cents", newLineTot)
+                                |> Update.whereEq("id", itemId)
+                                |> Update.execute;
+                            if (delta != 0) {
+                                let _ = Db.execute("UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?", SqlValue.int(delta) :: SqlValue.int64(it#variantId) :: Nil);
+                                ()
+                            } else ();
+                            dbLogEvent(oid, "order_edited", "Updated ${it#productName} qty ${it#quantity} -> ${q}", actor);
+                            match dbRecalculateEditedOrder(oid) {
+                                case Some(upd) => Ok(upd)
+                                case None      => Err("Order reload failed")
+                            }
+                    }
+            }
+        })
+
+    def dbEditOrderRemoveItem(oid: Int64, itemId: Int64, actor: String): Result[String, Order] \ {Db, DbError} =
+        Db.transaction(() -> {
+            match dbFindOrderById(oid) {
+                case None => Err("Order #${oid} not found")
+                case Some(o) if o#fulfillmentStatus == "fulfilled" or o#fulfillmentStatus == "cancelled" =>
+                    Err("Cannot edit a fulfilled or cancelled order")
+                case Some(_) =>
+                    let items = dbListOrderItems(oid);
+                    if (List.length(items) <= 1) Err("Order must retain at least 1 line item (cancel order instead)")
+                    else match List.find(it -> it#id == itemId, items) {
+                        case None => Err("Order line #${itemId} not found")
+                        case Some(it) =>
+                            let _ = Delete.table("order_items") |> Delete.whereEq("id", itemId) |> Delete.execute;
+                            let _ = Db.execute("UPDATE product_variants SET stock = stock + ? WHERE id = ?", SqlValue.int(it#quantity) :: SqlValue.int64(it#variantId) :: Nil);
+                            dbLogEvent(oid, "order_edited", "Removed ${it#quantity}x ${it#productName} from order", actor);
+                            match dbRecalculateEditedOrder(oid) {
+                                case Some(upd) => Ok(upd)
+                                case None      => Err("Order reload failed")
+                            }
+                    }
+            }
+        })
+
+    def dbAddOrderTip(oid: Int64, tipCents: Int64): Option[Order] \ {Db, DbError} =
+        if (tipCents <= 0i64) dbFindOrderById(oid)
+        else match dbFindOrderById(oid) {
+            case None => None
+            case Some(o) =>
+                let _ = Update.table("orders")
+                    |> Update.set("total_cents", o#totalCents + tipCents)
+                    |> Update.whereEq("id", oid)
+                    |> Update.execute;
+                let _ = Db.execute(
+                    "UPDATE payment_transactions SET amount_cents = amount_cents + ? WHERE order_id = ?",
+                    SqlValue.int64(tipCents) :: SqlValue.int64(oid) :: Nil
+                );
+                dbLogEvent(oid, "tip_added", "Customer added checkout tip of ${Money.formatCents(tipCents)}", o#customerEmail);
+                dbFindOrderById(oid)
+        }
+
+    def dbCreateRenewalOrder(
+        uidOpt: Option[Int64], email: String, pid: Int64, vid: Int64, vt: String,
+        sku: String, pnm: String, uc: Int64, qty: Int32, planName: String
+    ): Order \ {Db, DbError, Random} = {
+        let q = Int32.max(1, qty);
+        let sub = uc * Int32.toInt64(q);
+        let orderNum = "WE-REN-" + String.toUpperCase(Random.tokenHex(3));
+        let accessToken = Random.tokenHex(16);
+        let uidVal = match uidOpt { case Some(u) => SqlValue.int64(u) case None => SqlValue.nullVal() };
+        let oid = Insert.table("orders")
+            |> Insert.set("order_number", orderNum)
+            |> Insert.set("user_id", uidVal)
+            |> Insert.set("customer_email", email)
+            |> Insert.set("access_token", accessToken)
+            |> Insert.set("payment_method", "subscription_autopay")
+            |> Insert.set("currency_code", "USD")
+            |> Insert.set("shipping_name", email)
+            |> Insert.set("address", "Subscription Address On File")
+            |> Insert.set("city", "Portland")
+            |> Insert.set("region", "OR")
+            |> Insert.set("postal_code", "97209")
+            |> Insert.set("country", "United States")
+            |> Insert.set("shipping_method", "standard")
+            |> Insert.set("subtotal_cents", sub)
+            |> Insert.set("discount_cents", 0i64)
+            |> Insert.set("shipping_cents", 0i64)
+            |> Insert.set("tax_cents", 0i64)
+            |> Insert.set("gift_card_cents", 0i64)
+            |> Insert.set("total_cents", sub)
+            |> Insert.set("refunded_cents", 0i64)
+            |> Insert.set("status", "paid")
+            |> Insert.set("financial_status", "paid")
+            |> Insert.set("fulfillment_status", "unfulfilled")
+            |> Insert.set("customer_note", "Auto-renewal: ${planName}")
+            |> Insert.insertAndGetId;
+        let _ = Insert.table("order_items")
+            |> Insert.set("order_id", oid)
+            |> Insert.set("product_id", pid)
+            |> Insert.set("variant_id", vid)
+            |> Insert.set("variant_title", vt)
+            |> Insert.set("sku", sku)
+            |> Insert.set("product_name", pnm)
+            |> Insert.set("unit_cents", uc)
+            |> Insert.set("quantity", q)
+            |> Insert.set("line_total_cents", sub)
+            |> Insert.execute;
+        let _ = Db.execute("UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?", SqlValue.int(q) :: SqlValue.int64(vid) :: Nil);
+        dbLogEvent(oid, "subscription_renewal", "Subscription auto-renewal order generated for '${planName}'", "system");
+        match dbFindOrderById(oid) {
+            case Some(o) => o
+            case None => {
+                id = oid, orderNumber = orderNum, userId = uidOpt, customerEmail = email,
+                accessToken = accessToken, idempotencyKey = None, paymentMethod = "subscription_autopay",
+                currencyCode = "USD", shippingName = email, address = "Subscription Address On File",
+                city = "Portland", stateRegion = "OR", postalCode = "97209", country = "United States",
+                shippingMethod = "standard", promoCode = None, giftCardCode = None,
+                subtotalCents = sub, discountCents = 0i64, shippingCents = 0i64, taxCents = 0i64,
+                giftCardCents = 0i64, totalCents = sub, refundedCents = 0i64,
+                status = "paid", financialStatus = "paid", fulfillmentStatus = "unfulfilled",
+                customerNote = "Auto-renewal: ${planName}", internalNote = "", createdAt = "now"
+            }
+        }
+    }
 
 }

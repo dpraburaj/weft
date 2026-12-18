@@ -65,7 +65,7 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
         )
 
     ///
-    /// Renders an active Magento CMS Static Block banner (e.g., `home_promo`).
+    /// Renders an active Commerce CMS Static Block banner (e.g., `home_promo`).
     ///
     pub def cmsStaticBlockBanner(blockOpt: Option[CmsBlock]): View =
         whenSome(blockOpt, b ->
@@ -102,10 +102,10 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
         })
 
     ///
-    /// PDP Magento CE Extras: Product Type badge, Tier Pricing table, EAV Attributes,
+    /// PDP Enterprise Commerce Extras: Product Type badge, Tier Pricing table, EAV Attributes,
     /// Downloadable Files preview, Compare button, Stock/Price Alert form, Up-Sell & Recently Viewed.
     ///
-    pub def pdpMagentoExtras(
+    pub def pdpProductExtras(
         _settings: StoreSettings,
         activeView: StoreView,
         csrfTok: String,
@@ -122,7 +122,7 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
         frag(Vector#{
             // Product Type & Tax Class badges + Compare action
             div(Vector#{
-                cls("pdp-magento-bar"),
+                cls("pdp-extras-bar"),
                 div(Vector#{
                     cls("pdp-badges"),
                     span(Vector#{ cls("chip chip-processing"), text("Type: ${meta#productType}") }),
@@ -254,7 +254,7 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
         })
 
     ///
-    /// Side-by-side Magento Product Comparison page (`/compare`).
+    /// Side-by-side Commerce Product Comparison page (`/compare`).
     ///
     pub def comparePage(
         settings: StoreSettings,

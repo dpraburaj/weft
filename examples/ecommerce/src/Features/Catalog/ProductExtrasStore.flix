@@ -13,7 +13,7 @@ pub mod Features.Catalog.ProductExtrasStore {
     use weft::Weft.SqlValue
 
     ///
-    /// Focused domain effect for Magento CE Product Types (`simple`/`configurable`/`virtual`/
+    /// Focused domain effect for Enterprise Commerce Product Types (`simple`/`configurable`/`virtual`/
     /// `downloadable`/`bundle`/`grouped`), EAV Product Attributes, Up-Sell/Cross-Sell/Bundle Links,
     /// Downloadable Digital Links & Customer Entitlements, and Back-in-Stock Alerts.
     ///

@@ -1,9 +1,9 @@
-pub mod Shared.MagentoTableCodecs {
+pub mod Shared.CommerceTableCodecs {
     use weft::Weft.Sql.TableCodec
     use weft::Weft.Sql.TableCodec.TableMeta
 
     // =========================================================================
-    // Magento CE 2.4.x SQLite TableCodecs (split into 4 focused groups to stay
+    // Enterprise Commerce SQLite TableCodecs (split into 4 focused groups to stay
     // well below JVM 64KB method size while verifying all 19 new SQLite tables!)
     // =========================================================================
 

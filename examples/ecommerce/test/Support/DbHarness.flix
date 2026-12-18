@@ -133,8 +133,9 @@ pub mod Support.DbHarness {
         let pubsubBroker = PubSub.makeInMemory();
         let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
             app
+                |> LiveServer.wireExtendedCommerceDomain
                 |> LiveServer.wireCatalogDomain
-                |> LiveServer.wireMagentoDomain
+                |> LiveServer.wireCommerceDomain
                 |> LiveServer.wireCartAndUser
                 |> LiveServer.wireOrderStoreOnly
                 |> LiveServer.wirePostOrderStores;

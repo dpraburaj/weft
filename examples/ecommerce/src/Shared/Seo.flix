@@ -1,5 +1,5 @@
 pub mod Shared.Seo {
-    use Shared.Domain.{CmsPage, Collection, Product, ProductVariant, StoreSettings}
+    use Shared.Domain.{BlogArticle, CmsPage, Collection, Product, ProductVariant, StorePolicy, StoreSettings}
     use weft::Weft.Json
 
     ///
@@ -26,12 +26,16 @@ pub mod Shared.Seo {
         baseUrl: String,
         products: List[Product],
         collections: List[Collection],
-        pages: List[CmsPage]
+        pages: List[CmsPage],
+        articles: List[BlogArticle],
+        policies: List[StorePolicy]
     ): String = {
         let base = stripTrailingSlash(baseUrl);
         let staticUrls =
             urlEntry("${base}/", "daily", "1.0") ::
             urlEntry("${base}/collections", "weekly", "0.8") ::
+            urlEntry("${base}/blog", "weekly", "0.7") ::
+            urlEntry("${base}/contact", "monthly", "0.5") ::
             urlEntry("${base}/track", "monthly", "0.4") ::
             Nil;
         let colUrls = List.map(c ->
@@ -42,7 +46,10 @@ pub mod Shared.Seo {
             |> List.map(p -> urlEntry("${base}/products/${escapeXml(p#slug)}", "daily", "0.9"));
         let pageUrls = List.filter(pg -> pg#published, pages)
             |> List.map(pg -> urlEntry("${base}/pages/${escapeXml(pg#handle)}", "monthly", "0.6"));
-        let allEntries = List.flatten(staticUrls :: colUrls :: prodUrls :: pageUrls :: Nil);
+        let blogUrls = List.filter(a -> a#published, articles)
+            |> List.map(a -> urlEntry("${base}/blog/${escapeXml(a#slug)}", "weekly", "0.7"));
+        let polUrls = List.map(pol -> urlEntry("${base}/policies/${escapeXml(pol#kind)}", "monthly", "0.4"), policies);
+        let allEntries = List.flatten(staticUrls :: colUrls :: prodUrls :: pageUrls :: blogUrls :: polUrls :: Nil);
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
         "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n" +
         String.intercalate("\n", allEntries) +

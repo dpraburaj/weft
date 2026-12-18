@@ -1,6 +1,6 @@
 pub mod Weft.Behavior {
     use Weft.App
-    use Weft.Behavior.{BehaviorRecord, BehaviorStep}
+    use Weft.Behavior.{BehaviorRecord, BehaviorStep, RecordingState}
     use Weft.Json
     use Weft.Request
     use Weft.Response
@@ -10,6 +10,7 @@ pub mod Weft.Behavior {
     import java.lang.Exception
     import java.lang.{Object => JObject}
     import java.lang.System
+    import java.lang.Thread
     import java.nio.charset.StandardCharsets
     import java.nio.file.Files
     import java.nio.file.Paths
@@ -17,9 +18,11 @@ pub mod Weft.Behavior {
 
     ///
     /// A single live HTTP request/response exchange captured during an E2E behavior test,
-    /// including request payload, redirect location, content type, and truncated response body.
+    /// including optional plain-English `stage` label, request/response payloads, and every
+    /// verified assertion proven on this step.
     ///
     pub type alias BehaviorStep = {
+        stage          = String,
         method         = String,
         path           = String,
         status         = Int32,
@@ -27,14 +30,15 @@ pub mod Weft.Behavior {
         reqBody        = String,
         resContentType = String,
         resLocation    = String,
-        resBody        = String
+        resBody        = String,
+        assertions     = List[String]
     }
 
     ///
     /// A single verified product behavior produced directly by an E2E test run.
     ///
     /// Serves all three audiences from one source of truth:
-    /// - **Product Managers**: business `area`, `persona`, and plain-English `title`
+    /// - **Product Managers**: business `area`, `persona`, plain-English `title`, narrative `stage`s, and `✓` verified `assertions`
     /// - **QA**: dual-backend verification badges (`purePassed`, `realPassed`) and live HTTP `steps`
     /// - **Engineering**: stable behavior `id`, latency timings (`pureMs`, `realMs`), and request/response payloads
     ///
@@ -53,10 +57,19 @@ pub mod Weft.Behavior {
         updatedAtMs = Int64
     }
 
+    enum RecordingState {
+        case RecordingState(
+            ArrayList[JObject],
+            ArrayList[String],
+            ArrayList[String]
+        )
+    }
+
     ///
-    /// Convenience constructor for a `BehaviorStep` without payload fields.
+    /// Convenience constructor for a `BehaviorStep` without payload, stage, or assertion fields.
     ///
     pub def step(method: String, path: String, status: Int32, durationMs: Int64): BehaviorStep = {
+        stage          = "",
         method         = method,
         path           = path,
         status         = status,
@@ -64,7 +77,8 @@ pub mod Weft.Behavior {
         reqBody        = "",
         resContentType = "",
         resLocation    = "",
-        resBody        = ""
+        resBody        = "",
+        assertions     = Nil
     }
 
     ///
@@ -133,41 +147,162 @@ pub mod Weft.Behavior {
     }
 
     // =========================================================================
+    // Thread-Scoped Active Recording Context (Steps + Stages + Auto-Assertions)
+    // =========================================================================
+
+    def threadRecKey(): String \ IO =
+        "weft.behavior.rec.${Thread.currentThread().threadId()}"
+
+    def activeStateIO(): Option[RecordingState] \ IO = {
+        let raw = System.getProperties().get(unchecked_cast(threadRecKey() as JObject));
+        if (Object.isNull(raw)) None
+        else Some(unchecked_cast(raw as RecordingState))
+    }
+
+    def currentStageIO(stageStack: ArrayList[String]): String \ IO = {
+        let sz = stageStack.size();
+        if (sz <= 0) "" else stageStack.get(sz - 1)
+    }
+
+    def drainPendingAssertionsIO(pending: ArrayList[String]): List[String] \ IO = {
+        let sz = pending.size();
+        def loop(i: Int32, acc: List[String]): List[String] \ IO =
+            if (i >= sz) List.reverse(acc)
+            else loop(i + 1, pending.get(i) :: acc);
+        let out = loop(0, Nil);
+        pending.clear();
+        out
+    }
+
+    ///
+    /// Groups the HTTP requests and assertions executed inside `body` under a single
+    /// plain-English Product Manager story step (e.g. `Behavior.action("Admin drops stock to 0", () -> ...)`).
+    ///
+    pub def action(description: String, body: Unit -> a \ ef): a \ ef + IO = {
+        let pushed = match activeStateIO() {
+            case None => false
+            case Some(RecordingState.RecordingState(_, stageStack, _)) =>
+                let _ = stageStack.add(String.trim(description));
+                true
+        };
+        let res = body();
+        if (pushed) {
+            match activeStateIO() {
+                case None => ()
+                case Some(RecordingState.RecordingState(_, stageStack, _)) =>
+                    let sz = stageStack.size();
+                    if (sz > 0) { let _ = stageStack.remove(sz - 1); () } else ()
+            }
+        } else ();
+        res
+    }
+
+    ///
+    /// Records a passing human-readable assertion on the most recent HTTP step when a behavior
+    /// recording is active on the current thread. Called automatically by `Weft.TestAssert` and `Behavior.verify`.
+    ///
+    pub def noteAssertion(description: String): Unit \ Assert = {
+        let msg = String.trim(description);
+        if (String.isEmpty(msg)) ()
+        else unchecked_cast((() -> {
+            match activeStateIO() {
+                case None => ()
+                case Some(RecordingState.RecordingState(stepsList, _, pending)) =>
+                    let sz = stepsList.size();
+                    if (sz <= 0) {
+                        let _ = pending.add(msg);
+                        ()
+                    } else {
+                        let last: BehaviorStep = unchecked_cast(stepsList.get(sz - 1) as BehaviorStep);
+                        if (List.memberOf(msg, last#assertions)) ()
+                        else {
+                            let updated: BehaviorStep = { assertions = List.append(last#assertions, msg :: Nil) | last };
+                            let _ = stepsList.set(sz - 1, unchecked_cast(updated as JObject));
+                            ()
+                        }
+                    }
+            }
+        })() as _ \ Assert)
+    }
+
+    ///
+    /// Asserts `condition` and, on success, records `description` as a verified `✓` check
+    /// directly in the Living Behavior Portal (`/_behaviors`).
+    ///
+    pub def verify(description: String, condition: Bool): Unit \ Assert =
+        if (condition) noteAssertion(description)
+        else Assert.fail("Verification failed: ${description}")
+
+    // =========================================================================
     // Live HTTP Step Recording & E2E Entrypoints
     // =========================================================================
+
+    def wrapRecordingWithState(
+        state: RecordingState,
+        inner: App[ef]
+    ): App[ef + IO] = {
+        let RecordingState.RecordingState(stepsList, stageStack, pending) = state;
+        req -> {
+            let t0 = System.currentTimeMillis();
+            let resp = inner(req);
+            let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
+            let rawQ = Request.rawQuery(req);
+            let fullPath = if (String.isEmpty(rawQ)) Request.path(req) else "${Request.path(req)}?${rawQ}";
+            let reqCt = Request.header("Content-Type", req) |> Option.getWithDefault("");
+            let reqBodyStr =
+                if (isBinaryContentType(reqCt)) "[binary ${reqCt}]"
+                else truncateBody(1500, Request.body(req));
+            let resCt = Response.header("Content-Type", resp) |> Option.getWithDefault("");
+            let resLoc = Response.header("Location", resp) |> Option.getWithDefault("");
+            let resBodyStr =
+                if (isBinaryContentType(resCt)) "[binary ${resCt}]"
+                else truncateBody(2400, Response.body(resp));
+            let st: BehaviorStep = {
+                stage          = currentStageIO(stageStack),
+                method         = "${Request.method(req)}",
+                path           = fullPath,
+                status         = Status.code(Response.status(resp)),
+                durationMs     = dt,
+                reqBody        = reqBodyStr,
+                resContentType = resCt,
+                resLocation    = resLoc,
+                resBody        = resBodyStr,
+                assertions     = drainPendingAssertionsIO(pending)
+            };
+            let _ = stepsList.add(unchecked_cast(st as JObject));
+            resp
+        }
+    }
+
+    ///
+    /// Activates thread-scoped behavior recording (HTTP steps, `Behavior.action` story stages,
+    /// and automatic `Weft.TestAssert` / `Behavior.verify` assertions) for the duration of `f`.
+    ///
+    pub def withRecording(
+        stepsList: ArrayList[JObject],
+        inner: App[ef1],
+        f: App[ef1 + IO] -> a \ ef2
+    ): a \ ef2 + IO = {
+        let state = RecordingState.RecordingState(stepsList, new ArrayList(), new ArrayList());
+        let keyObj = unchecked_cast(threadRecKey() as JObject);
+        let _ = System.getProperties().put(keyObj, unchecked_cast(state as JObject));
+        let res = f(wrapRecordingWithState(state, inner));
+        let _ = System.getProperties().remove(keyObj);
+        res
+    }
 
     ///
     /// Wraps any `App[ef]` so every HTTP request/response (including query string, request body,
     /// redirect location, content type, and truncated response body) is transparently captured.
     ///
-    pub def wrapRecording(stepsList: ArrayList[JObject], inner: App[ef]): App[ef + IO] = req -> {
-        let t0 = System.currentTimeMillis();
-        let resp = inner(req);
-        let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
-        let rawQ = Request.rawQuery(req);
-        let fullPath = if (String.isEmpty(rawQ)) Request.path(req) else "${Request.path(req)}?${rawQ}";
-        let reqCt = Request.header("Content-Type", req) |> Option.getWithDefault("");
-        let reqBodyStr =
-            if (isBinaryContentType(reqCt)) "[binary ${reqCt}]"
-            else truncateBody(1500, Request.body(req));
-        let resCt = Response.header("Content-Type", resp) |> Option.getWithDefault("");
-        let resLoc = Response.header("Location", resp) |> Option.getWithDefault("");
-        let resBodyStr =
-            if (isBinaryContentType(resCt)) "[binary ${resCt}]"
-            else truncateBody(2400, Response.body(resp));
-        let st: BehaviorStep = {
-            method         = "${Request.method(req)}",
-            path           = fullPath,
-            status         = Status.code(Response.status(resp)),
-            durationMs     = dt,
-            reqBody        = reqBodyStr,
-            resContentType = resCt,
-            resLocation    = resLoc,
-            resBody        = resBodyStr
-        };
-        let _ = stepsList.add(unchecked_cast(st as JObject));
-        resp
-    }
+    /// Prefer `withRecording` when you also want automatic `TestAssert` assertion capture and
+    /// `Behavior.action` narrative step grouping.
+    ///
+    pub def wrapRecording(stepsList: ArrayList[JObject], inner: App[ef]): App[ef + IO] =
+        req -> {
+            let state = RecordingState.RecordingState(stepsList, new ArrayList(), new ArrayList());
+            wrapRecordingWithState(state, inner)(req)
+        }
 
     ///
     /// Extracts all recorded `BehaviorStep`s in chronological order from `stepsList`.
@@ -184,8 +319,8 @@ pub mod Weft.Behavior {
     }
 
     ///
-    /// Executes an E2E behavior test against a real/IO `app`, recording every HTTP step
-    /// and writing the verified behavior record to `build/behaviors/<slug>.json`.
+    /// Executes an E2E behavior test against a real/IO `app`, recording every HTTP step,
+    /// narrative stage, and verified assertion to `build/behaviors/<slug>.json`.
     ///
     pub def record(
         area: String,
@@ -197,8 +332,8 @@ pub mod Weft.Behavior {
         recordInDir(defaultDir(), false, area, persona, title, app, scenario)
 
     ///
-    /// Executes an E2E behavior test against a pure in-memory `app`, recording every HTTP step
-    /// and writing the verified behavior record to `build/behaviors/<slug>.json`.
+    /// Executes an E2E behavior test against a pure in-memory `app`, recording every HTTP step,
+    /// narrative stage, and verified assertion to `build/behaviors/<slug>.json`.
     ///
     pub def recordPure(
         area: String,
@@ -226,7 +361,7 @@ pub mod Weft.Behavior {
         else {
             let stepsList: ArrayList[JObject] = new ArrayList();
             let t0 = System.currentTimeMillis();
-            scenario(wrapRecording(stepsList, app));
+            withRecording(stepsList, app, recordedApp -> scenario(recordedApp));
             let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
             let rec: BehaviorRecord = {
                 id          = slugify("${area}-${title}"),
@@ -248,7 +383,7 @@ pub mod Weft.Behavior {
     ///
     /// Executes a single E2E scenario across both pure in-memory handlers (`runPure`) and real
     /// database/IO handlers (`runReal`) according to `E2E_MODE` (`pure` | `real` | `both`),
-    /// publishing both verification badges, timings, and the live HTTP trace to `build/behaviors/`.
+    /// publishing both verification badges, timings, narrative steps, assertions, and live HTTP traces.
     ///
     pub def recordDual(
         area: String,
@@ -280,15 +415,15 @@ pub mod Weft.Behavior {
             let stepsList: ArrayList[JObject] = new ArrayList();
             let pureMs = if (doPure) {
                 let t0 = System.currentTimeMillis();
-                runPure(app -> {
-                    let wrapped = if (doReal) app else wrapRecording(stepsList, app);
-                    scenario(wrapped)
-                });
+                runPure(app ->
+                    if (doReal) scenario(app)
+                    else withRecording(stepsList, app, recordedApp -> scenario(recordedApp))
+                );
                 Int64.max(0i64, System.currentTimeMillis() - t0)
             } else 0i64;
             let realMs = if (doReal) {
                 let t0 = System.currentTimeMillis();
-                runReal(app -> scenario(wrapRecording(stepsList, app)));
+                runReal(app -> withRecording(stepsList, app, recordedApp -> scenario(recordedApp)));
                 Int64.max(0i64, System.currentTimeMillis() - t0)
             } else 0i64;
             let rec: BehaviorRecord = {
@@ -314,6 +449,7 @@ pub mod Weft.Behavior {
 
     pub def stepToJson(s: BehaviorStep): Json =
         Json.obj(
+            ("stage",          Json.str(s#stage)) ::
             ("method",         Json.str(s#method)) ::
             ("path",           Json.str(s#path)) ::
             ("status",         Json.int(s#status)) ::
@@ -322,6 +458,7 @@ pub mod Weft.Behavior {
             ("resContentType", Json.str(s#resContentType)) ::
             ("resLocation",    Json.str(s#resLocation)) ::
             ("resBody",        Json.str(s#resBody)) ::
+            ("assertions",     Json.arr(List.map(Json.str, s#assertions))) ::
             Nil
         )
 
@@ -333,7 +470,13 @@ pub mod Weft.Behavior {
             Json.getField("durationMs", j)
         ) {
             case (Some(Json.JString(m)), Some(Json.JString(p)), Some(Json.JInt(st)), Some(Json.JInt(ms))) =>
+                let assertions = match Json.getField("assertions", j) {
+                    case Some(Json.JArray(xs)) =>
+                        List.filterMap(x -> match x { case Json.JString(s) => Some(s) case _ => None }, xs)
+                    case _ => Nil
+                };
                 Some({
+                    stage          = getStr("stage", j),
                     method         = m,
                     path           = p,
                     status         = Int64.clampToInt32(min = 0, max = 999, st),
@@ -341,7 +484,8 @@ pub mod Weft.Behavior {
                     reqBody        = getStr("reqBody", j),
                     resContentType = getStr("resContentType", j),
                     resLocation    = getStr("resLocation", j),
-                    resBody        = getStr("resBody", j)
+                    resBody        = getStr("resBody", j),
+                    assertions     = assertions
                 })
             case _ => None
         }
@@ -474,21 +618,26 @@ pub mod Weft.Behavior {
         let passing = List.count(isPassing, records);
         let pureVerified = List.count(r -> r#pureRan and r#purePassed, records);
         let realVerified = List.count(r -> r#realRan and r#realPassed, records);
+        let totalAssertions = List.foldLeft((acc, r) ->
+            acc + List.foldLeft((a, s) -> a + List.length(s#assertions), 0, r#steps)
+        , 0, records);
         let areas = distinctStrings(List.map(r -> r#area, records));
         Json.obj(
-            ("title",        Json.str(title)) ::
-            ("total",        Json.int(total)) ::
-            ("passing",      Json.int(passing)) ::
-            ("pureVerified", Json.int(pureVerified)) ::
-            ("realVerified", Json.int(realVerified)) ::
-            ("areas",        Json.arr(List.map(Json.str, areas))) ::
-            ("behaviors",    Json.arr(List.map(recordToJson, records))) ::
+            ("title",           Json.str(title)) ::
+            ("total",           Json.int(total)) ::
+            ("passing",         Json.int(passing)) ::
+            ("pureVerified",    Json.int(pureVerified)) ::
+            ("realVerified",    Json.int(realVerified)) ::
+            ("totalAssertions", Json.int(totalAssertions)) ::
+            ("areas",           Json.arr(List.map(Json.str, areas))) ::
+            ("behaviors",       Json.arr(List.map(recordToJson, records))) ::
             Nil
         )
     }
 
     ///
-    /// Renders a PR-diffable Markdown living specification directly from verified E2E records.
+    /// Renders a PR-diffable Markdown living specification directly from verified E2E records,
+    /// including plain-English narrative stages and `✓` verified assertions.
     ///
     pub def renderMarkdown(title: String, records: List[BehaviorRecord]): String = {
         let total = List.length(records);
@@ -503,8 +652,14 @@ pub mod Weft.Behavior {
                 let pBadge = if (r#pureRan) (if (r#purePassed) "Pure ✓ (${r#pureMs}ms)" else "Pure ✗") else "Pure —";
                 let rBadge = if (r#realRan) (if (r#realPassed) "Real ✓ (${r#realMs}ms)" else "Real ✗") else "Real —";
                 let stepList = List.map(st -> {
+                    let stagePrefix = if (String.isEmpty(st#stage)) "" else "**${st#stage}** — ";
                     let locPart = if (String.isEmpty(st#resLocation)) "" else " → `${st#resLocation}`";
-                    "  - `${st#method} ${st#path}` → **${st#status}**${locPart} (${st#durationMs}ms)"
+                    let baseLine = "  - ${stagePrefix}`${st#method} ${st#path}` → **${st#status}**${locPart} (${st#durationMs}ms)";
+                    if (List.isEmpty(st#assertions)) baseLine
+                    else {
+                        let checks = List.map(a -> "    - ✓ ${a}", st#assertions) |> String.intercalate("\n");
+                        "${baseLine}\n${checks}"
+                    }
                 }, r#steps) |> String.intercalate("\n");
                 "### ${r#title}\n- **Persona:** ${r#persona} · **Verification:** ${pBadge} · ${rBadge} · **Behavior ID:** `${r#id}`\n${stepList}\n"
             }, items) |> String.intercalate("\n");

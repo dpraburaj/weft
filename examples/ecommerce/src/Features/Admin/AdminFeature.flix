@@ -1,9 +1,12 @@
 pub mod Features.Admin.AdminFeature {
     use Features.Admin.AdminCatalogHandlers
     use Features.Admin.AdminCommerceHandlers
-    use Features.Admin.AdminMagentoHandlers
+    use Features.Admin.AdminCommerceOpsHandlers
+    use Features.Admin.AdminExpansionHandlers
+    use Features.Admin.AdminParityHandlers
     use Features.Admin.AdminSecurityStore
     use Features.Admin.AdminViews
+    use Features.Auth.StoreCreditAndSegmentStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
@@ -14,13 +17,17 @@ pub mod Features.Admin.AdminFeature {
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Catalog.TransferAndMetaStore
     use Features.Checkout.AnalyticsStore
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
+    use Features.Checkout.PostPurchaseStore
     use Features.Checkout.ReturnStore
     use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
     use Features.Pricing.PricingRuleStore
+    use Features.Pricing.SubscriptionStore
+    use Features.StoreViews.ContentAndAccessStore
     use Features.StoreViews.StoreViewStore
     use Shared.Csv
     use Shared.Domain
@@ -43,7 +50,7 @@ pub mod Features.Admin.AdminFeature {
 
     // --- Full Production Merchant Admin Routes (mounted under `/admin`) ---
 
-    pub def ordersRoutes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, SalesDocStore}] =
+    pub def ordersRoutes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, SalesDocStore, StoreCreditAndSegmentStore}] =
         Router.empty()
             |> Router.get("/", overviewPage)
             |> Router.get("/orders", ordersPage)
@@ -67,24 +74,31 @@ pub mod Features.Admin.AdminFeature {
     pub def routes(
         csrfCfg: CsrfConfig,
         jwtSecret: String
-    ): Router[{Req, HttpError, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] = {
-        let coreAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, SalesDocStore}] =
+    ): Router[{Req, HttpError, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] = {
+        let coreAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, SalesDocStore, StoreCreditAndSegmentStore}] =
             Router.empty()
                 |> Router.merge(ordersRoutes())
                 |> Router.merge(AdminCatalogHandlers.routes())
                 |> Router.merge(AdminCommerceHandlers.routes(jwtSecret));
-        let magentoAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+        let enterpriseAdmin: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
             Router.empty()
-                |> Router.merge(AdminMagentoHandlers.pricingAndContentRoutes())
-                |> Router.merge(AdminMagentoHandlers.salesAndSecurityRoutes());
-        let base: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
-            Router.merge(magentoAdmin, coreAdmin);
+                |> Router.merge(AdminCommerceOpsHandlers.pricingAndContentRoutes())
+                |> Router.merge(AdminCommerceOpsHandlers.salesAndSecurityRoutes());
+        let expansionAdmin: Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, ReturnStore, UserStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
+            Router.empty()
+                |> Router.merge(AdminExpansionHandlers.commerceOpsRoutes())
+                |> Router.merge(AdminExpansionHandlers.contentAndDataRoutes())
+                |> Router.merge(AdminParityHandlers.routes());
+        let base1: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore}] =
+            Router.merge(enterpriseAdmin, coreAdmin);
+        let base: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
+            Router.merge(expansionAdmin, base1);
 
-        let withAcl: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+        let withAcl: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
             base |> Router.withMiddleware(enforceAdminAclMiddleware);
-        let withRole: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+        let withRole: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
             withAcl |> Router.withMiddleware(Middleware.requireRole("admin"));
-        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore}] =
+        let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
             withRole |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
@@ -96,27 +110,39 @@ pub mod Features.Admin.AdminFeature {
             String.startsWith({prefix = "/categories"}, p) or
             String.startsWith({prefix = "/collections"}, p) or
             String.startsWith({prefix = "/inventory"}, p) or
+            String.startsWith({prefix = "/transfers"}, p) or
+            String.startsWith({prefix = "/custom-data"}, p) or
             String.startsWith({prefix = "/reviews"}, p))
             Some("catalog")
         else if (String.startsWith({prefix = "/orders"}, p) or
                  String.startsWith({prefix = "/invoices"}, p) or
                  String.startsWith({prefix = "/credit-memos"}, p) or
                  String.startsWith({prefix = "/returns"}, p) or
+                 String.startsWith({prefix = "/abandoned-checkouts"}, p) or
                  String.startsWith({prefix = "/draft-orders"}, p))
             Some("sales")
-        else if (String.startsWith({prefix = "/customers"}, p))
+        else if (String.startsWith({prefix = "/customers"}, p) or
+                 String.startsWith({prefix = "/segments"}, p) or
+                 String.startsWith({prefix = "/inquiries"}, p))
             Some("customers")
         else if (String.startsWith({prefix = "/pricing"}, p) or
                  String.startsWith({prefix = "/discounts"}, p) or
                  String.startsWith({prefix = "/gift-cards"}, p) or
+                 String.startsWith({prefix = "/selling-plans"}, p) or
+                 String.startsWith({prefix = "/subscriptions"}, p) or
+                 String.startsWith({prefix = "/marketing-attribution"}, p) or
                  String.startsWith({prefix = "/search"}, p) or
                  String.startsWith({prefix = "/newsletter"}, p))
             Some("marketing")
         else if (String.startsWith({prefix = "/pages"}, p) or
                  String.startsWith({prefix = "/cms-blocks"}, p) or
+                 String.startsWith({prefix = "/blog"}, p) or
+                 String.startsWith({prefix = "/menus"}, p) or
+                 String.startsWith({prefix = "/policies"}, p) or
                  String.startsWith({prefix = "/url-rewrites"}, p))
             Some("content")
         else if (String.startsWith({prefix = "/stores"}, p) or
+                 String.startsWith({prefix = "/markets"}, p) or
                  String.startsWith({prefix = "/shipping"}, p) or
                  String.startsWith({prefix = "/settings"}, p))
             Some("stores")
@@ -333,17 +359,27 @@ pub mod Features.Admin.AdminFeature {
         AdminViews.returnsPage(settings, Some(Auth.current()), prods, orders, returns, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def resolveReturn(): Response \ {Req, HttpError, Auth, Session, Cache, StoreSettingsStore, ReturnStore} = {
+    pub def resolveReturn(): Response \ {Req, HttpError, Auth, Session, Cache, StoreSettingsStore, OrderStore, ReturnStore, StoreCreditAndSegmentStore} = {
         let rid = Req.requireInt64Param("id");
         let decision = Req.optionalFormField("decision") |> Option.getWithDefault("approve");
         let refundCents = Req.optionalInt64FormField("refund_cents") |> Option.getWithDefault(0i64);
         let restock = Req.optionalFormField("restock") != Some("0");
+        let toStoreCredit = Req.optionalFormField("refund_to_store_credit") == Some("1");
         let note = Req.optionalFormField("resolution_note") |> Option.getWithDefault("Processed by merchant");
-        match ReturnStore.resolveReturn(rid, decision, Int64.max(0i64, refundCents), restock, note, Auth.userName()) {
+        let cashRefundCents = if (toStoreCredit) 0i64 else Int64.max(0i64, refundCents);
+        match ReturnStore.resolveReturn(rid, decision, cashRefundCents, restock, note, Auth.userName()) {
             case Ok(rr) =>
+                let creditNote = if (toStoreCredit and decision == "approve" and refundCents > 0i64) {
+                    match OrderStore.findOrderById(rr#orderId) |> Option.flatMap(o -> o#userId) {
+                        case Some(uid) =>
+                            let _ = StoreCreditAndSegmentStore.adjustStoreCredit(uid, refundCents, "return_credit", "Return #${rid} refunded to store credit", Auth.userName());
+                            " Credited ${Money.formatCents(refundCents)} to customer Store Credit."
+                        case None => ""
+                    }
+                } else "";
                 Cache.clear();
                 StoreSettingsStore.recordAudit(Auth.userName(), "return.resolve", "return:${rid}", "Return #${rid} -> ${rr#status}");
-                Session.putFlash("ok", "Return #${rid} updated to '${rr#status}'.");
+                Session.putFlash("ok", "Return #${rid} updated to '${rr#status}'.${creditNote}");
                 Response.seeOther("/admin/returns")
             case Err(msg) =>
                 Session.putFlash("err", msg);

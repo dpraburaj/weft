@@ -1,6 +1,6 @@
-# Weft Commerce — Magento CE 2.4.x Feature-Complete E-Commerce Platform
+# Weft Commerce — Full-Featured Self-Hostable E-Commerce Platform
 
-A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), **Magento Community Edition 2.4.x enterprise commerce engine** (Customizable Options / Modifier Groups, Grouped / Bundle / Virtual & Downloadable Products, BOGO / Buy-X-Get-Y & Scoped Cart Price Rules, Customer Groups, Volume Tier Pricing, Catalog Price Rules, Table-Rate Shipping, Hierarchical Category Trees, Multi-Store Views & Currency Conversion, EAV Attributes, Up-Sell/Cross-Sell Links, Downloadable Digital Products, Product Comparison, Stock/Price Alerts, Formal Sales Invoices & Credit Memos, One-Click Reorder, CMS Static Blocks, 301/302 URL Rewrites, Search Synonyms, Newsletter, Storefront GraphQL Queries & Mutations, Runtime Admin ACL Enforcement, RFC 6238 TOTP 2FA Login Challenge Gate, and Cache/Indexer Management), self-service returns/RMA portal, merchant backoffice, JWT-authenticated Admin REST API, HMAC-signed webhook engine, and **Living E2E Behavior Portal (`/_behaviors`)** built with **Flix + Weft v0.23.0 + SQLite (WAL pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **19 Focused Algebraic-Effect Domain Stores**.
+A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), full enterprise commerce engine **inspired by both Magento Community Edition and Shopify**, self-service returns/exchanges portal, merchant backoffice, JWT-authenticated Admin REST API, Storefront GraphQL API, HMAC-signed webhook engine, and **Living E2E Behavior Portal (`/_behaviors`)** built with **Flix + Weft v0.23.0 + SQLite (WAL pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **24 Focused Algebraic-Effect Domain Stores** across **58 live-verified SQLite tables**.
 
 ## Launch-Ready Capabilities
 
@@ -18,14 +18,15 @@ A self-hostable, white-label e-commerce storefront, guest & member checkout, **g
 * **Discounts & Gift Cards:** Percentage, fixed-amount, free-shipping, automatic, usage-limited, and expiration-checked promo codes (`WELCOME10`, `SAVE15`, `FREESHIP`) plus atomic gift card redemption (`GIFT-WE-5000`).
 * **Customer Portal, Wishlist, Password Reset & Returns/RMA:** Saved shipping addresses (`/account`), **Customer Wishlist** (`/wishlist`), token-hashed expiring **Password Reset** (`/forgot-password` -> `/reset-password/:token`), printable **Order Invoices** (`/orders/:id/invoice`), and self-service **Return Requests (RMA)** (`/orders/:id/return`).
 
-### Magento Community Edition 2.4.x Enterprise Capabilities
-* **Customizable Options / Modifier Groups:** Single-select (radio) and multi-select (checkbox) modifier groups per product with `required`, `min_select`, `max_select`, and per-option price deltas (`+$1.00`, `+$4.00`, etc.). Distinct modifier combinations create independent cart lines (keyed by `(owner_key, variant_id, modifier_signature)`), persist through checkout onto order receipts & invoices, expose full Admin CRUD (`/admin/products/:id/extras`), and are surfaced in GraphQL (`product { modifierGroups }`, `addSimpleProductsToCart(optionIds)`).
-* **Product Types, EAV Layered Navigation, Links & Digital Commerce:** Supports `simple`, `configurable`, `virtual`, `downloadable`, `bundle` (required & optional component modifier groups), and `grouped` (multi-quantity add-to-bag via `POST /cart/grouped`) product types, virtual/downloadable-only carts auto-waiving shipping fees (`$0.00`) and physical address fields at checkout, hierarchical **Parent/Child Category Trees** with automatic parent-category rollup filtering (`/admin/categories`), **EAV Technical Attributes & Layered Facet Navigation** (`/?attr_code=...&attr_value=...`), per-product **Tax Classes** (`taxable` 100% / `reduced` 50% / `exempt` 0% computed per line at checkout), **Backorders & Min/Max Sale Qty Policies**, **Up-Sell** (PDP) and **Cross-Sell** (Cart) product links, **Downloadable Digital Deliverables** (`/account/downloads`, `/downloads/:token`), **Side-by-Side Product Comparison** (`/compare`), **Recently Viewed** shelf, and **Back-in-Stock / Price-Drop Alerts** (`/products/:id/alerts`).
-* **Customer Groups, Tier Pricing, Catalog Rules, BOGO Cart Rules & Table-Rate Shipping:** Manage B2B/B2C **Customer Groups** (`General`, `Wholesale` tax-exempt, `VIP Club`), **Volume Tier Pricing** (displayed on PDP and auto-applied in bag/checkout), **Catalog Price Rules**, **BOGO / Buy-X-Get-Y & Scoped Cart Price Rules** (`bogo`, `buy_x_get_y`, `category_pct`, `sku_fixed` auto-evaluated in cart & checkout), and destination/actual-variant-weight/subtotal **Table-Rate Shipping** matrices (`/admin/pricing`).
-* **Multi-Store Views, Multi-Currency Checkout, CMS Static Blocks, URL Rewrites, Search Synonyms & Newsletter:** Multi-storefront **Store Views** with live currency conversion (`USD`, `EUR`, `GBP`, `POST /store/switch`) persisted with currency code & exchange rate onto placed orders, separate **Billing vs Shipping Addresses**, reusable **CMS Static Blocks** (`/admin/cms-blocks`), **301/302 URL Rewrite Manager** (`/admin/url-rewrites`), **Search Terms Analytics, Synonyms & Redirects** (`/admin/search`), and **Newsletter Subscriptions** (`/newsletter/subscribe`, `/newsletter/unsubscribe/:token`).
-* **Formal Sales Documents, Order Hold/Unhold, Customer Comments & Account Portal:** Numbered **Sales Invoices** (`INV-*`), numbered **Credit Memos** (`CM-*`), **Order Hold / Unhold**, **Customer-Visible Order Comments**, **One-Click Reorder** (`POST /orders/:id/reorder`), **Wishlist Move-to-Cart / Add-All-to-Cart**, and authenticated **Change Password** (`/account/password`).
-* **Headless Storefront GraphQL API (`POST /graphql`):** Zero-dependency Flix GraphQL query & mutation engine supporting `storeConfig`, `storeViews`, `products`, `product` (with variants, EAV attributes, tier prices, modifier groups & downloadables), `categories` (with `parentId`), `collections`, `cmsBlocks`, `cmsPage`, `searchTerms`, `cart(cartId)`, `customer(token)` (HS256 JWT), plus mutations `createEmptyCart`, `addSimpleProductsToCart` (with `optionIds`), `updateCartItems`, `removeItemFromCart`, `applyCouponToCart`, `placeOrder`, `generateCustomerToken`, and `subscribeEmailToNewsletter`.
-* **Enterprise Admin Security & System Ops:** Runtime per-module **Admin ACL Enforcement** (`catalog`, `sales`, `customers`, `marketing`, `content`, `stores`, `system` — returning `403` when denied), real **RFC 6238 TOTP Two-Factor Authentication** with live **Admin Login 2FA Challenge Gate** (`/login` -> `303 /login/2fa` before granting `/admin` access), and **Cache Flush + Indexer Reindexing UI** (`/admin/system`).
+### Enterprise Commerce, Subscriptions, Content & Custom Data
+* **Customizable Options / Modifier Groups:** Single-select (radio) and multi-select (checkbox) modifier groups per product with `required`, `min_select`, `max_select`, and per-option price deltas. Distinct modifier combinations create independent cart lines, persist through checkout onto receipts & invoices, and are surfaced in Storefront GraphQL.
+* **Product Types, EAV Layered Navigation, Links & Digital Commerce:** Supports `simple`, `configurable`, `virtual`, `downloadable`, `bundle`, and `grouped` product types, virtual/downloadable-only carts auto-waiving shipping, hierarchical **Parent/Child Category Trees**, **EAV Technical Attributes & Layered Facet Navigation**, per-product **Tax Classes** (`taxable`/`reduced`/`exempt`), **Backorders & Min/Max Sale Qty Policies**, **Up-Sell** and **Cross-Sell** product links, **Downloadable Digital Deliverables**, **Product Comparison** (`/compare`), **Recently Viewed** shelf, **Back-in-Stock / Price-Drop Alerts**, and **Predictive Live Search JSON API** (`/search/suggest.json?q=...`).
+* **Customer Groups, Tier Pricing, BOGO, Shareable Discounts & Subscriptions ("Subscribe & Save"):** B2B/B2C **Customer Groups** (with tax-exempt wholesale support), **Volume Tier Pricing**, **Catalog & Cart Price Rules** (BOGO / Buy-X-Get-Y), **Shareable Discount Links** (`/discount/:code?redirect=...` with open-redirect guard), **Table-Rate Shipping** matrices, **Selling Plans & Subscriptions** (`/admin/selling-plans`, PDP selector, checkout percentage discount, customer self-service pause/resume/skip/cancel on `/account/subscriptions`, and live **Subscription Billing Renewal** execution generating paid `WE-REN-*` orders).
+* **Abandoned Checkouts, Store Credit, Segments & Post-Purchase Operations:** **Abandoned Checkout Capture & Tokenized Cart Recovery** (`/checkout/save-progress`, `/checkout/recover/:token`, `/admin/abandoned-checkouts`), **Customer Store Credit Ledger & Checkout Redemption** (`/admin/customers/:id/store-credit`, `/account`, `/cart/store-credit`), **Dynamic Customer Segments** with live rule evaluation (`/admin/segments`), **Pre-Fulfillment Order Editing** (add/update qty/remove line items with stock & total recalculation, blocked once fulfilled), **Return Variant Exchanges & Store-Credit Refunds** (`/admin/returns/:id/exchange`), **Checkout Order Tipping**, **Marketing UTM Attribution Analytics** (`/admin/marketing-attribution`), **Printable Fulfillment Packing Slips** (no prices, `/admin/orders/:id/packing-slip`), and **Bulk Order & Product Actions** (`/admin/orders/bulk`, `/admin/products/bulk`).
+* **Multi-Location Inventory Levels & Warehouse Transfers / Purchase Orders:** Track per-warehouse stock allocations (`/admin/inventory/levels`) and full **Inventory Transfers & Purchase Orders** (`draft` → `in_transit` → `received` / `cancelled`, supporting both supplier restock POs and warehouse-to-warehouse stock rebalancing on `/admin/transfers`).
+* **Online Store Blog, Menus, Legal Policies, Contact Inbox, Markets & Password Gate:** **Blog & Journal with Reader Comments & Moderation** (`/blog`, `/admin/blog`), **Navigation Menus** (`/admin/menus`), **Legal Store Policies** (`/policies/:kind`, `/admin/policies`), **Contact Us Form & Merchant Inquiries Inbox** (`/contact`, `/admin/inquiries`), **Multi-Store Views & International Markets** (country lists, tax-inclusive pricing, import duty bps on `/admin/stores` & `/admin/markets`), **CMS Pages & Static Blocks**, **301/302 URL Rewrites**, **Search Terms & Synonyms**, **Newsletter**, and **Password-Protected Storefront Mode** ("Coming Soon" gate on `/password`, `/admin/settings/password-gate`).
+* **Custom Data (Metafields & Metaobjects) & Headless Storefront GraphQL API (`POST /graphql`):** Define custom **Metaobjects** and attach storefront-visible **Metafields** to products/customers/orders (`/admin/custom-data`, rendered on PDP and queryable via GraphQL `metaobjects`, `product { metafields sellingPlans }`, `menus`, `policies`, `blogArticles`, plus full catalog, cart, checkout, customer JWT, and newsletter GraphQL queries & mutations).
+* **Formal Sales Documents, Enterprise Security & System Ops:** Numbered **Sales Invoices** (`INV-*`), **Credit Memos** (`CM-*`), **Order Hold/Unhold**, **Customer-Visible Comments**, **One-Click Reorder**, runtime per-module **Admin ACL Enforcement**, **RFC 6238 TOTP Two-Factor Authentication** with login challenge gate, **CSV Exports** (Products, Orders, Customers) & **CSV Product Import**, and **Cache Flush + Indexer Reindexing** (`/admin/system`).
 
 ### Merchant Backoffice, Bulk Operations & Headless API
 * **Full Order Lifecycle & RMA:** Dual financial/fulfillment statuses, payment **Capture**, split **Fulfillments** with tracking emails, partial/full **Refunds** with inventory restock (`no_restock`/`cancel`/`return`), **Returns/RMA approval & restock** (`/admin/returns`), **Order Cancellations**, **Activity Timeline & Notes**, **Draft Orders**, and **Order CSV Export** (`/admin/orders/export.csv`).
@@ -48,8 +49,8 @@ examples/ecommerce/
 │   │   ├── Csv.flix                     # RFC 4180 CSV encoder & parser
 │   │   ├── Seo.flix                     # robots.txt, sitemap.xml, Product JSON-LD
 │   │   ├── Codecs.flix                  # Codec-bound form/API validators
-│   │   ├── Schema.flix                  # SQLite DDL (`initSchemaOnly` + `initAndSeed`, 5 migrations)
-│   │   ├── TableCodecs.flix             # Core TableCodecs + MagentoTableCodecs.flix (39 live-verified SQLite tables)
+│   │   ├── Schema.flix                  # SQLite DDL (`initSchemaOnly` + `initAndSeed`, 7 migrations)
+│   │   ├── TableCodecs.flix             # Core + CommerceTableCodecs + StorefrontTableCodecs (58 live-verified SQLite tables)
 │   │   ├── ModifierEngine.flix          # Pure Modifier Group validation/pricing & BOGO/Buy-X-Get-Y Cart Price Rules engine
 │   │   ├── Layout.flix                  # White-label storefront, setup wizard & admin shells
 │   │   ├── Artwork.flix                 # Procedural editorial SVG product artwork
@@ -76,32 +77,37 @@ examples/ecommerce/
     │   ├── TestAdminRestApi.flix
     │   ├── TestStorefrontGraphQl.flix
     │   └── TestBehaviorPortalAndOpenApi.flix
-    ├── Auth/                            # First-run setup, registration/login/429, account/wishlist, digital downloads/reorder
+    ├── Auth/                            # First-run setup, registration/login/429, account/wishlist, downloads/reorder, store credit & segments
     │   ├── TestSetupAndAuthentication.flix
     │   ├── TestAccountAddressesAndWishlist.flix
-    │   └── TestDigitalDownloadsAndReorder.flix
+    │   ├── TestDigitalDownloadsAndReorder.flix
+    │   └── TestStoreCreditAndSegments.flix
     ├── Cart/                            # HTMX cart CRUD/CSRF/stock/merge, promos/gift cards/BOGO/admin discounts
     │   ├── TestCartOperations.flix
     │   └── TestPromosGiftCardsAndBogo.flix
-    ├── Catalog/                         # Products/variants, categories/collections, EAV/modifiers/bundles, reviews/compare, inventory/gallery/CSV
+    ├── Catalog/                         # Products/variants, categories/collections, EAV/modifiers/bundles, reviews, inventory/CSV, transfers/levels/custom data
     │   ├── TestProductsAndVariants.flix
     │   ├── TestCategoriesAndCollections.flix
     │   ├── TestSpecsModifiersAndBundles.flix
     │   ├── TestMerchandisingAndReviews.flix
-    │   └── TestInventoryMediaAndCsv.flix
-    ├── Checkout/                        # Guest/EU multi-currency/billing/digital checkout, sales docs/fulfillment/hold, drafts/RMA/rollbacks
+    │   ├── TestInventoryMediaAndCsv.flix
+    │   └── TestTransfersAndCustomData.flix
+    ├── Checkout/                        # Guest/EU checkout, sales docs/fulfillment, drafts/RMA/rollbacks, abandoned recovery/order edits/exchanges/tips/packing slips
     │   ├── TestGuestAndMultiCurrencyCheckout.flix
     │   ├── TestOrderFulfillmentAndSalesDocs.flix
-    │   └── TestDraftOrdersReturnsAndRollbacks.flix
+    │   ├── TestDraftOrdersReturnsAndRollbacks.flix
+    │   └── TestAbandonedCheckoutsAndOrderEdits.flix
     ├── Payments/                        # Authorize & capture, pluggable payment driver protocol, multi-provider webhooks
     │   ├── TestCardAuthorizationAndDrivers.flix
     │   └── TestPaymentWebhooks.flix
-    ├── Pricing/                         # Volume tier pricing, catalog rules, wholesale tax exemption, tax classes & table-rate shipping
+    ├── Pricing/                         # Volume tier pricing, catalog rules, tax classes, table-rate shipping, selling plans & subscriptions
     │   ├── TestTierPricingAndCatalogRules.flix
-    │   └── TestTaxClassesAndTableShipping.flix
-    └── StoreViews/                      # Multi-store views & CMS blocks/pages, 301/302 URL rewrites, search synonyms, newsletter & SEO
+    │   ├── TestTaxClassesAndTableShipping.flix
+    │   └── TestSellingPlansAndSubscriptions.flix
+    └── StoreViews/                      # Multi-store views & CMS, URL rewrites, search, newsletter, blog, menus, policies, password gate, discount links, contact & markets
         ├── TestStoreViewsAndCms.flix
-        └── TestSeoRewritesSearchAndNewsletter.flix
+        ├── TestSeoRewritesSearchAndNewsletter.flix
+        └── TestBlogMenusPoliciesAndPasswordGate.flix
 ```
 
 ## Running & Deploying
@@ -111,7 +117,7 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 100 feature-mirrored tests (91 dual-mode E2E behaviors + 9 contract/unit checks; default E2E_MODE=both generates build/behaviors/*.json for /_behaviors!)
+# Run all 118 feature-mirrored tests (109 dual-mode E2E behaviors + 9 contract/unit checks; default E2E_MODE=both generates build/behaviors/*.json for /_behaviors!)
 flix test
 
 # Run E2E behaviors in pure zero-IO mode or real SQLite handler mode:

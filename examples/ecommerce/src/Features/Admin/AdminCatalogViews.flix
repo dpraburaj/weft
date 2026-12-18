@@ -85,6 +85,25 @@ mod Features.Admin.AdminCatalogViews {
             div(Vector#{
                 cls("admin-card"),
                 attr("style", "margin-top:1rem"),
+                h2Text("Bulk Product Status Update"),
+                form(Vector#{
+                    cls("inline-form"),
+                    method("post"),
+                    action("/admin/products/bulk"),
+                    Shared.Layout.csrfInput(csrfTok),
+                    input(Vector#{ type_("text"), name("product_ids"), placeholder("Product IDs (e.g. 2,3)"), attr("style", "width:180px") }),
+                    select_(Vector#{
+                        name("bulk_status"),
+                        option(Vector#{ value("active"), text("Active") }),
+                        option(Vector#{ value("draft"), text("Draft") }),
+                        option(Vector#{ value("archived"), text("Archived") })
+                    }),
+                    button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Update Status") })
+                })
+            }),
+            div(Vector#{
+                cls("admin-card"),
+                attr("style", "margin-top:1rem"),
                 h2Text("Bulk Product CSV Import"),
                 p(Vector#{ cls("muted"), text("Paste RFC 4180 CSV with headers: sku,name,category,vendor,price_cents,stock,description (existing slugs are updated, new ones created).") }),
                 form(Vector#{

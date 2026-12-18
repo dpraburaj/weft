@@ -1,4 +1,5 @@
 pub mod Features.Checkout.CheckoutFeature {
+    use Features.Auth.StoreCreditAndSegmentStore
     use Features.Auth.UserStore
     use Features.Cart
     use Features.Cart.CartStore
@@ -10,13 +11,17 @@ pub mod Features.Checkout.CheckoutFeature {
     use Features.Catalog.StoreSettingsStore
     use Features.Checkout.CheckoutViews
     use Features.Checkout.OrderStore
+    use Features.Checkout.PostPurchaseStore
     use Features.Checkout.ReturnStore
     use Features.Checkout.SalesDocStore
     use Features.Pricing.PricingRuleStore
+    use Features.Pricing.SubscriptionStore
+    use Features.StoreViews.ContentAndAccessStore
     use Features.StoreViews.StorefrontExtrasFeature
     use Features.StoreViews.StoreViewStore
     use Shared.Codecs
-    use Shared.Domain.{CartLine, CheckoutInput, PlaceOrderError, ShippingRate, User}
+    use Shared.Domain
+    use Shared.Domain.{CartLine, CartSummary, CheckoutInput, PlaceOrderError, PromoCode, SellingPlan, ShippingRate, TaxRule, User}
     use Shared.PricingEngine
     use weft::Weft.Auth
     use weft::Weft.Codec
@@ -41,8 +46,8 @@ pub mod Features.Checkout.CheckoutFeature {
     ///
     /// Guest + Authenticated checkout, public order tracking (`/track`), and tokenized guest receipt routes.
     ///
-    pub def publicCheckoutRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore}] = {
-        let base: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
+    pub def publicCheckoutRoutes(csrfCfg: CsrfConfig): Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] = {
+        let base: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] =
             Router.empty()
                 |> Router.get("/checkout", checkoutPage)
                 |> Router.get("/checkout/summary", checkoutSummaryPartial)
@@ -52,7 +57,7 @@ pub mod Features.Checkout.CheckoutFeature {
                 |> Router.get("/orders/t/:token", guestOrderDetail)
                 |> Router.get("/orders/t/:token/invoice", guestOrderInvoice)
                 |> Router.post("/orders/t/:token/return", guestOrderReturnPost);
-        let withCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore}] =
+        let withCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] =
             base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
         withCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr))
     }
@@ -75,7 +80,63 @@ pub mod Features.Checkout.CheckoutFeature {
 
     // --- Checkout Handlers (Guest + Signed-In) ---
 
-    pub def checkoutPage(): Response \ {HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore} = {
+    def activeSellingPlan(): Option[SellingPlan] \ {Session, SubscriptionStore} =
+        Session.get("selling_plan_id")
+            |> Option.flatMap(Int64.fromString)
+            |> Option.flatMap(SubscriptionStore.findSellingPlan)
+            |> Option.filter(p -> p#active)
+
+    def applyPlanToLines(planOpt: Option[SellingPlan], lines: List[CartLine]): List[CartLine] =
+        match planOpt {
+            case None => lines
+            case Some(plan) =>
+                List.map(l -> {
+                    let discUnit = SubscriptionStore.applySellingPlanDiscount(l#unitCents, plan);
+                    { unitCents = discUnit, lineTotalCents = discUnit * Int32.toInt64(l#quantity) | l }
+                }, lines)
+        }
+
+    def adjustSummaryForPlanAndCredit(
+        summary: CartSummary,
+        planOpt: Option[SellingPlan],
+        creditToApply: Int64
+    ): CartSummary = {
+        let planLines = applyPlanToLines(planOpt, summary#lines);
+        let newSub = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, planLines);
+        let newDisc = Int64.min(newSub, summary#discountCents + creditToApply);
+        let afterDisc = Int64.max(0i64, newSub - newDisc);
+        let newTotal = Int64.max(0i64, afterDisc + summary#shippingCents + summary#taxCents - summary#giftCardCents);
+        {
+            lines         = planLines,
+            subtotalCents = newSub,
+            discountCents = newDisc,
+            totalCents    = newTotal
+            | summary
+        }
+    }
+
+    def resolveMarketDutyTaxRules(country: String, stateRegion: String, baseTaxRules: List[TaxRule]): List[TaxRule] \ ContentAndAccessStore = {
+        let cNorm = String.toLowerCase(String.trim(country));
+        if (String.isEmpty(cNorm)) baseTaxRules
+        else {
+            let dutyOpt = ContentAndAccessStore.listMarkets() |> List.find(m -> {
+                let countries = String.splitOn({substr = ","}, m#countriesCsv) |> List.map(s -> String.toLowerCase(String.trim(s)));
+                not m#taxInclusive and m#dutyRateBps > 0i64 and List.memberOf(cNorm, countries)
+            });
+            match dutyOpt {
+                case None => baseTaxRules
+                case Some(mkt) =>
+                    let baseBps = Domain.resolveTaxRateBps(country, stateRegion, baseTaxRules);
+                    let combinedRule: TaxRule = {
+                        id = 0i64, country = String.trim(country), stateRegion = String.trim(stateRegion),
+                        name = "Tax & Import Duty (${mkt#storeViewCode})", rateBps = baseBps + mkt#dutyRateBps, active = true
+                    };
+                    combinedRule :: baseTaxRules
+            }
+        }
+    }
+
+    pub def checkoutPage(): Response \ {HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore, StoreCreditAndSegmentStore, SubscriptionStore, ContentAndAccessStore} = {
         let baseSettings = StoreSettingsStore.getStoreSettings();
         let activeView = StorefrontExtrasFeature.activeStoreView();
         let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
@@ -135,10 +196,20 @@ pub mod Features.Checkout.CheckoutFeature {
                 }
             };
             let uidOpt = Option.map(u -> u#id, userOpt);
-            let (summary, _, allRates, digitalOnly, _) = Cart.summaryForOwnerWithMagentoPricing(
+            let taxRulesWithDuty = resolveMarketDutyTaxRules(defaults#country, defaults#stateRegion, taxRules);
+            let (baseSummary, _, allRates, digitalOnly, _) = Cart.summaryForOwnerWithPricingRules(
                 uidOpt, owner, defaults#shippingMethod, defaults#country, defaults#stateRegion,
-                settings#freeShipThresholdCents, shipRates, taxRules
+                settings#freeShipThresholdCents, shipRates, taxRulesWithDuty
             );
+            let planOpt = activeSellingPlan();
+            let creditBal = match uidOpt {
+                case Some(uid) => StoreCreditAndSegmentStore.getStoreCreditBalance(uid)
+                case None      => 0i64
+            };
+            let applyCredit = Session.get("apply_store_credit") == Some("1") and creditBal > 0i64;
+            let planSub = applyPlanToLines(planOpt, baseSummary#lines) |> List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64);
+            let creditPreview = if (applyCredit) Int64.min(creditBal, Int64.max(0i64, planSub - baseSummary#discountCents)) else 0i64;
+            let summary = adjustSummaryForPlanAndCredit(baseSummary, planOpt, creditPreview);
             let effDefaults = if (digitalOnly)
                 {
                     shippingMethod = "digital",
@@ -155,29 +226,57 @@ pub mod Features.Checkout.CheckoutFeature {
                 let fv = FormView.fromValue(Codecs.checkoutInputCodec(), effDefaults, ValidationErrors.empty())
                     |> FormView.withSessionCsrf
                     |> FormView.withIdPrefix("chk-");
+                let flashOk = Session.takeFlash("ok");
                 IntoResponse.intoResponse(
-                    CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, None)
+                    CheckoutViews.checkoutPage(
+                        settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, None,
+                        creditBal, applyCredit, planOpt, flashOk
+                    )
                 )
             }
         }
     }
 
-    pub def checkoutSummaryPartial(): Response \ {Req, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore} = {
+    pub def checkoutSummaryPartial(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore, StoreCreditAndSegmentStore, SubscriptionStore, ContentAndAccessStore} = {
         let owner = Shared.CartContext.ensureOwner();
         let baseSettings = StoreSettingsStore.getStoreSettings();
         let activeView = StorefrontExtrasFeature.activeStoreView();
         let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
         let shipRates = ShippingTaxStore.listShippingRates(true);
-        let taxRules = ShippingTaxStore.listTaxRules(true);
+        let baseTaxRules = ShippingTaxStore.listTaxRules(true);
         let shipMethod = Req.queryParam("shipping_method") |> Option.getWithDefault(Cart.activeShippingMethod());
         let country = Req.queryParam("country") |> Option.getWithDefault("");
         let stateRegion = Req.queryParam("region") |> Option.getWithDefault("");
+        let tipCents = Req.optionalInt64Query("tip_cents") |> Option.getWithDefault(0i64) |> Int64.max(0i64);
+        let taxRules = resolveMarketDutyTaxRules(country, stateRegion, baseTaxRules);
         let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
-        let (summary, _, _, _, _) = Cart.summaryForOwnerWithMagentoPricing(uidOpt, owner, shipMethod, country, stateRegion, settings#freeShipThresholdCents, shipRates, taxRules);
+        let (rawSummary, rawLines, _, _, _) = Cart.summaryForOwnerWithPricingRules(uidOpt, owner, shipMethod, country, stateRegion, settings#freeShipThresholdCents, shipRates, taxRules);
+        let planOpt = activeSellingPlan();
+        let creditBal = match uidOpt {
+            case Some(uid) => StoreCreditAndSegmentStore.getStoreCreditBalance(uid)
+            case None      => 0i64
+        };
+        let applyCredit = Session.get("apply_store_credit") == Some("1") and creditBal > 0i64;
+        let pricedLines = convertLinesForRate(activeView#rateBps, applyPlanToLines(planOpt, rawLines));
+        let baseDisc = if (activeView#rateBps == 10000i64) rawSummary#discountCents else PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#discountCents);
+        let planSub = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, pricedLines);
+        let creditToApply = if (applyCredit) Int64.min(creditBal, Int64.max(0i64, planSub - baseDisc)) else 0i64;
+        let summary0 = if (activeView#rateBps == 10000i64) rawSummary
+            else {
+                subtotalCents = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#subtotalCents),
+                discountCents = baseDisc,
+                shippingCents = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#shippingCents),
+                taxCents      = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#taxCents),
+                totalCents    = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#totalCents),
+                lines         = pricedLines
+                | rawSummary
+            };
+        let summary1 = adjustSummaryForPlanAndCredit(summary0, planOpt, creditToApply);
+        let summary = if (tipCents > 0i64) { totalCents = summary1#totalCents + tipCents | summary1 } else summary1;
         Htmx.fragment(CheckoutViews.checkoutSummaryPartial(settings, summary))
     }
 
-    pub def checkoutPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore} = {
+    pub def checkoutPost(): Response \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore} = {
         let baseSettings = StoreSettingsStore.getStoreSettings();
         let activeView = StorefrontExtrasFeature.activeStoreView();
         let settings = StorefrontExtrasFeature.applyStoreViewSettings(baseSettings, activeView);
@@ -188,26 +287,38 @@ pub mod Features.Checkout.CheckoutFeature {
             let rawForm0 = Req.formParams();
             let owner = Shared.CartContext.ensureOwner();
             let shipRates = ShippingTaxStore.listShippingRates(true);
-            let taxRules = ShippingTaxStore.listTaxRules(true);
+            let baseTaxRules = ShippingTaxStore.listTaxRules(true);
             let shipMethodRaw = Map.getWithDefault("shipping_method", Cart.activeShippingMethod(), rawForm0);
             let countryRaw = Map.getWithDefault("country", "", rawForm0);
             let regionRaw = Map.getWithDefault("region", "", rawForm0);
+            let taxRules = resolveMarketDutyTaxRules(countryRaw, regionRaw, baseTaxRules);
             let uidOpt = Option.map(u -> u#id, userOpt);
-            let (rawSummary, rawPricedLines, rawAllRates, digitalOnly, bogoPromoOpt) = Cart.summaryForOwnerWithMagentoPricing(uidOpt, owner, shipMethodRaw, countryRaw, regionRaw, settings#freeShipThresholdCents, shipRates, taxRules);
+            let planOpt = activeSellingPlan();
+            let creditBal = match uidOpt {
+                case Some(uid) => StoreCreditAndSegmentStore.getStoreCreditBalance(uid)
+                case None      => 0i64
+            };
+            let applyCredit = Session.get("apply_store_credit") == Some("1") and creditBal > 0i64;
+            let (rawSummary, rawPricedLines0, rawAllRates, digitalOnly, bogoPromoOpt) = Cart.summaryForOwnerWithPricingRules(uidOpt, owner, shipMethodRaw, countryRaw, regionRaw, settings#freeShipThresholdCents, shipRates, taxRules);
+            let rawPricedLines = applyPlanToLines(planOpt, rawPricedLines0);
             let pricedLines = convertLinesForRate(activeView#rateBps, rawPricedLines);
             let allRates = convertRatesForRate(activeView#rateBps, rawAllRates);
             let effSettings = if (activeView#rateBps == 10000i64) settings
                 else { freeShipThresholdCents = PricingEngine.convertCurrencyCents(activeView#rateBps, settings#freeShipThresholdCents) | settings };
-            let summary = if (activeView#rateBps == 10000i64) rawSummary
+            let planSub = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, pricedLines);
+            let baseDisc = if (activeView#rateBps == 10000i64) rawSummary#discountCents else PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#discountCents);
+            let creditToApply = if (applyCredit) Int64.min(creditBal, Int64.max(0i64, planSub - baseDisc)) else 0i64;
+            let summary0 = if (activeView#rateBps == 10000i64) rawSummary
                 else {
                     subtotalCents = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#subtotalCents),
-                    discountCents = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#discountCents),
+                    discountCents = baseDisc,
                     shippingCents = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#shippingCents),
                     taxCents      = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#taxCents),
                     totalCents    = PricingEngine.convertCurrencyCents(activeView#rateBps, rawSummary#totalCents),
                     lines         = pricedLines
                     | rawSummary
                 };
+            let summary = adjustSummaryForPlanAndCredit(summary0, planOpt, creditToApply);
             // Virtual & Downloadable-only carts auto-waive shipping address & shipping fee!
             let rawForm = if (digitalOnly)
                 rawForm0
@@ -228,7 +339,7 @@ pub mod Features.Checkout.CheckoutFeature {
                         let fv = FormView.fromMap(codec, rawForm, errs)
                             |> FormView.withSessionCsrf
                             |> FormView.withIdPrefix("chk-");
-                        let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, None);
+                        let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, None, creditBal, applyCredit, planOpt, None);
                         IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
                     case Ok(input) =>
                         let guestEmailBad = Option.isEmpty(userOpt) and (String.isEmpty(String.trim(input#customerEmail)) or not String.contains({substr = "@"}, input#customerEmail));
@@ -237,13 +348,26 @@ pub mod Features.Checkout.CheckoutFeature {
                             let fv = FormView.fromMap(codec, rawForm, errs)
                                 |> FormView.withSessionCsrf
                                 |> FormView.withIdPrefix("chk-");
-                            let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), true, allRates, summary, fv, None);
+                            let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), true, allRates, summary, fv, None, creditBal, applyCredit, planOpt, None);
                             IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
                         } else {
-                            let promoOpt = match Cart.activePromo() {
+                            let basePromoOpt = match Cart.activePromo() {
                                 case Some(p) => Some(p)
                                 case None    => bogoPromoOpt
                             };
+                            let promoOpt: Option[PromoCode] = if (creditToApply > 0i64) {
+                                let (pCode, pDesc) = match basePromoOpt {
+                                    case Some(p) => ("${p#code}+CREDIT", "${p#description} + Store Credit")
+                                    case None    => ("STORE-CREDIT", "Store Credit Redeemed")
+                                };
+                                let totalFixed = baseDisc + creditToApply;
+                                Some({
+                                    code = pCode, kind = "fixed_amount", valueCents = totalFixed, percentOff = 0,
+                                    freeShip = Option.map(p -> p#freeShip, basePromoOpt) |> Option.getWithDefault(false),
+                                    minSubtotalCents = 0i64, usageLimit = None, usageCount = 0,
+                                    expiresAt = None, automatic = false, active = true, description = pDesc
+                                })
+                            } else basePromoOpt;
                             let gcOpt = Cart.activeGiftCard();
                             let groupId = match uidOpt {
                                 case Some(uid) => PricingRuleStore.getUserCustomerGroupId(uid)
@@ -267,12 +391,12 @@ pub mod Features.Checkout.CheckoutFeature {
                                     let fv = FormView.fromMap(codec, rawForm, ValidationErrors.empty())
                                         |> FormView.withSessionCsrf
                                         |> FormView.withIdPrefix("chk-");
-                                    let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, Some("Payment declined: ${reason}"));
+                                    let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, Some("Payment declined: ${reason}"), creditBal, applyCredit, planOpt, None);
                                     IntoResponse.intoResponse(doc) |> Response.withStatus(Status.unprocessableEntity())
                                 case Err(PlaceOrderError.OrderReloadFailed(oid)) =>
                                     HttpError.raise(Status.internalServerError(), "Failed to reload created order #${oid}")
                                 case Ok(order) =>
-                                    finalizePlacedOrder(order, userOpt, owner, input, rawForm0, activeView, pricedLines)
+                                    finalizePlacedOrder(order, userOpt, owner, input, rawForm0, activeView, pricedLines, creditToApply, planOpt)
                             }
                         }
                 }
@@ -287,8 +411,10 @@ pub mod Features.Checkout.CheckoutFeature {
         input: CheckoutInput,
         rawForm0: Map[String, String],
         activeView: Shared.PricingEngine.StoreView,
-        pricedLines: List[CartLine]
-    ): Response \ {Session, Random, OrderStore, CartStore, ProductExtrasStore, SalesDocStore} = {
+        pricedLines: List[CartLine],
+        creditAppliedCents: Int64,
+        planOpt: Option[SellingPlan]
+    ): Response \ {Session, Random, OrderStore, CartStore, ProductExtrasStore, SalesDocStore, StoreCreditAndSegmentStore, PostPurchaseStore, SubscriptionStore} = {
         let bAddrRaw = Map.getWithDefault("billing_address", "", rawForm0) |> String.trim;
         let bSameFlag = Map.getWithDefault("billing_same_as_shipping", "1", rawForm0) == "1";
         let useSeparateBilling = (not String.isEmpty(bAddrRaw)) and ((not bSameFlag) or (not String.isEmpty(bAddrRaw)));
@@ -305,22 +431,59 @@ pub mod Features.Checkout.CheckoutFeature {
             order#id, activeView#currencyCode, activeView#rateBps,
             bName, bAddr, bCity, bReg, bPost, bCountry
         );
-        if (order#financialStatus == "paid") {
-            let _ = SalesDocStore.createInvoiceForOrder(order#id, order#subtotalCents, order#taxCents, order#shippingCents, order#totalCents);
+        // Optional Checkout Tip & Marketing UTM Attribution Persistence (run BEFORE invoice generation so invoice total includes tip!)
+        let tipCents = Map.getWithDefault("tip_cents", "0", rawForm0) |> String.trim |> Int64.fromString |> Option.getWithDefault(0i64) |> Int64.max(0i64);
+        let effOrder = if (tipCents > 0i64) OrderStore.addOrderTip(order#id, tipCents) |> Option.getWithDefault(order) else order;
+        if (effOrder#financialStatus == "paid") {
+            let _ = SalesDocStore.createInvoiceForOrder(effOrder#id, effOrder#subtotalCents, effOrder#taxCents, effOrder#shippingCents, effOrder#totalCents);
             ()
         } else ();
+        let utmSrc = Session.get("utm_source") |> Option.getWithDefault("");
+        let utmMed = Session.get("utm_medium") |> Option.getWithDefault("");
+        let utmCamp = Session.get("utm_campaign") |> Option.getWithDefault("");
+        let landPath = Session.get("landing_path") |> Option.getWithDefault("");
+        if (tipCents > 0i64 or not String.isEmpty(utmSrc)) {
+            let _ = PostPurchaseStore.saveOrderAttribution(effOrder#id, utmSrc, utmMed, utmCamp, landPath, tipCents, "");
+            ()
+        } else ();
+        // Debit applied Store Credit ledger entry
+        match (userOpt, creditAppliedCents) {
+            case (Some(u), amt) if amt > 0i64 =>
+                let _ = StoreCreditAndSegmentStore.adjustStoreCredit(u#id, 0i64 - amt, "redemption", "Redeemed on order ${effOrder#orderNumber}", u#email);
+                ()
+            case _ => ()
+        };
+        // Create Subscription Contracts if a Selling Plan was selected
+        Option.forEach(plan -> {
+            List.forEach(l -> {
+                let _ = SubscriptionStore.createSubscription(effOrder#userId, effOrder#customerEmail, l#productId, l#variantId, plan#id, l#quantity, l#unitCents);
+                ()
+            }, pricedLines)
+        }, planOpt);
+        // Mark any Abandoned Checkout as recovered
+        Option.forEach(tok -> PostPurchaseStore.markAbandonedRecovered(tok), Session.get("abandoned_token"));
+        PostPurchaseStore.markAbandonedRecovered(effOrder#customerEmail);
         let prodPairs = List.map(l -> (l#productId, l#name), pricedLines);
-        let grantedDownloads = ProductExtrasStore.grantDownloadsForOrder(order#userId, order#id, prodPairs, Random.tokenHex(8));
+        let grantedDownloads = ProductExtrasStore.grantDownloadsForOrder(effOrder#userId, effOrder#id, prodPairs, Random.tokenHex(8));
         CartStore.clear(owner);
         Session.remove("promo_code");
+        Session.remove("free_ship_code");
         Session.remove("gift_card_code");
         Session.remove("cart_note");
+        Session.remove("apply_store_credit");
+        Session.remove("selling_plan_id");
+        Session.remove("abandoned_token");
         let dlNote = if (List.isEmpty(grantedDownloads)) ""
             else " ${List.length(grantedDownloads)} digital download(s) unlocked in Account -> Downloads.";
-        Session.putFlash("ok", "Order ${order#orderNumber} confirmed!${dlNote}");
+        let subNote = match planOpt {
+            case Some(p) => " Subscription '${p#name}' activated in Account -> Subscriptions."
+            case None    => ""
+        };
+        let tipNote = if (tipCents > 0i64) " Thank you for your ${Shared.Money.formatCents(tipCents)} tip!" else "";
+        Session.putFlash("ok", "Order ${effOrder#orderNumber} confirmed!${dlNote}${subNote}${tipNote}");
         match userOpt {
-            case Some(_) => Response.seeOther("/orders/${order#id}")
-            case None    => Response.seeOther("/orders/t/${order#accessToken}")
+            case Some(_) => Response.seeOther("/orders/${effOrder#id}")
+            case None    => Response.seeOther("/orders/t/${effOrder#accessToken}")
         }
     }
 

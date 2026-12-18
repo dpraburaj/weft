@@ -1,5 +1,6 @@
 pub mod Support.PureHarness {
     use Features.Admin.AdminSecurityStore
+    use Features.Auth.StoreCreditAndSegmentStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
@@ -10,14 +11,18 @@ pub mod Support.PureHarness {
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Catalog.TransferAndMetaStore
     use Features.Checkout.AnalyticsStore
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
+    use Features.Checkout.PostPurchaseStore
     use Features.Checkout.ReturnStore
     use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
     use Features.Payments.Drivers.SandboxDriver
     use Features.Pricing.PricingRuleStore
+    use Features.Pricing.SubscriptionStore
+    use Features.StoreViews.ContentAndAccessStore
     use Features.StoreViews.StoreViewStore
     use Shared.Domain.{CmsPage, Collection, GiftCard, Order, OrderItem, Product, ProductVariant, PromoCode}
     use Support.Fixtures
@@ -116,12 +121,22 @@ pub mod Support.PureHarness {
         seedItems: List[OrderItem],
         f: Unit -> a \ ShopApp.ShopEffects + Assert
     ): (a, List[Span]) \ Assert = {
+        let sExt: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
+            () -> StoreCreditAndSegmentStore.runPure(() ->
+                PostPurchaseStore.runPure(() ->
+                    TransferAndMetaStore.runPure(() ->
+                        SubscriptionStore.runPure(() ->
+                            ContentAndAccessStore.runPure(f)
+                        )
+                    )
+                )
+            );
         let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, Assert} =
             () -> PricingRuleStore.runPure(() ->
                 StoreViewStore.runPure(() ->
                     SalesDocStore.runPure(() ->
                         AdminSecurityStore.runPure(() ->
-                            ModifierStore.runPure(f)
+                            ModifierStore.runPure(sExt)
                         )
                     )
                 )
@@ -187,12 +202,22 @@ pub mod Support.PureHarness {
         seedItems: List[OrderItem],
         f: Unit -> a \ ShopApp.ShopEffects + IO
     ): (a, List[Span]) \ IO = {
+        let sExt: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
+            () -> StoreCreditAndSegmentStore.runPure(() ->
+                PostPurchaseStore.runPure(() ->
+                    TransferAndMetaStore.runPure(() ->
+                        SubscriptionStore.runPure(() ->
+                            ContentAndAccessStore.runPure(f)
+                        )
+                    )
+                )
+            );
         let s0: Unit -> a \ {CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, ProductExtrasStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Time.Clock, StaticStore, Logger, IO} =
             () -> PricingRuleStore.runPure(() ->
                 StoreViewStore.runPure(() ->
                     SalesDocStore.runPure(() ->
                         AdminSecurityStore.runPure(() ->
-                            ModifierStore.runPure(f)
+                            ModifierStore.runPure(sExt)
                         )
                     )
                 )

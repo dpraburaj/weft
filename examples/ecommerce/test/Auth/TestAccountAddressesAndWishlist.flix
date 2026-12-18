@@ -2,6 +2,7 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     use Assert.assertTrue
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
+    use weft::Weft.Behavior
     use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
@@ -60,20 +61,24 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     pub def testCustomerSavesAndRemovesItemsFromWishlist(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer saves and removes items from wishlist", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
-            let _ = TestSession.get("/products/pulse-usbc-dac-amp", app, cust);
-
-            TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/toggle",
-                ("product_id", "1") :: ("return_to", "/wishlist") :: Nil, app, cust));
-            let wl = TestSession.get("/wishlist", app, cust);
-            TestAssert.ok(wl);
-            TestAssert.bodyContains("Pulse USB-C DAC", wl);
-
-            TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/toggle",
-                ("product_id", "1") :: ("return_to", "/wishlist") :: Nil, app, cust));
-            let wl2 = TestSession.get("/wishlist", app, cust);
-            TestAssert.ok(wl2);
-            assertTrue(not String.contains({substr = "Pulse USB-C DAC"}, Response.body(wl2)))
+            Behavior.action("Customer signs in and opens Pulse USB-C DAC product page", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
+                TestAssert.ok(TestSession.get("/products/pulse-usbc-dac-amp", app, cust))
+            });
+            Behavior.action("Customer saves Pulse USB-C DAC to wishlist", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/toggle",
+                    ("product_id", "1") :: ("return_to", "/wishlist") :: Nil, app, cust));
+                let wl = TestSession.get("/wishlist", app, cust);
+                TestAssert.ok(wl);
+                TestAssert.bodyContains("Pulse USB-C DAC", wl)
+            });
+            Behavior.action("Customer removes Pulse USB-C DAC from wishlist", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/wishlist/toggle",
+                    ("product_id", "1") :: ("return_to", "/wishlist") :: Nil, app, cust));
+                let wl2 = TestSession.get("/wishlist", app, cust);
+                TestAssert.ok(wl2);
+                TestAssert.bodyNotContains("Pulse USB-C DAC", wl2)
+            })
         })
 
     /// Wishlist Move-to-Cart and Add-All-to-Cart actions.

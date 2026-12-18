@@ -1,4 +1,5 @@
 pub mod Weft.TestAssert {
+    use Weft.Behavior
     use Weft.FromJson
     use Weft.Json
     use Weft.Response
@@ -18,7 +19,8 @@ pub mod Weft.TestAssert {
     ///
     pub def status(expectedCode: Int32, res: Response): Unit \ Assert = {
         let actualCode = Response.statusCode(res);
-        if (actualCode == expectedCode) ()
+        if (actualCode == expectedCode)
+            Behavior.noteAssertion("Status is ${expectedCode} ${Status.reason(Response.status(res))}")
         else Assert.fail(
             "Expected HTTP ${expectedCode}, got ${actualCode} (${Status.reason(Response.status(res))}). Body: ${bodyPreview(res)}"
         )
@@ -43,7 +45,8 @@ pub mod Weft.TestAssert {
     ///
     pub def redirectsTo(expectedLocation: String, res: Response): Unit \ Assert = {
         let loc = requireRedirectLocation(res);
-        if (loc == expectedLocation) ()
+        if (loc == expectedLocation)
+            Behavior.noteAssertion("Redirects to ${expectedLocation}")
         else Assert.fail(
             "Expected redirect Location '${expectedLocation}', got '${loc}' (HTTP ${Response.statusCode(res)})"
         )
@@ -55,7 +58,10 @@ pub mod Weft.TestAssert {
     ///
     pub def redirectsPrefix(prefix: String, res: Response): String \ Assert = {
         let loc = requireRedirectLocation(res);
-        if (String.startsWith({prefix = prefix}, loc)) loc
+        if (String.startsWith({prefix = prefix}, loc)) {
+            Behavior.noteAssertion("Redirects to ${loc}");
+            loc
+        }
         else {
             Assert.fail(
                 "Expected redirect Location starting with '${prefix}', got '${loc}' (HTTP ${Response.statusCode(res)})"
@@ -77,7 +83,8 @@ pub mod Weft.TestAssert {
     ///
     pub def bodyContains(substr: String, res: Response): Unit \ Assert = {
         let b = Response.body(res);
-        if (String.contains({substr = substr}, b)) ()
+        if (String.contains({substr = substr}, b))
+            Behavior.noteAssertion("Response contains \"${substr}\"")
         else Assert.fail(
             "Expected body to contain '${substr}' (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}"
         )
@@ -88,7 +95,8 @@ pub mod Weft.TestAssert {
     ///
     pub def bodyNotContains(substr: String, res: Response): Unit \ Assert = {
         let b = Response.body(res);
-        if (not String.contains({substr = substr}, b)) ()
+        if (not String.contains({substr = substr}, b))
+            Behavior.noteAssertion("Response does not contain \"${substr}\"")
         else Assert.fail(
             "Expected body NOT to contain '${substr}' (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}"
         )
@@ -97,8 +105,10 @@ pub mod Weft.TestAssert {
     ///
     /// Asserts exact equality on the text body of `res`.
     ///
-    pub def bodyEq(expected: String, res: Response): Unit \ Assert =
-        Assert.assertEq(expected = expected, Response.body(res))
+    pub def bodyEq(expected: String, res: Response): Unit \ Assert = {
+        Assert.assertEq(expected = expected, Response.body(res));
+        Behavior.noteAssertion("Response equals \"${expected}\"")
+    }
 
     // --- Header Assertions ---
 
@@ -107,7 +117,8 @@ pub mod Weft.TestAssert {
     ///
     pub def header(name: String, expectedValue: String, res: Response): Unit \ Assert =
         match Response.header(name, res) {
-            case Some(actual) if actual == expectedValue => ()
+            case Some(actual) if actual == expectedValue =>
+                Behavior.noteAssertion("Header ${name} = \"${expectedValue}\"")
             case Some(actual) =>
                 Assert.fail("Expected header '${name}' = '${expectedValue}', got '${actual}' (HTTP ${Response.statusCode(res)})")
             case None =>
@@ -119,7 +130,8 @@ pub mod Weft.TestAssert {
     ///
     pub def headerContains(name: String, substr: String, res: Response): Unit \ Assert =
         match Response.header(name, res) {
-            case Some(actual) if String.contains({substr = substr}, actual) => ()
+            case Some(actual) if String.contains({substr = substr}, actual) =>
+                Behavior.noteAssertion("Header ${name} contains \"${substr}\"")
             case Some(actual) =>
                 Assert.fail("Expected header '${name}' to contain '${substr}', got '${actual}' (HTTP ${Response.statusCode(res)})")
             case None =>
@@ -131,7 +143,9 @@ pub mod Weft.TestAssert {
     ///
     pub def headerPresent(name: String, res: Response): String \ Assert =
         match Response.header(name, res) {
-            case Some(v) => v
+            case Some(v) =>
+                Behavior.noteAssertion("Header ${name} is present");
+                v
             case None =>
                 Assert.fail("Expected header '${name}' to be present (HTTP ${Response.statusCode(res)})");
                 ""
@@ -142,7 +156,7 @@ pub mod Weft.TestAssert {
     ///
     pub def headerAbsent(name: String, res: Response): Unit \ Assert =
         match Response.header(name, res) {
-            case None => ()
+            case None => Behavior.noteAssertion("Header ${name} is absent")
             case Some(v) =>
                 Assert.fail("Expected header '${name}' to be absent, but got '${v}' (HTTP ${Response.statusCode(res)})")
         }
@@ -183,7 +197,8 @@ pub mod Weft.TestAssert {
     pub def jsonField(field: String, expected: Json, res: Response): Unit \ Assert = {
         let j = json(res);
         match Json.getField(field, j) {
-            case Some(actual) if actual == expected => ()
+            case Some(actual) if actual == expected =>
+                Behavior.noteAssertion("JSON field '${field}' = ${Json.encode(expected)}")
             case Some(actual) =>
                 Assert.fail(
                     "Expected JSON field '${field}' = ${Json.encode(expected)}, got ${Json.encode(actual)} (HTTP ${Response.statusCode(res)})"
@@ -215,7 +230,8 @@ pub mod Weft.TestAssert {
     ///
     pub def inputValue(fieldName: String, expected: String, res: Response): Unit \ Assert =
         match TestClient.extractInputValue(fieldName, res) {
-            case Some(actual) if actual == expected => ()
+            case Some(actual) if actual == expected =>
+                Behavior.noteAssertion("Form input '${fieldName}' = \"${expected}\"")
             case Some(actual) =>
                 Assert.fail("Expected input '${fieldName}' value '${expected}', got '${actual}'")
             case None =>

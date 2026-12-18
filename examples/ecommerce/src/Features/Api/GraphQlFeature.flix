@@ -8,8 +8,11 @@ pub mod Features.Api.GraphQlFeature {
     use Features.Catalog.ProductExtrasStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Catalog.TransferAndMetaStore
     use Features.Checkout.OrderStore
     use Features.Pricing.PricingRuleStore
+    use Features.Pricing.SubscriptionStore
+    use Features.StoreViews.ContentAndAccessStore
     use Features.StoreViews.StoreViewStore
     use Shared.Domain
     use Shared.Domain.{CartLine, CatalogFilter, CheckoutInput, PlaceOrderError, Product}
@@ -28,15 +31,15 @@ pub mod Features.Api.GraphQlFeature {
     use weft::Weft.Status
 
     ///
-    /// Magento CE-compatible Storefront GraphQL endpoint (`POST /graphql` and `GET /graphql`)
+    /// Enterprise Storefront GraphQL endpoint (`POST /graphql` and `GET /graphql`)
     /// supporting read queries, cart/checkout/newsletter mutations, and customer JWT tokens.
     ///
-    pub def routes(jwtSecret: String): Router[{Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore}] =
+    pub def routes(jwtSecret: String): Router[{Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
         Router.empty()
             |> Router.post("/graphql", () -> executeGraphQlPost(jwtSecret))
             |> Router.get("/graphql", () -> executeGraphQlGet(jwtSecret))
 
-    pub def executeGraphQlGet(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} =
+    pub def executeGraphQlGet(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} =
         match Req.queryParam("query") {
             case Some(q) if not String.isEmpty(String.trim(q)) =>
                 executeQueryStr(jwtSecret, q)
@@ -72,7 +75,7 @@ pub mod Features.Api.GraphQlFeature {
                 ))
         }
 
-    pub def executeGraphQlPost(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} = {
+    pub def executeGraphQlPost(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} = {
         let rawBody = Req.body();
         match GraphQl.parseRequest(rawBody) {
             case Err(msg) =>
@@ -85,7 +88,7 @@ pub mod Features.Api.GraphQlFeature {
         }
     }
 
-    def executeQueryStr(jwtSecret: String, q: String): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} =
+    def executeQueryStr(jwtSecret: String, q: String): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} =
         match GraphQl.parseQuery(q) {
             case Err(msg) =>
                 Json.toResponse(Json.obj(
@@ -96,7 +99,7 @@ pub mod Features.Api.GraphQlFeature {
                 executeDoc(jwtSecret, doc)
         }
 
-    def executeDoc(jwtSecret: String, doc: GraphQl.GqlDocument): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} = {
+    def executeDoc(jwtSecret: String, doc: GraphQl.GqlDocument): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} = {
         let resolved =
             if (doc#operation == "mutation") List.map(f -> resolveMutationField(jwtSecret, f), doc#fields)
             else List.map(f -> resolveQueryField(jwtSecret, f), doc#fields);
@@ -327,7 +330,7 @@ pub mod Features.Api.GraphQlFeature {
         )
     }
 
-    def resolveQueryField(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Clock, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore} =
+    def resolveQueryField(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Clock, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} =
         match f#name {
             case "storeConfig" =>
                 let s = StoreSettingsStore.getStoreSettings();
@@ -387,6 +390,8 @@ pub mod Features.Api.GraphQlFeature {
                         let dls   = ProductExtrasStore.listDownloadableLinks(p#id);
                         let vars  = InventoryStore.listVariants(p#id);
                         let mods  = ModifierStore.listModifierGroupsForProduct(p#id);
+                        let mfs   = TransferAndMetaStore.listMetafields("product", p#id, true);
+                        let plans = SubscriptionStore.listSellingPlans(true);
                         let obj = Json.obj(
                             ("id",          Json.int64(p#id)) ::
                             ("sku",         Json.str(p#sku)) ::
@@ -405,6 +410,19 @@ pub mod Features.Api.GraphQlFeature {
                                 ("label", Json.str(a#attrLabel)) ::
                                 ("value", Json.str(a#attrValue)) :: Nil
                             ), attrs))) ::
+                            ("metafields",  Json.arr(List.map(m -> Json.obj(
+                                ("namespace", Json.str(m#namespace)) ::
+                                ("key",       Json.str(m#fieldKey)) ::
+                                ("type",      Json.str(m#valueType)) ::
+                                ("value",     Json.str(m#fieldValue)) :: Nil
+                            ), mfs))) ::
+                            ("sellingPlans", Json.arr(List.map(sp -> Json.obj(
+                                ("id",            Json.int64(sp#id)) ::
+                                ("name",          Json.str(sp#name)) ::
+                                ("intervalUnit",  Json.str(sp#intervalUnit)) ::
+                                ("intervalCount", Json.int(sp#intervalCount)) ::
+                                ("discountPct",   Json.int(sp#discountPct)) :: Nil
+                            ), plans))) ::
                             ("tierPrices",  Json.arr(List.map(t -> Json.obj(
                                 ("minQty",         Json.int(t#minQty)) ::
                                 ("unitPriceCents", Json.int64(t#unitPriceCents)) :: Nil
@@ -529,6 +547,78 @@ pub mod Features.Api.GraphQlFeature {
                                 Ok(("customer", GraphQl.projectObject(f#selections, obj)))
                         }
                 }
+
+            case _ =>
+                resolveExtendedQueryField(f)
+        }
+
+    def resolveExtendedQueryField(f: GqlField): Result[String, (String, Json)] \ {TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} =
+        if (String.length(f#name) < 0) resolveExtendedQueryField(f)
+        else match f#name {
+            case "metaobjects" =>
+                let tcOpt = Map.get("type", f#args) |> Option.filter(s -> not String.isEmpty(String.trim(s)));
+                let entries = TransferAndMetaStore.listMetaobjectEntries(tcOpt, true);
+                let arr = List.map(e -> GraphQl.projectObject(f#selections, Json.obj(
+                    ("id",         Json.int64(e#id)) ::
+                    ("typeCode",   Json.str(e#typeCode)) ::
+                    ("handle",     Json.str(e#handle)) ::
+                    ("fieldsJson", Json.str(e#fieldsJson)) :: Nil
+                )), entries);
+                Ok(("metaobjects", Json.arr(arr)))
+
+            case "sellingPlans" =>
+                let plans = SubscriptionStore.listSellingPlans(true);
+                let arr = List.map(sp -> GraphQl.projectObject(f#selections, Json.obj(
+                    ("id",            Json.int64(sp#id)) ::
+                    ("name",          Json.str(sp#name)) ::
+                    ("intervalUnit",  Json.str(sp#intervalUnit)) ::
+                    ("intervalCount", Json.int(sp#intervalCount)) ::
+                    ("discountPct",   Json.int(sp#discountPct)) :: Nil
+                )), plans);
+                Ok(("sellingPlans", Json.arr(arr)))
+
+            case "blogArticles" =>
+                let arts = ContentAndAccessStore.listBlogArticles(false);
+                let arr = List.map(a -> GraphQl.projectObject(f#selections, Json.obj(
+                    ("id",      Json.int64(a#id)) ::
+                    ("slug",    Json.str(a#slug)) ::
+                    ("title",   Json.str(a#title)) ::
+                    ("author",  Json.str(a#author)) ::
+                    ("tags",    Json.str(a#tags)) ::
+                    ("excerpt", Json.str(a#excerpt)) :: Nil
+                )), arts);
+                Ok(("blogArticles", Json.arr(arr)))
+
+            case "menus" =>
+                let locOpt = Map.get("location", f#args) |> Option.filter(s -> not String.isEmpty(String.trim(s)));
+                let items = ContentAndAccessStore.listNavMenuItems(locOpt);
+                let arr = List.map(m -> GraphQl.projectObject(f#selections, Json.obj(
+                    ("id",       Json.int64(m#id)) ::
+                    ("location", Json.str(m#location)) ::
+                    ("label",    Json.str(m#label)) ::
+                    ("url",      Json.str(m#url)) ::
+                    ("position", Json.int(m#position)) :: Nil
+                )), items);
+                Ok(("menus", Json.arr(arr)))
+
+            case "policies" =>
+                let pols = ContentAndAccessStore.listPolicies();
+                let arr = List.map(p -> GraphQl.projectObject(f#selections, Json.obj(
+                    ("kind",  Json.str(p#kind)) ::
+                    ("title", Json.str(p#title)) ::
+                    ("body",  Json.str(p#body)) :: Nil
+                )), pols);
+                Ok(("policies", Json.arr(arr)))
+
+            case "markets" =>
+                let mkts = ContentAndAccessStore.listMarkets();
+                let arr = List.map(m -> GraphQl.projectObject(f#selections, Json.obj(
+                    ("storeViewCode", Json.str(m#storeViewCode)) ::
+                    ("countriesCsv",  Json.str(m#countriesCsv)) ::
+                    ("taxInclusive",  Json.bool(m#taxInclusive)) ::
+                    ("dutyRateBps",   Json.int64(m#dutyRateBps)) :: Nil
+                )), mkts);
+                Ok(("markets", Json.arr(arr)))
 
             case unknown =>
                 Err("Unknown GraphQL field '${unknown}'")

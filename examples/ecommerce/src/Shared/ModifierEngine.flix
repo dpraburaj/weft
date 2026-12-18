@@ -3,7 +3,7 @@ pub mod Shared.ModifierEngine {
     use Shared.Money
 
     ///
-    /// Magento CE Customizable Options / POS-style Modifier Groups & Scoped Cart Price Rules
+    /// Enterprise Commerce Customizable Options / POS-style Modifier Groups & Scoped Cart Price Rules
     /// (BOGO, Buy X Get Y, Category %, SKU Fixed).
     ///
 
@@ -98,7 +98,7 @@ pub mod Shared.ModifierEngine {
     }
 
     ///
-    /// Evaluates active Magento Cart Price Rules (`bogo`, `buy_x_get_y`, `category_pct`, `sku_fixed`)
+    /// Evaluates active Commerce Cart Price Rules (`bogo`, `buy_x_get_y`, `category_pct`, `sku_fixed`)
     /// across cart lines and returns `(totalDiscountCents, bestLabelOpt)`.
     ///
     pub def computeCartPriceRulesDiscount(

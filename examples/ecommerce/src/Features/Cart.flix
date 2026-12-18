@@ -12,11 +12,17 @@ pub mod Features.Cart {
     use weft::Weft.OptionalAuth
     use weft::Weft.Session
 
-    pub def activePromo(): Option[PromoCode] \ {Session, CartStore} =
-        match Session.get("promo_code") {
-            case None    => None
-            case Some(c) => CartStore.findPromo(c)
+    pub def activePromo(): Option[PromoCode] \ {Session, CartStore} = {
+        let mainOpt = Session.get("promo_code") |> Option.flatMap(CartStore.findPromo);
+        let shipOpt = Session.get("free_ship_code") |> Option.flatMap(CartStore.findPromo);
+        match (mainOpt, shipOpt) {
+            case (Some(m), Some(s)) if m#code != s#code =>
+                Some({ code = "${m#code}+${s#code}", freeShip = true, description = "${m#description} + ${s#description}" | m })
+            case (Some(m), _) => Some(m)
+            case (None, Some(s)) => Some(s)
+            case (None, None) => None
         }
+    }
 
     pub def activeGiftCard(): Option[GiftCard] \ {Session, CartStore} =
         match Session.get("gift_card_code") {
@@ -31,10 +37,10 @@ pub mod Features.Cart {
         Session.get("cart_note") |> Option.getWithDefault("")
 
     ///
-    /// Applies Magento CE Catalog Price Rules and Volume Tier Pricing to cart lines
+    /// Applies Enterprise Commerce Catalog Price Rules and Volume Tier Pricing to cart lines
     /// based on the customer's Customer Group and line quantity.
     ///
-    pub def applyMagentoPricingToLines(userIdOpt: Option[Int64], lines: List[CartLine]): List[CartLine] \ {CatalogStore, PricingRuleStore} = {
+    pub def applyPricingRulesToLines(userIdOpt: Option[Int64], lines: List[CartLine]): List[CartLine] \ {CatalogStore, PricingRuleStore} = {
         let groupId = match userIdOpt {
             case Some(uid) => PricingRuleStore.getUserCustomerGroupId(uid)
             case None      => 1i64
@@ -121,7 +127,7 @@ pub mod Features.Cart {
         })
     }
 
-    pub def summaryForOwnerWithMagentoPricing(
+    pub def summaryForOwnerWithPricingRules(
         userIdOpt: Option[Int64],
         ownerKey: String,
         shippingMethod: String,
@@ -132,7 +138,7 @@ pub mod Features.Cart {
         taxRules: List[TaxRule]
     ): (CartSummary, List[CartLine], List[ShippingRate], Bool, Option[PromoCode]) \ {Session, CatalogStore, InventoryStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let rawLines = CartStore.getLines(ownerKey);
-        let pricedLines = applyMagentoPricingToLines(userIdOpt, rawLines);
+        let pricedLines = applyPricingRulesToLines(userIdOpt, rawLines);
         let digitalOnly = isDigitalOnlyCart(pricedLines);
         let digitalRate: ShippingRate = {
             id = 9998i64, code = "digital", name = "Instant Digital Delivery",

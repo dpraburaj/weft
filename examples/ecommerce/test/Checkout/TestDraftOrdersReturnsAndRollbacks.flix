@@ -1,6 +1,7 @@
 mod Tests.Checkout.DraftOrdersReturnsAndRollbacks {
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
+    use weft::Weft.Behavior
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
 
@@ -73,32 +74,37 @@ mod Tests.Checkout.DraftOrdersReturnsAndRollbacks {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
-            // Shopper adds variant #1 while in stock and applies gift card
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
-            let _ = TestSession.get("/", app, ada);
-            TestAssert.ok(TestSession.hxPostFormWithCsrf("/cart/items",
-                ("variant_id", "1") :: ("quantity", "1") :: Nil, app, ada));
-            TestAssert.ok(TestSession.hxPostFormWithCsrf("/cart/gift-card",
-                ("gift_card_code", "GIFT-WE-5000") :: Nil, app, ada));
+            Behavior.action("Customer adds in-stock Pulse USB-C DAC and applies $50 gift card", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
+                let _ = TestSession.get("/", app, ada);
+                TestAssert.ok(TestSession.hxPostFormWithCsrf("/cart/items",
+                    ("variant_id", "1") :: ("quantity", "1") :: Nil, app, ada));
+                let gcRes = TestSession.hxPostFormWithCsrf("/cart/gift-card",
+                    ("gift_card_code", "GIFT-WE-5000") :: Nil, app, ada);
+                TestAssert.ok(gcRes);
+                TestAssert.bodyContains("GIFT-WE-5000", gcRes)
+            });
 
-            // Concurrently, admin depletes variant #1 stock to 0
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let _ = TestSession.get("/admin/products/1/edit", app, admin);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/variants/1/update",
-                ("stock", "0") :: Nil, app, admin));
+            Behavior.action("Admin concurrently depletes variant stock to 0", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/products/1/edit", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/variants/1/update",
+                    ("stock", "0") :: Nil, app, admin))
+            });
 
-            // Shopper submits checkout -> 409 Conflict, cart stays intact, zero orders created
-            let _ = TestSession.get("/checkout", app, ada);
-            let rConflict = TestSession.postFormWithCsrf("/checkout",
-                ("customer_email", "ada@example.com") :: ("shipping_name", "Ada Lovelace") ::
-                ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
-                ("postal_code", "97209") :: ("country", "United States") ::
-                ("shipping_method", "pickup") :: ("payment_method", "card") :: ("payment_token", "tok_visa_ok") :: Nil,
-                app, ada);
-            TestAssert.status(409, rConflict);
+            Behavior.action("Customer attempts checkout and gets 409 Conflict while cart stays intact", () -> {
+                let _ = TestSession.get("/checkout", app, ada);
+                let rConflict = TestSession.postFormWithCsrf("/checkout",
+                    ("customer_email", "ada@example.com") :: ("shipping_name", "Ada Lovelace") ::
+                    ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
+                    ("postal_code", "97209") :: ("country", "United States") ::
+                    ("shipping_method", "pickup") :: ("payment_method", "card") :: ("payment_token", "tok_visa_ok") :: Nil,
+                    app, ada);
+                TestAssert.status(409, rConflict);
 
-            let cartAfter = TestSession.get("/cart", app, ada);
-            TestAssert.ok(cartAfter);
-            TestAssert.bodyContains("Pulse USB-C DAC", cartAfter)
+                let cartAfter = TestSession.get("/cart", app, ada);
+                TestAssert.ok(cartAfter);
+                TestAssert.bodyContains("Pulse USB-C DAC", cartAfter)
+            })
         })
 }

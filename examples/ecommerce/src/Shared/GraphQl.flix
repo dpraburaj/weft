@@ -2,7 +2,7 @@ pub mod Shared.GraphQl {
     use weft::Weft.Json
 
     ///
-    /// Pure, zero-dependency Storefront GraphQL parser & field projector for Magento CE-compatible
+    /// Pure, zero-dependency Storefront GraphQL parser & field projector for Enterprise
     /// headless queries (`POST /graphql`).
     ///
     /// Supports root fields with string/int arguments and nested selection sets:

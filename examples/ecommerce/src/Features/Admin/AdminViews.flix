@@ -175,6 +175,27 @@ mod Features.Admin.AdminViews {
                         tbody(Vector#{ each(shown, o -> renderOrderRow(csrfTok, o)) })
                     })
                 }
+            }),
+            div(Vector#{
+                cls("admin-card"),
+                attr("style", "margin-top:1rem"),
+                h2Text("Bulk Order Operations"),
+                form(Vector#{
+                    cls("inline-form"),
+                    method("post"),
+                    action("/admin/orders/bulk"),
+                    Shared.Layout.csrfInput(csrfTok),
+                    input(Vector#{ type_("text"), name("order_ids"), placeholder("Order IDs (e.g. 1,2,3)"), attr("style", "width:170px") }),
+                    select_(Vector#{
+                        name("bulk_action"),
+                        option(Vector#{ value("tag"), text("Add Tag") }),
+                        option(Vector#{ value("hold"), text("Put On Hold") }),
+                        option(Vector#{ value("mark_paid"), text("Mark Paid") }),
+                        option(Vector#{ value("cancel"), text("Cancel & Restock") })
+                    }),
+                    input(Vector#{ type_("text"), name("tag_value"), placeholder("Tag (for Add Tag)"), value("priority"), attr("style", "width:150px") }),
+                    button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Apply Bulk Action") })
+                })
             })
         });
         Shared.Layout.renderAdminShellWithSettings(settings, "Orders", "orders", csrfTok, userOpt, List.length(products), pendingCount, lowStockCount, flashOk, flashErr, bodyView)
@@ -282,6 +303,10 @@ mod Features.Admin.AdminViews {
                         Shared.Layout.csrfInput(csrfTok),
                         button(Vector#{ cls("admin-btn-ghost"), type_("submit"), text("Issue Credit Memo") })
                     }),
+                    when(order#fulfillmentStatus != "fulfilled" and order#fulfillmentStatus != "cancelled",
+                        a(Vector#{ cls("admin-btn-ghost"), href("/admin/orders/${order#id}/edit"), text("Edit Order") })
+                    ),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/orders/${order#id}/packing-slip"), text("Packing Slip") }),
                     a(Vector#{ cls("admin-btn-ghost"), href("/orders/t/${order#accessToken}/invoice"), text("Printable Invoice") })
                 })
             }),
@@ -540,19 +565,37 @@ mod Features.Admin.AdminViews {
                                     td(Vector#{ Shared.Layout.statusChip(rr#status), when(rr#refundCents > 0i64, div(Vector#{ cls("mono-meta"), text("Refunded ${Money.formatCentsIn(sym, rr#refundCents)}") })) }),
                                     td(Vector#{
                                         if (rr#status == "requested") {
-                                            form(Vector#{
-                                                cls("inline-form"),
-                                                method("post"),
-                                                action("/admin/returns/${rr#id}/resolve"),
-                                                Shared.Layout.csrfInput(csrfTok),
-                                                select_(Vector#{
-                                                    name("decision"),
-                                                    option(Vector#{ value("approve"), text("Approve") }),
-                                                    option(Vector#{ value("reject"), text("Reject") })
+                                            div(Vector#{
+                                                form(Vector#{
+                                                    cls("inline-form"),
+                                                    method("post"),
+                                                    action("/admin/returns/${rr#id}/resolve"),
+                                                    Shared.Layout.csrfInput(csrfTok),
+                                                    select_(Vector#{
+                                                        name("decision"),
+                                                        option(Vector#{ value("approve"), text("Approve") }),
+                                                        option(Vector#{ value("reject"), text("Reject") })
+                                                    }),
+                                                    input(Vector#{ type_("number"), name("refund_cents"), placeholder("Refund cents"), value("0"), attr("style", "width:100px") }),
+                                                    label(Vector#{
+                                                        attr("style", "display:flex;align-items:center;gap:0.25rem;font-size:0.78rem"),
+                                                        input(Vector#{ type_("checkbox"), name("refund_to_store_credit"), value("1") }),
+                                                        spanText("To Store Credit")
+                                                    }),
+                                                    input(Vector#{ type_("text"), name("resolution_note"), placeholder("Note"), value("Return processed"), attr("style", "width:130px") }),
+                                                    button(Vector#{ cls("btn-sm"), type_("submit"), text("Submit") })
                                                 }),
-                                                input(Vector#{ type_("number"), name("refund_cents"), placeholder("Refund cents"), value("0"), attr("style", "width:100px") }),
-                                                input(Vector#{ type_("text"), name("resolution_note"), placeholder("Note"), value("Return processed"), attr("style", "width:130px") }),
-                                                button(Vector#{ cls("btn-sm"), type_("submit"), text("Submit") })
+                                                form(Vector#{
+                                                    cls("inline-form"),
+                                                    attr("style", "margin-top:0.4rem"),
+                                                    method("post"),
+                                                    action("/admin/returns/${rr#id}/exchange"),
+                                                    Shared.Layout.csrfInput(csrfTok),
+                                                    input(Vector#{ type_("number"), name("returned_variant_id"), placeholder("Return Var ID"), attr("style", "width:105px") }),
+                                                    input(Vector#{ type_("number"), name("exchange_variant_id"), placeholder("Exch Var ID"), attr("style", "width:105px") }),
+                                                    input(Vector#{ type_("number"), name("quantity"), value("1"), attr("style", "width:55px") }),
+                                                    button(Vector#{ cls("btn-secondary btn-sm"), type_("submit"), text("Exchange Variant") })
+                                                })
                                             })
                                         } else {
                                             span(Vector#{ cls("muted"), text(rr#resolutionNote) })

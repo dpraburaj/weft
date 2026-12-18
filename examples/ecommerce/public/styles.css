@@ -988,7 +988,7 @@ th { font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercas
 
 
 /* =========================================================================
-   Shopify-Grade Commerce Extensions (Collections, Variants, Reviews,
+   Enterprise Commerce Extensions (Collections, Variants, Reviews,
    FormView Errors, Timeline, Invoice, Admin Controls)
    ========================================================================= */
 
@@ -1283,7 +1283,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
   font-size: 0.76rem;
 }
 
-/* Additional Shopify Status Chips */
+/* Additional Modern Commerce Status Chips */
 .status-active, .status-fulfilled, .status-completed, .status-approved, .status-published { background: #edf5ef; color: #255a3b; border-color: #c2dec9; }
 .status-unfulfilled, .status-open, .status-pending, .status-requested, .status-authorized { background: #fef7e6; color: #8a5a00; border-color: #f3dfb0; }
 .status-in_progress, .status-partially_fulfilled, .status-invoice_sent { background: #edf3fb; color: #1d4e89; border-color: #c8dbf3; }
@@ -1489,7 +1489,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 }
 
 /* =========================================================================
-   Magento CE 2.4.x Storefront & Admin Components
+   Enterprise Commerce Storefront & Admin Components
    ========================================================================= */
 .store-view-bar {
   display: flex;
@@ -1542,7 +1542,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 .newsletter-form { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
 .newsletter-form input { padding: 0.48rem 0.7rem; min-width: 180px; }
 
-.pdp-magento-bar {
+.pdp-extras-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;

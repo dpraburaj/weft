@@ -5,7 +5,7 @@ pub mod Shared.Totp {
 
     ///
     /// Pure RFC 6238 / RFC 4226 TOTP (Time-based One-Time Password, 30s period, 6 digits, HMAC-SHA1)
-    /// for Magento 2.4-style Admin Two-Factor Authentication.
+    /// for Enterprise Admin Two-Factor Authentication.
     ///
 
     def base32Alphabet(): String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"

@@ -11,6 +11,7 @@ mod TestBehavior {
     use Weft.Response
     use Weft.Router
     use Weft.Status
+    use Weft.TestAssert
     use Weft.TestSession
 
     import java.io.{File => JFile}
@@ -41,9 +42,11 @@ mod TestBehavior {
             realPassed  = true,
             realMs      = 12i64,
             steps       = {
+                stage = "Submit checkout",
                 method = "POST", path = "/checkout", status = 303, durationMs = 5i64,
                 reqBody = "email=ada@example.com", resContentType = "text/plain",
-                resLocation = "/orders/1", resBody = ""
+                resLocation = "/orders/1", resBody = "",
+                assertions = "Redirects to /orders/1" :: Nil
             } :: Nil,
             updatedAtMs = 1700000000000i64
         };
@@ -63,8 +66,10 @@ mod TestBehavior {
                         assertEq(expected = 1, List.length(decoded#steps));
                         match decoded#steps {
                             case st :: Nil =>
+                                assertEq(expected = "Submit checkout", st#stage);
                                 assertEq(expected = "email=ada@example.com", st#reqBody);
-                                assertEq(expected = "/orders/1", st#resLocation)
+                                assertEq(expected = "/orders/1", st#resLocation);
+                                assertEq(expected = "Redirects to /orders/1" :: Nil, st#assertions)
                             case _ => Assert.fail("Expected 1 step")
                         }
                 }
@@ -93,10 +98,16 @@ mod TestBehavior {
             f -> f(ioApp),
             app -> region rc {
                 let sess = TestSession.make(rc);
-                let r1 = TestSession.get("/api/ping", app, sess);
-                assertEq(expected = 200, Response.statusCode(r1));
-                let r2 = TestSession.postJson("/api/items", Json.obj(("sku", Json.str("ETH-01")) :: Nil), app, sess);
-                assertEq(expected = 201, Response.statusCode(r2))
+                Behavior.action("Client checks health ping", () -> {
+                    let r1 = TestSession.get("/api/ping", app, sess);
+                    TestAssert.ok(r1);
+                    TestAssert.bodyContains("pong", r1)
+                });
+                Behavior.action("Client creates a new catalog item", () -> {
+                    let r2 = TestSession.postJson("/api/items", Json.obj(("sku", Json.str("ETH-01")) :: Nil), app, sess);
+                    TestAssert.created(r2);
+                    Behavior.verify("Response confirms item creation", Response.body(r2) == "created")
+                })
             }
         );
 
@@ -110,7 +121,8 @@ mod TestBehavior {
             app -> region rc {
                 let sess = TestSession.make(rc);
                 let r = TestSession.get("/api/ping", app, sess);
-                assertEq(expected = 200, Response.statusCode(r))
+                TestAssert.ok(r);
+                TestAssert.bodyContains("pong", r)
             }
         );
 
@@ -123,21 +135,26 @@ mod TestBehavior {
             |> BehaviorUi.withNavLink("Home", "/");
         let served = BehaviorUi.serve(ui, innerApp);
 
-        // 1. Portal HTML (Admin-style left sidebar + toggleable request/response payloads)
+        // 1. Portal HTML (PM Story steps + automatic ✓ assertions + collapsible HTTP trace & payloads)
         let portalRes = served(Request.get("/_behaviors"));
         assertEq(expected = 200, Response.statusCode(portalRes));
         let html = Response.body(portalRes);
         assertTrue(String.contains({substr = "beh-sidebar"}, html));
         assertTrue(String.contains({substr = "2 / 2"}, html));
         assertTrue(String.contains({substr = "Client pings health endpoint and creates item"}, html));
-        assertTrue(String.contains({substr = "Verified User Journey (2 HTTP steps)"}, html));
+        assertTrue(String.contains({substr = "Story &amp; Verification (2 steps"}, html));
+        assertTrue(String.contains({substr = "Client checks health ping"}, html));
+        assertTrue(String.contains({substr = "Client creates a new catalog item"}, html));
+        assertTrue(String.contains({substr = "Response confirms item creation"}, html));
+        assertTrue(String.contains({substr = "Status is 201 Created"}, html));
+        assertTrue(String.contains({substr = "What happened"}, html));
         assertTrue(String.contains({substr = "/api/items"}, html));
         assertTrue(String.contains({substr = "payload-details"}, html));
         assertTrue(String.contains({substr = "ETH-01"}, html));
         assertTrue(String.contains({substr = "created"}, html));
 
-        // 2. Filtering by persona & query
-        let filteredHtml = Response.body(served(Request.get("/_behaviors?persona=Admin&q=ping")));
+        // 2. Filtering by persona & assertion query
+        let filteredHtml = Response.body(served(Request.get("/_behaviors?persona=Admin&q=pong")));
         assertTrue(String.contains({substr = "Admin checks system ping"}, filteredHtml));
         assertTrue(not String.contains({substr = "creates item"}, filteredHtml));
 
@@ -145,10 +162,13 @@ mod TestBehavior {
         let jsonRes = served(Request.get("/_behaviors/report.json"));
         assertEq(expected = 200, Response.statusCode(jsonRes));
         assertTrue(String.contains({substr = "\"passing\":2"}, Response.body(jsonRes)));
+        assertTrue(String.contains({substr = "\"totalAssertions\":6"}, Response.body(jsonRes)));
 
         let mdRes = served(Request.get("/_behaviors/spec.md"));
         assertEq(expected = 200, Response.statusCode(mdRes));
         assertTrue(String.contains({substr = "POST /api/items"}, Response.body(mdRes)));
+        assertTrue(String.contains({substr = "Client creates a new catalog item"}, Response.body(mdRes)));
+        assertTrue(String.contains({substr = "✓ Response confirms item creation"}, Response.body(mdRes)));
 
         // 4. OpenAPI & Swagger UI
         let oaRes = served(Request.get("/_docs/openapi.json"));

@@ -1,6 +1,7 @@
 mod LiveServer {
     use Features.Admin.AdminSecurityStore
     use Features.Api.AdminApiFeature
+    use Features.Auth.StoreCreditAndSegmentStore
     use Features.Auth.UserStore
     use Features.Cart.CartStore
     use Features.Catalog.CatalogStore
@@ -11,9 +12,11 @@ mod LiveServer {
     use Features.Catalog.ReviewStore
     use Features.Catalog.ShippingTaxStore
     use Features.Catalog.StoreSettingsStore
+    use Features.Catalog.TransferAndMetaStore
     use Features.Checkout.AnalyticsStore
     use Features.Checkout.DraftOrderStore
     use Features.Checkout.OrderStore
+    use Features.Checkout.PostPurchaseStore
     use Features.Checkout.ReturnStore
     use Features.Checkout.SalesDocStore
     use Features.Checkout.WebhookStore
@@ -23,6 +26,8 @@ mod LiveServer {
     use Features.Payments.Drivers.StripeDriver
     use Features.Payments.PaymentGateway
     use Features.Pricing.PricingRuleStore
+    use Features.Pricing.SubscriptionStore
+    use Features.StoreViews.ContentAndAccessStore
     use Features.StoreViews.StoreViewStore
     use Shared.Config
     use Shared.Config.{MailerProvider, PaymentProvider, StorageBackend, StoreConfig}
@@ -109,8 +114,19 @@ mod LiveServer {
         req -> call(req)
     }
 
-    pub def wireCatalogDomain(
+    pub def wireExtendedCommerceDomain(
         app: App[ShopApp.ShopEffects]
+    ): App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}] =
+        app
+            |> Layer.provide(StoreCreditAndSegmentStore.runWithDb)
+            |> Layer.provide(PostPurchaseStore.runWithDb)
+            |> Layer.provide(TransferAndMetaStore.runWithDb)
+            |> Layer.provide(SubscriptionStore.runWithDb)
+            |> Layer.provide(ContentAndAccessStore.runWithDb)
+            |> noInlineApp
+
+    pub def wireCatalogDomain(
+        app: App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}]
     ): App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
         app
             |> Layer.provide(CatalogStore.runWithDb)
@@ -121,7 +137,7 @@ mod LiveServer {
             |> Layer.provide(StoreSettingsStore.runWithDb)
             |> noInlineApp
 
-    pub def wireMagentoDomain(
+    pub def wireCommerceDomain(
         app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
     ): App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
         app
@@ -214,8 +230,9 @@ mod LiveServer {
     ): App[IO] = {
         let wiredShopApp: App[IO] =
             app
+                |> wireExtendedCommerceDomain
                 |> wireCatalogDomain
-                |> wireMagentoDomain
+                |> wireCommerceDomain
                 |> wireCartAndUser
                 |> wireOrderStoreOnly
                 |> wirePostOrderStores

@@ -88,4 +88,32 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
             TestAssert.ok(list2);
             TestAssert.bodyNotContains("https://erp.example.com/hooks/orders", list2)
         })
+
+    /// Admin exports Products CSV and Customers CSV and runs bulk product status updates.
+    @Test
+    pub def testAdminExportsProductsAndCustomersCsvAndBulkUpdatesProductStatus(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Merchant Admin", "Admin exports products and customers CSV and bulk archives products", (_ctx, app) -> region rc {
+            let admin = TestSession.make(rc);
+            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+
+            let prodCsv = TestSession.get("/admin/products/export.csv", app, admin);
+            TestAssert.ok(prodCsv);
+            TestAssert.bodyContains("AUD-DAC-01", prodCsv);
+            TestAssert.bodyContains("pulse-usbc-dac-amp", prodCsv);
+
+            let custCsv = TestSession.get("/admin/customers/export.csv", app, admin);
+            TestAssert.ok(custCsv);
+            TestAssert.bodyContains("ada@example.com", custCsv);
+            TestAssert.bodyContains("lifetime_spend_cents", custCsv);
+
+            let _ = TestSession.get("/admin/products", app, admin);
+            let bulkRes = TestSession.postFormWithCsrf("/admin/products/bulk",
+                ("product_ids", "2") :: ("bulk_status", "archived") :: Nil,
+                app, admin);
+            TestAssert.status(303, bulkRes);
+
+            let prodsAfter = TestSession.get("/admin/products", app, admin);
+            TestAssert.ok(prodsAfter);
+            TestAssert.bodyContains("Updated 1 product(s) to &#39;archived&#39;", prodsAfter)
+        })
 }

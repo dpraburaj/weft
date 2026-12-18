@@ -39,7 +39,7 @@ pub mod Features.StoreViews.StorefrontExtrasFeature {
             |> Router.post("/products/:id/alerts", subscribeStockAlert)
 
     ///
-    /// Magento URL Rewrite App wrapper: intercepts GET requests matching an active
+    /// Commerce URL Rewrite App wrapper: intercepts GET requests matching an active
     /// `url_rewrites` record (e.g., `/audio-cable` -> 301 `/products/braided-ofc-audio-cable`)
     /// even when the legacy path is not a registered route.
     ///

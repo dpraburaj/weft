@@ -1,4 +1,5 @@
 pub mod Shared.Schema {
+    use Shared.Domain
     use Shared.Money
     use weft::Weft.Cache
     use weft::Weft.Crypto
@@ -402,7 +403,7 @@ pub mod Shared.Schema {
         ) ::
         Migration.make(
             3,
-            "add_magento_ce_tables",
+            "add_enterprise_commerce_tables",
             "ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;" +
             "ALTER TABLE products ADD COLUMN product_type TEXT NOT NULL DEFAULT 'simple';" +
             "ALTER TABLE products ADD COLUMN tax_class TEXT NOT NULL DEFAULT 'taxable';" +
@@ -649,6 +650,207 @@ pub mod Shared.Schema {
             "ALTER TABLE products ADD COLUMN max_sale_qty INTEGER NOT NULL DEFAULT 99;" +
             "ALTER TABLE order_events ADD COLUMN visible_to_customer INTEGER NOT NULL DEFAULT 0;"
         ) ::
+        Migration.make(
+            6,
+            "add_modern_commerce_tables",
+            "CREATE TABLE abandoned_checkouts (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  recovery_token TEXT NOT NULL UNIQUE," +
+            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  customer_email TEXT NOT NULL," +
+            "  items_json TEXT NOT NULL DEFAULT '[]'," +
+            "  subtotal_cents INTEGER NOT NULL DEFAULT 0," +
+            "  currency_code TEXT NOT NULL DEFAULT 'USD'," +
+            "  status TEXT NOT NULL DEFAULT 'open'," +
+            "  recovery_sent_at TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE INDEX idx_abandoned_status ON abandoned_checkouts(status);" +
+            "CREATE TABLE store_credit_ledger (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
+            "  delta_cents INTEGER NOT NULL," +
+            "  balance_after_cents INTEGER NOT NULL," +
+            "  kind TEXT NOT NULL DEFAULT 'grant'," +
+            "  note TEXT NOT NULL DEFAULT ''," +
+            "  actor TEXT NOT NULL DEFAULT 'system'," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE INDEX idx_store_credit_user ON store_credit_ledger(user_id);" +
+            "CREATE TABLE customer_segments (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  name TEXT NOT NULL," +
+            "  code TEXT NOT NULL UNIQUE," +
+            "  rule_kind TEXT NOT NULL DEFAULT 'min_spent'," +
+            "  rule_value TEXT NOT NULL DEFAULT '0'," +
+            "  description TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE inventory_transfers (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  reference TEXT NOT NULL UNIQUE," +
+            "  source_location TEXT NOT NULL DEFAULT ''," +
+            "  destination_location TEXT NOT NULL," +
+            "  supplier_name TEXT NOT NULL DEFAULT ''," +
+            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  qty_ordered INTEGER NOT NULL DEFAULT 1," +
+            "  qty_received INTEGER NOT NULL DEFAULT 0," +
+            "  status TEXT NOT NULL DEFAULT 'draft'," +
+            "  note TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE selling_plans (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  name TEXT NOT NULL," +
+            "  interval_unit TEXT NOT NULL DEFAULT 'month'," +
+            "  interval_count INTEGER NOT NULL DEFAULT 1," +
+            "  discount_pct INTEGER NOT NULL DEFAULT 10," +
+            "  active INTEGER NOT NULL DEFAULT 1," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE subscription_contracts (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  customer_email TEXT NOT NULL," +
+            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  selling_plan_id INTEGER NOT NULL REFERENCES selling_plans(id) ON DELETE CASCADE," +
+            "  quantity INTEGER NOT NULL DEFAULT 1," +
+            "  unit_cents INTEGER NOT NULL DEFAULT 0," +
+            "  status TEXT NOT NULL DEFAULT 'active'," +
+            "  skipped_cycles INTEGER NOT NULL DEFAULT 0," +
+            "  next_billing_at TEXT NOT NULL DEFAULT '2026-02-01'," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE INDEX idx_subs_user ON subscription_contracts(user_id);" +
+            "CREATE TABLE blog_articles (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  slug TEXT NOT NULL UNIQUE," +
+            "  title TEXT NOT NULL," +
+            "  author TEXT NOT NULL DEFAULT 'Editorial Team'," +
+            "  tags TEXT NOT NULL DEFAULT ''," +
+            "  excerpt TEXT NOT NULL DEFAULT ''," +
+            "  body TEXT NOT NULL," +
+            "  published INTEGER NOT NULL DEFAULT 1," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE blog_comments (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  article_id INTEGER NOT NULL REFERENCES blog_articles(id) ON DELETE CASCADE," +
+            "  author_name TEXT NOT NULL," +
+            "  author_email TEXT NOT NULL DEFAULT ''," +
+            "  body TEXT NOT NULL," +
+            "  status TEXT NOT NULL DEFAULT 'published'," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE INDEX idx_blog_comments_art ON blog_comments(article_id);" +
+            "CREATE TABLE navigation_menus (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  location TEXT NOT NULL DEFAULT 'header'," +
+            "  label TEXT NOT NULL," +
+            "  url TEXT NOT NULL," +
+            "  position INTEGER NOT NULL DEFAULT 1," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE store_policies (" +
+            "  kind TEXT PRIMARY KEY," +
+            "  title TEXT NOT NULL," +
+            "  body TEXT NOT NULL," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE metaobject_definitions (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  type_code TEXT NOT NULL UNIQUE," +
+            "  name TEXT NOT NULL," +
+            "  fields_spec TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE metaobject_entries (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  type_code TEXT NOT NULL," +
+            "  handle TEXT NOT NULL," +
+            "  fields_json TEXT NOT NULL DEFAULT '{}'," +
+            "  storefront_visible INTEGER NOT NULL DEFAULT 1," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  UNIQUE(type_code, handle)" +
+            ");" +
+            "CREATE TABLE metafields (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  owner_type TEXT NOT NULL," +
+            "  owner_id INTEGER NOT NULL," +
+            "  namespace TEXT NOT NULL," +
+            "  field_key TEXT NOT NULL," +
+            "  value_type TEXT NOT NULL DEFAULT 'single_line_text'," +
+            "  field_value TEXT NOT NULL," +
+            "  storefront_visible INTEGER NOT NULL DEFAULT 1," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  UNIQUE(owner_type, owner_id, namespace, field_key)" +
+            ");" +
+            "CREATE INDEX idx_metafields_owner ON metafields(owner_type, owner_id);" +
+            "CREATE TABLE storefront_access (" +
+            "  id INTEGER PRIMARY KEY CHECK (id = 1)," +
+            "  password_enabled INTEGER NOT NULL DEFAULT 0," +
+            "  password_hash TEXT NOT NULL DEFAULT ''," +
+            "  gate_message TEXT NOT NULL DEFAULT 'Store is currently preview-only. Enter the access passphrase to continue.'," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE order_exchanges (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  return_id INTEGER NOT NULL REFERENCES return_requests(id) ON DELETE CASCADE," +
+            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  returned_variant_id INTEGER NOT NULL," +
+            "  exchange_variant_id INTEGER NOT NULL," +
+            "  quantity INTEGER NOT NULL DEFAULT 1," +
+            "  price_diff_cents INTEGER NOT NULL DEFAULT 0," +
+            "  status TEXT NOT NULL DEFAULT 'completed'," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");"
+        ) ::
+        Migration.make(
+            7,
+            "add_operations_and_marketing_tables",
+            "CREATE TABLE inventory_levels (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  location_id INTEGER NOT NULL," +
+            "  location_name TEXT NOT NULL DEFAULT 'Main Warehouse'," +
+            "  available INTEGER NOT NULL DEFAULT 0," +
+            "  committed INTEGER NOT NULL DEFAULT 0," +
+            "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
+            "  UNIQUE(variant_id, location_id)" +
+            ");" +
+            "CREATE INDEX idx_inventory_levels_variant ON inventory_levels(variant_id);" +
+            "CREATE TABLE order_attributions (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE," +
+            "  utm_source TEXT NOT NULL DEFAULT ''," +
+            "  utm_medium TEXT NOT NULL DEFAULT ''," +
+            "  utm_campaign TEXT NOT NULL DEFAULT ''," +
+            "  landing_path TEXT NOT NULL DEFAULT ''," +
+            "  tip_cents INTEGER NOT NULL DEFAULT 0," +
+            "  order_tags TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE contact_inquiries (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  name TEXT NOT NULL," +
+            "  email TEXT NOT NULL," +
+            "  subject TEXT NOT NULL," +
+            "  message TEXT NOT NULL," +
+            "  status TEXT NOT NULL DEFAULT 'open'," +
+            "  reply_note TEXT NOT NULL DEFAULT ''," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");" +
+            "CREATE TABLE market_configs (" +
+            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  store_view_code TEXT NOT NULL UNIQUE," +
+            "  countries_csv TEXT NOT NULL DEFAULT ''," +
+            "  tax_inclusive INTEGER NOT NULL DEFAULT 0," +
+            "  duty_rate_bps INTEGER NOT NULL DEFAULT 0," +
+            "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
+            ");"
+        ) ::
         Nil
 
     ///
@@ -663,7 +865,7 @@ pub mod Shared.Schema {
         Cache.initSchema();
         ScheduleStore.initSchema();
         seedBaselineShippingAndTax();
-        seedBaselineMagentoConfig()
+        seedBaselineCommerceConfig()
     }
 
     ///
@@ -715,13 +917,14 @@ pub mod Shared.Schema {
             seedUsersAndAddresses(passwordIterations);
             seedReviews();
             seedCmsPages();
-            seedMagentoDemoExtras();
+            seedCommerceDemoExtras();
             let bundlePid = seedDigitalAndBundleProducts();
-            seedModifierGroupsAndBogoRules(bundlePid)
+            seedModifierGroupsAndBogoRules(bundlePid);
+            seedModernCommerceDemo()
         } else ()
     }
 
-    def seedBaselineMagentoConfig(): Unit \ {Db, DbError} = {
+    def seedBaselineCommerceConfig(): Unit \ {Db, DbError} = {
         if (Query.table("customer_groups") |> Query.count == 0i64) {
             let _ = Insert.batch("customer_groups", "code" :: "name" :: "tax_exempt" :: "default_disc_pct" :: Nil)
                 |> Insert.addRow(ToSql.toSql("general") :: ToSql.toSql("General") :: ToSql.toSql(0) :: ToSql.toSql(0) :: Nil)
@@ -759,10 +962,133 @@ pub mod Shared.Schema {
                 |> Insert.onConflictDoNothing("code" :: Nil)
                 |> Insert.execute;
             ()
+        } else ();
+        if (Query.table("store_policies") |> Query.count == 0i64) {
+            List.forEach(p -> {
+                let _ = Insert.table("store_policies")
+                    |> Insert.set("kind", p#kind)
+                    |> Insert.set("title", p#title)
+                    |> Insert.set("body", p#body)
+                    |> Insert.onConflictDoNothing("kind" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultStorePolicies())
+        } else ();
+        if (Query.table("navigation_menus") |> Query.count == 0i64) {
+            List.forEach(m -> {
+                let _ = Insert.table("navigation_menus")
+                    |> Insert.set("location", m#location)
+                    |> Insert.set("label", m#label)
+                    |> Insert.set("url", m#url)
+                    |> Insert.set("position", m#position)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultNavMenuItems())
+        } else ();
+        if (Query.table("storefront_access") |> Query.count == 0i64) {
+            let _ = Insert.table("storefront_access")
+                |> Insert.set("id", 1)
+                |> Insert.set("password_enabled", 0)
+                |> Insert.set("password_hash", "")
+                |> Insert.set("gate_message", "Store is currently preview-only. Enter the access passphrase to continue.")
+                |> Insert.onConflictDoNothing("id" :: Nil)
+                |> Insert.execute;
+            ()
+        } else ();
+        if (Query.table("market_configs") |> Query.count == 0i64) {
+            List.forEach(mc -> {
+                let _ = Insert.table("market_configs")
+                    |> Insert.set("store_view_code", mc#storeViewCode)
+                    |> Insert.set("countries_csv", mc#countriesCsv)
+                    |> Insert.set("tax_inclusive", if (mc#taxInclusive) 1 else 0)
+                    |> Insert.set("duty_rate_bps", mc#dutyRateBps)
+                    |> Insert.onConflictDoNothing("store_view_code" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultMarketConfigs())
         } else ()
     }
 
-    def seedMagentoDemoExtras(): Unit \ {Db, DbError} = {
+    def seedModernCommerceDemo(): Unit \ {Db, DbError} = {
+        if (Query.table("selling_plans") |> Query.count == 0i64) {
+            List.forEach(sp -> {
+                let _ = Insert.table("selling_plans")
+                    |> Insert.set("name", sp#name)
+                    |> Insert.set("interval_unit", sp#intervalUnit)
+                    |> Insert.set("interval_count", sp#intervalCount)
+                    |> Insert.set("discount_pct", sp#discountPct)
+                    |> Insert.set("active", if (sp#active) 1 else 0)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultSellingPlans())
+        } else ();
+        if (Query.table("customer_segments") |> Query.count == 0i64) {
+            List.forEach(seg -> {
+                let _ = Insert.table("customer_segments")
+                    |> Insert.set("name", seg#name)
+                    |> Insert.set("code", seg#code)
+                    |> Insert.set("rule_kind", seg#ruleKind)
+                    |> Insert.set("rule_value", seg#ruleValue)
+                    |> Insert.set("description", seg#description)
+                    |> Insert.onConflictDoNothing("code" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultCustomerSegments())
+        } else ();
+        if (Query.table("blog_articles") |> Query.count == 0i64) {
+            List.forEach(art -> {
+                let _ = Insert.table("blog_articles")
+                    |> Insert.set("slug", art#slug)
+                    |> Insert.set("title", art#title)
+                    |> Insert.set("author", art#author)
+                    |> Insert.set("tags", art#tags)
+                    |> Insert.set("excerpt", art#excerpt)
+                    |> Insert.set("body", art#body)
+                    |> Insert.set("published", if (art#published) 1 else 0)
+                    |> Insert.onConflictDoNothing("slug" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultBlogArticles())
+        } else ();
+        if (Query.table("metaobject_definitions") |> Query.count == 0i64) {
+            List.forEach(d -> {
+                let _ = Insert.table("metaobject_definitions")
+                    |> Insert.set("type_code", d#typeCode)
+                    |> Insert.set("name", d#name)
+                    |> Insert.set("fields_spec", d#fieldsSpec)
+                    |> Insert.onConflictDoNothing("type_code" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultMetaobjectDefs());
+            List.forEach(e -> {
+                let _ = Insert.table("metaobject_entries")
+                    |> Insert.set("type_code", e#typeCode)
+                    |> Insert.set("handle", e#handle)
+                    |> Insert.set("fields_json", e#fieldsJson)
+                    |> Insert.set("storefront_visible", if (e#storefrontVisible) 1 else 0)
+                    |> Insert.onConflictDoNothing("type_code" :: "handle" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultMetaobjectEntries())
+        } else ();
+        if (Query.table("metafields") |> Query.count == 0i64) {
+            List.forEach(mf -> {
+                let _ = Insert.table("metafields")
+                    |> Insert.set("owner_type", mf#ownerType)
+                    |> Insert.set("owner_id", mf#ownerId)
+                    |> Insert.set("namespace", mf#namespace)
+                    |> Insert.set("field_key", mf#fieldKey)
+                    |> Insert.set("value_type", mf#valueType)
+                    |> Insert.set("field_value", mf#fieldValue)
+                    |> Insert.set("storefront_visible", if (mf#storefrontVisible) 1 else 0)
+                    |> Insert.onConflictDoNothing("owner_type" :: "owner_id" :: "namespace" :: "field_key" :: Nil)
+                    |> Insert.execute;
+                ()
+            }, Domain.defaultMetafields())
+        } else ()
+    }
+
+    def seedCommerceDemoExtras(): Unit \ {Db, DbError} = {
         // Seed Tier Prices (Volume Discounts) on Nova Studio In-Ear Monitors (#2) & Braided OFC Audio Cable (#3)
         let _ = Insert.batch("tier_prices", "product_id" :: "customer_group_id" :: "min_qty" :: "unit_price_cents" :: Nil)
             |> Insert.addRow(ToSql.toSql(2i64) :: SqlValue.nullVal() :: ToSql.toSql(3) :: ToSql.toSql(2100i64) :: Nil)
