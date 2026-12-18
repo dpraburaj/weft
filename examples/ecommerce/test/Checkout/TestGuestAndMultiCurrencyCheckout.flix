@@ -1,7 +1,5 @@
 mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
-    use Assert.{assertEq, assertTrue}
     use Support.E2EHarness
-    use Support.E2EHarness.E2EContext
     use weft::Weft.App
     use weft::Weft.Behavior
     use weft::Weft.Response
@@ -25,7 +23,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     /// Guest places order, views tokenized receipt & invoice, and tracks via /track.
     @Test
     pub def testGuestCompletesCheckoutViewsReceiptInvoiceAndTracksOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Guest", "Guest completes checkout views receipt invoice and tracks order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Guest", "Guest completes checkout, views receipt and invoice, and tracks order", (_ctx, app) -> region rc {
             let guest = TestSession.make(rc);
             let loc = Behavior.action("Guest adds Pulse USB-C DAC and completes card checkout", () -> {
                 let _ = TestSession.get("/", app, guest);
@@ -71,51 +69,63 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     pub def testSubmittingSameIdempotencyKeyTwiceDoesNotCreateDuplicateOrder(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Submitting same idempotency key twice does not create duplicate order", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
-            let _ = TestSession.get("/", app, ada);
-            let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
-            let _ = TestSession.get("/checkout", app, ada);
             let fields =
                 ("customer_email", "ada@example.com") :: ("shipping_name", "Ada") ::
                 ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
                 ("postal_code", "97209") :: ("country", "United States") ::
                 ("shipping_method", "pickup") :: ("payment_method", "card") ::
                 ("payment_token", "tok_visa_ok") :: ("idempotency_key", "idem-checkout-001") :: Nil;
-            let r1 = TestSession.postFormWithCsrf("/checkout", fields, app, ada);
-            TestAssert.status(303, r1);
-            let loc1 = Response.header("Location", r1);
 
-            let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
-            let r2 = TestSession.postFormWithCsrf("/checkout", fields, app, ada);
-            TestAssert.status(303, r2);
-            assertEq(expected = loc1, Response.header("Location", r2))
+            let loc1 = Behavior.action("Shopper submits checkout with idempotency key idem-checkout-001", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
+                let _ = TestSession.get("/", app, ada);
+                let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
+                let _ = TestSession.get("/checkout", app, ada);
+                let r1 = TestSession.postFormWithCsrf("/checkout", fields, app, ada);
+                TestAssert.status(303, r1);
+                TestAssert.redirectLocation(r1)
+            });
+
+            Behavior.action("Resubmitting checkout with the same idempotency key returns the original order", () -> {
+                let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
+                let r2 = TestSession.postFormWithCsrf("/checkout", fields, app, ada);
+                TestAssert.status(303, r2);
+                TestAssert.eq("Idempotent redirect location", loc1, TestAssert.redirectLocation(r2))
+            })
         })
 
     /// Multi-currency Store View persists EUR currency code, converted total & exchange rate onto placed order.
     @Test
     pub def testSwitchingToEuStoreViewPersistsEuroCurrencyAndExchangeRateOnOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Switching to EU store view persists euro currency and exchange rate on order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Switching to EU store view persists EUR currency and exchange rate on order", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let _ = TestSession.get("/", app, s);
 
-            TestAssert.status(303, TestSession.postFormWithCsrf("/store/switch",
-                ("store_view", "eu") :: ("return_to", "/") :: Nil, app, s));
-            TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
-                ("product_id", "1") :: ("quantity", "1") :: Nil, app, s));
+            Behavior.action("Shopper switches to the EU store view and adds a Pulse USB-C DAC to cart", () -> {
+                let _ = TestSession.get("/", app, s);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/store/switch",
+                    ("store_view", "eu") :: ("return_to", "/") :: Nil, app, s));
+                TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
+                    ("product_id", "1") :: ("quantity", "1") :: Nil, app, s))
+            });
 
-            let loc = submitCheckoutFull(
-                ("customer_email", "eu@example.com") :: ("shipping_name", "EU Buyer") ::
-                ("address", "10 Strasse") :: ("city", "Portland") :: ("region", "OR") ::
-                ("postal_code", "97209") :: ("country", "United States") ::
-                ("shipping_method", "pickup") :: ("payment_method", "card") ::
-                ("payment_token", "tok_visa_ok") :: Nil,
-                app, s
-            );
-            let receipt = TestSession.get(loc, app, s);
-            TestAssert.ok(receipt);
-            TestAssert.bodyContains("EUR", receipt);
-            TestAssert.bodyContains("€20.24", receipt);
-            TestAssert.bodyContains("9200 bps", receipt)
+            let loc = Behavior.action("Shopper completes card checkout in the EU store view", () -> {
+                submitCheckoutFull(
+                    ("customer_email", "eu@example.com") :: ("shipping_name", "EU Buyer") ::
+                    ("address", "10 Strasse") :: ("city", "Portland") :: ("region", "OR") ::
+                    ("postal_code", "97209") :: ("country", "United States") ::
+                    ("shipping_method", "pickup") :: ("payment_method", "card") ::
+                    ("payment_token", "tok_visa_ok") :: Nil,
+                    app, s
+                )
+            });
+
+            Behavior.action("Order receipt displays EUR currency, converted €20.24 total, and 9200 bps rate", () -> {
+                let receipt = TestSession.get(loc, app, s);
+                TestAssert.ok(receipt);
+                TestAssert.bodyContains("EUR", receipt);
+                TestAssert.bodyContains("€20.24", receipt);
+                TestAssert.bodyContains("9200 bps", receipt)
+            })
         })
 
     /// Separate billing vs shipping addresses persisted and displayed on order receipt.
@@ -123,55 +133,70 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     pub def testGuestChecksOutWithSeparateBillingAndShippingAddresses(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "Guest", "Guest checks out with separate billing and shipping addresses", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let _ = TestSession.get("/", app, s);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
-                ("product_id", "1") :: ("quantity", "1") :: Nil, app, s));
 
-            let loc = submitCheckoutFull(
-                ("customer_email", "corp@example.com") :: ("shipping_name", "Warehouse Receiving") ::
-                ("address", "412 NW 11th Ave") :: ("city", "Portland") :: ("region", "OR") ::
-                ("postal_code", "97209") :: ("country", "United States") ::
-                ("billing_same_as_shipping", "0") ::
-                ("billing_name", "Acme Finance Dept") :: ("billing_address", "500 Market St Suite 900") ::
-                ("billing_city", "San Francisco") :: ("billing_region", "CA") ::
-                ("billing_postal_code", "94105") :: ("billing_country", "United States") ::
-                ("shipping_method", "pickup") :: ("payment_method", "card") ::
-                ("payment_token", "tok_visa_ok") :: Nil,
-                app, s
-            );
-            let receipt = TestSession.get(loc, app, s);
-            TestAssert.ok(receipt);
-            TestAssert.bodyContains("412 NW 11th Ave", receipt);
-            TestAssert.bodyContains("Bill To:", receipt);
-            TestAssert.bodyContains("Acme Finance Dept", receipt);
-            TestAssert.bodyContains("500 Market St Suite 900", receipt)
+            Behavior.action("Guest adds a Pulse USB-C DAC to cart", () -> {
+                let _ = TestSession.get("/", app, s);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
+                    ("product_id", "1") :: ("quantity", "1") :: Nil, app, s))
+            });
+
+            let loc = Behavior.action("Guest submits checkout with distinct shipping and billing addresses", () -> {
+                submitCheckoutFull(
+                    ("customer_email", "corp@example.com") :: ("shipping_name", "Warehouse Receiving") ::
+                    ("address", "412 NW 11th Ave") :: ("city", "Portland") :: ("region", "OR") ::
+                    ("postal_code", "97209") :: ("country", "United States") ::
+                    ("billing_same_as_shipping", "0") ::
+                    ("billing_name", "Acme Finance Dept") :: ("billing_address", "500 Market St Suite 900") ::
+                    ("billing_city", "San Francisco") :: ("billing_region", "CA") ::
+                    ("billing_postal_code", "94105") :: ("billing_country", "United States") ::
+                    ("shipping_method", "pickup") :: ("payment_method", "card") ::
+                    ("payment_token", "tok_visa_ok") :: Nil,
+                    app, s
+                )
+            });
+
+            Behavior.action("Order receipt displays both shipping and billing addresses", () -> {
+                let receipt = TestSession.get(loc, app, s);
+                TestAssert.ok(receipt);
+                TestAssert.bodyContains("412 NW 11th Ave", receipt);
+                TestAssert.bodyContains("Bill To:", receipt);
+                TestAssert.bodyContains("Acme Finance Dept", receipt);
+                TestAssert.bodyContains("500 Market St Suite 900", receipt)
+            })
         })
 
     /// Digital-only cart auto-waives shipping fee ($0.00) and physical shipping address fields.
     @Test
     pub def testDigitalOnlyOrderAutoWaivesShippingFeeAndPhysicalAddress(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Digital only order auto waives shipping fee and physical address", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Digital-only order waives shipping fee and physical address requirements", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
-            let _ = TestSession.get("/products/qmk-firmware-dsp-manual", app, s);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
-                ("product_id", "11") :: ("quantity", "1") :: Nil, app, s));
 
-            let coPg = TestSession.get("/checkout", app, s);
-            TestAssert.ok(coPg);
-            TestAssert.bodyContains("$14.00", coPg);
+            Behavior.action("Customer adds a digital manual to cart and opens checkout", () -> {
+                let _ = TestSession.get("/products/qmk-firmware-dsp-manual", app, s);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
+                    ("product_id", "11") :: ("quantity", "1") :: Nil, app, s));
+                let coPg = TestSession.get("/checkout", app, s);
+                TestAssert.ok(coPg);
+                TestAssert.bodyContains("$14.00", coPg)
+            });
 
-            let loc = submitCheckoutFull(
-                ("customer_email", "digital@example.com") :: ("shipping_name", "Digital Reader") ::
-                ("address", "") :: ("city", "") :: ("region", "") ::
-                ("postal_code", "") :: ("country", "") ::
-                ("shipping_method", "standard") :: ("payment_method", "card") ::
-                ("payment_token", "tok_visa") :: Nil,
-                app, s
-            );
-            let receipt = TestSession.get(loc, app, s);
-            TestAssert.ok(receipt);
-            TestAssert.bodyContains("QMK Firmware &amp; Audio DSP Manual", receipt);
-            TestAssert.bodyContains("$14.00", receipt);
-            TestAssert.bodyContains("FREE", receipt)
+            let loc = Behavior.action("Customer completes checkout without providing a physical address", () -> {
+                submitCheckoutFull(
+                    ("customer_email", "digital@example.com") :: ("shipping_name", "Digital Reader") ::
+                    ("address", "") :: ("city", "") :: ("region", "") ::
+                    ("postal_code", "") :: ("country", "") ::
+                    ("shipping_method", "standard") :: ("payment_method", "card") ::
+                    ("payment_token", "tok_visa") :: Nil,
+                    app, s
+                )
+            });
+
+            Behavior.action("Order receipt shows the digital manual at $14.00 with FREE shipping", () -> {
+                let receipt = TestSession.get(loc, app, s);
+                TestAssert.ok(receipt);
+                TestAssert.bodyContainsText("QMK Firmware & Audio DSP Manual", receipt);
+                TestAssert.bodyContains("$14.00", receipt);
+                TestAssert.bodyContains("FREE", receipt)
+            })
         })
 }

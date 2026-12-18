@@ -7,8 +7,8 @@ mod Tests.Payments.CardAuthorizationAndDrivers {
     use Shared.Config
     use Shared.Config.{MailerProvider, PaymentProvider, StorageBackend}
     use Support.E2EHarness
-    use Support.E2EHarness.E2EContext
     use Support.Fixtures
+    use weft::Weft.Behavior
     use weft::Weft.Body
     use weft::Weft.ClientRequest
     use weft::Weft.ClientResponse
@@ -20,24 +20,31 @@ mod Tests.Payments.CardAuthorizationAndDrivers {
     /// Authorize-only checkout creates 'authorized' order, then Admin captures payment -> 'paid'.
     @Test
     pub def testAuthorizeOnlyCardPlacesPendingOrderAndAdminCapturesPayment(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Authorize only card places pending order and admin captures payment", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Authorize-only card places pending order and admin captures payment", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
-            let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
-            TestAssert.status(303, chk);
-            let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
 
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let det1 = TestSession.get("/admin/orders/${oid}", app, admin);
-            TestAssert.ok(det1);
-            TestAssert.bodyContains("authorized", det1);
+            let oid = Behavior.action("Shopper checks out with an authorize-only card token", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
+                let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
+                TestAssert.status(303, chk);
+                E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64)
+            });
 
-            let cap = TestSession.postFormWithCsrf("/admin/orders/${oid}/capture", Nil, app, admin);
-            TestAssert.status(303, cap);
-            let det2 = TestSession.get("/admin/orders/${oid}", app, admin);
-            TestAssert.ok(det2);
-            TestAssert.bodyContains("paid", det2)
+            Behavior.action("Admin opens the order and confirms authorized payment status", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let det1 = TestSession.get("/admin/orders/${oid}", app, admin);
+                TestAssert.ok(det1);
+                TestAssert.bodyContains("authorized", det1)
+            });
+
+            Behavior.action("Admin captures the authorized payment and confirms paid status", () -> {
+                let cap = TestSession.postFormWithCsrf("/admin/orders/${oid}/capture", Nil, app, admin);
+                TestAssert.status(303, cap);
+                let det2 = TestSession.get("/admin/orders/${oid}", app, admin);
+                TestAssert.ok(det2);
+                TestAssert.bodyContains("paid", det2)
+            })
         })
 
     /// Pure protocol & startup config validation for pluggable GenericHttp, Razorpay, and Stripe payment drivers.

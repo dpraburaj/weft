@@ -155,7 +155,7 @@ Runnable projects live in [`examples/`](examples/README.md):
 - [`sqlite-notes`](examples/sqlite-notes/) — SQLite REST API with typed `Weft.Sql.*`, migrations, `Db.transactionHttp`, `409 Conflict` mapping
 - [`background-jobs`](examples/background-jobs/) — Virtual-thread `JobWorker`, delayed jobs, backoff retries, clock-driven tests
 - [`html-ssr`](examples/html-ssr/) — Pure `Weft.View` server-rendered HTML, forms, `Middleware.errorHtml`
-- [`ecommerce`](examples/ecommerce/) — Full **Weft Electronics** commerce platform (inspired by Magento CE & Shopify, 24 algebraic-effect domain stores across 58 strictly verified SQLite tables, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable Stripe/Razorpay/Generic HTTP/Manual payment drivers, GraphQL, JWT Admin REST API, 118 dual-mode E2E tests / 109 living behaviors, and `/_behaviors` Living Behavior Portal)
+- [`ecommerce`](examples/ecommerce/) — Full **Weft Electronics** commerce platform (inspired by Magento CE & Shopify, 24 algebraic-effect domain stores across 58 strictly verified SQLite tables, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable Stripe/Razorpay/Generic HTTP/Manual payment drivers, GraphQL, JWT Admin REST API, 145 dual-mode E2E tests / 135 living behaviors, and `/_behaviors` Living Behavior Portal)
 
 ```bash
 cd examples/hello-world && flix test && flix run

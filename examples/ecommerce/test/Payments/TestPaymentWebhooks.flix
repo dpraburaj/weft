@@ -3,8 +3,8 @@ mod Tests.Payments.PaymentWebhooks {
     use Features.Payments.Drivers.StripeDriver
     use Features.Payments.PaymentGateway
     use Support.E2EHarness
-    use Support.E2EHarness.E2EContext
     use Support.Fixtures
+    use weft::Weft.Behavior
     use weft::Weft.Method
     use weft::Weft.Request
     use weft::Weft.TestAssert
@@ -15,98 +15,120 @@ mod Tests.Payments.PaymentWebhooks {
     pub def testSignedPaymentWebhookReconcilesOrderWhileBadSignatureReturns401(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Checkout, Payments & Fulfillment", "API Client", "Signed payment webhook reconciles order while bad signature returns 401", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
+            let webhookClient = TestSession.make(rc);
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
-            let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
-            TestAssert.status(303, chk);
-            let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
+
+            let oid = Behavior.action("Customer places an authorize-only card order", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
+                let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
+                TestAssert.status(303, chk);
+                E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64)
+            });
 
             let secret = Fixtures.testPaymentWebhookSecret();
             let payload = "{\"event\":\"payment.succeeded\",\"gatewayRef\":\"gw_e2e_1\",\"orderId\":${oid},\"amountCents\":2200}";
-            let sig = PaymentGateway.signTimestampedHmac(secret, 1735689600i64, payload);
-            let badReq = Request.make(Method.Post, "/webhooks/payments/generic")
-                |> Request.withHeader("Content-Type", "application/json")
-                |> Request.withHeader("X-Payment-Signature", "invalid")
-                |> Request.withBody(payload);
-            TestAssert.status(401, TestSession.send(badReq, app, admin));
 
-            let okReq = Request.make(Method.Post, "/webhooks/payments/generic")
-                |> Request.withHeader("Content-Type", "application/json")
-                |> Request.withHeader("X-Payment-Signature", sig)
-                |> Request.withBody(payload);
-            let whRes = TestSession.send(okReq, app, admin);
-            TestAssert.ok(whRes);
+            Behavior.action("Generic payment webhook with an invalid HMAC signature is rejected with 401", () -> {
+                let badReq = Request.make(Method.Post, "/webhooks/payments/generic")
+                    |> Request.withHeader("Content-Type", "application/json")
+                    |> Request.withHeader("X-Payment-Signature", "invalid")
+                    |> Request.withBody(payload);
+                TestAssert.status(401, TestSession.send(badReq, app, webhookClient))
+            });
 
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let det = TestSession.get("/admin/orders/${oid}", app, admin);
-            TestAssert.bodyContains("paid", det)
+            Behavior.action("Generic payment webhook with a valid HMAC signature is accepted", () -> {
+                let sig = PaymentGateway.signTimestampedHmac(secret, 1735689600i64, payload);
+                let okReq = Request.make(Method.Post, "/webhooks/payments/generic")
+                    |> Request.withHeader("Content-Type", "application/json")
+                    |> Request.withHeader("X-Payment-Signature", sig)
+                    |> Request.withBody(payload);
+                let whRes = TestSession.send(okReq, app, webhookClient);
+                TestAssert.ok(whRes)
+            });
+
+            Behavior.action("Admin verifies the order status is reconciled to paid", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let det = TestSession.get("/admin/orders/${oid}", app, admin);
+                TestAssert.ok(det);
+                TestAssert.bodyContains("paid", det)
+            })
         })
 
     /// Multi-provider gateway webhooks: Generic captures payment, Razorpay syncs partial refund, Stripe completes refund.
     @Test
     pub def testMultiProviderWebhooksCaptureViaGenericAndSyncRefundsViaRazorpayAndStripe(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "API Client", "Multi provider webhooks capture via generic and sync refunds via razorpay and stripe", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Checkout, Payments & Fulfillment", "API Client", "Multi-provider webhooks capture via generic and sync refunds via Razorpay and Stripe", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let webhookClient = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
-            let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
-            TestAssert.status(303, chk);
-            let oid = E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64);
+            let oid = Behavior.action("Customer places an authorize-only $22.00 order", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
+                let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_authorize_only", "pickup", "OR", app, ada);
+                TestAssert.status(303, chk);
+                E2EHarness.extractOrderIdFromLocation(chk) |> Option.getWithDefault(1i64)
+            });
 
             let secret = Fixtures.testPaymentWebhookSecret();
 
-            // 1. Capture via canonical Generic HTTP webhook
-            let genPayload = "{\"event\":\"payment.succeeded\",\"gatewayRef\":\"gw_multi_1\",\"orderId\":${oid},\"amountCents\":2200}";
-            let genSig = PaymentGateway.signTimestampedHmac(secret, 1735689600i64, genPayload);
-            let genRes = TestSession.send(
-                Request.make(Method.Post, "/webhooks/payments/generic")
-                    |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withHeader("X-Payment-Signature", genSig)
-                    |> Request.withBody(genPayload),
-                app, webhookClient
-            );
-            TestAssert.ok(genRes);
-            TestAssert.bodyContains("\"provider\":\"generic\"", genRes);
-            TestAssert.bodyContains("\"applied\":true", genRes);
+            Behavior.action("Generic payment webhook captures the $22.00 payment", () -> {
+                let genPayload = "{\"event\":\"payment.succeeded\",\"gatewayRef\":\"gw_multi_1\",\"orderId\":${oid},\"amountCents\":2200}";
+                let genSig = PaymentGateway.signTimestampedHmac(secret, 1735689600i64, genPayload);
+                let genRes = TestSession.send(
+                    Request.make(Method.Post, "/webhooks/payments/generic")
+                        |> Request.withHeader("Content-Type", "application/json")
+                        |> Request.withHeader("X-Payment-Signature", genSig)
+                        |> Request.withBody(genPayload),
+                    app, webhookClient
+                );
+                TestAssert.ok(genRes);
+                TestAssert.bodyContains("\"provider\":\"generic\"", genRes);
+                TestAssert.bodyContains("\"applied\":true", genRes)
+            });
 
-            // 2. Partial refund via Razorpay webhook (bad sig -> 401, good sig -> partially_refunded)
             let rzpPayload = "{\"event\":\"refund.processed\",\"payload\":{\"refund\":{\"entity\":{\"id\":\"rfnd_multi_1\",\"payment_id\":\"pay_rzp_1\",\"amount\":700,\"notes\":{\"order_id\":\"${oid}\"}}}}}";
-            TestAssert.status(401, TestSession.send(
-                Request.make(Method.Post, "/webhooks/payments/razorpay")
-                    |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withHeader("X-Razorpay-Signature", "badhex")
-                    |> Request.withBody(rzpPayload),
-                app, webhookClient
-            ));
-            let rzpSig = RazorpayDriver.signWebhook(secret, rzpPayload);
-            let rzpRes = TestSession.send(
-                Request.make(Method.Post, "/webhooks/payments/razorpay")
-                    |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withHeader("X-Razorpay-Signature", rzpSig)
-                    |> Request.withBody(rzpPayload),
-                app, webhookClient
-            );
-            TestAssert.ok(rzpRes);
-            TestAssert.bodyContains("\"provider\":\"razorpay\"", rzpRes);
 
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let detPartial = TestSession.get("/admin/orders/${oid}", app, admin);
-            TestAssert.bodyContains("partially_refunded", detPartial);
+            Behavior.action("Razorpay refund webhook with an invalid signature is rejected with 401", () -> {
+                TestAssert.status(401, TestSession.send(
+                    Request.make(Method.Post, "/webhooks/payments/razorpay")
+                        |> Request.withHeader("Content-Type", "application/json")
+                        |> Request.withHeader("X-Razorpay-Signature", "badhex")
+                        |> Request.withBody(rzpPayload),
+                    app, webhookClient
+                ))
+            });
 
-            // 3. Remaining refund synced via Stripe webhook -> refunded
-            let stripePayload = "{\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_stripe_1\",\"amount\":1500,\"metadata\":{\"order_id\":\"${oid}\"}}}}";
-            let stripeSig = StripeDriver.signWebhook(secret, 1735689600i64, stripePayload);
-            let stripeRes = TestSession.send(
-                Request.make(Method.Post, "/webhooks/payments/stripe")
-                    |> Request.withHeader("Content-Type", "application/json")
-                    |> Request.withHeader("Stripe-Signature", stripeSig)
-                    |> Request.withBody(stripePayload),
-                app, webhookClient
-            );
-            TestAssert.ok(stripeRes);
-            TestAssert.bodyContains("\"provider\":\"stripe\"", stripeRes);
-            TestAssert.bodyContains("\"applied\":true", stripeRes)
+            Behavior.action("Signed Razorpay webhook syncs a $7.00 partial refund and marks order partially_refunded", () -> {
+                let rzpSig = RazorpayDriver.signWebhook(secret, rzpPayload);
+                let rzpRes = TestSession.send(
+                    Request.make(Method.Post, "/webhooks/payments/razorpay")
+                        |> Request.withHeader("Content-Type", "application/json")
+                        |> Request.withHeader("X-Razorpay-Signature", rzpSig)
+                        |> Request.withBody(rzpPayload),
+                    app, webhookClient
+                );
+                TestAssert.ok(rzpRes);
+                TestAssert.bodyContains("\"provider\":\"razorpay\"", rzpRes);
+
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let detPartial = TestSession.get("/admin/orders/${oid}", app, admin);
+                TestAssert.ok(detPartial);
+                TestAssert.bodyContains("partially_refunded", detPartial)
+            });
+
+            Behavior.action("Signed Stripe webhook syncs the remaining $15.00 refund", () -> {
+                let stripePayload = "{\"type\":\"charge.refunded\",\"data\":{\"object\":{\"id\":\"ch_stripe_1\",\"amount\":1500,\"metadata\":{\"order_id\":\"${oid}\"}}}}";
+                let stripeSig = StripeDriver.signWebhook(secret, 1735689600i64, stripePayload);
+                let stripeRes = TestSession.send(
+                    Request.make(Method.Post, "/webhooks/payments/stripe")
+                        |> Request.withHeader("Content-Type", "application/json")
+                        |> Request.withHeader("Stripe-Signature", stripeSig)
+                        |> Request.withBody(stripePayload),
+                    app, webhookClient
+                );
+                TestAssert.ok(stripeRes);
+                TestAssert.bodyContains("\"provider\":\"stripe\"", stripeRes);
+                TestAssert.bodyContains("\"applied\":true", stripeRes)
+            })
         })
 }

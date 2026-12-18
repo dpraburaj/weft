@@ -67,6 +67,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                 let sendRes = TestSession.postFormWithCsrf("/admin/abandoned-checkouts/1/recover", Nil, app, admin);
                 TestAssert.status(303, sendRes);
                 let afterSend = TestSession.get("/admin/abandoned-checkouts", app, admin);
+                TestAssert.ok(afterSend);
                 TestAssert.bodyContains("Recovery link sent", afterSend)
             });
 
@@ -118,7 +119,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                 extractOrderId(Response.header("Location", r) |> Option.getWithDefault("/orders/1"))
             });
 
-            Behavior.action("Admin adds a Nova Studio IEM ($24.00) and updates DAC quantity to 2", () -> {
+            Behavior.action("Admin adds a Nova Studio IEM, increases DAC quantity to 2, and removes the extra item", () -> {
                 let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
                 let iemVid = findVariantIdBySku("nova-studio-in-ear-monitors", "AUD-IEM-02", app, admin);
                 let editPage = TestSession.get("/admin/orders/${oid}/edit", app, admin);
@@ -130,6 +131,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                     app, admin);
                 TestAssert.status(303, addRes);
                 let afterAdd = TestSession.get("/admin/orders/${oid}/edit", app, admin);
+                TestAssert.ok(afterAdd);
                 TestAssert.bodyContains("Nova Studio In-Ear Monitors", afterAdd);
                 TestAssert.bodyContains("$46.00", afterAdd);
 
@@ -138,6 +140,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                     app, admin);
                 TestAssert.status(303, qtyRes);
                 let afterQty = TestSession.get("/admin/orders/${oid}/edit", app, admin);
+                TestAssert.ok(afterQty);
                 TestAssert.bodyContains("$68.00", afterQty);
 
                 let remRes = TestSession.postFormWithCsrf("/admin/orders/${oid}/edit/remove",
@@ -145,16 +148,19 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                     app, admin);
                 TestAssert.status(303, remRes);
                 let afterRem = TestSession.get("/admin/orders/${oid}/edit", app, admin);
+                TestAssert.ok(afterRem);
                 TestAssert.bodyContains("$44.00", afterRem)
             });
 
-            Behavior.action("Admin fulfills the order and confirms further edits are rejected with 409", () -> {
+            Behavior.action("Admin fulfills the order with carrier tracking", () -> {
                 let _ = TestSession.get("/admin/orders/${oid}", app, admin);
                 let fulRes = TestSession.postFormWithCsrf("/admin/orders/${oid}/fulfill",
                     ("carrier", "UPS") :: ("tracking_number", "1Z999EDIT") :: Nil,
                     app, admin);
-                TestAssert.status(303, fulRes);
+                TestAssert.status(303, fulRes)
+            });
 
+            Behavior.action("Further edit attempts on the fulfilled order are rejected with 409 Conflict", () -> {
                 let blockedRes = TestSession.postFormWithCsrf("/admin/orders/${oid}/edit/add",
                     ("variant_id", "1") :: ("quantity", "1") :: Nil,
                     app, admin);
@@ -169,7 +175,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
-            let (stdVid, proVid, oid) = Behavior.action("Customer buys Pro Kit variant ($72.00) and requests a return", () -> {
+            let (stdVid, proVid) = Behavior.action("Customer buys Pro Kit variant ($72.00) and requests a return", () -> {
                 let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
                 let sv = findVariantIdBySku("pulse-usbc-dac-amp", "AUD-DAC-01", app, cust);
                 let pv = findVariantIdBySku("pulse-usbc-dac-amp", "AUD-DAC-01-PRO", app, cust);
@@ -190,7 +196,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                     ("reason", "Prefer standard USB-C variant instead of Pro Kit") :: Nil,
                     app, cust);
                 TestAssert.status(303, retRes);
-                (sv, pv, idStr)
+                (sv, pv)
             });
 
             Behavior.action("Admin exchanges Pro Kit for Standard USB-C and auto-credits $50.00 store credit", () -> {
@@ -202,9 +208,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                 TestAssert.status(303, exRes);
                 let afterRet = TestSession.get("/admin/returns", app, admin);
                 TestAssert.ok(afterRet);
-                TestAssert.bodyContains("Credited $50.00 to customer Store Credit", afterRet);
-                let _ = oid;
-                ()
+                TestAssert.bodyContains("Credited $50.00 to customer Store Credit", afterRet)
             });
 
             Behavior.action("Customer sees the $50.00 exchange credit on their Account page", () -> {
@@ -215,23 +219,24 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
             })
         })
 
-    /// Checkout tipping, UTM campaign attribution, printable packing slips (without prices), and bulk order tagging.
+    /// Checkout captures optional shopper tip and UTM campaign attribution across receipts, invoices, and analytics.
     @Test
-    pub def testCheckoutTippingUtmAttributionPackingSlipAndBulkOrderActions(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Checkout tip and UTM campaign are captured, packing slip omits prices, and bulk order tagging works", (_ctx, app) -> region rc {
+    pub def testCheckoutCapturesTipAndUtmCampaignAttribution(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Checkout captures shopper tip and UTM campaign attribution", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
-            let oid = Behavior.action("Shopper arrives via UTM campaign link and checks out with a $3.00 tip", () -> {
+            Behavior.action("Shopper arrives via UTM campaign link and previews checkout summary with a $3.00 tip", () -> {
                 let _ = E2EHarness.login("ada@example.com", "tech123", app, shopper);
                 let _ = TestSession.get("/?utm_source=newsletter&utm_medium=email&utm_campaign=q2_audio", app, shopper);
                 let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper);
                 let _ = TestSession.get("/checkout", app, shopper);
-                // Live HTMX summary partial reflects pickup + $3.00 tip = $25.00
                 let liveSummary = TestSession.get("/checkout/summary?shipping_method=pickup&tip_cents=300", app, shopper);
                 TestAssert.ok(liveSummary);
-                TestAssert.bodyContains("$25.00", liveSummary);
+                TestAssert.bodyContains("$25.00", liveSummary)
+            });
 
+            let oid = Behavior.action("Shopper completes checkout with a $3.00 tip and sees it on the receipt", () -> {
                 let chk = TestSession.postFormWithCsrf("/checkout",
                     ("customer_email", "ada@example.com") :: ("shipping_name", "Ada Lovelace") ::
                     ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
@@ -248,7 +253,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                 extractOrderId(loc)
             });
 
-            Behavior.action("Admin verifies order detail UI controls, payment transaction & invoice include tip, and packing slip omits prices", () -> {
+            Behavior.action("Admin verifies order detail and invoice reflect the $25.00 total with tip", () -> {
                 let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
                 let ordDetail = TestSession.get("/admin/orders/${oid}", app, admin);
                 TestAssert.ok(ordDetail);
@@ -258,39 +263,101 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
 
                 let invList = TestSession.get("/admin/invoices", app, admin);
                 TestAssert.ok(invList);
-                TestAssert.bodyContains("$25.00", invList);
-
-                let slip = TestSession.get("/admin/orders/${oid}/packing-slip", app, admin);
-                TestAssert.ok(slip);
-                TestAssert.bodyContains("PACKING SLIP", slip);
-                TestAssert.bodyContains("AUD-DAC-01", slip);
-                TestAssert.bodyNotContains("$25.00", slip)
+                TestAssert.bodyContains("$25.00", invList)
             });
 
-            Behavior.action("Admin bulk-tags the order and inspects UTM attribution and tip analytics", () -> {
-                let _ = TestSession.get("/admin/orders", app, admin);
-                let bulkRes = TestSession.postFormWithCsrf("/admin/orders/bulk",
-                    ("order_ids", oid) :: ("bulk_action", "tag") :: ("tag_value", "vip-rush") :: Nil,
-                    app, admin);
-                TestAssert.status(303, bulkRes);
-
+            Behavior.action("Admin inspects UTM campaign attribution and tip analytics", () -> {
                 let attrPage = TestSession.get("/admin/marketing-attribution", app, admin);
                 TestAssert.ok(attrPage);
                 TestAssert.bodyContains("newsletter", attrPage);
                 TestAssert.bodyContains("q2_audio", attrPage);
-                TestAssert.bodyContains("$3.00", attrPage);
+                TestAssert.bodyContains("$3.00", attrPage)
+            })
+        })
+
+    /// Printable packing slip shows item SKUs for warehouse fulfillment while omitting order prices.
+    @Test
+    pub def testPrintablePackingSlipListsItemsAndOmitsPrices(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Printable packing slip lists order SKUs while omitting prices", (_ctx, app) -> region rc {
+            let shopper = TestSession.make(rc);
+            let admin = TestSession.make(rc);
+
+            let oid = Behavior.action("Shopper places an order for a Pulse USB-C DAC with a $3.00 tip ($25.00 total)", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, shopper);
+                let _ = TestSession.get("/", app, shopper);
+                let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper);
+                let _ = TestSession.get("/checkout", app, shopper);
+                let chk = TestSession.postFormWithCsrf("/checkout",
+                    ("customer_email", "ada@example.com") :: ("shipping_name", "Ada Lovelace") ::
+                    ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
+                    ("postal_code", "97209") :: ("country", "United States") ::
+                    ("shipping_method", "pickup") :: ("payment_method", "card") ::
+                    ("payment_token", "tok_visa_ok") :: ("tip_cents", "300") :: Nil,
+                    app, shopper);
+                TestAssert.status(303, chk);
+                extractOrderId(Response.header("Location", chk) |> Option.getWithDefault("/orders/1"))
+            });
+
+            Behavior.action("Admin opens the order detail page and verifies the $25.00 total and Packing Slip link", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let ordDetail = TestSession.get("/admin/orders/${oid}", app, admin);
+                TestAssert.ok(ordDetail);
+                TestAssert.bodyContains("Packing Slip", ordDetail);
+                TestAssert.bodyContains("$25.00", ordDetail)
+            });
+
+            Behavior.action("Admin opens the printable packing slip and verifies header and item SKU are listed", () -> {
+                let slip = TestSession.get("/admin/orders/${oid}/packing-slip", app, admin);
+                TestAssert.ok(slip);
+                TestAssert.bodyContains("PACKING SLIP", slip);
+                TestAssert.bodyContains("AUD-DAC-01", slip)
+            });
+
+            Behavior.action("Admin confirms prices are omitted from the printable packing slip", () -> {
+                let slip = TestSession.get("/admin/orders/${oid}/packing-slip", app, admin);
+                TestAssert.ok(slip);
+                TestAssert.bodyNotContains("$25.00", slip)
+            })
+        })
+
+    /// Admin applies bulk tags to orders and verifies tags appear in the reporting view.
+    @Test
+    pub def testAdminBulkTagsOrdersForReporting(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Admin bulk-tags orders for fulfillment and reporting", (_ctx, app) -> region rc {
+            let shopper = TestSession.make(rc);
+            let admin = TestSession.make(rc);
+
+            let oid = Behavior.action("Shopper places a card order", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, shopper);
+                let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, shopper);
+                TestAssert.status(303, chk);
+                extractOrderId(Response.header("Location", chk) |> Option.getWithDefault("/orders/1"))
+            });
+
+            Behavior.action("Admin bulk-tags the order as vip-rush from the orders list", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/orders", app, admin);
+                let bulkRes = TestSession.postFormWithCsrf("/admin/orders/bulk",
+                    ("order_ids", oid) :: ("bulk_action", "tag") :: ("tag_value", "vip-rush") :: Nil,
+                    app, admin);
+                TestAssert.status(303, bulkRes)
+            });
+
+            Behavior.action("Admin verifies the vip-rush tag appears on the order reporting view", () -> {
+                let attrPage = TestSession.get("/admin/marketing-attribution", app, admin);
+                TestAssert.ok(attrPage);
                 TestAssert.bodyContains("vip-rush", attrPage)
             })
         })
 
-    /// Market cross-border import duty applies at checkout and return refund-to-store-credit credits customer ledger.
+    /// Market cross-border import duty applies dynamically in checkout preview and final order total.
     @Test
-    pub def testInternationalMarketDutyAndRefundToStoreCreditFlow(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Cross-border market import duty applies at checkout and return refunds directly to store credit", (_ctx, app) -> region rc {
+    pub def testCrossBorderMarketImportDutyAppliesAtCheckout(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Cross-border market import duty applies at checkout", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let cust = TestSession.make(rc);
 
-            Behavior.action("Admin configures tax-exclusive APAC market for Japan with 500 bps (5%) import duty", () -> {
+            Behavior.action("Admin configures tax-exclusive APAC market for Japan with 5% import duty", () -> {
                 let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
                 let _ = TestSession.get("/admin/markets", app, admin);
                 TestAssert.status(303, TestSession.postFormWithCsrf("/admin/markets",
@@ -299,15 +366,17 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                     app, admin))
             });
 
-            let oid = Behavior.action("Customer checks out shipping to Japan and pays 5% import duty ($1.10 -> $23.10 total)", () -> {
+            Behavior.action("Shopper previews checkout summary for Japan showing 5% import duty ($1.10)", () -> {
                 let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
                 let _ = TestSession.get("/", app, cust);
                 let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust);
                 let liveDuty = TestSession.get("/checkout/summary?country=Japan&shipping_method=pickup", app, cust);
                 TestAssert.ok(liveDuty);
                 TestAssert.bodyContains("$1.10", liveDuty);
-                TestAssert.bodyContains("$23.10", liveDuty);
+                TestAssert.bodyContains("$23.10", liveDuty)
+            });
 
+            Behavior.action("Shopper completes checkout shipping to Japan and verifies $23.10 receipt total", () -> {
                 let _ = TestSession.get("/checkout", app, cust);
                 let chk = TestSession.postFormWithCsrf("/checkout",
                     ("customer_email", "ada@example.com") :: ("shipping_name", "Ada Lovelace") ::
@@ -320,25 +389,44 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                 let loc = Response.header("Location", chk) |> Option.getWithDefault("/orders/1");
                 let receipt = TestSession.get(loc, app, cust);
                 TestAssert.ok(receipt);
-                TestAssert.bodyContains("$23.10", receipt);
-                extractOrderId(loc)
+                TestAssert.bodyContains("$23.10", receipt)
+            })
+        })
+
+    /// Admin resolves an approved return by refunding directly to the customer's store credit ledger.
+    @Test
+    pub def testAdminRefundsReturnDirectlyToCustomerStoreCredit(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Admin refunds an approved return directly to customer store credit", (_ctx, app) -> region rc {
+            let admin = TestSession.make(rc);
+            let cust = TestSession.make(rc);
+
+            Behavior.action("Customer places a $22.00 order and submits a return request", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
+                let chk = E2EHarness.placeQuickCardOrder("1", "1", "tok_visa_ok", "pickup", "OR", app, cust);
+                TestAssert.status(303, chk);
+                let oid = extractOrderId(Response.header("Location", chk) |> Option.getWithDefault("/orders/1"));
+                let _ = TestSession.get("/orders/${oid}", app, cust);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/orders/${oid}/return",
+                    ("reason", "Ordered wrong plug standard") :: Nil,
+                    app, cust))
             });
 
-            Behavior.action("Customer requests return and Admin refunds $23.10 directly to Store Credit", () -> {
-                TestAssert.status(303, TestSession.postFormWithCsrf("/orders/${oid}/return",
-                    ("reason", "Ordered wrong plug standard for Tokyo") :: Nil,
-                    app, cust));
+            Behavior.action("Admin reviews the return and approves a $22.00 refund to store credit", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
                 let retAdmin = TestSession.get("/admin/returns", app, admin);
                 TestAssert.ok(retAdmin);
                 TestAssert.bodyContains("To Store Credit", retAdmin);
 
                 TestAssert.status(303, TestSession.postFormWithCsrf("/admin/returns/1/resolve",
-                    ("decision", "approve") :: ("refund_cents", "2310") ::
+                    ("decision", "approve") :: ("refund_cents", "2200") ::
                     ("refund_to_store_credit", "1") :: ("resolution_note", "Refunded to store credit") :: Nil,
-                    app, admin));
+                    app, admin))
+            });
+
+            Behavior.action("Customer verifies the $22.00 return credit on their Account page", () -> {
                 let acct = TestSession.get("/account", app, cust);
                 TestAssert.ok(acct);
-                TestAssert.bodyContains("Store Credit Balance: $23.10", acct);
+                TestAssert.bodyContains("Store Credit Balance: $22.00", acct);
                 TestAssert.bodyContains("return_credit", acct)
             })
         })

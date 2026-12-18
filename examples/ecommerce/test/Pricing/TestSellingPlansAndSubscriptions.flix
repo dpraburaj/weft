@@ -1,7 +1,6 @@
 mod Tests.Pricing.SellingPlansAndSubscriptions {
     use Support.E2EHarness
     use weft::Weft.Behavior
-    use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
 
@@ -26,11 +25,11 @@ mod Tests.Pricing.SellingPlansAndSubscriptions {
                 TestAssert.bodyContains("20% off", plansPage)
             });
 
-            Behavior.action("Shopper selects Monthly Studio Pack on PDP and completes checkout with 20% Subscribe & Save discount", () -> {
+            Behavior.action("Shopper selects Monthly Studio Pack on PDP, checks out with 20% discount, and sees active contract", () -> {
                 let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
                 let pdp = TestSession.get("/products/pulse-usbc-dac-amp", app, cust);
                 TestAssert.ok(pdp);
-                TestAssert.bodyContains("Subscribe &amp; Save", pdp);
+                TestAssert.bodyContainsText("Subscribe & Save", pdp);
                 TestAssert.bodyContains("Monthly Studio Pack", pdp);
 
                 let selRes = TestSession.postFormWithCsrf("/cart/selling-plan",
@@ -52,34 +51,40 @@ mod Tests.Pricing.SellingPlansAndSubscriptions {
                     ("payment_token", "tok_visa_ok") :: Nil,
                     app, cust);
                 TestAssert.status(303, placeRes);
-                let loc = Response.header("Location", placeRes) |> Option.getWithDefault("/orders/1");
+                let loc = TestAssert.redirectLocation(placeRes);
                 let receipt = TestSession.get(loc, app, cust);
                 TestAssert.ok(receipt);
-                TestAssert.bodyContains("$17.60", receipt)
-            });
+                TestAssert.bodyContains("$17.60", receipt);
 
-            Behavior.action("Customer pauses, resumes, skips next cycle, and cancels subscription in Account portal", () -> {
                 let sub1 = TestSession.get("/account/subscriptions", app, cust);
                 TestAssert.ok(sub1);
                 TestAssert.bodyContains("Monthly Studio Pack", sub1);
-                TestAssert.bodyContains("active", sub1);
+                TestAssert.bodyContains("active", sub1)
+            });
 
+            Behavior.action("Customer pauses the subscription in the Account portal", () -> {
                 let pauseRes = TestSession.postFormWithCsrf("/account/subscriptions/1/pause", Nil, app, cust);
                 TestAssert.status(303, pauseRes);
                 let sub2 = TestSession.get("/account/subscriptions", app, cust);
-                TestAssert.bodyContains("paused", sub2);
+                TestAssert.ok(sub2);
+                TestAssert.bodyContains("paused", sub2)
+            });
 
+            Behavior.action("Customer resumes the subscription and skips the next billing cycle", () -> {
                 let resumeRes = TestSession.postFormWithCsrf("/account/subscriptions/1/resume", Nil, app, cust);
                 TestAssert.status(303, resumeRes);
-
                 let skipRes = TestSession.postFormWithCsrf("/account/subscriptions/1/skip", Nil, app, cust);
                 TestAssert.status(303, skipRes);
                 let sub3 = TestSession.get("/account/subscriptions", app, cust);
-                TestAssert.bodyContains("Skipped cycles: 1", sub3);
+                TestAssert.ok(sub3);
+                TestAssert.bodyContains("Skipped cycles: 1", sub3)
+            });
 
+            Behavior.action("Customer cancels the subscription in the Account portal", () -> {
                 let cancelRes = TestSession.postFormWithCsrf("/account/subscriptions/1/cancel", Nil, app, cust);
                 TestAssert.status(303, cancelRes);
                 let sub4 = TestSession.get("/account/subscriptions", app, cust);
+                TestAssert.ok(sub4);
                 TestAssert.bodyContains("cancelled", sub4)
             })
         })
@@ -114,15 +119,20 @@ mod Tests.Pricing.SellingPlansAndSubscriptions {
                 let renRes = TestSession.postFormWithCsrf("/admin/subscriptions/1/renew", Nil, app, admin);
                 TestAssert.status(303, renRes);
                 let subPage = TestSession.get("/admin/subscriptions", app, admin);
+                TestAssert.ok(subPage);
                 TestAssert.bodyContains("Generated renewal order WE-REN-", subPage);
                 let ordersPage = TestSession.get("/admin/orders", app, admin);
+                TestAssert.ok(ordersPage);
                 TestAssert.bodyContains("WE-REN-", ordersPage)
             });
 
-            Behavior.action("Admin pauses the subscription and confirms renewal is rejected with 409", () -> {
+            Behavior.action("Admin pauses the subscription contract", () -> {
                 TestAssert.status(303, TestSession.postFormWithCsrf("/admin/subscriptions/1/status",
                     ("status", "paused") :: Nil,
-                    app, admin));
+                    app, admin))
+            });
+
+            Behavior.action("Admin confirms renewal of the paused subscription is rejected with 409 Conflict", () -> {
                 let blockedRen = TestSession.postFormWithCsrf("/admin/subscriptions/1/renew", Nil, app, admin);
                 TestAssert.status(409, blockedRen)
             })

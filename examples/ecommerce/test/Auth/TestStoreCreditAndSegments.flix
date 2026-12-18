@@ -1,7 +1,6 @@
 mod Tests.Auth.StoreCreditAndSegments {
     use Support.E2EHarness
     use weft::Weft.Behavior
-    use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
 
@@ -21,16 +20,19 @@ mod Tests.Auth.StoreCreditAndSegments {
                     app, admin);
                 TestAssert.status(303, grantRes);
                 let afterGrant = TestSession.get("/admin/customers/1", app, admin);
+                TestAssert.ok(afterGrant);
                 TestAssert.bodyContains("$10.00", afterGrant)
             });
 
-            Behavior.action("Customer sees $10.00 balance on /account, applies it at checkout, and pays $12.00 instead of $22.00", () -> {
+            Behavior.action("Customer sees the $10.00 store credit grant on /account", () -> {
                 let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
                 let acct1 = TestSession.get("/account", app, cust);
                 TestAssert.ok(acct1);
                 TestAssert.bodyContains("$10.00", acct1);
-                TestAssert.bodyContains("VIP welcome credit", acct1);
+                TestAssert.bodyContains("VIP welcome credit", acct1)
+            });
 
+            Behavior.action("Customer applies store credit at checkout and pays $12.00 instead of $22.00", () -> {
                 let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, cust);
                 let applyRes = TestSession.postFormWithCsrf("/cart/store-credit",
                     ("apply", "1") :: ("return_to", "/checkout") :: Nil,
@@ -50,7 +52,7 @@ mod Tests.Auth.StoreCreditAndSegments {
                     ("payment_token", "tok_visa_ok") :: Nil,
                     app, cust);
                 TestAssert.status(303, placeRes);
-                let loc = Response.header("Location", placeRes) |> Option.getWithDefault("/orders/1");
+                let loc = TestAssert.redirectLocation(placeRes);
                 let receipt = TestSession.get(loc, app, cust);
                 TestAssert.ok(receipt);
                 TestAssert.bodyContains("$12.00", receipt)

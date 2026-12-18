@@ -1,37 +1,41 @@
 mod Tests.Api.BehaviorPortalAndOpenApi {
-    use Assert.{assertEq, assertTrue}
     use Support.DbHarness
     use weft::Weft.Behavior
     use weft::Weft.BehaviorUi
     use weft::Weft.Request
-    use weft::Weft.Response
+    use weft::Weft.TestAssert
 
     import java.io.{File => JFile}
     import java.lang.System
 
-    /// Verifies the Living E2E Behavior Portal (/_behaviors, filters, Markdown, JSON) and Admin OpenAPI/Swagger UI (/_docs/swagger).
+    /// Verifies that the Admin OpenAPI JSON schema (/_docs/openapi.json) and Swagger UI (/_docs/swagger) render cleanly.
     @Test
-    pub def testBehaviorPortalAndOpenApiDocsRenderForPmQaAndEngineering(): Unit \ {IO, Assert} =
+    pub def testOpenApiJsonAndSwaggerUiRenderAdminContracts(): Unit \ {IO, Assert} =
         DbHarness.withTestEnv((_db, app) -> {
-            let portalRes = app(Request.get("/_behaviors"));
-            assertEq(expected = 200, Response.statusCode(portalRes));
-            assertTrue(String.contains({substr = "Verified Behaviors"}, Response.body(portalRes)));
-
-            let reportRes = app(Request.get("/_behaviors/report.json"));
-            assertEq(expected = 200, Response.statusCode(reportRes));
-            assertTrue(String.contains({substr = "\"behaviors\""}, Response.body(reportRes)));
-
-            let mdRes = app(Request.get("/_behaviors/spec.md"));
-            assertEq(expected = 200, Response.statusCode(mdRes));
-            assertTrue(String.contains({substr = "# Weft Electronics"}, Response.body(mdRes)));
-
             let oaRes = app(Request.get("/_docs/openapi.json"));
-            assertEq(expected = 200, Response.statusCode(oaRes));
-            assertTrue(String.contains({substr = "/api/admin/v1/products"}, Response.body(oaRes)));
+            TestAssert.ok(oaRes);
+            TestAssert.bodyContains("/api/admin/v1/products", oaRes);
 
             let swaggerRes = app(Request.get("/_docs/swagger"));
-            assertEq(expected = 200, Response.statusCode(swaggerRes));
-            assertTrue(String.contains({substr = "/_docs/openapi.json"}, Response.body(swaggerRes)));
+            TestAssert.ok(swaggerRes);
+            TestAssert.bodyContains("/_docs/openapi.json", swaggerRes)
+        })
+
+    /// Verifies the Living E2E Behavior Portal (/_behaviors, filters, Markdown, JSON) renders for PM, QA, and Engineering.
+    @Test
+    pub def testBehaviorPortalRendersFiltersAndExportsMarkdownSpec(): Unit \ {IO, Assert} =
+        DbHarness.withTestEnv((_db, app) -> {
+            let portalRes = app(Request.get("/_behaviors"));
+            TestAssert.ok(portalRes);
+            TestAssert.bodyContains("Verified Behaviors", portalRes);
+
+            let reportRes = app(Request.get("/_behaviors/report.json"));
+            TestAssert.ok(reportRes);
+            TestAssert.bodyContains("\"behaviors\"", reportRes);
+
+            let mdRes = app(Request.get("/_behaviors/spec.md"));
+            TestAssert.ok(mdRes);
+            TestAssert.bodyContains("# Weft Electronics", mdRes);
 
             let tmpDir = "${System.getProperty("java.io.tmpdir")}/weft-behaviors-test-${System.nanoTime()}";
             let rec1 = {
@@ -61,26 +65,30 @@ mod Tests.Api.BehaviorPortalAndOpenApi {
 
             let isoUi = LiveServer.behaviorPortalUi() |> BehaviorUi.withBehaviorsDir(tmpDir);
             let isolatedApp = BehaviorUi.serve(isoUi, app);
-            let allHtml = Response.body(isolatedApp(Request.get("/_behaviors")));
-            assertTrue(String.contains({substr = "beh-sidebar"}, allHtml));
-            assertTrue(String.contains({substr = "2 / 2"}, allHtml));
-            assertTrue(String.contains({substr = "Pure ✓ 3ms"}, allHtml));
-            assertTrue(String.contains({substr = "Real ✓ 11ms"}, allHtml));
-            assertTrue(String.contains({substr = "Story &amp; Verification (2 steps"}, allHtml));
-            assertTrue(String.contains({substr = "Add 2 qualifying accessories to cart"}, allHtml));
-            assertTrue(String.contains({substr = "What happened"}, allHtml));
-            assertTrue(String.contains({substr = "Status is 403 Forbidden"}, allHtml));
-            assertTrue(String.contains({substr = "/cart/add"}, allHtml));
-            assertTrue(String.contains({substr = "product_id=1&amp;qty=2"}, allHtml));
-            assertTrue(String.contains({substr = "BOGO Applied"}, allHtml));
 
-            let filteredHtml = Response.body(isolatedApp(Request.get("/_behaviors?persona=Admin&q=acl")));
-            assertTrue(String.contains({substr = "Restricted staff cannot open denied admin modules"}, filteredHtml));
-            assertTrue(not String.contains({substr = "Buy-One-Get-One promo"}, filteredHtml));
+            let allRes = isolatedApp(Request.get("/_behaviors"));
+            TestAssert.ok(allRes);
+            TestAssert.bodyContains("beh-sidebar", allRes);
+            TestAssert.bodyContains("2 / 2", allRes);
+            TestAssert.bodyContains("Pure ✓ 3ms", allRes);
+            TestAssert.bodyContains("Real ✓ 11ms", allRes);
+            TestAssert.bodyContains("Story &amp; Verification (2 steps", allRes);
+            TestAssert.bodyContains("Add 2 qualifying accessories to cart", allRes);
+            TestAssert.bodyContains("What happened", allRes);
+            TestAssert.bodyContains("Status is 403 Forbidden", allRes);
+            TestAssert.bodyContains("/cart/add", allRes);
+            TestAssert.bodyContains("product_id=1&amp;qty=2", allRes);
+            TestAssert.bodyContains("BOGO Applied", allRes);
 
-            let isoMd = Response.body(isolatedApp(Request.get("/_behaviors/spec.md")));
-            assertTrue(String.contains({substr = "POST /cart/add"}, isoMd));
-            assertTrue(String.contains({substr = "Restricted staff cannot open denied admin modules"}, isoMd));
+            let filteredRes = isolatedApp(Request.get("/_behaviors?persona=Admin&q=acl"));
+            TestAssert.ok(filteredRes);
+            TestAssert.bodyContains("Restricted staff cannot open denied admin modules", filteredRes);
+            TestAssert.bodyNotContains("Buy-One-Get-One promo", filteredRes);
+
+            let isoMdRes = isolatedApp(Request.get("/_behaviors/spec.md"));
+            TestAssert.ok(isoMdRes);
+            TestAssert.bodyContains("POST /cart/add", isoMdRes);
+            TestAssert.bodyContains("Restricted staff cannot open denied admin modules", isoMdRes);
 
             let _ = (new JFile("${tmpDir}/test-shopper-applies-bogo-promo.json")).delete();
             let _ = (new JFile("${tmpDir}/test-admin-enforces-acl-permissions.json")).delete();

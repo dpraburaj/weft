@@ -1,11 +1,11 @@
 mod Tests.Pricing.TierPricingAndCatalogRules {
-    use Assert.{assertEq, assertTrue}
+    use Assert.assertEq
     use Shared.Domain
     use Shared.Domain.{CartLine, GiftCard, PromoCode, ShippingRate, TaxRule}
     use Shared.PricingEngine
     use Shared.PricingEngine.{CatalogPriceRule, TableRateRule, TierPrice}
     use Support.E2EHarness
-    use Support.E2EHarness.E2EContext
+    use weft::Weft.Behavior
     use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
@@ -13,49 +13,62 @@ mod Tests.Pricing.TierPricingAndCatalogRules {
     /// Buying 3+ units of Nova Studio (#2, base $24) auto-applies $21/unit ($63 total) in Cart & Checkout.
     @Test
     pub def testBuyingThreeUnitsAutoAppliesVolumeTierPriceInCartAndCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Buying three units auto applies volume tier price in cart and checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Buying three units auto-applies volume tier price in cart and checkout", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
-            let _ = TestSession.get("/", app, cust);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
-                ("product_id", "2") :: ("quantity", "3") :: Nil, app, cust));
-            let cart = TestSession.get("/cart", app, cust);
-            TestAssert.ok(cart);
-            TestAssert.bodyContains("$63.00", cart);
 
-            let _ = TestSession.get("/checkout", app, cust);
-            let chk = TestSession.postFormWithCsrf("/checkout",
-                ("customer_email", "ada@example.com") :: ("shipping_name", "Ada") ::
-                ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
-                ("postal_code", "97209") :: ("country", "United States") ::
-                ("shipping_method", "pickup") :: ("payment_method", "card") :: ("payment_token", "tok_visa_ok") :: Nil,
-                app, cust);
-            TestAssert.status(303, chk);
-            let loc = Response.header("Location", chk) |> Option.getWithDefault("/orders/1");
-            let rec = TestSession.get(loc, app, cust);
-            TestAssert.ok(rec);
-            TestAssert.bodyContains("$63.00", rec)
+            Behavior.action("Shopper signs in and adds 3 units of Nova Studio to cart", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
+                let _ = TestSession.get("/", app, cust);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
+                    ("product_id", "2") :: ("quantity", "3") :: Nil, app, cust))
+            });
+
+            Behavior.action("Cart automatically applies the $21/unit volume tier price ($63.00 total)", () -> {
+                let cart = TestSession.get("/cart", app, cust);
+                TestAssert.ok(cart);
+                TestAssert.bodyContains("$63.00", cart)
+            });
+
+            Behavior.action("Shopper completes checkout and receipt preserves the $63.00 tier total", () -> {
+                let _ = TestSession.get("/checkout", app, cust);
+                let chk = TestSession.postFormWithCsrf("/checkout",
+                    ("customer_email", "ada@example.com") :: ("shipping_name", "Ada") ::
+                    ("address", "12 Engine Way") :: ("city", "Portland") :: ("region", "OR") ::
+                    ("postal_code", "97209") :: ("country", "United States") ::
+                    ("shipping_method", "pickup") :: ("payment_method", "card") :: ("payment_token", "tok_visa_ok") :: Nil,
+                    app, cust);
+                TestAssert.status(303, chk);
+                let loc = TestAssert.redirectLocation(chk);
+                let rec = TestSession.get(loc, app, cust);
+                TestAssert.ok(rec);
+                TestAssert.bodyContains("$63.00", rec)
+            })
         })
 
     /// Admin creates a 10% off 'audio' Catalog Price Rule -> cart automatically discounts audio items.
     @Test
     pub def testAdminCategoryPriceRuleAutoDiscountsMatchingItemsInCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin category price rule auto discounts matching items in cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin category price rule auto-discounts matching items in cart", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let _ = TestSession.get("/admin/pricing", app, admin);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/rules",
-                ("name", "Audio 10% Flash Sale") :: ("category", "audio") ::
-                ("customer_group_id", "") :: ("discount_kind", "percent") :: ("discount_value", "10") :: Nil,
-                app, admin));
 
-            let _ = TestSession.get("/", app, shopper);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
-                ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper));
-            let cart = TestSession.get("/cart", app, shopper);
-            TestAssert.ok(cart);
-            TestAssert.bodyContains("$19.80", cart)
+            Behavior.action("Admin creates a 10% off Catalog Price Rule for the audio category", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/pricing", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/rules",
+                    ("name", "Audio 10% Flash Sale") :: ("category", "audio") ::
+                    ("customer_group_id", "") :: ("discount_kind", "percent") :: ("discount_value", "10") :: Nil,
+                    app, admin))
+            });
+
+            Behavior.action("Shopper adds an audio item to cart and sees automatic 10% discount ($19.80)", () -> {
+                let _ = TestSession.get("/", app, shopper);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
+                    ("product_id", "1") :: ("quantity", "1") :: Nil, app, shopper));
+                let cart = TestSession.get("/cart", app, shopper);
+                TestAssert.ok(cart);
+                TestAssert.bodyContains("$19.80", cart)
+            })
         })
 
     /// Assigning Ada to Wholesale (Group #2, tax_exempt=true) removes California sales tax.
@@ -64,19 +77,30 @@ mod Tests.Pricing.TierPricingAndCatalogRules {
         E2EHarness.behavior("Cart, Pricing & Promotions", "Customer", "Wholesale customer group pays zero tax at checkout", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let ada = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let _ = TestSession.get("/admin/pricing", app, admin);
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/user-group",
-                ("user_id", "1") :: ("group_id", "2") :: Nil, app, admin));
 
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
-            let _ = TestSession.get("/", app, ada);
-            let _ = TestSession.postFormWithCsrf("/cart/items", ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada);
+            Behavior.action("Admin assigns Ada to the tax-exempt Wholesale customer group", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/pricing", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/pricing/user-group",
+                    ("user_id", "1") :: ("group_id", "2") :: Nil, app, admin))
+            });
 
-            let sumCa = TestSession.hxGet("/checkout/summary?shipping_method=pickup&country=United%20States&region=CA", app, ada);
-            TestAssert.ok(sumCa);
-            TestAssert.bodyContains("$22.00", sumCa);
-            assertTrue(not String.contains({substr = "$23.82"}, Response.body(sumCa)))
+            Behavior.action("Wholesale customer signs in and adds a taxable item to cart", () -> {
+                let _ = E2EHarness.login("ada@example.com", "tech123", app, ada);
+                let _ = TestSession.get("/", app, ada);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/cart/items",
+                    ("product_id", "1") :: ("quantity", "1") :: Nil, app, ada))
+            });
+
+            Behavior.action("California checkout summary charges $22.00 with zero sales tax", () -> {
+                let sumCa = TestSession.hxGet("/checkout/summary?shipping_method=pickup&country=United%20States&region=CA", app, ada);
+                TestAssert.ok(sumCa);
+                TestAssert.bodyContains("$22.00", sumCa);
+                Behavior.verify(
+                    "California sales tax ($23.82 taxed total) is excluded for wholesale customer",
+                    not String.contains({substr = "$23.82"}, Response.body(sumCa))
+                )
+            })
         })
 
     /// Pure pricing math: fixed discounts, dynamic shipping, regional tax, and gift cards.

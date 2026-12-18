@@ -24,21 +24,26 @@ mod Tests.Catalog.TransfersAndCustomData {
                 TestAssert.status(303, createRes);
 
                 let page2 = TestSession.get("/admin/transfers", app, admin);
+                TestAssert.ok(page2);
                 TestAssert.bodyContains("PO-2026-DAC", page2);
                 TestAssert.bodyContains("draft", page2)
             });
 
-            Behavior.action("Admin marks PO-2026-DAC in-transit and then receives all 15 units into stock", () -> {
+            Behavior.action("Admin marks PO-2026-DAC as in-transit", () -> {
                 let transitRes = TestSession.postFormWithCsrf("/admin/transfers/1/in-transit", Nil, app, admin);
                 TestAssert.status(303, transitRes);
                 let pageTransit = TestSession.get("/admin/transfers", app, admin);
-                TestAssert.bodyContains("in_transit", pageTransit);
+                TestAssert.ok(pageTransit);
+                TestAssert.bodyContains("in_transit", pageTransit)
+            });
 
+            Behavior.action("Admin receives all 15 units and confirms stock increments to 39", () -> {
                 let recRes = TestSession.postFormWithCsrf("/admin/transfers/1/receive",
                     ("qty_received", "15") :: Nil,
                     app, admin);
                 TestAssert.status(303, recRes);
                 let pageDone = TestSession.get("/admin/transfers", app, admin);
+                TestAssert.ok(pageDone);
                 TestAssert.bodyContains("received", pageDone);
                 TestAssert.bodyContains("Stock: 39", pageDone)
             })
@@ -51,7 +56,7 @@ mod Tests.Catalog.TransfersAndCustomData {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
-            Behavior.action("Admin creates audio_engineer metaobject and attaches warranty metafield to Pulse DAC", () -> {
+            Behavior.action("Admin signs in and creates the audio_engineer metaobject definition and entry", () -> {
                 let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
                 let _ = TestSession.get("/admin/custom-data", app, admin);
 
@@ -65,8 +70,10 @@ mod Tests.Catalog.TransfersAndCustomData {
                     ("fields_json", "{\"name\":\"Linus\",\"specialty\":\"Balanced DACs\"}") ::
                     ("storefront_visible", "1") :: Nil,
                     app, admin);
-                TestAssert.status(303, entryRes);
+                TestAssert.status(303, entryRes)
+            });
 
+            Behavior.action("Admin attaches a storefront-visible warranty metafield to Pulse USB-C DAC", () -> {
                 let mfRes = TestSession.postFormWithCsrf("/admin/custom-data/metafields",
                     ("owner_type", "product") :: ("owner_id", "1") ::
                     ("namespace", "warranty") :: ("field_key", "coverage") ::
@@ -76,6 +83,7 @@ mod Tests.Catalog.TransfersAndCustomData {
                 TestAssert.status(303, mfRes);
 
                 let page = TestSession.get("/admin/custom-data", app, admin);
+                TestAssert.ok(page);
                 TestAssert.bodyContains("linus-lab", page);
                 TestAssert.bodyContains("5-Year Studio Warranty", page)
             });
@@ -119,7 +127,7 @@ mod Tests.Catalog.TransfersAndCustomData {
                 TestAssert.bodyContains("Berlin Logistics", lvPage)
             });
 
-            Behavior.action("Admin transfers 6 units from San Francisco Hub to Berlin Logistics and verifies updated warehouse counts", () -> {
+            Behavior.action("Admin creates and receives a 6-unit transfer from San Francisco Hub to Berlin Logistics", () -> {
                 let _ = TestSession.get("/admin/transfers", app, admin);
                 TestAssert.status(303, TestSession.postFormWithCsrf("/admin/transfers",
                     ("reference_code", "XFER-SF-BER") :: ("source_location", "San Francisco Hub") ::
@@ -127,7 +135,10 @@ mod Tests.Catalog.TransfersAndCustomData {
                     app, admin));
                 TestAssert.status(303, TestSession.postFormWithCsrf("/admin/transfers/1/receive",
                     ("qty_received", "6") :: Nil,
-                    app, admin));
+                    app, admin))
+            });
+
+            Behavior.action("Admin checks per-location inventory levels to confirm updated warehouse counts", () -> {
                 let lvAfter = TestSession.get("/admin/inventory/levels", app, admin);
                 TestAssert.ok(lvAfter);
                 TestAssert.bodyContains("<td>14</td>", lvAfter);

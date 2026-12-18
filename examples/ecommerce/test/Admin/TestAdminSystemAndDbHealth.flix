@@ -5,6 +5,7 @@ mod Tests.Admin.SystemAndDbHealth {
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
     use Time.Clock
+    use weft::Weft.Behavior
     use weft::Weft.Cache
     use weft::Weft.ClientRequest
     use weft::Weft.Db.Sqlite
@@ -27,36 +28,76 @@ mod Tests.Admin.SystemAndDbHealth {
     pub def testAdminFlushesStorefrontCacheAndReindexesCatalogIndexers(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin flushes storefront cache and reindexes catalog indexers", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let sysPg = TestSession.get("/admin/system", app, admin);
-            TestAssert.ok(sysPg);
-            TestAssert.bodyContains("catalog_product_price", sysPg);
-            TestAssert.bodyContains("inventory_stock_ledger", sysPg);
 
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/cache/flush", Nil, app, admin));
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/reindex/catalog_product_price", Nil, app, admin));
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/reindex-all", Nil, app, admin));
-            let sysAfter = TestSession.get("/admin/system", app, admin);
-            TestAssert.bodyContains("Successfully reindexed", sysAfter)
+            Behavior.action("Sign in as admin and inspect registered catalog indexers", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let sysPg = TestSession.get("/admin/system", app, admin);
+                TestAssert.ok(sysPg);
+                TestAssert.bodyContains("catalog_product_price", sysPg);
+                TestAssert.bodyContains("inventory_stock_ledger", sysPg)
+            });
+
+            Behavior.action("Flush the storefront cache", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/cache/flush", Nil, app, admin))
+            });
+
+            Behavior.action("Reindex the catalog price indexer and trigger a full reindex", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/reindex/catalog_product_price", Nil, app, admin));
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/system/reindex-all", Nil, app, admin))
+            });
+
+            Behavior.action("Reload system operations and confirm reindex completion message", () -> {
+                let sysAfter = TestSession.get("/admin/system", app, admin);
+                TestAssert.ok(sysAfter);
+                TestAssert.bodyContains("Successfully reindexed", sysAfter)
+            })
         })
 
-    /// Observability & storefront public JSON API: /healthz, /metrics, /api/products, /api/collections, SSE.
+    /// Observability liveness probe and Prometheus metrics endpoint respond OK.
     @Test
-    pub def testHealthzMetricsStorefrontJsonApiAndCatalogSseRespondOk(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Healthz metrics storefront JSON API and catalog SSE respond ok", (_ctx, app) -> region rc {
+    pub def testHealthzAndPrometheusMetricsRespondOk(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Operator", "Healthz liveness probe and Prometheus metrics respond OK", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
-            TestAssert.ok(TestSession.get("/healthz", app, client));
-            let met = TestSession.get("/metrics", app, client);
-            TestAssert.ok(met);
-            TestAssert.bodyContains("weft_http_requests_total", met);
 
-            let prods = TestSession.get("/api/products", app, client);
-            TestAssert.ok(prods);
-            TestAssert.bodyContains("AUD-DAC-01", prods);
-            TestAssert.ok(TestSession.get("/api/collections", app, client));
-            let sse = TestSession.get("/api/events/catalog", app, client);
-            TestAssert.ok(sse);
-            TestAssert.bodyContains("event: catalog.summary", sse)
+            Behavior.action("Check liveness probe at /healthz", () -> {
+                TestAssert.ok(TestSession.get("/healthz", app, client))
+            });
+
+            Behavior.action("Scrape /metrics and confirm HTTP request counter is exported", () -> {
+                let met = TestSession.get("/metrics", app, client);
+                TestAssert.ok(met);
+                TestAssert.bodyContains("weft_http_requests_total", met)
+            })
+        })
+
+    /// Public storefront JSON API lists catalog products and collections.
+    @Test
+    pub def testPublicStorefrontJsonApiListsProductsAndCollections(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Public storefront JSON API lists products and collections", (_ctx, app) -> region rc {
+            let client = TestSession.make(rc);
+
+            Behavior.action("Fetch public product catalog JSON from /api/products", () -> {
+                let prods = TestSession.get("/api/products", app, client);
+                TestAssert.ok(prods);
+                TestAssert.bodyContains("AUD-DAC-01", prods)
+            });
+
+            Behavior.action("Fetch public collections JSON from /api/collections", () -> {
+                TestAssert.ok(TestSession.get("/api/collections", app, client))
+            })
+        })
+
+    /// Catalog Server-Sent Events stream emits catalog summary updates.
+    @Test
+    pub def testCatalogSseStreamEmitsSummaryEvent(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Catalog SSE stream emits catalog summary events", (_ctx, app) -> region rc {
+            let client = TestSession.make(rc);
+
+            Behavior.action("Connect to /api/events/catalog and confirm catalog.summary SSE event", () -> {
+                let sse = TestSession.get("/api/events/catalog", app, client);
+                TestAssert.ok(sse);
+                TestAssert.bodyContains("event: catalog.summary", sse)
+            })
         })
 
     /// Verifies that all 58 live SQLite tables match their declared TableCodecs with zero drift and zero uncovered tables.

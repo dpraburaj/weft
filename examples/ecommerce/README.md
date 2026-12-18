@@ -117,7 +117,7 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 118 feature-mirrored tests (109 dual-mode E2E behaviors + 9 contract/unit checks; default E2E_MODE=both generates build/behaviors/*.json for /_behaviors!)
+# Run all 145 feature-mirrored tests (135 dual-mode E2E behaviors + 10 contract/unit checks; default E2E_MODE=both generates build/behaviors/*.json for /_behaviors!)
 flix test
 
 # Run E2E behaviors in pure zero-IO mode or real SQLite handler mode:

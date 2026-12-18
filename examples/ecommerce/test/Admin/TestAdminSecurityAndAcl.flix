@@ -8,103 +8,145 @@ mod Tests.Admin.SecurityAndAcl {
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
 
-    /// Anonymous requests to /admin redirect to /login (303); regular customers receive 403 Forbidden.
+    /// Anonymous requests to /admin routes redirect to /login (303).
     @Test
-    pub def testAnonymousUserRedirectsToLoginAndCustomerGetsForbiddenOnAdmin(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Customer", "Anonymous user redirects to login and customer gets forbidden on admin", (_ctx, app) -> region rc {
+    pub def testAnonymousVisitorRedirectsToLoginOnAdminRoutes(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Guest", "Anonymous visitor is redirected to login on admin routes", (_ctx, app) -> region rc {
             let anon = TestSession.make(rc);
+
+            Behavior.action("Request the admin dashboard anonymously and confirm redirect to /login", () -> {
+                let rAnon = TestSession.get("/admin", app, anon);
+                TestAssert.status(303, rAnon);
+                TestAssert.redirectsTo("/login", rAnon)
+            });
+
+            Behavior.action("Request admin pricing and security routes anonymously and confirm 303 redirects", () -> {
+                TestAssert.status(303, TestSession.get("/admin/pricing", app, anon));
+                TestAssert.status(303, TestSession.get("/admin/security", app, anon))
+            })
+        })
+
+    /// Regular customers receive 403 Forbidden on all protected /admin routes.
+    @Test
+    pub def testRegularCustomerReceivesForbiddenOnAdminRoutes(): Unit \ {IO, Assert} =
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Customer", "Regular customer receives 403 Forbidden on admin routes", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
 
-            let rAnon1 = TestSession.get("/admin", app, anon);
-            TestAssert.status(303, rAnon1);
-            assertEq(expected = Some("/login"), Response.header("Location", rAnon1));
-            TestAssert.status(303, TestSession.get("/admin/pricing", app, anon));
-            TestAssert.status(303, TestSession.get("/admin/security", app, anon));
+            Behavior.action("Sign in as a regular storefront customer", () -> {
+                TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, cust))
+            });
 
-            let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
-            TestAssert.status(403, TestSession.get("/admin", app, cust));
-            TestAssert.status(403, TestSession.get("/admin/pricing", app, cust));
-            TestAssert.status(403, TestSession.get("/admin/invoices", app, cust));
-            TestAssert.status(403, TestSession.get("/admin/security", app, cust));
-            TestAssert.status(403, TestSession.get("/admin/system", app, cust))
+            Behavior.action("Request protected admin sections and confirm 403 Forbidden", () -> {
+                TestAssert.forbidden(TestSession.get("/admin", app, cust));
+                TestAssert.forbidden(TestSession.get("/admin/pricing", app, cust));
+                TestAssert.forbidden(TestSession.get("/admin/invoices", app, cust));
+                TestAssert.forbidden(TestSession.get("/admin/security", app, cust));
+                TestAssert.forbidden(TestSession.get("/admin/system", app, cust))
+            })
         })
 
     /// Admin creates a custom ACL permission role and assigns it to a staff user.
     @Test
     pub def testAdminCreatesCustomPermissionRoleAndAssignsIt(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin creates custom permission role and assigns it", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin creates a custom ACL permission role and assigns it to staff", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let secPg = TestSession.get("/admin/security", app, admin);
-            TestAssert.ok(secPg);
-            TestAssert.bodyContains("Super Administrator", secPg);
-            TestAssert.bodyContains("Catalog Manager", secPg);
 
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/security/roles",
-                ("code", "warehouse_lead") :: ("name", "Warehouse Lead") :: ("permissions", "catalog,sales,system") :: Nil,
-                app, admin));
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/security/assign-role",
-                ("user_id", "2") :: ("role_code", "warehouse_lead") :: Nil, app, admin));
+            Behavior.action("Sign in as admin and open the security roles screen", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let secPg = TestSession.get("/admin/security", app, admin);
+                TestAssert.ok(secPg);
+                TestAssert.bodyContains("Super Administrator", secPg);
+                TestAssert.bodyContains("Catalog Manager", secPg)
+            });
 
-            let secAfter = TestSession.get("/admin/security", app, admin);
-            TestAssert.ok(secAfter);
-            TestAssert.bodyContains("Warehouse Lead", secAfter);
-            TestAssert.bodyContains("warehouse_lead", secAfter)
+            Behavior.action("Create the Warehouse Lead role and assign it to a staff account", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/security/roles",
+                    ("code", "warehouse_lead") :: ("name", "Warehouse Lead") :: ("permissions", "catalog,sales,system") :: Nil,
+                    app, admin));
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/security/assign-role",
+                    ("user_id", "2") :: ("role_code", "warehouse_lead") :: Nil, app, admin))
+            });
+
+            Behavior.action("Reload security settings and confirm the custom role is active", () -> {
+                let secAfter = TestSession.get("/admin/security", app, admin);
+                TestAssert.ok(secAfter);
+                TestAssert.bodyContains("Warehouse Lead", secAfter);
+                TestAssert.bodyContains("warehouse_lead", secAfter)
+            })
         })
 
     /// Runtime Admin ACL: catalog_manager can access /admin/products & /admin/cms-blocks, but gets 403 on /admin/orders & /admin/security.
     @Test
     pub def testAdminDowngradedToCatalogManagerGets403OnOrdersAndSecurityRoutes(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin downgraded to catalog manager gets 403 on orders and security routes", (_ctx, app) -> region rc {
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Catalog manager accesses catalog tools but gets 403 on orders and security", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let _ = TestSession.get("/admin/security", app, admin);
 
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/security/assign-role",
-                ("user_id", "2") :: ("role_code", "catalog_manager") :: Nil, app, admin));
+            Behavior.action("Sign in as admin and assign the catalog_manager role", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/security", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/security/assign-role",
+                    ("user_id", "2") :: ("role_code", "catalog_manager") :: Nil, app, admin))
+            });
 
-            TestAssert.ok(TestSession.get("/admin/products", app, admin));
-            TestAssert.ok(TestSession.get("/admin/cms-blocks", app, admin));
-            TestAssert.ok(TestSession.get("/admin/pricing", app, admin));
+            Behavior.action("Confirm catalog manager can open products, CMS blocks, and pricing", () -> {
+                TestAssert.ok(TestSession.get("/admin/products", app, admin));
+                TestAssert.ok(TestSession.get("/admin/cms-blocks", app, admin));
+                TestAssert.ok(TestSession.get("/admin/pricing", app, admin))
+            });
 
-            TestAssert.status(403, TestSession.get("/admin/orders", app, admin));
-            TestAssert.status(403, TestSession.get("/admin/invoices", app, admin));
-            TestAssert.status(403, TestSession.get("/admin/security", app, admin));
-            TestAssert.status(403, TestSession.get("/admin/system", app, admin))
+            Behavior.action("Confirm catalog manager receives 403 Forbidden on orders, invoices, security, and system", () -> {
+                TestAssert.forbidden(TestSession.get("/admin/orders", app, admin));
+                TestAssert.forbidden(TestSession.get("/admin/invoices", app, admin));
+                TestAssert.forbidden(TestSession.get("/admin/security", app, admin));
+                TestAssert.forbidden(TestSession.get("/admin/system", app, admin))
+            })
         })
 
     /// TOTP 2FA setup: generate Base32 secret -> reject wrong code -> verify live TOTP code & enable -> disable.
     @Test
     pub def testAdminSetsUpVerifiesEnablesAndDisablesTotpTwoFactorAuth(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin sets up verifies enables and disables TOTP 2FA auth", (ctx, app) -> region rc {
+        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin enrolls in TOTP 2FA, rejects an invalid code, enables, and disables it", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
-            let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
-            let _ = TestSession.get("/admin/security", app, admin);
 
-            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/setup", Nil, app, admin));
-            let setupPg = TestSession.get("/admin/security", app, admin);
-            TestAssert.ok(setupPg);
-            TestAssert.bodyContains("otpauth://totp/", setupPg);
+            let secret = Behavior.action("Sign in as admin and generate a new TOTP 2FA provisioning secret", () -> {
+                let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
+                let _ = TestSession.get("/admin/security", app, admin);
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/setup", Nil, app, admin));
+                let setupPg = TestSession.get("/admin/security", app, admin);
+                TestAssert.ok(setupPg);
+                TestAssert.bodyContains("otpauth://totp/", setupPg);
+                match E2EHarness.extractTotpSecret(Response.body(setupPg)) {
+                    case None => { Assert.fail("Expected otpauth secret on /admin/security"); "" }
+                    case Some(s) =>
+                        Behavior.verify("Extracted TOTP provisioning secret is non-empty", not String.isEmpty(s));
+                        s
+                }
+            });
 
-            match E2EHarness.extractTotpSecret(Response.body(setupPg)) {
-                case None => Assert.fail("Expected otpauth secret on /admin/security")
-                case Some(secret) =>
-                    TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/enable", ("totp_code", "000000") :: Nil, app, admin));
-                    let afterBad = TestSession.get("/admin/security", app, admin);
-                    TestAssert.bodyContains("Invalid 6-digit TOTP code", afterBad);
+            Behavior.action("Submit an invalid 6-digit TOTP code and confirm enrollment is rejected", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/enable", ("totp_code", "000000") :: Nil, app, admin));
+                let afterBad = TestSession.get("/admin/security", app, admin);
+                TestAssert.ok(afterBad);
+                TestAssert.bodyContains("Invalid 6-digit TOTP code", afterBad)
+            });
 
-                    match Totp.generateCode(secret, ctx#nowMs) {
-                        case Err(e) => Assert.fail("Totp.generateCode failed: ${e}")
-                        case Ok(validCode) =>
-                            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/enable", ("totp_code", validCode) :: Nil, app, admin));
-                            let afterGood = TestSession.get("/admin/security", app, admin);
-                            TestAssert.bodyContains("ENABLED", afterGood);
+            Behavior.action("Submit the valid RFC 6238 TOTP code and confirm 2FA is enabled", () -> {
+                match Totp.generateCode(secret, ctx#nowMs) {
+                    case Err(e) => Assert.fail("Totp.generateCode failed: ${e}")
+                    case Ok(validCode) =>
+                        TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/enable", ("totp_code", validCode) :: Nil, app, admin));
+                        let afterGood = TestSession.get("/admin/security", app, admin);
+                        TestAssert.ok(afterGood);
+                        TestAssert.bodyContains("ENABLED", afterGood)
+                }
+            });
 
-                            TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/disable", Nil, app, admin));
-                            let afterDis = TestSession.get("/admin/security", app, admin);
-                            TestAssert.bodyContains("Verify &amp; Enable 2FA", afterDis)
-                    }
-            }
+            Behavior.action("Disable 2FA and confirm security screen returns to setup state", () -> {
+                TestAssert.status(303, TestSession.postFormWithCsrf("/admin/2fa/disable", Nil, app, admin));
+                let afterDis = TestSession.get("/admin/security", app, admin);
+                TestAssert.ok(afterDis);
+                TestAssert.bodyContainsText("Verify & Enable 2FA", afterDis)
+            })
         })
 
     /// Admin with enabled TOTP is gated at /login/2fa before gaining /admin access.
@@ -112,6 +154,7 @@ mod Tests.Admin.SecurityAndAcl {
     pub def testAdminWithTotpEnabledMustPassTwoFactorChallengeBeforeAdminAccess(): Unit \ {IO, Assert} =
         E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin with TOTP enabled must pass 2FA challenge before admin access", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
+
             let validCode = Behavior.action("Admin enables RFC 6238 TOTP 2FA on their account", () -> {
                 let _ = E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin);
                 let _ = TestSession.get("/admin/security", app, admin);
@@ -130,7 +173,7 @@ mod Tests.Admin.SecurityAndAcl {
                 }
             });
 
-            Behavior.action("Signing back in redirects to /login/2fa and blocks /admin until verified", () -> {
+            Behavior.action("Sign back in, confirm /admin stays blocked, and open the /login/2fa challenge", () -> {
                 TestAssert.status(303, TestSession.postFormWithCsrf("/logout", Nil, app, admin));
                 let _ = TestSession.get("/login", app, admin);
                 let loginResp = TestSession.postFormWithCsrf("/login",
@@ -138,16 +181,19 @@ mod Tests.Admin.SecurityAndAcl {
                 TestAssert.redirectsTo("/login/2fa", loginResp);
 
                 let blocked = TestSession.get("/admin", app, admin);
-                TestAssert.redirectsTo("/login", blocked)
-            });
+                TestAssert.redirectsTo("/login", blocked);
 
-            Behavior.action("Wrong TOTP code is rejected (422) while valid code unlocks /admin", () -> {
                 let chalPg = TestSession.get("/login/2fa", app, admin);
                 TestAssert.ok(chalPg);
-                TestAssert.bodyContains("Two-Factor", chalPg);
-                let badPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", "000000") :: Nil, app, admin);
-                TestAssert.status(422, badPost);
+                TestAssert.bodyContains("Two-Factor", chalPg)
+            });
 
+            Behavior.action("Submit an invalid TOTP code on /login/2fa and receive 422 Unprocessable", () -> {
+                let badPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", "000000") :: Nil, app, admin);
+                TestAssert.unprocessable(badPost)
+            });
+
+            Behavior.action("Submit the valid TOTP code and unlock the /admin dashboard", () -> {
                 let okPost = TestSession.postFormWithCsrf("/login/2fa", ("totp_code", validCode) :: Nil, app, admin);
                 TestAssert.redirectsTo("/admin", okPost);
                 TestAssert.ok(TestSession.get("/admin", app, admin))
