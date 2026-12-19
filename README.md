@@ -23,7 +23,7 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.24.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.25.0", mount = "weft", security = "unrestricted" }
 ```
 
 Requires **Flix 0.82.2+** and **JDK 21+**.
