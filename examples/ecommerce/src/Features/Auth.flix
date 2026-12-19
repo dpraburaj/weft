@@ -1,6 +1,7 @@
 pub mod Features.Auth {
     use Features.Auth.UserStore
-    use weft::Weft.Principal
+    use weft::Weft.Auth
+    use weft::Weft.Auth.Principal
 
     ///
     /// Session principal loader used by Weft auth middlewares (`optionalSessionAuth`, `sessionAuthOrRedirect`).
@@ -12,7 +13,7 @@ pub mod Features.Auth {
             case Some(uid) =>
                 UserStore.findById(uid) |> Option.map(u -> {
                     let roles = if (u#role == "admin") "admin" :: "customer" :: Nil else "customer" :: Nil;
-                    Principal.make("${u#id}", u#name, roles)
+                    Auth.makePrincipal("${u#id}", u#name, roles)
                 })
         }
 

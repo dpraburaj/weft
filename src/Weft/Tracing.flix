@@ -1,13 +1,18 @@
 pub mod Weft.Tracing {
     use Time.Clock
-    use Weft.ClientRequest
+    use Weft.App
     use Weft.DbError
+    use Weft.HttpClient
+    use Weft.HttpClient.ClientRequest
     use Weft.HttpError
     use Weft.Json
     use Weft.Random
-    use Weft.Span
-    use Weft.TraceContext
+    use Weft.Request
+    use Weft.Response
+    use Weft.Status
     use Weft.Tracing
+    use Weft.Tracing.Span
+    use Weft.Tracing.TraceContext
 
     import java.util.Objects
     import java.lang.Throwable
@@ -26,20 +31,269 @@ pub mod Weft.Tracing {
         def recordSpan(span: Span): Unit
     }
 
+    // --- TraceContext ---
+
+    ///
+    /// Immutable W3C Trace Context (`traceparent`) carrying a 16-byte trace ID (32 lowercase hex),
+    /// an 8-byte span ID (16 lowercase hex), and an 8-bit trace-flags field (2 lowercase hex,
+    /// e.g. `"01"` for sampled).
+    ///
+    pub enum TraceContext {
+        case TraceContext({
+            traceId = String,
+            spanId  = String,
+            flags   = String
+        })
+    }
+
+    instance Eq[TraceContext] {
+        pub def eq(a: TraceContext, b: TraceContext): Bool =
+            let TraceContext.TraceContext(x) = a;
+            let TraceContext.TraceContext(y) = b;
+            x#traceId == y#traceId and x#spanId == y#spanId and x#flags == y#flags
+    }
+
+    instance ToString[TraceContext] {
+        pub def toString(ctx: TraceContext): String = toTraceparent(ctx)
+    }
+
+    ///
+    /// Immutable completed distributed tracing span (OTLP-friendly model).
+    ///
+    pub enum Span {
+        case Span({
+            name         = String,
+            kind         = String,
+            traceId      = String,
+            spanId       = String,
+            parentSpanId = Option[String],
+            startMs      = Int64,
+            endMs        = Int64,
+            statusOk     = Bool,
+            errorMessage = Option[String],
+            attributes   = Map[String, String]
+        })
+    }
+
+    instance Eq[Span] {
+        pub def eq(a: Span, b: Span): Bool =
+            let Span.Span(x) = a;
+            let Span.Span(y) = b;
+            x#name == y#name and
+            x#kind == y#kind and
+            x#traceId == y#traceId and
+            x#spanId == y#spanId and
+            x#parentSpanId == y#parentSpanId and
+            x#startMs == y#startMs and
+            x#endMs == y#endMs and
+            x#statusOk == y#statusOk and
+            x#errorMessage == y#errorMessage and
+            x#attributes == y#attributes
+    }
+
+    pub def traceId(ctx: TraceContext): String = let TraceContext.TraceContext(r) = ctx; r#traceId
+    pub def spanId(ctx: TraceContext): String  = let TraceContext.TraceContext(r) = ctx; r#spanId
+    pub def flags(ctx: TraceContext): String   = let TraceContext.TraceContext(r) = ctx; r#flags
+
+    ///
+    /// Returns `true` if the W3C sampled flag (bit 0) is set (`flags` ends with odd hex digit).
+    ///
+    pub def isSampled(ctx: TraceContext): Bool = {
+        let f = flags(ctx);
+        if (String.length(f) == 2)
+            match hexDigitVal(String.charAt(1, f)) {
+                case Some(n) => Int32.bitwiseAnd(n, 1) == 1
+                case None    => false
+            }
+        else
+            false
+    }
+
+    ///
+    /// Creates a brand-new root `TraceContext` using `Random` (sampled `"01"` by default).
+    ///
+    pub def newRoot(): TraceContext \ Random =
+        TraceContext.TraceContext({
+            traceId = nonZeroHex(16),
+            spanId  = nonZeroHex(8),
+            flags   = "01"
+        })
+
+    ///
+    /// Creates a child `TraceContext` sharing `parent`'s `traceId` and `flags` with a fresh `spanId`.
+    ///
+    pub def newChild(parent: TraceContext): TraceContext \ Random =
+        TraceContext.TraceContext({
+            traceId = traceId(parent),
+            spanId  = nonZeroHex(8),
+            flags   = flags(parent)
+        })
+
+    ///
+    /// Serializes `ctx` into a W3C `traceparent` header value:
+    /// `"00-<traceId>-<spanId>-<flags>"`.
+    ///
+    pub def toTraceparent(ctx: TraceContext): String =
+        "00-${traceId(ctx)}-${spanId(ctx)}-${flags(ctx)}"
+
+    ///
+    /// Parses and validates a W3C `traceparent` header value per the W3C Trace Context Level 1 spec:
+    /// - Rejects version `"ff"`, non-hex characters, wrong field lengths, and all-zero `traceId`/`spanId`.
+    /// - Normalizes hex fields to lowercase.
+    ///
+    pub def parseTraceparent(raw: String): Option[TraceContext] = {
+        let trimmed = String.toLowerCase(String.trim(raw));
+        let parts = String.splitOn({substr = "-"}, trimmed);
+        match parts {
+            case ver :: tid :: sid :: flg :: _ =>
+                if (isValidHex(2, ver) and ver != "ff" and
+                    isValidHex(32, tid) and not isAllZero(tid) and
+                    isValidHex(16, sid) and not isAllZero(sid) and
+                    isValidHex(2, flg))
+                    Some(TraceContext.TraceContext({
+                        traceId = tid,
+                        spanId  = sid,
+                        flags   = flg
+                    }))
+                else
+                    None
+            case _ =>
+                None
+        }
+    }
+
+    ///
+    /// Attaches the W3C `traceparent` header for `ctx` to an outbound `ClientRequest` for
+    /// distributed tracing propagation across microservices.
+    ///
+    pub def injectTraceContext(ctx: TraceContext, req: ClientRequest): ClientRequest =
+        HttpClient.withHeader("traceparent", toTraceparent(ctx), req)
+
+    def nonZeroHex(numBytes: Int32): String \ Random = {
+        let candidate = Random.tokenHex(numBytes);
+        if (isAllZero(candidate)) {
+            let len = String.length(candidate);
+            if (len > 0) String.sliceLeft({end = len - 1}, candidate) + "1" else "1"
+        } else {
+            candidate
+        }
+    }
+
+    def isValidHex(expectedLen: Int32, s: String): Bool =
+        if (String.length(s) != expectedLen)
+            false
+        else {
+            def loop(i: Int32): Bool =
+                if (i >= expectedLen) true
+                else match hexDigitVal(String.charAt(i, s)) {
+                    case Some(_) => loop(i + 1)
+                    case None    => false
+                };
+            loop(0)
+        }
+
+    def isAllZero(s: String): Bool = {
+        let len = String.length(s);
+        def loop(i: Int32): Bool =
+            if (i >= len) true
+            else if (String.charAt(i, s) == '0') loop(i + 1)
+            else false;
+        loop(0)
+    }
+
+    def hexDigitVal(c: Char): Option[Int32] = {
+        let cp = Char.toBmpCodePoint(c);
+        if (cp >= 48 and cp <= 57) Some(cp - 48)
+        else if (cp >= 97 and cp <= 102) Some(10 + cp - 97)
+        else if (cp >= 65 and cp <= 70) Some(10 + cp - 65)
+        else None
+    }
+
+    // --- Span Constructors, Accessors & Serialization ---
+
+    pub def makeSpan(
+        name: String,
+        kind: String,
+        traceId: String,
+        spanId: String,
+        parentSpanId: Option[String],
+        startMs: Int64,
+        endMs: Int64,
+        statusOk: Bool,
+        errorMessage: Option[String],
+        attributes: Map[String, String]
+    ): Span =
+        Span.Span({
+            name         = name,
+            kind         = kind,
+            traceId      = traceId,
+            spanId       = spanId,
+            parentSpanId = parentSpanId,
+            startMs      = startMs,
+            endMs        = endMs,
+            statusOk     = statusOk,
+            errorMessage = errorMessage,
+            attributes   = attributes
+        })
+
+    pub def spanName(s: Span): String                   = let Span.Span(r) = s; r#name
+    pub def spanKind(s: Span): String                   = let Span.Span(r) = s; r#kind
+    pub def spanTraceId(s: Span): String                = let Span.Span(r) = s; r#traceId
+    pub def spanSpanId(s: Span): String                 = let Span.Span(r) = s; r#spanId
+    pub def spanParentSpanId(s: Span): Option[String]   = let Span.Span(r) = s; r#parentSpanId
+    pub def spanStartMs(s: Span): Int64                 = let Span.Span(r) = s; r#startMs
+    pub def spanEndMs(s: Span): Int64                   = let Span.Span(r) = s; r#endMs
+    pub def spanDurationMs(s: Span): Int64              = Int64.max(0i64, spanEndMs(s) - spanStartMs(s))
+    pub def spanStatusOk(s: Span): Bool                 = let Span.Span(r) = s; r#statusOk
+    pub def spanErrorMessage(s: Span): Option[String]   = let Span.Span(r) = s; r#errorMessage
+    pub def spanAttributes(s: Span): Map[String, String] = let Span.Span(r) = s; r#attributes
+
+    ///
+    /// Serializes a `Span` into a structured JSON object suitable for log exporters or
+    /// JSON-based OTLP collectors.
+    ///
+    pub def spanToJson(s: Span): Json = {
+        let Span.Span(r) = s;
+        let attrsJson = Map.toList(r#attributes)
+            |> List.map(match (k, v) -> (k, Json.str(v)))
+            |> Json.obj;
+        let base =
+            ("event",       Json.str("trace.span")) ::
+            ("name",        Json.str(r#name)) ::
+            ("kind",        Json.str(r#kind)) ::
+            ("trace_id",    Json.str(r#traceId)) ::
+            ("span_id",     Json.str(r#spanId)) ::
+            ("start_ms",    Json.int64(r#startMs)) ::
+            ("end_ms",      Json.int64(r#endMs)) ::
+            ("duration_ms", Json.int64(spanDurationMs(s))) ::
+            ("status",      Json.str(if (r#statusOk) "ok" else "error")) ::
+            ("attributes",  attrsJson) ::
+            Nil;
+        let withParent = match r#parentSpanId {
+            case Some(pid) => ("parent_span_id", Json.str(pid)) :: base
+            case None      => base
+        };
+        let withErr = match r#errorMessage {
+            case Some(msg) => ("error", Json.str(msg)) :: withParent
+            case None      => withParent
+        };
+        Json.obj(withErr)
+    }
+
     // --- Ergonomic Helpers ---
 
     ///
     /// Returns the active W3C `traceparent` header string if a trace context is currently active.
     ///
     pub def traceparent(): Option[String] \ Tracing =
-        Option.map(TraceContext.toTraceparent, Tracing.currentContext())
+        Option.map(toTraceparent, Tracing.currentContext())
 
     ///
     /// Injects the active W3C `traceparent` header into an outbound `ClientRequest` (if active).
     ///
     pub def injectClientRequest(req: ClientRequest): ClientRequest \ Tracing =
         match Tracing.currentContext() {
-            case Some(ctx) => TraceContext.injectClientRequest(ctx, req)
+            case Some(ctx) => injectTraceContext(ctx, req)
             case None      => req
         }
 
@@ -61,8 +315,8 @@ pub mod Weft.Tracing {
     def startChildSpan(): (TraceContext, Option[String], Int64) \ {Tracing, Clock, Random} = {
         let parentOpt = Tracing.currentContext();
         let (childCtx, parentSpanId) = match parentOpt {
-            case Some(p) => (TraceContext.newChild(p), Some(TraceContext.spanId(p)))
-            case None    => (TraceContext.newRoot(), None)
+            case Some(p) => (newChild(p), Some(spanId(p)))
+            case None    => (newRoot(), None)
         };
         (childCtx, parentSpanId, Clock.now())
     }
@@ -78,11 +332,11 @@ pub mod Weft.Tracing {
         errorMessage: Option[String]
     ): Unit \ {Tracing, Clock} = {
         let endMs = Clock.now();
-        let span = Span.make(
+        let span = makeSpan(
             name,
             kind,
-            TraceContext.traceId(childCtx),
-            TraceContext.spanId(childCtx),
+            traceId(childCtx),
+            spanId(childCtx),
             parentSpanId,
             startMs,
             endMs,
@@ -103,6 +357,28 @@ pub mod Weft.Tracing {
             if (Objects.isNull(raw)) cls else "${cls}: ${raw}"
         }
 
+    def withSpanCore(
+        name: String,
+        kind: String,
+        attributes: List[(String, String)],
+        errorMsg: e -> String,
+        f: Unit -> Result[e, a] \ ef
+    ): Result[e, a] \ ef + {Tracing, Clock, Random} = {
+        let (childCtx, parentSpanId, startMs) = startChildSpan();
+        let outcome = try {
+            withContext(childCtx, f)
+        } catch {
+            case ex: Throwable =>
+                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
+                rethrow(ex)
+        };
+        match outcome {
+            case Ok(_)  => finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None)
+            case Err(e) => finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(errorMsg(e)))
+        };
+        outcome
+    }
+
     ///
     /// Executes `f` inside a new child span (or root span if none is active), measuring
     /// duration with `Clock.now()`, propagating the child `TraceContext`, and emitting
@@ -115,18 +391,11 @@ pub mod Weft.Tracing {
         kind: String,
         attributes: List[(String, String)],
         f: Unit -> a \ ef
-    ): a \ ef + {Tracing, Clock, Random} = {
-        let (childCtx, parentSpanId, startMs) = startChildSpan();
-        let result = try {
-            withContext(childCtx, f)
-        } catch {
-            case ex: Throwable =>
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
-                rethrow(ex)
-        };
-        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
-        result
-    }
+    ): a \ ef + {Tracing, Clock, Random} =
+        match withSpanCore(name, kind, attributes, (_: Unit) -> "", () -> Ok(f())) {
+            case Ok(v)  => v
+            case Err(_) => unreachable!()
+        }
 
     ///
     /// Like `inSpan`, recording `statusOk = false` when `f` returns `Err(e)` or throws a JVM `Throwable`.
@@ -136,23 +405,8 @@ pub mod Weft.Tracing {
         kind: String,
         attributes: List[(String, String)],
         f: Unit -> Result[e, a] \ ef
-    ): Result[e, a] \ ef + {Tracing, Clock, Random} with ToString[e] = {
-        let (childCtx, parentSpanId, startMs) = startChildSpan();
-        let result = try {
-            withContext(childCtx, f)
-        } catch {
-            case ex: Throwable =>
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
-                rethrow(ex)
-        };
-        match result {
-            case Ok(_) =>
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None)
-            case Err(e) =>
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some("${e}"))
-        };
-        result
-    }
+    ): Result[e, a] \ ef + {Tracing, Clock, Random} with ToString[e] =
+        withSpanCore(name, kind, attributes, e -> "${e}", f)
 
     ///
     /// Like `inSpan`, additionally recording a failed span (`statusOk = false`) if `f` aborts via `Abort`
@@ -163,25 +417,21 @@ pub mod Weft.Tracing {
         kind: String,
         attributes: List[(String, String)],
         f: Unit -> a \ ef
-    ): a \ ef + {Tracing, Clock, Random, Abort} = {
-        let (childCtx, parentSpanId, startMs) = startChildSpan();
-        let result = run {
-            try {
-                withContext(childCtx, f)
-            } catch {
-                case ex: Throwable =>
-                    finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
-                    rethrow(ex)
+    ): a \ ef + {Tracing, Clock, Random, Abort} =
+        match withSpanCore(
+            name,
+            kind,
+            attributes,
+            reason -> RichString.toString(reason),
+            () -> run {
+                Ok(f())
+            } with handler Abort {
+                def abort(reason, _k) = Err(reason)
             }
-        } with handler Abort {
-            def abort(reason, _k) = {
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(RichString.toString(reason)));
-                Abort.abort(reason)
-            }
-        };
-        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
-        result
-    }
+        ) {
+            case Ok(v)       => v
+            case Err(reason) => Abort.abort(reason)
+        }
 
     ///
     /// Like `inSpan`, additionally recording a failed span (`statusOk = false`) if `f` raises `HttpError`
@@ -192,25 +442,21 @@ pub mod Weft.Tracing {
         kind: String,
         attributes: List[(String, String)],
         f: Unit -> a \ ef
-    ): a \ ef + {Tracing, Clock, Random, HttpError} = {
-        let (childCtx, parentSpanId, startMs) = startChildSpan();
-        let result = run {
-            try {
-                withContext(childCtx, f)
-            } catch {
-                case ex: Throwable =>
-                    finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
-                    rethrow(ex)
+    ): a \ ef + {Tracing, Clock, Random, HttpError} =
+        match withSpanCore(
+            name,
+            kind,
+            attributes,
+            match (st, msg) -> "HTTP ${st}: ${msg}",
+            () -> run {
+                Ok(f())
+            } with handler HttpError {
+                def raise(st, msg, _k) = Err((st, msg))
             }
-        } with handler HttpError {
-            def raise(st, msg, _k) = {
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some("HTTP ${st}: ${msg}"));
-                HttpError.raise(st, msg)
-            }
-        };
-        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
-        result
-    }
+        ) {
+            case Ok(v)          => v
+            case Err((st, msg)) => HttpError.raise(st, msg)
+        }
 
     ///
     /// Like `inSpan`, additionally recording a failed span (`statusOk = false`) if `f` raises `DbError`
@@ -221,25 +467,21 @@ pub mod Weft.Tracing {
         kind: String,
         attributes: List[(String, String)],
         f: Unit -> a \ ef
-    ): a \ ef + {Tracing, Clock, Random, DbError} = {
-        let (childCtx, parentSpanId, startMs) = startChildSpan();
-        let result = run {
-            try {
-                withContext(childCtx, f)
-            } catch {
-                case ex: Throwable =>
-                    finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some(throwableMessage(ex)));
-                    rethrow(ex)
+    ): a \ ef + {Tracing, Clock, Random, DbError} =
+        match withSpanCore(
+            name,
+            kind,
+            attributes,
+            match (errKind, msg) -> "${errKind}: ${msg}",
+            () -> run {
+                Ok(f())
+            } with handler DbError {
+                def raise(errKind, msg, _k) = Err((errKind, msg))
             }
-        } with handler DbError {
-            def raise(errKind, msg, _k) = {
-                finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, false, Some("${errKind}: ${msg}"));
-                DbError.raise(errKind, msg)
-            }
-        };
-        finishSpan(name, kind, attributes, childCtx, parentSpanId, startMs, true, None);
-        result
-    }
+        ) {
+            case Ok(v)               => v
+            case Err((errKind, msg)) => DbError.raise(errKind, msg)
+        }
 
     // --- Handlers ---
 
@@ -278,8 +520,8 @@ pub mod Weft.Tracing {
     ///
     pub def runLogging(f: Unit -> a \ ef): a \ (ef - Tracing) + Logger =
         runWithExporter(span -> {
-            let encoded = Json.encode(Span.toJson(span));
-            if (Span.statusOk(span)) Logger.info(encoded) else Logger.warn(encoded)
+            let encoded = Json.encode(spanToJson(span));
+            if (spanStatusOk(span)) Logger.info(encoded) else Logger.warn(encoded)
         }, f)
 
     ///
@@ -299,5 +541,71 @@ pub mod Weft.Tracing {
                 k()
             }
         }
+
+    // --- HTTP W3C Trace Context Middleware ---
+
+    ///
+    /// Distributed tracing middleware implementing W3C Trace Context (`traceparent`):
+    /// - Extracts an inbound `traceparent` header (creating a child span) or generates a
+    ///   fresh root trace context via `Random`.
+    /// - Propagates `traceparent` on both the incoming `Request` and outgoing `Response`.
+    /// - Installs the active `TraceContext` via `Tracing.withContext` so nested `Tracing.inSpan`
+    ///   and outbound `Tracing.injectClientRequest` calls link to the HTTP server span.
+    ///
+    pub def middleware(app: App[ef]): App[ef + {Tracing, Random, Clock}] = req -> {
+        let inboundParentOpt = Option.flatMap(parseTraceparent, Request.header("traceparent", req));
+        let (spanCtx, parentSpanId) = match inboundParentOpt {
+            case Some(parent) => (newChild(parent), Some(spanId(parent)))
+            case None         => (newRoot(), None)
+        };
+        let tp = toTraceparent(spanCtx);
+        let tracedReq = Request.withHeader("traceparent", tp, req);
+        let methodStr = "${Request.method(req)}";
+        let pathStr = Request.path(req);
+        let startMs = Clock.now();
+
+        def emitServerSpan(code: Int32, isOk: Bool, errOpt: Option[String]): Unit \ {Tracing, Clock} = {
+            let endMs = Clock.now();
+            let baseAttrs =
+                ("http.method", methodStr) ::
+                ("http.target", pathStr) ::
+                ("http.status_code", "${code}") ::
+                Nil;
+            let attrs = match Request.header("X-Request-Id", tracedReq) {
+                case Some(rid) => ("request.id", rid) :: baseAttrs
+                case None      => baseAttrs
+            };
+            Tracing.recordSpan(makeSpan(
+                "HTTP ${methodStr} ${pathStr}",
+                "server",
+                traceId(spanCtx),
+                spanId(spanCtx),
+                parentSpanId,
+                startMs,
+                endMs,
+                isOk,
+                errOpt,
+                List.toMap(attrs)
+            ))
+        };
+
+        let res = try {
+            withContext(spanCtx, () -> app(tracedReq))
+        } catch {
+            case ex: Throwable =>
+                let errMsg = unsafe IO {
+                    let rawMsg = ex.getMessage();
+                    let cls = ex.getClass().getSimpleName();
+                    if (Objects.isNull(rawMsg)) cls else "${cls}: ${rawMsg}"
+                };
+                emitServerSpan(500, false, Some(errMsg));
+                rethrow(ex)
+        };
+        let st = Response.status(res);
+        let isOk = not Status.isServerError(st);
+        let errOpt = if (isOk) None else Some("HTTP ${st}");
+        emitServerSpan(Status.code(st), isOk, errOpt);
+        Response.withHeader("traceparent", tp, res)
+    }
 
 }

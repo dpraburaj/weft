@@ -15,7 +15,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     use weft::Weft.Auth
     use weft::Weft.Cache
     use weft::Weft.Crypto
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.Random
     use weft::Weft.Req
@@ -75,7 +75,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     // 1. Abandoned Checkouts
     // =========================================================================
 
-    def abandonedCheckoutsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, PostPurchaseStore} =
+    def abandonedCheckoutsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, PostPurchaseStore} =
         AdminExpansionViews.abandonedCheckoutsPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -115,7 +115,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
         }
     }
 
-    def segmentsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, StoreCreditAndSegmentStore} = {
+    def segmentsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, StoreCreditAndSegmentStore} = {
         let insights = UserStore.listCustomerInsights();
         let segs = StoreCreditAndSegmentStore.listSegments();
         let evaluated = List.map(seg -> (seg, StoreCreditAndSegmentStore.evaluateSegment(seg, insights)), segs);
@@ -186,7 +186,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     // 4. Pre-Fulfillment Order Editing
     // =========================================================================
 
-    def orderEditPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore} = {
+    def orderEditPage(): View \ {Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore} = {
         let oid = Req.requireInt64Param("id");
         let order = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
         let items = OrderStore.listOrderItems(oid);
@@ -247,7 +247,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     // 5. Inventory Transfers & Purchase Orders
     // =========================================================================
 
-    def transfersPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, TransferAndMetaStore} = {
+    def transfersPage(): View \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, TransferAndMetaStore} = {
         let prods = CatalogStore.listAllProducts();
         let variants = InventoryStore.listAllVariants()
             |> List.filterMap(v -> List.find(p -> p#id == v#productId, prods) |> Option.map(p -> (p, v)));
@@ -304,7 +304,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     // 6. Selling Plans & Subscriptions
     // =========================================================================
 
-    def sellingPlansPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SubscriptionStore} =
+    def sellingPlansPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SubscriptionStore} =
         AdminExpansionViews.sellingPlansPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -343,7 +343,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     // 7. Blog, Menus, Legal Policies & Password Gate
     // =========================================================================
 
-    def blogAdminPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} = {
+    def blogAdminPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} = {
         let arts = ContentAndAccessStore.listBlogArticles(true);
         let cmts = List.map(a -> (a, ContentAndAccessStore.listBlogComments(a#id, true)), arts);
         AdminExpansionViews.blogAdminPage(
@@ -375,7 +375,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
         Response.seeOther("/admin/blog")
     }
 
-    def menusAdminPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
+    def menusAdminPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
         AdminExpansionViews.menusAdminPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -400,7 +400,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
         Response.seeOther("/admin/menus")
     }
 
-    def policiesAdminPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
+    def policiesAdminPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
         AdminExpansionViews.policiesAdminPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -435,7 +435,7 @@ pub mod Features.Admin.AdminExpansionHandlers {
     // 8. Custom Data: Metafields & Metaobjects
     // =========================================================================
 
-    def customDataPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, TransferAndMetaStore} =
+    def customDataPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, TransferAndMetaStore} =
         AdminExpansionViews.customDataPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),

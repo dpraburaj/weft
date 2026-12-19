@@ -3,8 +3,7 @@ mod Features.Cart.CartViews {
     use Shared.Domain.{CartLine, CartSummary, Product, ShippingRate, StoreSettings}
     use Shared.Money
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -24,7 +23,7 @@ mod Features.Cart.CartViews {
         crossSells: List[Product],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{

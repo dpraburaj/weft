@@ -13,7 +13,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
     use Shared.Money
     use Time.Clock
     use weft::Weft.Auth
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.Json
     use weft::Weft.Jwt
@@ -56,7 +56,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
     // Customers CRM & Staff Role Management
     // =========================================================================
 
-    pub def customersPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore} = {
+    pub def customersPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -64,7 +64,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         AdminCommerceViews.customersPage(settings, Some(Auth.current()), prods, orders, insights, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def customerDetailPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, StoreCreditAndSegmentStore} = {
+    pub def customerDetailPage(): View \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, StoreCreditAndSegmentStore} = {
         let uid = Req.requireInt64Param("id");
         let cust = UserStore.findById(uid) |> HttpError.orNotFound("Customer #${uid} not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -99,7 +99,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
     // Discounts & Gift Cards
     // =========================================================================
 
-    pub def discountsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, CartStore} = {
+    pub def discountsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, CartStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -142,7 +142,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         Response.seeOther("/admin/discounts")
     }
 
-    pub def giftCardsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, CartStore} = {
+    pub def giftCardsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, CartStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -177,7 +177,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
     // Analytics, CMS Pages, Shipping & Tax Rules, Store Settings & Webhooks
     // =========================================================================
 
-    pub def analyticsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, AnalyticsStore} = {
+    pub def analyticsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, AnalyticsStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -185,7 +185,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         AdminCommerceViews.analyticsPage(settings, Some(Auth.current()), prods, orders, analytics, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def pagesAdmin(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+    pub def pagesAdmin(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -204,7 +204,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         Response.seeOther("/admin/pages")
     }
 
-    pub def shippingAndTaxAdmin(): HtmlDoc \ {Auth, Session, Random, CatalogStore, ShippingTaxStore, StoreSettingsStore, OrderStore} = {
+    pub def shippingAndTaxAdmin(): View \ {Auth, Session, Random, CatalogStore, ShippingTaxStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -250,7 +250,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         Response.seeOther("/admin/shipping")
     }
 
-    pub def settingsAdmin(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+    pub def settingsAdmin(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
         let settings = StoreSettingsStore.getStoreSettings();
@@ -304,7 +304,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
         Response.seeOther("/admin/settings")
     }
 
-    pub def webhooksAdmin(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, WebhookStore} = {
+    pub def webhooksAdmin(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, WebhookStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();

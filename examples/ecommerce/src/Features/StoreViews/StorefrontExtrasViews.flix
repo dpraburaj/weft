@@ -7,8 +7,7 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
     use Shared.PricingEngine
     use Shared.PricingEngine.{StoreView, TierPrice}
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -264,7 +263,7 @@ pub mod Features.StoreViews.StorefrontExtrasViews {
         bundles: List[CompareProductBundle],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = activeView#currencySymbol;
         let conv = c -> PricingEngine.convertCurrencyCents(c, activeView#rateBps);

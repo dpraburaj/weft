@@ -5,19 +5,14 @@ mod TestInfraEffects {
     use Time.Clock
     use Weft.Body
     use Weft.Cache
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Email
     use Weft.HttpClient
     use Weft.HttpError
     use Weft.Job
     use Weft.JobQueue
-    use Weft.JobRegistry
-    use Weft.JobStatus
     use Weft.JobStore
     use Weft.JobWorker
     use Weft.Json
@@ -25,9 +20,8 @@ mod TestInfraEffects {
     use Weft.MailError
     use Weft.Method
     use Weft.Middleware
+    use Weft.Multipart
     use Weft.Random
-    use Weft.RateLimitConfig
-    use Weft.RateLimitDecision
     use Weft.RateLimiter
     use Weft.Req
     use Weft.Request
@@ -37,17 +31,13 @@ mod TestInfraEffects {
     use Weft.Schedule
     use Weft.Scheduler
     use Weft.ScheduleStore
-    use Weft.StaticConfig
     use Weft.StaticFiles
     use Weft.Status
     use Weft.Storage
     use Weft.StorageError
-    use Weft.StorageErrorKind
-    use Weft.StoredFile
+    use Weft.StorageError.Kind
     use Weft.TestClient
     use Weft.TestEffects
-    use Weft.UploadedFile
-    use Weft.WorkerConfig
     use Weft.WorkerHandle
 
     import java.util.Objects
@@ -61,7 +51,7 @@ mod TestInfraEffects {
 
     @Test
     def testRateLimiterPureAndMiddleware(): Unit \ Assert = {
-        let cfg = RateLimitConfig.make(2, 10000i64) |> RateLimitConfig.withPrefix("api");
+        let cfg = RateLimiter.config(2, 10000i64) |> RateLimiter.withPrefix("api");
 
         // Pure rate limiter with controllable clock
         region rc {
@@ -70,18 +60,18 @@ mod TestInfraEffects {
                 assertEq(expected = 2, RateLimiter.remaining(cfg, "ip:1.2.3.4"));
 
                 let d1 = RateLimiter.check(cfg, "ip:1.2.3.4");
-                assertTrue(RateLimitDecision.isAllowed(d1));
-                assertEq(expected = 1, RateLimitDecision.remaining(d1));
+                assertTrue(RateLimiter.isAllowed(d1));
+                assertEq(expected = 1, RateLimiter.decisionRemaining(d1));
 
                 let d2 = RateLimiter.check(cfg, "ip:1.2.3.4");
-                assertTrue(RateLimitDecision.isAllowed(d2));
-                assertEq(expected = 0, RateLimitDecision.remaining(d2));
+                assertTrue(RateLimiter.isAllowed(d2));
+                assertEq(expected = 0, RateLimiter.decisionRemaining(d2));
 
                 // 3rd attempt in same window is blocked
                 let d3 = RateLimiter.check(cfg, "ip:1.2.3.4");
-                assertTrue(RateLimitDecision.isBlocked(d3));
-                assertEq(expected = 10000i64, RateLimitDecision.retryAfterMs(d3));
-                assertEq(expected = 10i64, RateLimitDecision.retryAfterSeconds(d3));
+                assertTrue(RateLimiter.isBlocked(d3));
+                assertEq(expected = 10000i64, RateLimiter.retryAfterMs(d3));
+                assertEq(expected = 10i64, RateLimiter.retryAfterSeconds(d3));
 
                 // Different key is unaffected
                 assertTrue(RateLimiter.attempt(cfg, "ip:5.6.7.8"));
@@ -116,11 +106,11 @@ mod TestInfraEffects {
               }
         };
 
-        // Middleware.throttle & throttleRoute
+        // RateLimiter.middleware & routeMiddleware
         let routeLimited = Router.empty()
             |> Router.get("/secret", () -> "shh")
-            |> Router.withMiddleware(Middleware.throttleRoute(
-                RateLimitConfig.make(1, 60000i64) |> RateLimitConfig.withPrefix("secret"),
+            |> Router.withMiddleware(RateLimiter.routeMiddleware(
+                RateLimiter.config(1, 60000i64) |> RateLimiter.withPrefix("secret"),
                 () -> Option.getWithDefault("anon", Req.header("X-Api-Key"))
             ));
 
@@ -129,7 +119,7 @@ mod TestInfraEffects {
             |> Router.merge(routeLimited)
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.throttle(RateLimitConfig.make(2, 60000i64));
+            |> RateLimiter.middleware(RateLimiter.config(2, 60000i64));
 
         run {
             let req1 = Request.get("/ping") |> Request.withRemoteAddr("10.0.0.1");
@@ -165,7 +155,7 @@ mod TestInfraEffects {
 
     @Test
     def testRateLimiterInMemoryAndSqlite(): Unit \ {Assert, IO} = {
-        let cfg = RateLimitConfig.make(2, 5000i64);
+        let cfg = RateLimiter.config(2, 5000i64);
 
         // Concurrent InMemory store
         let mem = RateLimiter.makeInMemory();
@@ -179,7 +169,7 @@ mod TestInfraEffects {
           with TestEffects.runFixedClock(1000i64);
 
         // SQLite backend
-        let dbRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let dbRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             RateLimiter.initSchema();
             region rc {
                 let nowRef = Ref.fresh(rc, 2000i64);
@@ -285,7 +275,7 @@ mod TestInfraEffects {
           with TestEffects.runFixedClock(1000i64);
 
         // SQLite Cache backend
-        let dbRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let dbRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             Cache.initSchema();
             region rc {
                 let nowRef = Ref.fresh(rc, 1000i64);
@@ -390,6 +380,7 @@ mod TestInfraEffects {
               with Cache.runPure
               with JobQueue.runWithStore
               with JobStore.runPure
+              with Weft.Random.runDeterministic(42i64)
               with handler Clock {
                   def currentTime(_, k) = k(Ref.get(nowRef))
               };
@@ -399,7 +390,7 @@ mod TestInfraEffects {
         };
 
         // SQLite ScheduleStore persistence
-        let dbRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let dbRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             ScheduleStore.initSchema();
             run {
                 assertEq(expected = None, ScheduleStore.getLastRun("nightly"));
@@ -434,11 +425,11 @@ mod TestInfraEffects {
     def testStoragePureStaticBridgeInMemoryAndLocalDir(): Unit \ {Assert, IO} = {
         // Pure Storage + recording + UploadedFile + traversal protection
         let ((textOut, listed, deleted, badPathStatus, missingStatus), finalFiles) =
-            Storage.runPureRecording(Map.empty(), () ->
+            Storage.runRecording(Map.empty(), () ->
                 TestEffects.runFixedClock(5000i64, () -> {
                     let res = StorageError.runToResult(() -> {
                         Storage.putText("notes/welcome.txt", "hello weft");
-                        let up = UploadedFile.make("avatar", "me.png", "image/png", Body.utf8Bytes("PNGDATA"));
+                        let up = Multipart.makeUploadedFile("avatar", "me.png", "image/png", Body.utf8Bytes("PNGDATA"));
                         Storage.putUploaded("uploads/avatars/me.png", up);
                         let t = Storage.getText("notes/welcome.txt");
                         let allUploads = Storage.list("uploads");
@@ -477,7 +468,7 @@ mod TestInfraEffects {
         assertTrue(Map.memberOf("uploads/avatars/me.png", finalFiles));
 
         // Storage -> StaticStore bridge serves uploaded files with MIME + ETag + 304!
-        let staticApp = StaticFiles.routes("/assets", StaticConfig.default())
+        let staticApp = StaticFiles.routes("/assets", StaticFiles.defaultConfig())
             |> Router.toApp
             |> Middleware.errorJson;
 
@@ -495,7 +486,7 @@ mod TestInfraEffects {
                     assertEq(expected = Status.notModified(), Response.status(r2))
             }
         } with Storage.runStaticStore
-          with Storage.runPure(Map.empty())
+          with Storage.runPure
           with TestEffects.runFixedClock(9000i64);
 
         // Concurrent InMemoryStorage
@@ -524,8 +515,8 @@ mod TestInfraEffects {
                 assertTrue(Storage.exists("nested/dir/hello.txt"));
                 assertEq(expected = "on-disk", Storage.getText("nested/dir/hello.txt"));
                 let info = Storage.stat("nested/dir/hello.txt");
-                assertEq(expected = 7i64, StoredFile.sizeBytes(info));
-                assertEq(expected = "text/plain; charset=utf-8", StoredFile.contentType(info));
+                assertEq(expected = 7i64, Storage.fileSizeBytes(info));
+                assertEq(expected = "text/plain; charset=utf-8", Storage.fileContentType(info));
                 let files = Storage.list("nested");
                 assertEq(expected = 1, List.length(files));
                 assertTrue(Storage.delete("nested/dir/hello.txt"));
@@ -536,10 +527,10 @@ mod TestInfraEffects {
             // Traversal rejected on local dir too
             let trav = StorageError.runToResult(() -> Storage.putText("../escape.txt", "nope"));
             match trav {
-                case Err((StorageErrorKind.InvalidPath, _)) => ()
+                case Err((Kind.InvalidPath, _)) => ()
                 case _ => Assert.fail("Expected InvalidPath for traversal on local dir")
             }
-        } with Storage.runLocalDir(tmpDirStr)
+        } with Storage.runWithDir(tmpDirStr)
           with TestEffects.runFixedClock(1000i64);
         deleteRecursive(tmpDirFile)
     }
@@ -568,13 +559,13 @@ mod TestInfraEffects {
 
     @Test
     def testMailerRecordingLoggingResendAndQueuedJobs(): Unit \ Assert = {
-        let htmlDoc = View.render(View.pText("Welcome aboard!"));
+        let htmlView = View.pText("Welcome aboard!");
         let welcome = Email.make("no-reply@weft.dev", "alice@example.com", "Welcome!")
             |> Email.addTo("bob@example.com")
             |> Email.withCc("team@weft.dev" :: Nil)
             |> Email.withReplyTo("support@weft.dev")
             |> Email.withText("Welcome aboard!")
-            |> Email.withHtml(htmlDoc)
+            |> Email.withHtml(htmlView)
             |> Email.withHeader("X-Campaign", "onboarding");
 
         // JSON round-trip
@@ -609,7 +600,7 @@ mod TestInfraEffects {
 
         // 4. Mailer.runWithResend backed purely by HttpClient.runRecording
         let resendResponder = _req ->
-            Ok(ClientResponse.json(200, Json.obj(("id", Json.str("re_abc123")) :: Nil)));
+            Ok(HttpClient.jsonResponse(200, Json.obj(("id", Json.str("re_abc123")) :: Nil)));
         let (resendId, httpReqs) = HttpClient.runRecording(resendResponder, () ->
             Mailer.runWithResend("re_key_secret", () ->
                 MailError.runToResult(() -> Mailer.send(welcome))
@@ -620,17 +611,17 @@ mod TestInfraEffects {
         match List.head(httpReqs) {
             case None => Assert.fail("Expected Resend HTTP request")
             case Some(r) =>
-                assertEq(expected = Method.Post, ClientRequest.method(r));
-                assertEq(expected = "https://api.resend.com/emails", ClientRequest.url(r));
-                assertEq(expected = Some("Bearer re_key_secret"), ClientRequest.header("Authorization", r))
+                assertEq(expected = Method.Post, HttpClient.reqMethod(r));
+                assertEq(expected = "https://api.resend.com/emails", HttpClient.reqUrl(r));
+                assertEq(expected = Some("Bearer re_key_secret"), HttpClient.reqHeader("Authorization", r))
         };
 
         // 5. Async email delivery via JobQueue (Mailer.queue + Mailer.registerJobHandler + JobWorker.drain)
-        let reg = JobRegistry.empty() |> Mailer.registerJobHandler;
+        let reg = JobWorker.emptyRegistry() |> Mailer.registerJobHandler;
         let (((processedCount, jobStatus), _jobLogs), queuedSent) = Mailer.runRecording(() ->
             run {
                 let job = Mailer.queue(welcome);
-                let n = JobWorker.drain(WorkerConfig.default(), reg);
+                let n = JobWorker.drain(JobWorker.defaultConfig(), reg);
                 let st = Option.map(Job.status, JobStore.findJob(Job.id(job)));
                 (n, st)
             } with TestEffects.runCollectingLogger
@@ -639,7 +630,7 @@ mod TestInfraEffects {
               with TestEffects.runFixedClock(1000i64)
         );
         assertEq(expected = 1, processedCount);
-        assertEq(expected = Some(JobStatus.Completed), jobStatus);
+        assertEq(expected = Some(Weft.Job.Status.Completed), jobStatus);
         assertEq(expected = 1, List.length(queuedSent))
     }
 

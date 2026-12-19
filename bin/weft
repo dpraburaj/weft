@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.25.0"
+CLI_VERSION = "0.26.0"
 DEFAULT_FLIX_VERSION = "0.82.2"
-DEFAULT_WEFT_VERSION = "0.25.0"
+DEFAULT_WEFT_VERSION = "0.26.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -181,7 +181,7 @@ def render_readme(spec: ProjectSpec) -> str:
 
     db_note = {
         "sqlite": f"Uses embedded SQLite (`DATABASE_PATH`, default `{spec.name}.db`) with WAL mode and automatic startup migrations.",
-        "postgres": "Uses pooled PostgreSQL (`DATABASE_URL`) with advisory-locked startup migrations (`Migration.runAllPostgres`).",
+        "postgres": "Uses pooled PostgreSQL (`DATABASE_URL`) with advisory-locked startup migrations (`Migration.runAll`).",
         "none": "Uses a thread-safe in-memory store (no external database required).",
     }[spec.db]
 
@@ -324,11 +324,10 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     # Shared HTML layout for SSR
     if spec.ui == "ssr":
         files["src/Shared/Views.flix"] = f"""pub mod Shared.Views {{
-    use weft::Weft.HtmlDoc
     use weft::Weft.View
     use weft::Weft.View.{{a, div, frag, h1Text, header, href, inlineStyle, main_, nav, text}}
 
-    pub def layout(pageTitle: String, bodyContent: View): HtmlDoc =
+    pub def layout(pageTitle: String, bodyContent: View): View =
         View.pageWithHead(
             "${{pageTitle}} · {spec.title}",
             inlineStyle(
@@ -585,6 +584,8 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     use Features.Notes.Note
     use Features.Notes.NoteStore
     use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Json
     use weft::Weft.Req
     use weft::Weft.Response
@@ -592,7 +593,6 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     use weft::Weft.Status
     use weft::Weft.Validate
     use weft::Weft.ValidationError
-    use weft::Weft.WithStatus
 
     def listNotes(): Json \\ NoteStore = {
         let notes = NoteStore.listNotes();
@@ -619,7 +619,7 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
             )
         );
         let created = NoteStore.createNote(input);
-        WithStatus.WithStatus(Status.created(), Note.toJson(created))
+        IntoResponse.withStatus(Status.created(), Note.toJson(created))
     }
 
     def deleteNote(): Response \\ {Req, HttpError, NoteStore} = {
@@ -642,13 +642,13 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
         files["src/Features/Notes/NoteViews.flix"] = """pub mod Features.Notes.NoteViews {
     use Features.Notes.Note.Note
     use Shared.Views
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.View.{
         action, button, cls, div, each, form, frag, h2Text, input, label, li, method,
         name, p, placeholder, required, section, strong, text, textarea, type_, ul, when
     }
 
-    pub def notesPage(notes: List[Note]): HtmlDoc =
+    pub def notesPage(notes: List[Note]): View =
         Views.layout("Notes", frag(Vector#{
             section(Vector#{
                 cls("card"),
@@ -693,14 +693,14 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     use Features.Notes.Note
     use Features.Notes.NoteStore
     use Features.Notes.NoteViews
-    use weft::Weft.HtmlDoc
     use weft::Weft.HttpError
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Validate
+    use weft::Weft.View
 
-    def indexPage(): HtmlDoc \\ NoteStore =
+    def indexPage(): View \\ NoteStore =
         NoteViews.notesPage(NoteStore.listNotes())
 
     def createNote(): Response \\ {Req, HttpError, NoteStore} = {
@@ -734,7 +734,7 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     use Features.Notes.NoteStore
     use Time.Clock
     use weft::Weft.App
-    use weft::Weft.CorsConfig
+    use weft::Weft.Cors
     use weft::Weft.Health
     use weft::Weft.HttpError
     use weft::Weft.Metrics
@@ -754,7 +754,7 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, ValidationError, NoteStore, Metrics, Clock}}] = {{
         let api = Router.empty()
             |> Router.scope("/api", NoteRoutes.routes());
-        let spec = OpenApi.fromRouter("{spec.title}", "0.1.0", api);
+        let spec = Router.toOpenApi("{spec.title}", "0.1.0", api);
         api
             |> Router.merge(HealthRoutes.routes(checks))
             |> Router.merge(OpenApi.routes("/openapi.json", "/docs", spec))
@@ -772,10 +772,10 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
             |> Middleware.validationErrorJson
             |> Middleware.errorJson
             |> Middleware.recoverAbortNegotiated
-            |> Middleware.cors(CorsConfig.permissive())
+            |> Cors.middleware(Cors.permissive())
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.requestLoggerJson
             |> Middleware.requestId
 
@@ -822,8 +822,8 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
             |> Middleware.errorNegotiated
             |> Middleware.recoverAbortNegotiated
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.requestLoggerJson
             |> Middleware.requestId
 
@@ -851,7 +851,6 @@ use Shared.Config
 use Time.Clock
 use weft::Weft.App
 use weft::Weft.Db.Sqlite
-use weft::Weft.Db.SqliteConfig
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
@@ -868,7 +867,7 @@ use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
     let cfg = Env.runWithSystem(Config.load);
-    match Sqlite.open(SqliteConfig.file(cfg#databasePath)) {{
+    match Sqlite.open(Sqlite.fileConfig(cfg#databasePath)) {{
         case Err(msg) =>
             println("Failed to open SQLite database: ${{msg}}")
         case Ok(db) =>
@@ -915,7 +914,6 @@ use Shared.Config
 use Time.Clock
 use weft::Weft.App
 use weft::Weft.Db.Postgres
-use weft::Weft.Db.PostgresConfig
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
@@ -932,7 +930,7 @@ use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
     let cfg = Env.runWithSystem(Config.load);
-    match PostgresConfig.fromDatabaseUrl(cfg#databaseUrl) {{
+    match Postgres.fromDatabaseUrl(cfg#databaseUrl) {{
         case Err(msg) =>
             println("Invalid DATABASE_URL: ${{msg}}")
         case Ok(pgCfg) =>
@@ -941,7 +939,7 @@ def main(): Unit \\ IO = {{
                     println("Failed to connect to PostgreSQL: ${{msg}}")
                 case Ok(db) =>
                     let migRes = run {{
-                        Migration.runAllPostgres(NoteStore.migrations())
+                        Migration.runAll(NoteStore.migrations())
                     }} with Postgres.runWith(db)
                       with DbError.runToResult;
                     match migRes {{
@@ -1023,14 +1021,13 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
     sqlite_test = ""
     if spec.db == "sqlite":
         sqlite_imports = """    use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.SqliteConfig
     use weft::Weft.DbError
     use weft::Weft.Migration
 """
         sqlite_test = """
     @Test
     def testSqliteNoteStorePersistence(): Unit \\ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(msg) => Assert.fail("Failed to open in-memory SQLite: ${msg}")
             case Ok(db) =>
                 let res = run {
@@ -1224,7 +1221,7 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     use Domain.Model.Note.Note
     use Domain.Ports.NoteRepository
     use weft::Weft.Validate
-    use weft::Weft.ValidationErrors
+    use weft::Weft.ValidationError.ValidationErrors
 
     ///
     /// Pure domain use-cases—notice there are ZERO HTTP, SQL, or `IO` effects here!
@@ -1438,13 +1435,14 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     use Domain.Ports.NoteRepository
     use Domain.Services.NoteService
     use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Json
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Status
     use weft::Weft.ValidationError
-    use weft::Weft.WithStatus
 
     def noteToJson(n: Note): Json =
         Json.obj(
@@ -1477,7 +1475,7 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
             Option.flatMap(Json.asString, Json.getField("body", payload))
         );
         match res {
-            case Ok(created) => WithStatus.WithStatus(Status.created(), noteToJson(created))
+            case Ok(created) => IntoResponse.withStatus(Status.created(), noteToJson(created))
             case Err(errs)   => ValidationError.fail(errs)
         }
     }
@@ -1504,7 +1502,7 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     use Domain.Ports.NoteRepository
     use Time.Clock
     use weft::Weft.App
-    use weft::Weft.CorsConfig
+    use weft::Weft.Cors
     use weft::Weft.Health
     use weft::Weft.HttpError
     use weft::Weft.Metrics
@@ -1520,7 +1518,7 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, ValidationError, NoteRepository, Metrics, Clock}}] = {{
         let api = Router.empty()
             |> Router.scope("/api", NoteHandler.routes());
-        let spec = OpenApi.fromRouter("{spec.title}", "0.1.0", api);
+        let spec = Router.toOpenApi("{spec.title}", "0.1.0", api);
         api
             |> Router.merge(HealthHandler.routes(checks))
             |> Router.merge(OpenApi.routes("/openapi.json", "/docs", spec))
@@ -1533,10 +1531,10 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
             |> Middleware.validationErrorJson
             |> Middleware.errorJson
             |> Middleware.recoverAbortNegotiated
-            |> Middleware.cors(CorsConfig.permissive())
+            |> Cors.middleware(Cors.permissive())
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.requestLoggerJson
             |> Middleware.requestId
 
@@ -1551,7 +1549,6 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     else:
         files["src/Adapters/Inbound/Http/NoteViews.flix"] = f"""pub mod Adapters.Inbound.Http.NoteViews {{
     use Domain.Model.Note.Note
-    use weft::Weft.HtmlDoc
     use weft::Weft.View
     use weft::Weft.View.{{
         a, action, button, cls, div, each, form, frag, h1Text, h2Text, header, href,
@@ -1559,7 +1556,7 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
         required, section, strong, text, textarea, type_, ul, when
     }}
 
-    pub def notesPage(notes: List[Note]): HtmlDoc =
+    pub def notesPage(notes: List[Note]): View =
         View.pageWithHead(
             "Notes · {spec.title}",
             inlineStyle(
@@ -1627,21 +1624,21 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     use Adapters.Inbound.Http.NoteViews
     use Domain.Ports.NoteRepository
     use Domain.Services.NoteService
-    use weft::Weft.HtmlDoc
     use weft::Weft.HttpError
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
-    use weft::Weft.ValidationErrors
+    use weft::Weft.ValidationError
+    use weft::Weft.View
 
-    def handleIndex(): HtmlDoc \\ NoteRepository =
+    def handleIndex(): View \\ NoteRepository =
         NoteViews.notesPage(NoteService.listAll())
 
     def handleCreate(): Response \\ {Req, HttpError, NoteRepository} = {
         let formMap = Req.formParams();
         match NoteService.create(Map.get("title", formMap), Map.get("body", formMap)) {
             case Ok(_)     => Response.seeOther("/")
-            case Err(errs) => HttpError.unprocessable(ValidationErrors.summary(errs))
+            case Err(errs) => HttpError.unprocessable(ValidationError.summary(errs))
         }
     }
 
@@ -1685,8 +1682,8 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
             |> Middleware.errorNegotiated
             |> Middleware.recoverAbortNegotiated
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.requestLoggerJson
             |> Middleware.requestId
 
@@ -1740,7 +1737,6 @@ use Adapters.Outbound.Db.SqlNoteRepository
 use Time.Clock
 use weft::Weft.App
 use weft::Weft.Db.Sqlite
-use weft::Weft.Db.SqliteConfig
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
@@ -1757,7 +1753,7 @@ use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
     let cfg = Env.runWithSystem(Config.load);
-    match Sqlite.open(SqliteConfig.file(cfg#databasePath)) {{
+    match Sqlite.open(Sqlite.fileConfig(cfg#databasePath)) {{
         case Err(msg) =>
             println("Failed to open SQLite database: ${{msg}}")
         case Ok(db) =>
@@ -1805,7 +1801,6 @@ use Adapters.Outbound.Db.SqlNoteRepository
 use Time.Clock
 use weft::Weft.App
 use weft::Weft.Db.Postgres
-use weft::Weft.Db.PostgresConfig
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
@@ -1822,7 +1817,7 @@ use weft::Weft.Tracing
 
 def main(): Unit \\ IO = {{
     let cfg = Env.runWithSystem(Config.load);
-    match PostgresConfig.fromDatabaseUrl(cfg#databaseUrl) {{
+    match Postgres.fromDatabaseUrl(cfg#databaseUrl) {{
         case Err(msg) =>
             println("Invalid DATABASE_URL: ${{msg}}")
         case Ok(pgCfg) =>
@@ -1831,7 +1826,7 @@ def main(): Unit \\ IO = {{
                     println("Failed to connect to PostgreSQL: ${{msg}}")
                 case Ok(db) =>
                     let migRes = run {{
-                        Migration.runAllPostgres(Migrations.all())
+                        Migration.runAll(Migrations.all())
                     }} with Postgres.runWith(db)
                       with DbError.runToResult;
                     match migRes {{
@@ -1916,14 +1911,13 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
     use Adapters.Outbound.Db.SqlNoteRepository
     use Domain.Ports.NoteRepository
     use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.SqliteConfig
     use weft::Weft.DbError
     use weft::Weft.Migration
 """
         sqlite_test = """
     @Test
     def testSqlNoteRepositoryAdapterWithSqlite(): Unit \\ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(msg) => Assert.fail("Failed to open SQLite: ${msg}")
             case Ok(db) =>
                 let res = run {
@@ -2105,14 +2099,14 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
 """
 
     if spec.ui == "api":
-        ui_imports = """    use weft::Weft.CorsConfig
+        ui_imports = """    use weft::Weft.Cors
+    use weft::Weft.IntoResponse
     use weft::Weft.Json
     use weft::Weft.OpenApi
     use weft::Weft.Response
     use weft::Weft.Status
     use weft::Weft.Validate
     use weft::Weft.ValidationError
-    use weft::Weft.WithStatus
 """
         routes_block = f"""    def noteToJson(n: Note): Json =
         Json.obj(("id", Json.int64(n#id)) :: ("title", Json.str(n#title)) :: ("body", Json.str(n#body)) :: Nil)
@@ -2130,7 +2124,7 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
                     let b = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("body", payload))) |> String.trim;
                     (t, b)
                 }});
-                WithStatus.WithStatus(Status.created(), noteToJson(NoteStore.createNote(title, body)))
+                IntoResponse.withStatus(Status.created(), noteToJson(NoteStore.createNote(title, body)))
             }})
             |> Router.get("/api/notes/:id", () -> {{
                 let id = Req.requireInt64Param("id");
@@ -2141,7 +2135,7 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
                 if (NoteStore.deleteNote(id)) Response.noContent()
                 else HttpError.notFound("Note #${{id}} not found")
             }});
-        let spec = OpenApi.fromRouter("{spec.title}", "0.1.0", api);
+        let spec = Router.toOpenApi("{spec.title}", "0.1.0", api);
         api
             |> Router.merge(Health.livenessRoute("/healthz"))
             |> Router.merge(Health.readinessRoute("/readyz", checks))
@@ -2156,10 +2150,10 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
             |> Middleware.validationErrorJson
             |> Middleware.errorJson
             |> Middleware.recoverAbortNegotiated
-            |> Middleware.cors(CorsConfig.permissive())
+            |> Cors.middleware(Cors.permissive())
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.requestLoggerJson
             |> Middleware.requestId
 
@@ -2232,8 +2226,8 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
             |> Middleware.errorNegotiated
             |> Middleware.recoverAbortNegotiated
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.requestLoggerJson
             |> Middleware.requestId
 
@@ -2362,7 +2356,6 @@ def render_minimal_main(spec: ProjectSpec) -> str:
         return f"""use Time.Clock
 use weft::Weft.App
 use weft::Weft.Db.Sqlite
-use weft::Weft.Db.SqliteConfig
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
@@ -2383,7 +2376,7 @@ def main(): Unit \\ IO = {{
         Env.getIntOrDefault("PORT", 8080),
         Env.getOrDefault("DATABASE_PATH", "{spec.name}.db")
     ));
-    match Sqlite.open(SqliteConfig.file(dbPath)) {{
+    match Sqlite.open(Sqlite.fileConfig(dbPath)) {{
         case Err(msg) => println("SQLite open failed: ${{msg}}")
         case Ok(db) =>
             let migRes = run {{
@@ -2428,7 +2421,6 @@ def main(): Unit \\ IO = {{
         return f"""use Time.Clock
 use weft::Weft.App
 use weft::Weft.Db.Postgres
-use weft::Weft.Db.PostgresConfig
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
@@ -2449,14 +2441,14 @@ def main(): Unit \\ IO = {{
         Env.getIntOrDefault("PORT", 8080),
         Env.getOrDefault("DATABASE_URL", "{default_url}")
     ));
-    match PostgresConfig.fromDatabaseUrl(dbUrl) {{
+    match Postgres.fromDatabaseUrl(dbUrl) {{
         case Err(msg) => println("Invalid DATABASE_URL: ${{msg}}")
         case Ok(pgCfg) =>
             match Postgres.open(pgCfg) {{
                 case Err(msg) => println("PostgreSQL open failed: ${{msg}}")
                 case Ok(db) =>
                     let migRes = run {{
-                        Migration.runAllPostgres(App.migrations())
+                        Migration.runAll(App.migrations())
                     }} with Postgres.runWith(db)
                       with DbError.runToResult;
                     match migRes {{
@@ -2540,14 +2532,13 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
     if spec.db == "sqlite":
         sqlite_imports = """    use App.NoteStore
     use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.SqliteConfig
     use weft::Weft.DbError
     use weft::Weft.Migration
 """
         sqlite_test = """
     @Test
     def testSqlitePersistence(): Unit \\ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(msg) => Assert.fail("SQLite failed: ${msg}")
             case Ok(db) =>
                 let res = run {

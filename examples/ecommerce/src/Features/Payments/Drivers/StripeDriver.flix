@@ -3,9 +3,8 @@ pub mod Features.Payments.Drivers.StripeDriver {
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError, PaymentWebhookEventKind
     }
-    use weft::Weft.ClientRequest
-    use weft::Weft.ClientResponse
     use weft::Weft.HttpClient
+    use weft::Weft.HttpClient.ClientResponse
     use weft::Weft.Json
     use weft::Weft.Method
     use weft::Weft.Url
@@ -98,13 +97,13 @@ pub mod Features.Payments.Drivers.StripeDriver {
                         ("description", desc) ::
                         Nil
                     );
-                    let baseReq = ClientRequest.make(Method.Post, "https://api.stripe.com/v1/payment_intents")
-                        |> ClientRequest.withBearer(apiKey)
-                        |> ClientRequest.withHeader("Content-Type", "application/x-www-form-urlencoded")
-                        |> ClientRequest.withBody(formBody)
-                        |> ClientRequest.withTimeoutMs(10000i64);
+                    let baseReq = HttpClient.makeReq(Method.Post, "https://api.stripe.com/v1/payment_intents")
+                        |> HttpClient.withBearer(apiKey)
+                        |> HttpClient.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                        |> HttpClient.withBody(formBody)
+                        |> HttpClient.withTimeoutMs(10000i64);
                     let req = match idemOpt {
-                        case Some(ik) => ClientRequest.withHeader("Idempotency-Key", ik, baseReq)
+                        case Some(ik) => HttpClient.withHeader("Idempotency-Key", ik, baseReq)
                         case None     => baseReq
                     };
                     k(parseStripeResponse("sale", HttpClient.send(req)))
@@ -112,11 +111,11 @@ pub mod Features.Payments.Drivers.StripeDriver {
             }
             def capture(gatewayRef, amountCents, k) = {
                 let formBody = encodeForm(("amount_to_capture", "${amountCents}") :: Nil);
-                let req = ClientRequest.make(Method.Post, "https://api.stripe.com/v1/payment_intents/${gatewayRef}/capture")
-                    |> ClientRequest.withBearer(apiKey)
-                    |> ClientRequest.withHeader("Content-Type", "application/x-www-form-urlencoded")
-                    |> ClientRequest.withBody(formBody)
-                    |> ClientRequest.withTimeoutMs(10000i64);
+                let req = HttpClient.makeReq(Method.Post, "https://api.stripe.com/v1/payment_intents/${gatewayRef}/capture")
+                    |> HttpClient.withBearer(apiKey)
+                    |> HttpClient.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                    |> HttpClient.withBody(formBody)
+                    |> HttpClient.withTimeoutMs(10000i64);
                 k(parseStripeResponse("capture", HttpClient.send(req)))
             }
             def refund(gatewayRef, amountCents, _reason, k) = {
@@ -125,11 +124,11 @@ pub mod Features.Payments.Drivers.StripeDriver {
                     ("amount", "${amountCents}") ::
                     Nil
                 );
-                let req = ClientRequest.make(Method.Post, "https://api.stripe.com/v1/refunds")
-                    |> ClientRequest.withBearer(apiKey)
-                    |> ClientRequest.withHeader("Content-Type", "application/x-www-form-urlencoded")
-                    |> ClientRequest.withBody(formBody)
-                    |> ClientRequest.withTimeoutMs(10000i64);
+                let req = HttpClient.makeReq(Method.Post, "https://api.stripe.com/v1/refunds")
+                    |> HttpClient.withBearer(apiKey)
+                    |> HttpClient.withHeader("Content-Type", "application/x-www-form-urlencoded")
+                    |> HttpClient.withBody(formBody)
+                    |> HttpClient.withTimeoutMs(10000i64);
                 k(parseStripeResponse("refund", HttpClient.send(req)))
             }
             def verifyAndParseWebhook(_provider, rawPayload, headers, k) =
@@ -146,8 +145,8 @@ pub mod Features.Payments.Drivers.StripeDriver {
         match res {
             case Err(netErr) => Err("Stripe transport error: ${netErr}")
             case Ok(resp) =>
-                let body = ClientResponse.body(resp);
-                if (ClientResponse.isSuccess(resp)) {
+                let body = HttpClient.resBody(resp);
+                if (HttpClient.resIsSuccess(resp)) {
                     match Json.parse(body) {
                         case Ok(j) =>
                             let idStr = match Json.getField("id", j) {
@@ -167,9 +166,9 @@ pub mod Features.Payments.Drivers.StripeDriver {
                         case Ok(j) =>
                             match Json.getField("error", j) |> Option.flatMap(e -> Json.getField("message", e)) {
                                 case Some(Json.JString(m)) => m
-                                case _                     => "Stripe returned HTTP ${ClientResponse.status(resp)}"
+                                case _                     => "Stripe returned HTTP ${HttpClient.resStatus(resp)}"
                             }
-                        case Err(_) => "Stripe returned HTTP ${ClientResponse.status(resp)}"
+                        case Err(_) => "Stripe returned HTTP ${HttpClient.resStatus(resp)}"
                     };
                     Err(msg)
                 }

@@ -33,11 +33,11 @@ pub mod Support.PureHarness {
     use weft::Weft.RateLimiter
     use weft::Weft.Response
     use weft::Weft.SessionStore
-    use weft::Weft.Span
     use weft::Weft.StaticStore
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
     use weft::Weft.Tracing
+    use weft::Weft.Tracing.Span
 
     ///
     /// Runs `f(app)` inside a **100% pure, zero-IO, zero-SQLite** full commerce environment!

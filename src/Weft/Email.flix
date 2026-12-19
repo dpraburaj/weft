@@ -1,7 +1,6 @@
 pub mod Weft.Email {
     use Weft.Email
     use Weft.Headers
-    use Weft.HtmlDoc
     use Weft.Json
     use Weft.View
 
@@ -97,16 +96,10 @@ pub mod Weft.Email {
         Email.Email({ textBody = Some(body) | r })
 
     ///
-    /// Sets the HTML body directly from a `Weft.View` rendered `HtmlDoc`.
-    ///
-    pub def withHtml(doc: HtmlDoc, e: Email): Email =
-        withHtmlString(HtmlDoc.toHtmlString(doc), e)
-
-    ///
     /// Renders a `Weft.View` directly into the email's HTML body.
     ///
-    pub def withView(v: View, e: Email): Email =
-        withHtmlString(View.renderString(v), e)
+    pub def withHtml(v: View, e: Email): Email =
+        withHtmlString(View.render(v), e)
 
     pub def withHtmlString(rawHtml: String, e: Email): Email =
         let Email.Email(r) = e;

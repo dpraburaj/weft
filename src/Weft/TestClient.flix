@@ -2,9 +2,9 @@ pub mod Weft.TestClient {
     use Weft.App
     use Weft.Json
     use Weft.Multipart
+    use Weft.Multipart.UploadedFile
     use Weft.Request
     use Weft.Response
-    use Weft.UploadedFile
     use Weft.Url
 
     ///

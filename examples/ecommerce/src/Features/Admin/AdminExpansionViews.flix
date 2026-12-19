@@ -7,8 +7,7 @@ pub mod Features.Admin.AdminExpansionViews {
     }
     use Shared.Money
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -29,7 +28,7 @@ pub mod Features.Admin.AdminExpansionViews {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyFn: String -> View
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let prodCount = List.length(prods);
         let pendingCount = List.count(o -> o#fulfillmentStatus == "unfulfilled" and o#status != "cancelled", orders);
@@ -52,7 +51,7 @@ pub mod Features.Admin.AdminExpansionViews {
         abandoned: List[AbandonedCheckout],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Abandoned Checkouts", "abandoned", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             div(Vector#{
                 cls("panel"),
@@ -103,7 +102,7 @@ pub mod Features.Admin.AdminExpansionViews {
         variants: List[(Product, ProductVariant)],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let sym = Money.currencySymbolFor(order#currencyCode);
         renderPage(settings, "Edit Order ${order#orderNumber}", "orders", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
@@ -192,7 +191,7 @@ pub mod Features.Admin.AdminExpansionViews {
         variants: List[(Product, ProductVariant)],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Inventory Transfers & POs", "transfers", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -292,7 +291,7 @@ pub mod Features.Admin.AdminExpansionViews {
         evaluated: List[(CustomerSegment, List[CustomerInsight])],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Customer Segments", "segments", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -367,7 +366,7 @@ pub mod Features.Admin.AdminExpansionViews {
         subs: List[SubscriptionContract],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Selling Plans & Subscriptions", "subscriptions", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -495,7 +494,7 @@ pub mod Features.Admin.AdminExpansionViews {
         commentsByArticle: List[(BlogArticle, List[BlogComment])],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Blog & Journal", "blog", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -588,7 +587,7 @@ pub mod Features.Admin.AdminExpansionViews {
         items: List[NavMenuItem],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Navigation Menus", "menus", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -653,7 +652,7 @@ pub mod Features.Admin.AdminExpansionViews {
         access: StorefrontAccess,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Store Policies & Password Gate", "policies", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -716,7 +715,7 @@ pub mod Features.Admin.AdminExpansionViews {
         metafields: List[Metafield],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Custom Data: Metafields & Metaobjects", "custom_data", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{

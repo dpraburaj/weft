@@ -5,8 +5,7 @@ pub mod Features.Admin.AdminParityViews {
     }
     use Shared.Money
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -27,7 +26,7 @@ pub mod Features.Admin.AdminParityViews {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyFn: String -> View
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let prodCount = List.length(prods);
         let pendingCount = List.count(o -> o#fulfillmentStatus == "unfulfilled" and o#status != "cancelled", orders);
@@ -45,7 +44,7 @@ pub mod Features.Admin.AdminParityViews {
         settings: StoreSettings,
         order: Order,
         items: List[OrderItem]
-    ): HtmlDoc =
+    ): View =
         View.page(
             "Packing Slip ${order#orderNumber} — ${settings#storeName}",
             div(Vector#{
@@ -106,7 +105,7 @@ pub mod Features.Admin.AdminParityViews {
         levels: List[InventoryLevel],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Multi-Location Inventory Levels", "inventory", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -177,7 +176,7 @@ pub mod Features.Admin.AdminParityViews {
         inquiries: List[ContactInquiry],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Customer Inquiries Inbox", "inquiries", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             div(Vector#{
                 cls("panel"),
@@ -227,7 +226,7 @@ pub mod Features.Admin.AdminParityViews {
         markets: List[MarketConfig],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "International Markets & Duties", "markets", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -285,7 +284,7 @@ pub mod Features.Admin.AdminParityViews {
         attributions: List[OrderAttribution],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Marketing Attribution & Tips", "attribution", userOpt, prods, orders, flashOk, flashErr, _csrfTok ->
             div(Vector#{
                 cls("panel"),

@@ -1,14 +1,12 @@
 pub mod Weft.ScheduleStore {
     use Weft.Db
     use Weft.DbError
-    use Weft.InMemoryScheduleStore
+    use Weft.Internal.SyncCell
     use Weft.Migration
     use Weft.Row
     use Weft.ScheduleStore
+    use Weft.ScheduleStore.Memory
     use Weft.SqlValue
-
-    import java.lang.Throwable
-    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Algebraic effect persisting last-run timestamps for `Weft.Scheduler` tasks.
@@ -24,66 +22,53 @@ pub mod Weft.ScheduleStore {
         def clearTask(taskName: String): Unit
     }
 
+    ///
+    /// Thread-safe concurrent in-memory store tracking last execution timestamps
+    /// for scheduled recurring tasks.
+    ///
+    pub enum Memory {
+        case Memory(SyncCell[Map[String, Int64]])
+    }
+
+    // --- Shared In-Memory State Machine ---
+
+    def runWithState(
+        read: (Map[String, Int64] -> Option[Int64]) -> Option[Int64] \ efRead,
+        modify: (Map[String, Int64] -> (Unit, Map[String, Int64])) -> Unit \ efMod,
+        f: Unit -> a \ ef
+    ): a \ (ef - ScheduleStore) + efRead + efMod =
+        run {
+            f()
+        } with handler ScheduleStore {
+            def getLastRun(name, k)       = k(read(m -> Map.get(name, m)))
+            def recordRun(name, ranAt, k) = k(modify(m -> ((), Map.insert(name, ranAt, m))))
+            def clearTask(name, k)        = k(modify(m -> ((), Map.remove(name, m))))
+        }
+
     // --- 1. Pure Region-Scoped Backend ---
 
     pub def runPure(f: Unit -> a \ ef): a \ (ef - ScheduleStore) =
         region rc {
             let store = Ref.fresh(rc, Map.empty());
-            run {
-                f()
-            } with handler ScheduleStore {
-                def getLastRun(name, k) =
-                    k(Map.get(name, Ref.get(store)))
-                def recordRun(name, ranAtMs, k) = {
-                    Ref.transform(m -> Map.insert(name, ranAtMs, m), store);
-                    k()
-                }
-                def clearTask(name, k) = {
-                    Ref.transform(m -> Map.remove(name, m), store);
-                    k()
-                }
-            }
+            runWithState(
+                g -> g(Ref.get(store)),
+                g -> {
+                    let (r, next) = g(Ref.get(store));
+                    Ref.put(next, store);
+                    r
+                },
+                f
+            )
         }
 
     // --- 2. Thread-Safe In-Memory Backend ---
 
-    pub def makeInMemory(): InMemoryScheduleStore \ IO =
-        InMemoryScheduleStore.InMemoryScheduleStore(
-            new ReentrantLock(),
-            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
-        )
+    pub def makeInMemory(): Memory \ IO =
+        Memory.Memory(SyncCell.make(Map.empty()))
 
-    def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
-        lock.lock();
-        try {
-            let r = action();
-            lock.unlock();
-            r
-        } catch {
-            case ex: Throwable =>
-                lock.unlock();
-                throw ex
-        }
-    }
-
-    pub def runInMemory(store: InMemoryScheduleStore, f: Unit -> a \ ef): a \ (ef - ScheduleStore) + IO = {
-        let InMemoryScheduleStore.InMemoryScheduleStore(lock, mapRef) = store;
-        run {
-            f()
-        } with handler ScheduleStore {
-            def getLastRun(name, k) = {
-                let res = withLock(lock, () -> unsafe Read[Global] as IO { Map.get(name, Ref.get(mapRef)) });
-                k(res)
-            }
-            def recordRun(name, ranAtMs, k) = {
-                withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(m -> Map.insert(name, ranAtMs, m), mapRef) });
-                k()
-            }
-            def clearTask(name, k) = {
-                withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(m -> Map.remove(name, m), mapRef) });
-                k()
-            }
-        }
+    pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - ScheduleStore) + IO = {
+        let Memory.Memory(cell) = store;
+        runWithState(g -> SyncCell.read(cell, g), g -> SyncCell.modify(cell, g), f)
     }
 
     // --- 3. Driver-Agnostic SQL Backend ---

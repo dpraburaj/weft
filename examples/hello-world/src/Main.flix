@@ -6,6 +6,8 @@ mod HelloApp {
     use weft::Weft.Endpoint
     use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
@@ -13,7 +15,6 @@ mod HelloApp {
     use weft::Weft.Res
     use weft::Weft.Router
     use weft::Weft.Status
-    use weft::Weft.WithStatus
 
     ///
     /// GET /hello/:name?loud=true
@@ -36,7 +37,7 @@ mod HelloApp {
     def echo(): WithStatus[Json] \ {Req, HttpError} = {
         let body = Req.jsonBody();
         let text = Json.requireNonEmptyString("text", body);
-        WithStatus.WithStatus(
+        IntoResponse.withStatus(
             Status.created(),
             Json.obj(
                 ("echo", Json.str(text)) ::

@@ -54,25 +54,48 @@ pub mod Weft.Json {
     ///
     /// Encodes a `Json` value into a compact RFC 8259 JSON string.
     ///
-    pub def encode(j: Json): String = match j {
-        case Json.JNull       => "null"
-        case Json.JBool(true) => "true"
-        case Json.JBool(false)=> "false"
-        case Json.JInt(i)     => "${i}"
-        case Json.JFloat(f)   => "${f}"
-        case Json.JString(s)  => "\"" + escapeString(s) + "\""
-        case Json.JArray(xs)  =>
-            let items = List.map(encode, xs);
-            "[" + String.intercalate(",", items) + "]"
-        case Json.JObject(m)  =>
-            let pairs = Map.toList(m) |> List.map(match (k, v) ->
-                "\"" + escapeString(k) + "\":" + encode(v)
-            );
-            "{" + String.intercalate(",", pairs) + "}"
+    pub def encode(j: Json): String = region rc {
+        let sb = StringBuilder.empty(rc);
+        encodeInto(sb, j);
+        StringBuilder.toString(sb)
     }
 
-    def escapeString(s: String): String = region rc {
-        let sb = StringBuilder.empty(rc);
+    def encodeInto(sb: StringBuilder[r], j: Json): Unit \ {Read[r], Write[r]} = match j {
+        case Json.JNull        => StringBuilder.appendString("null", sb)
+        case Json.JBool(true)  => StringBuilder.appendString("true", sb)
+        case Json.JBool(false) => StringBuilder.appendString("false", sb)
+        case Json.JInt(i)      => StringBuilder.appendString("${i}", sb)
+        case Json.JFloat(f)    => StringBuilder.appendString("${f}", sb)
+        case Json.JString(s)   => appendQuotedString(sb, s)
+        case Json.JArray(xs)   =>
+            StringBuilder.append('[', sb);
+            encodeArrayItems(sb, xs, true);
+            StringBuilder.append(']', sb)
+        case Json.JObject(m)   =>
+            StringBuilder.append('{', sb);
+            encodeObjectEntries(sb, Map.toList(m), true);
+            StringBuilder.append('}', sb)
+    }
+
+    def encodeArrayItems(sb: StringBuilder[r], xs: List[Json], first: Bool): Unit \ {Read[r], Write[r]} = match xs {
+        case Nil => ()
+        case x :: rest =>
+            if (not first) StringBuilder.append(',', sb) else ();
+            encodeInto(sb, x);
+            encodeArrayItems(sb, rest, false)
+    }
+
+    def encodeObjectEntries(sb: StringBuilder[r], entries: List[(String, Json)], first: Bool): Unit \ {Read[r], Write[r]} = match entries {
+        case Nil => ()
+        case (k, v) :: rest =>
+            if (not first) StringBuilder.append(',', sb) else ();
+            appendQuotedString(sb, k);
+            StringBuilder.append(':', sb);
+            encodeInto(sb, v);
+            encodeObjectEntries(sb, rest, false)
+    }
+
+    def appendQuotedString(sb: StringBuilder[r], s: String): Unit \ {Read[r], Write[r]} = {
         let len = String.length(s);
         def loop(i) = {
             if (i >= len)
@@ -97,8 +120,9 @@ pub mod Weft.Json {
                 loop(i + 1)
             }
         };
+        StringBuilder.append('"', sb);
         loop(0);
-        StringBuilder.toString(sb)
+        StringBuilder.append('"', sb)
     }
 
     def hexDigit(n: Int32): Char = match n {
@@ -174,15 +198,40 @@ pub mod Weft.Json {
             case Err(msg) => HttpError.badRequest("Invalid JSON: ${msg}")
         }
 
+    def requireFieldWith(
+        expectedDesc: String,
+        extract: Json -> Option[a],
+        key: String,
+        j: Json
+    ): a \ HttpError =
+        match getField(key, j) {
+            case Some(v) => match extract(v) {
+                case Some(x) => x
+                case None    => HttpError.badRequest("Field '${key}' must be ${expectedDesc}")
+            }
+            case None => HttpError.badRequest("Missing required field '${key}'")
+        }
+
+    def optionalFieldWith(
+        expectedDesc: String,
+        extract: Json -> Option[a],
+        key: String,
+        j: Json
+    ): Option[a] \ HttpError =
+        match getField(key, j) {
+            case None             => None
+            case Some(Json.JNull) => None
+            case Some(v) => match extract(v) {
+                case Some(x) => Some(x)
+                case None    => HttpError.badRequest("Field '${key}' must be ${expectedDesc}")
+            }
+        }
+
     ///
     /// Extracts a required string field from a JSON object, or raises `400 Bad Request`.
     ///
     pub def requireString(key: String, j: Json): String \ HttpError =
-        match getField(key, j) {
-            case Some(Json.JString(s)) => s
-            case Some(_)               => HttpError.badRequest("Field '${key}' must be a string")
-            case None                  => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("a string", asString, key, j)
 
     ///
     /// Extracts a required non-blank string field, or raises `400 Bad Request`.
@@ -198,150 +247,79 @@ pub mod Weft.Json {
     /// Extracts a required 32-bit integer field, or raises `400 Bad Request`.
     ///
     pub def requireInt(key: String, j: Json): Int32 \ HttpError =
-        match getField(key, j) {
-            case Some(v) => match asInt(v) {
-                case Some(n) => n
-                case None    => HttpError.badRequest("Field '${key}' must be an integer")
-            }
-            case None => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("an integer", asInt, key, j)
 
     ///
     /// Extracts a required 64-bit integer field, or raises `400 Bad Request`.
     ///
     pub def requireInt64(key: String, j: Json): Int64 \ HttpError =
-        match getField(key, j) {
-            case Some(v) => match asInt64(v) {
-                case Some(n) => n
-                case None    => HttpError.badRequest("Field '${key}' must be a 64-bit integer")
-            }
-            case None => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("a 64-bit integer", asInt64, key, j)
 
     ///
     /// Extracts a required floating-point number field, or raises `400 Bad Request`.
     ///
     pub def requireFloat(key: String, j: Json): Float64 \ HttpError =
-        match getField(key, j) {
-            case Some(v) => match asFloat(v) {
-                case Some(f) => f
-                case None    => HttpError.badRequest("Field '${key}' must be a number")
-            }
-            case None => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("a number", asFloat, key, j)
 
     ///
     /// Extracts a required boolean field, or raises `400 Bad Request`.
     ///
     pub def requireBool(key: String, j: Json): Bool \ HttpError =
-        match getField(key, j) {
-            case Some(Json.JBool(b)) => b
-            case Some(_)             => HttpError.badRequest("Field '${key}' must be a boolean")
-            case None                => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("a boolean", asBool, key, j)
 
     ///
     /// Extracts a required JSON array field, or raises `400 Bad Request`.
     ///
     pub def requireArray(key: String, j: Json): List[Json] \ HttpError =
-        match getField(key, j) {
-            case Some(Json.JArray(xs)) => xs
-            case Some(_)               => HttpError.badRequest("Field '${key}' must be an array")
-            case None                  => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("an array", asArray, key, j)
 
     ///
     /// Extracts a required JSON object field, or raises `400 Bad Request`.
     ///
     pub def requireObject(key: String, j: Json): Map[String, Json] \ HttpError =
-        match getField(key, j) {
-            case Some(Json.JObject(m)) => m
-            case Some(_)               => HttpError.badRequest("Field '${key}' must be an object")
-            case None                  => HttpError.badRequest("Missing required field '${key}'")
-        }
+        requireFieldWith("an object", asObject, key, j)
 
     ///
     /// Extracts an optional string field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalString(key: String, j: Json): Option[String] \ HttpError =
-        match getField(key, j) {
-            case None                  => None
-            case Some(Json.JNull)      => None
-            case Some(Json.JString(s)) => Some(s)
-            case Some(_)               => HttpError.badRequest("Field '${key}' must be a string")
-        }
+        optionalFieldWith("a string", asString, key, j)
 
     ///
     /// Extracts an optional 32-bit integer field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalInt(key: String, j: Json): Option[Int32] \ HttpError =
-        match getField(key, j) {
-            case None             => None
-            case Some(Json.JNull) => None
-            case Some(v) => match asInt(v) {
-                case Some(n) => Some(n)
-                case None    => HttpError.badRequest("Field '${key}' must be an integer")
-            }
-        }
+        optionalFieldWith("an integer", asInt, key, j)
 
     ///
     /// Extracts an optional 64-bit integer field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalInt64(key: String, j: Json): Option[Int64] \ HttpError =
-        match getField(key, j) {
-            case None             => None
-            case Some(Json.JNull) => None
-            case Some(v) => match asInt64(v) {
-                case Some(n) => Some(n)
-                case None    => HttpError.badRequest("Field '${key}' must be a 64-bit integer")
-            }
-        }
+        optionalFieldWith("a 64-bit integer", asInt64, key, j)
 
     ///
     /// Extracts an optional floating-point field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalFloat(key: String, j: Json): Option[Float64] \ HttpError =
-        match getField(key, j) {
-            case None             => None
-            case Some(Json.JNull) => None
-            case Some(v) => match asFloat(v) {
-                case Some(f) => Some(f)
-                case None    => HttpError.badRequest("Field '${key}' must be a number")
-            }
-        }
+        optionalFieldWith("a number", asFloat, key, j)
 
     ///
     /// Extracts an optional boolean field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalBool(key: String, j: Json): Option[Bool] \ HttpError =
-        match getField(key, j) {
-            case None                => None
-            case Some(Json.JNull)    => None
-            case Some(Json.JBool(b)) => Some(b)
-            case Some(_)             => HttpError.badRequest("Field '${key}' must be a boolean")
-        }
+        optionalFieldWith("a boolean", asBool, key, j)
 
     ///
     /// Extracts an optional JSON array field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalArray(key: String, j: Json): Option[List[Json]] \ HttpError =
-        match getField(key, j) {
-            case None                  => None
-            case Some(Json.JNull)      => None
-            case Some(Json.JArray(xs)) => Some(xs)
-            case Some(_)               => HttpError.badRequest("Field '${key}' must be an array")
-        }
+        optionalFieldWith("an array", asArray, key, j)
 
     ///
     /// Extracts an optional JSON object field (raises `400 Bad Request` if present with wrong type).
     ///
     pub def optionalObject(key: String, j: Json): Option[Map[String, Json]] \ HttpError =
-        match getField(key, j) {
-            case None                  => None
-            case Some(Json.JNull)      => None
-            case Some(Json.JObject(m)) => Some(m)
-            case Some(_)               => HttpError.badRequest("Field '${key}' must be an object")
-        }
+        optionalFieldWith("an object", asObject, key, j)
 
     // --- Recursive-Descent Parser (RFC 8259) ---
 
@@ -408,7 +386,7 @@ pub mod Weft.Json {
                         Err("Maximum JSON nesting depth (${maxDepth}) exceeded at position ${i}")
                     else
                         parseObject(s, len, i, depth + 1, maxDepth)
-                case c if c == '-' or Char.isDigit(c) => parseNumber(s, len, i)
+                case c if c == '-' or isAsciiDigit(c) => parseNumber(s, len, i)
                 case c   => Err("Unexpected character '${c}' at position ${i}")
             }
 
@@ -479,35 +457,82 @@ pub mod Weft.Json {
             d <- hexVal(String.charAt(3, h))
         ) yield ((a * 4096) + (b * 256) + (c * 16) + d)
 
-    def parseNumber(s: String, len: Int32, i0: Int32): Result[String, (Json, Int32)] =
-        def scan(i, isFloat) = {
-            if (i >= len) (i, isFloat)
-            else match String.charAt(i, s) {
-                case c if Char.isDigit(c) => scan(i + 1, isFloat)
-                case '.'                  => scan(i + 1, true)
-                case 'e'                  => scan(i + 1, true)
-                case 'E'                  => scan(i + 1, true)
-                case '+' if i > i0        => scan(i + 1, isFloat)
-                case '-' if i > i0        => scan(i + 1, isFloat)
-                case _                    => (i, isFloat)
-            }
-        };
-        let startScan = if (String.charAt(i0, s) == '-') i0 + 1 else i0;
-        let (endIdx, isFloat) = scan(startScan, false);
-        let token = String.slice({start = i0}, {end = endIdx}, s);
-        if (isFloat)
-            match Float64.fromString(token) {
-                case Some(f) => Ok((Json.JFloat(f), endIdx))
-                case None    => Err("Invalid number '${token}' at position ${i0}")
-            }
+    def isAsciiDigit(c: Char): Bool =
+        c >= '0' and c <= '9'
+
+    def scanDigits(s: String, len: Int32, i: Int32): Int32 =
+        if (i < len and isAsciiDigit(String.charAt(i, s)))
+            scanDigits(s, len, i + 1)
         else
-            match Int64.fromString(token) {
-                case Some(n) => Ok((Json.JInt(n), endIdx))
-                case None    => match Float64.fromString(token) {
+            i
+
+    def parseNumber(s: String, len: Int32, i0: Int32): Result[String, (Json, Int32)] = {
+        let i1 = if (i0 < len and String.charAt(i0, s) == '-') i0 + 1 else i0;
+        let intRes =
+            if (i1 >= len)
+                Err("Invalid number at position ${i0}")
+            else {
+                let c1 = String.charAt(i1, s);
+                if (c1 == '0') {
+                    let next = i1 + 1;
+                    if (next < len and isAsciiDigit(String.charAt(next, s)))
+                        Err("Leading zeros are not allowed in number at position ${i0}")
+                    else
+                        Ok(next)
+                } else if (c1 >= '1' and c1 <= '9') {
+                    Ok(scanDigits(s, len, i1 + 1))
+                } else {
+                    Err("Invalid number at position ${i0}")
+                }
+            };
+        let fracRes = Result.flatMap(iIntEnd ->
+            if (iIntEnd < len and String.charAt(iIntEnd, s) == '.') {
+                let fracStart = iIntEnd + 1;
+                let fracEnd = scanDigits(s, len, fracStart);
+                if (fracEnd == fracStart)
+                    Err("Expected digit after decimal point at position ${iIntEnd}")
+                else
+                    Ok((fracEnd, true))
+            } else {
+                Ok((iIntEnd, false))
+            },
+            intRes
+        );
+        let numRes = Result.flatMap(match (iFracEnd, hasFrac) ->
+            if (iFracEnd < len and (String.charAt(iFracEnd, s) == 'e' or String.charAt(iFracEnd, s) == 'E')) {
+                let afterE = iFracEnd + 1;
+                let expDigitsStart =
+                    if (afterE < len and (String.charAt(afterE, s) == '+' or String.charAt(afterE, s) == '-'))
+                        afterE + 1
+                    else
+                        afterE;
+                let expEnd = scanDigits(s, len, expDigitsStart);
+                if (expEnd == expDigitsStart)
+                    Err("Expected digit in exponent at position ${iFracEnd}")
+                else
+                    Ok((expEnd, true))
+            } else {
+                Ok((iFracEnd, hasFrac))
+            },
+            fracRes
+        );
+        Result.flatMap(match (endIdx, isFloat) -> {
+            let token = String.slice({start = i0}, {end = endIdx}, s);
+            if (isFloat)
+                match Float64.fromString(token) {
                     case Some(f) => Ok((Json.JFloat(f), endIdx))
                     case None    => Err("Invalid number '${token}' at position ${i0}")
                 }
-            }
+            else
+                match Int64.fromString(token) {
+                    case Some(n) => Ok((Json.JInt(n), endIdx))
+                    case None    => match Float64.fromString(token) {
+                        case Some(f) => Ok((Json.JFloat(f), endIdx))
+                        case None    => Err("Invalid number '${token}' at position ${i0}")
+                    }
+                }
+        }, numRes)
+    }
 
     def parseArray(s: String, len: Int32, i0: Int32, depth: Int32, maxDepth: Int32): Result[String, (Json, Int32)] =
         let i1 = skipWs(s, len, i0 + 1);

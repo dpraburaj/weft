@@ -14,9 +14,9 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     use Time.Clock
     use weft::Weft.Auth
     use weft::Weft.Cache
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Response
@@ -92,7 +92,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     // Pricing, Customer Groups, Tier Prices, Catalog Rules & Table Rates
     // =========================================================================
 
-    pub def pricingPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, ModifierStore} =
+    pub def pricingPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, PricingRuleStore, ModifierStore} =
         AdminCommerceOpsViews.pricingPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -112,7 +112,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
             Response.seeOther("/admin/pricing")
         } else {
             let _ = PricingRuleStore.saveCustomerGroup(code, name, taxEx, discPct);
-            StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "pricing.group_saved", code, "Saved customer group '${name}'");
+            StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "pricing.group_saved", code, "Saved customer group '${name}'");
             Session.putFlash("ok", "Saved customer group '${name}'.");
             Response.seeOther("/admin/pricing")
         }
@@ -124,7 +124,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         match (uidOpt, gidOpt) {
             case (Some(uid), Some(gid)) =>
                 let _ = PricingRuleStore.setUserCustomerGroup(uid, gid);
-                StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "pricing.user_group", "user:${uid}", "Assigned group #${gid}");
+                StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "pricing.user_group", "user:${uid}", "Assigned group #${gid}");
                 Session.putFlash("ok", "Updated customer group assignment.");
                 Response.seeOther("/admin/pricing")
             case _ =>
@@ -141,7 +141,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         match (pidOpt, priceOpt) {
             case (Some(pid), Some(cents)) if cents > 0i64 =>
                 let _ = PricingRuleStore.addTierPrice(pid, gidOpt, minQty, cents);
-                StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "pricing.tier_added", "product:${pid}", "${minQty}+ @ ${cents}c");
+                StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "pricing.tier_added", "product:${pid}", "${minQty}+ @ ${cents}c");
                 Session.putFlash("ok", "Volume tier price added.");
                 Response.seeOther("/admin/pricing")
             case _ =>
@@ -168,7 +168,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
             Response.seeOther("/admin/pricing")
         } else {
             let _ = PricingRuleStore.createCatalogPriceRule(name, catOpt, gidOpt, kind, valC, 10);
-            StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "pricing.catalog_rule", name, "${kind}=${valC}");
+            StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "pricing.catalog_rule", name, "${kind}=${valC}");
             Session.putFlash("ok", "Created catalog price rule '${name}'.");
             Response.seeOther("/admin/pricing")
         }
@@ -202,7 +202,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
             Response.seeOther("/admin/pricing")
         } else {
             let _ = ModifierStore.createCartPriceRule(name, kind, catOpt, skuOpt, buyQ, getQ, pct, cents);
-            StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "pricing.cart_rule", name, kind);
+            StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "pricing.cart_rule", name, kind);
             Session.putFlash("ok", "Created cart price rule '${name}'.");
             Response.seeOther("/admin/pricing")
         }
@@ -245,7 +245,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     // Store Views, CMS Blocks, URL Rewrites, Search Synonyms & Newsletter
     // =========================================================================
 
-    pub def storesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
+    pub def storesPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
         AdminCommerceOpsViews.storesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -263,13 +263,13 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
             Response.seeOther("/admin/stores")
         } else {
             let _ = StoreViewStore.saveStoreView(code, name, locale, cur, Int64.max(100i64, bps), true);
-            StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "stores.saved", code, "${name} (${cur})");
+            StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "stores.saved", code, "${name} (${cur})");
             Session.putFlash("ok", "Saved store view '${name}'.");
             Response.seeOther("/admin/stores")
         }
     }
 
-    pub def cmsBlocksPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
+    pub def cmsBlocksPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
         AdminCommerceOpsViews.cmsBlocksPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -297,7 +297,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         Response.seeOther("/admin/cms-blocks")
     }
 
-    pub def urlRewritesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
+    pub def urlRewritesPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
         AdminCommerceOpsViews.urlRewritesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -326,7 +326,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         Response.seeOther("/admin/url-rewrites")
     }
 
-    pub def searchTermsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
+    pub def searchTermsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
         AdminCommerceOpsViews.searchTermsPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -354,7 +354,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         Response.seeOther("/admin/search")
     }
 
-    pub def newsletterPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
+    pub def newsletterPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, StoreViewStore} =
         AdminCommerceOpsViews.newsletterPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -365,7 +365,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     // Product Extras (Type, Tax Class, EAV Attributes, Links & Downloadables)
     // =========================================================================
 
-    pub def productExtrasPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ProductExtrasStore, ModifierStore} = {
+    pub def productExtrasPage(): View \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ProductExtrasStore, ModifierStore} = {
         let pid = Req.requireInt64Param("id");
         let prod = CatalogStore.findById(pid) |> HttpError.orNotFound("Product #${pid} not found");
         AdminCommerceOpsViews.productExtrasPage(
@@ -525,7 +525,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     // Formal Sales Documents: Invoices & Credit Memos
     // =========================================================================
 
-    pub def invoicesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SalesDocStore} =
+    pub def invoicesPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SalesDocStore} =
         AdminCommerceOpsViews.invoicesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -553,7 +553,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
                 Response.seeOther(redirectPath)
             case Some(order) =>
                 let inv = SalesDocStore.createInvoiceForOrder(order#id, order#subtotalCents, order#taxCents, order#shippingCents, order#totalCents);
-                StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "invoice.created", inv#invoiceNumber, "Order ${order#orderNumber}");
+                StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "invoice.created", inv#invoiceNumber, "Order ${order#orderNumber}");
                 Session.putFlash("ok", "Issued formal invoice ${inv#invoiceNumber} for order ${order#orderNumber}.");
                 Response.seeOther(redirectPath)
         }
@@ -562,7 +562,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         let id = Req.requireInt64Param("id");
         let ok = SalesDocStore.voidInvoice(id);
         if (ok) {
-            StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "invoice.voided", "invoice:${id}", "Voided");
+            StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "invoice.voided", "invoice:${id}", "Voided");
             Session.putFlash("ok", "Invoice #${id} voided.")
         } else {
             Session.putFlash("err", "Invoice #${id} could not be voided.")
@@ -570,7 +570,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         Response.seeOther("/admin/invoices")
     }
 
-    pub def creditMemosPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SalesDocStore} =
+    pub def creditMemosPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, SalesDocStore} =
         AdminCommerceOpsViews.creditMemosPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -602,7 +602,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
                 let adjNeg = Req.optionalFormField("adjustment_negative") |> Option.flatMap(Int64.fromString) |> Option.getWithDefault(0i64);
                 let reason = Req.optionalFormField("reason") |> Option.getWithDefault("Merchant credit memo") |> String.trim;
                 let cm = SalesDocStore.createCreditMemoForOrder(oid, Int64.max(0i64, subC), Int64.max(0i64, adjPos), Int64.max(0i64, adjNeg), true, reason);
-                StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "credit_memo.created", cm#memoNumber, "Order ${order#orderNumber} total=${cm#totalCents}c");
+                StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "credit_memo.created", cm#memoNumber, "Order ${order#orderNumber} total=${cm#totalCents}c");
                 Session.putFlash("ok", "Issued Credit Memo ${cm#memoNumber} for ${order#orderNumber}.");
                 Response.seeOther(redirectPath)
         }
@@ -611,7 +611,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     // Granular Admin ACL Roles, RFC 6238 TOTP 2FA & System Cache/Indexers
     // =========================================================================
 
-    pub def securityPage(): HtmlDoc \ {HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, AdminSecurityStore} = {
+    pub def securityPage(): View \ {HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, UserStore, AdminSecurityStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid admin session");
         let email = UserStore.findById(uid) |> Option.map(u -> u#email) |> Option.getWithDefault("admin@store.local");
         let roleCode = AdminSecurityStore.getUserAdminRole(uid);
@@ -633,7 +633,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
             Response.seeOther("/admin/security")
         } else {
             let _ = AdminSecurityStore.saveAdminRole(code, name, perms);
-            StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "acl.role_saved", code, perms);
+            StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "acl.role_saved", code, perms);
             Session.putFlash("ok", "Saved Admin ACL role '${name}'.");
             Response.seeOther("/admin/security")
         }
@@ -645,7 +645,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         match uidOpt {
             case Some(uid) =>
                 let _ = AdminSecurityStore.setUserAdminRole(uid, role);
-                StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "acl.role_assigned", "user:${uid}", role);
+                StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "acl.role_assigned", "user:${uid}", role);
                 Session.putFlash("ok", "Assigned role '${role}' to user #${uid}.");
                 Response.seeOther("/admin/security")
             case None =>
@@ -660,7 +660,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         let secret = Totp.base32Encode(rawBytes);
         let recCodes = "${Random.tokenHex(4)}-${Random.tokenHex(4)}, ${Random.tokenHex(4)}-${Random.tokenHex(4)}, ${Random.tokenHex(4)}-${Random.tokenHex(4)}";
         let _ = AdminSecurityStore.setupTwoFactor(uid, secret, recCodes);
-        StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "security.2fa_setup", "user:${uid}", "Generated TOTP secret");
+        StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "security.2fa_setup", "user:${uid}", "Generated TOTP secret");
         Session.putFlash("ok", "TOTP secret generated. Scan or enter it in your authenticator app and verify with a 6-digit code.");
         Response.seeOther("/admin/security")
     }
@@ -675,7 +675,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
             case Some(tf) =>
                 if (Totp.verifyCode(tf#secretBase32, code, Clock.now())) {
                     let _ = AdminSecurityStore.enableTwoFactor(uid);
-                    StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "security.2fa_enabled", "user:${uid}", "RFC 6238 TOTP verified");
+                    StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "security.2fa_enabled", "user:${uid}", "RFC 6238 TOTP verified");
                     Session.putFlash("ok", "Two-Factor Authentication enabled and verified!");
                     Response.seeOther("/admin/security")
                 } else {
@@ -688,12 +688,12 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     pub def disableTwoFactor(): Response \ {HttpError, Auth, Session, StoreSettingsStore, AdminSecurityStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid admin session");
         let _ = AdminSecurityStore.disableTwoFactor(uid);
-        StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "security.2fa_disabled", "user:${uid}", "Disabled TOTP 2FA");
+        StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "security.2fa_disabled", "user:${uid}", "Disabled TOTP 2FA");
         Session.putFlash("ok", "Two-Factor Authentication disabled.");
         Response.seeOther("/admin/security")
     }
 
-    pub def systemPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ProductExtrasStore, AdminSecurityStore} =
+    pub def systemPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ProductExtrasStore, AdminSecurityStore} =
         AdminCommerceOpsViews.systemPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -703,7 +703,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
 
     pub def flushCache(): Response \ {Auth, Session, Cache, StoreSettingsStore} = {
         Cache.clear();
-        StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "system.cache_flushed", "cache", "Cleared all storefront & API caches");
+        StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "system.cache_flushed", "cache", "Cleared all storefront & API caches");
         Session.putFlash("ok", "Storefront & API cache flushed.");
         Response.seeOther("/admin/system")
     }
@@ -711,7 +711,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     pub def reindexAll(): Response \ {Auth, Session, Cache, StoreSettingsStore, AdminSecurityStore} = {
         let idx = AdminSecurityStore.reindexAll();
         Cache.clear();
-        StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "system.reindex_all", "indexers", "Reindexed ${List.length(idx)} indexers");
+        StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "system.reindex_all", "indexers", "Reindexed ${List.length(idx)} indexers");
         Session.putFlash("ok", "Successfully reindexed all ${List.length(idx)} catalog & inventory indexers.");
         Response.seeOther("/admin/system")
     }
@@ -721,7 +721,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
         match AdminSecurityStore.reindexOne(code) {
             case Some(ix) =>
                 Cache.clear();
-                StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "system.reindex", code, "Records=${ix#recordCount}");
+                StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "system.reindex", code, "Records=${ix#recordCount}");
                 Session.putFlash("ok", "Reindexed '${ix#title}' (${ix#recordCount} records).");
                 Response.seeOther("/admin/system")
             case None =>
@@ -733,7 +733,7 @@ pub mod Features.Admin.AdminCommerceOpsHandlers {
     pub def notifyStockAlerts(): Response \ {Req, HttpError, Auth, Session, StoreSettingsStore, ProductExtrasStore} = {
         let pid = Req.requireInt64Param("id");
         let n = ProductExtrasStore.markStockAlertsNotified(pid);
-        StoreSettingsStore.recordAudit(Principal.name(Auth.current()), "alerts.notified", "product:${pid}", "Notified ${n} subscribers");
+        StoreSettingsStore.recordAudit(Auth.principalName(Auth.current()), "alerts.notified", "product:${pid}", "Notified ${n} subscribers");
         Session.putFlash("ok", "Dispatched stock/price alert notifications to ${n} subscriber(s).");
         Response.seeOther("/admin/system")
     }

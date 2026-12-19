@@ -2,7 +2,7 @@ pub mod Weft.Server {
     use Weft.App
     use Weft.Body
     use Weft.Headers
-    use Weft.HttpError
+    use Weft.Internal.UndertowWs
     use Weft.Method
     use Weft.Request
     use Weft.RequestStream
@@ -14,8 +14,6 @@ pub mod Weft.Server {
     use Weft.TlsConfig
     use Weft.Url
     use Weft.WebSocket
-    use Weft.WebSocket.WsHandler
-    use Weft.WebSocket.WsMessage
 
     import java.util.Objects
     import io.undertow.Handlers
@@ -28,15 +26,6 @@ pub mod Weft.Server {
     import io.undertow.util.HeaderMap
     import io.undertow.util.HeaderValues
     import io.undertow.util.HttpString
-    import io.undertow.websockets.WebSocketConnectionCallback
-    import io.undertow.websockets.core.AbstractReceiveListener
-    import io.undertow.websockets.core.BufferedBinaryMessage
-    import io.undertow.websockets.core.BufferedTextMessage
-    import io.undertow.websockets.core.CloseMessage
-    import io.undertow.websockets.core.WebSocketCallback
-    import io.undertow.websockets.core.WebSocketChannel
-    import io.undertow.websockets.core.WebSockets
-    import io.undertow.websockets.spi.WebSocketHttpExchange
     import java.io.ByteArrayOutputStream
     import java.io.InputStream
     import java.io.OutputStream
@@ -51,40 +40,48 @@ pub mod Weft.Server {
     import java.lang.System
     import java.lang.Thread
     import java.lang.Throwable
-    import java.lang.{Void => JVoid}
     import java.net.InetSocketAddress
-    import java.nio.ByteBuffer
     import java.nio.charset.StandardCharsets
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.ExecutorService
     import java.util.concurrent.Executors
     import java.util.concurrent.TimeUnit
-    import java.util.concurrent.atomic.AtomicBoolean
     import java.util.logging.{Level => JulLevel}
     import java.util.logging.{Logger => JulLogger}
-    import org.xnio.ChannelListener
     import org.xnio.Options
 
     def silenceRoutineServerLogs(): List[JulLogger] \ IO = {
         let _ = System.setProperty("jboss.log-version", "false");
-        let l1 = JulLogger.getLogger("io.undertow");
-        let l2 = JulLogger.getLogger("io.undertow.Undertow");
-        let l3 = JulLogger.getLogger("org.xnio");
-        let l4 = JulLogger.getLogger("org.xnio.nio");
-        let l5 = JulLogger.getLogger("org.jboss.xnio");
-        let l6 = JulLogger.getLogger("org.jboss.threads");
-        let l7 = JulLogger.getLogger("org.jboss.threads.version");
-        let l8 = JulLogger.getLogger("org.jboss.logging");
-        l1.setLevel(JulLevel.WARNING);
-        l2.setLevel(JulLevel.WARNING);
-        l3.setLevel(JulLevel.WARNING);
-        l4.setLevel(JulLevel.WARNING);
-        l5.setLevel(JulLevel.WARNING);
-        l6.setLevel(JulLevel.WARNING);
-        l7.setLevel(JulLevel.WARNING);
-        l8.setLevel(JulLevel.WARNING);
-        l1 :: l2 :: l3 :: l4 :: l5 :: l6 :: l7 :: l8 :: Nil
+        let names =
+            "io.undertow" ::
+            "io.undertow.Undertow" ::
+            "org.xnio" ::
+            "org.xnio.nio" ::
+            "org.jboss.xnio" ::
+            "org.jboss.threads" ::
+            "org.jboss.threads.version" ::
+            "org.jboss.logging" ::
+            Nil;
+        List.map(name -> {
+            let logger = JulLogger.getLogger(name);
+            logger.setLevel(JulLevel.WARNING);
+            logger
+        }, names)
     }
+
+    ///
+    /// Formats a Java `Throwable` into `"<ClassName>: <message>"` (or `"<ClassName>"`
+    /// when `getMessage()` is `null` or empty).
+    ///
+    pub def formatThrowable(ex: Throwable): String \ IO =
+        if (Objects.isNull(ex))
+            "Unknown error"
+        else {
+            let simple = ex.getClass().getSimpleName();
+            let cls = if (Objects.isNull(simple) or String.isEmpty(simple)) ex.getClass().getName() else simple;
+            let raw = ex.getMessage();
+            if (Objects.isNull(raw) or String.isEmpty(raw)) cls else "${cls}: ${raw}"
+        }
 
     def logServerError(enabled: Bool, msg: String): Unit \ IO =
         if (enabled) JulLogger.getLogger("weft.server").severe(msg) else ()
@@ -134,25 +131,8 @@ pub mod Weft.Server {
         app: App[IO]
     ): Result[String, Unit] \ IO =
         match startWithWebSockets(cfg, wsRouter, app) {
-            case Err(e) => Err(e)
-            case Ok(handle) =>
-                let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
-                let latch = new CountDownLatch(1);
-                let shutdownRunnable = new Runnable {
-                    def $run(_this: Runnable): Unit \ IO = {
-                        shutdownGracefully(graceSecs, handle, onShutdown);
-                        latch.countDown()
-                    }
-                };
-                Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
-                try {
-                    latch.await();
-                    Ok(())
-                } catch {
-                    case _: InterruptedException =>
-                        shutdownGracefully(graceSecs, handle, onShutdown);
-                        Ok(())
-                }
+            case Err(e)     => Err(e)
+            case Ok(handle) => awaitShutdown(cfg, handle, onShutdown)
         }
 
     ///
@@ -174,9 +154,7 @@ pub mod Weft.Server {
         startInternal(cfg, streamPrefixes, WebSocket.empty(), (req, streamOpt) ->
             match streamOpt {
                 case Some(inStream) =>
-                    HttpError.runAsJson(() ->
-                        RequestStream.runFromInputStream(inStream, maxBytes64, () -> app(req))
-                    )
+                    RequestStream.runFromInputStream(inStream, maxBytes64, () -> app(req))
                 case None =>
                     RequestStream.runFromBytes(Request.bodyBytes(req), () -> app(req))
             }
@@ -194,25 +172,8 @@ pub mod Weft.Server {
         app: App[{RequestStream, IO}]
     ): Result[String, Unit] \ IO =
         match startStreaming(cfg, streamPrefixes, app) {
-            case Err(e) => Err(e)
-            case Ok(handle) =>
-                let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
-                let latch = new CountDownLatch(1);
-                let shutdownRunnable = new Runnable {
-                    def $run(_this: Runnable): Unit \ IO = {
-                        shutdownGracefully(graceSecs, handle, onShutdown);
-                        latch.countDown()
-                    }
-                };
-                Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
-                try {
-                    latch.await();
-                    Ok(())
-                } catch {
-                    case _: InterruptedException =>
-                        shutdownGracefully(graceSecs, handle, onShutdown);
-                        Ok(())
-                }
+            case Err(e)     => Err(e)
+            case Ok(handle) => awaitShutdown(cfg, handle, onShutdown)
         }
 
     def startInternal(
@@ -312,8 +273,7 @@ pub mod Weft.Server {
                 } catch {
                     case ex: Exception =>
                         try { vExec.shutdownNow(); () } catch { case _: Throwable => () };
-                        let rawMsg = ex.getMessage();
-                        let msg = if (Objects.isNull(rawMsg)) "Unexpected startup error" else rawMsg;
+                        let msg = formatThrowable(checked_cast(ex));
                         let proto = if (Option.nonEmpty(sslCtxOpt)) "HTTPS" else "HTTP";
                         Err("Failed to start ${proto} server on ${c#host}:${c#port}: ${msg}")
                     case ex: Throwable =>
@@ -359,26 +319,33 @@ pub mod Weft.Server {
         app: App[IO]
     ): Result[String, Unit] \ IO =
         match start(cfg, app) {
-            case Err(e) => Err(e)
-            case Ok(handle) =>
-                let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
-                let latch = new CountDownLatch(1);
-                let shutdownRunnable = new Runnable {
-                    def $run(_this: Runnable): Unit \ IO = {
-                        shutdownGracefully(graceSecs, handle, onShutdown);
-                        latch.countDown()
-                    }
-                };
-                Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
-                try {
-                    latch.await();
-                    Ok(())
-                } catch {
-                    case _: InterruptedException =>
-                        shutdownGracefully(graceSecs, handle, onShutdown);
-                        Ok(())
-                }
+            case Err(e)     => Err(e)
+            case Ok(handle) => awaitShutdown(cfg, handle, onShutdown)
         }
+
+    def awaitShutdown(
+        cfg: ServerConfig,
+        handle: ServerHandle,
+        onShutdown: List[Unit -> Unit \ IO]
+    ): Result[String, Unit] \ IO = {
+        let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
+        let latch = new CountDownLatch(1);
+        let shutdownRunnable = new Runnable {
+            def $run(_this: Runnable): Unit \ IO = {
+                shutdownGracefully(graceSecs, handle, onShutdown);
+                latch.countDown()
+            }
+        };
+        Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
+        try {
+            latch.await();
+            Ok(())
+        } catch {
+            case _: InterruptedException =>
+                shutdownGracefully(graceSecs, handle, onShutdown);
+                Ok(())
+        }
+    }
 
     ///
     /// Stops `handle` (waiting up to `graceSeconds` for in-flight HTTP requests) and then
@@ -418,10 +385,7 @@ pub mod Weft.Server {
             try {
                 TimedOutcome.Completed(action())
             } catch {
-                case ex: Throwable =>
-                    let rawMsg = ex.getMessage();
-                    let cls = ex.getClass().getName();
-                    TimedOutcome.Failed(if (Objects.isNull(rawMsg)) cls else "${cls}: ${rawMsg}")
+                case ex: Throwable => TimedOutcome.Failed(formatThrowable(ex))
             }
         } else {
             let latch = new CountDownLatch(1);
@@ -431,10 +395,7 @@ pub mod Weft.Server {
                     let out = try {
                         TimedOutcome.Completed(action())
                     } catch {
-                        case ex: Throwable =>
-                            let rawMsg = ex.getMessage();
-                            let cls = ex.getClass().getName();
-                            TimedOutcome.Failed(if (Objects.isNull(rawMsg)) cls else "${cls}: ${rawMsg}")
+                        case ex: Throwable => TimedOutcome.Failed(formatThrowable(ex))
                     };
                     unsafe Write[Global] as IO { Ref.put(Some(out), resultRef) };
                     latch.countDown()
@@ -503,7 +464,7 @@ pub mod Weft.Server {
                         let rawQObj = exchange.getQueryString();
                         let rawQ = if (Objects.isNull(rawQObj)) "" else rawQObj;
                         let queryMap = Url.parseQuery(rawQ);
-                        let cb = makeWsConnectCallback(rawPath, wsParams, queryMap, flixHeaders, wsHandler, logErrors, vExec);
+                        let cb = UndertowWs.makeWsConnectCallback(rawPath, wsParams, queryMap, flixHeaders, wsHandler, logErrors, vExec);
                         let handshakeHandler = Handlers.websocket(cb);
                         handshakeHandler.handleRequest(exchange)
                     case None =>
@@ -535,131 +496,6 @@ pub mod Weft.Server {
                             )
                         }
                 }
-            }
-        }
-
-    def makeWsConnectCallback(
-        reqPath: String,
-        wsParams: Map[String, String],
-        queryMap: Map[String, String],
-        flixHeaders: Headers,
-        wsHandler: WsHandler,
-        logErrors: Bool,
-        vExec: ExecutorService
-    ): WebSocketConnectionCallback \ IO =
-        new WebSocketConnectionCallback {
-            def onConnect(_this: WebSocketConnectionCallback, _wsEx: WebSocketHttpExchange, channel: WebSocketChannel): Unit \ IO = {
-                let nullCb: WebSocketCallback[JVoid] = unchecked_cast(null as WebSocketCallback[JVoid]);
-                let closedFired = new AtomicBoolean(false);
-                let session = WebSocket.makeSession(
-                    reqPath,
-                    wsParams,
-                    queryMap,
-                    flixHeaders,
-                    txt -> WebSockets.sendText(txt, channel, nullCb),
-                    bs  -> region rc { WebSockets.sendBinary(ByteBuffer.wrap(Vector.toArray(rc, bs)), channel, nullCb) },
-                    (code, reason) -> WebSockets.sendClose(code, reason, channel, nullCb)
-                );
-
-                def fireCloseOnce(code: Int32, reason: String): Unit \ IO =
-                    if (closedFired.compareAndSet(false, true)) {
-                        try {
-                            let _ = vExec.submit(new Runnable {
-                                def $run(_r: Runnable): Unit \ IO =
-                                    try {
-                                        WebSocket.invokeClose(session, code, reason, wsHandler)
-                                    } catch {
-                                        case ex: Throwable =>
-                                            let raw = ex.getMessage();
-                                            let msg = if (Objects.isNull(raw)) ex.getClass().getName() else raw;
-                                            logServerWarn(logErrors, "WebSocket onClose error on ${reqPath}: ${msg}")
-                                    }
-                            });
-                            ()
-                        } catch {
-                            case ex: Throwable =>
-                                let raw = ex.getMessage();
-                                let msg = if (Objects.isNull(raw)) ex.getClass().getName() else raw;
-                                logServerWarn(logErrors, "WebSocket failed to schedule onClose on ${reqPath}: ${msg}")
-                        }
-                    } else ();
-
-                let _ = vExec.submit(new Runnable {
-                    def $run(_r: Runnable): Unit \ IO =
-                        try {
-                            WebSocket.invokeOpen(session, wsHandler)
-                        } catch {
-                            case ex: Throwable =>
-                                let raw = ex.getMessage();
-                                let msg = if (Objects.isNull(raw)) ex.getClass().getName() else raw;
-                                logServerWarn(logErrors, "WebSocket onOpen error on ${reqPath}: ${msg}")
-                        }
-                });
-                let listener = new AbstractReceiveListener {
-                    def onFullTextMessage(_l: AbstractReceiveListener, _ch: WebSocketChannel, message: BufferedTextMessage): Unit \ IO = {
-                        let txt = message.getData();
-                        let _ = vExec.submit(new Runnable {
-                            def $run(_r: Runnable): Unit \ IO =
-                                try {
-                                    WebSocket.invokeMessage(session, WsMessage.Text(txt), wsHandler)
-                                } catch {
-                                    case ex: Throwable =>
-                                        let raw = ex.getMessage();
-                                        let msg = if (Objects.isNull(raw)) ex.getClass().getName() else raw;
-                                        logServerWarn(logErrors, "WebSocket onMessage(text) error on ${reqPath}: ${msg}")
-                                }
-                        });
-                        ()
-                    }
-                    def onFullBinaryMessage(_l: AbstractReceiveListener, _ch: WebSocketChannel, message: BufferedBinaryMessage): Unit \ IO = {
-                        let pooled = message.getData();
-                        let vec = try {
-                            region rc {
-                                let merged = WebSockets.mergeBuffers(pooled.getResource());
-                                let len = merged.remaining();
-                                let arr: Array[Int8, rc] = Array.repeat(rc, len, 0i8);
-                                let _ = merged.get(arr);
-                                pooled.free();
-                                Array.toVector(arr)
-                            }
-                        } catch {
-                            case ex: Throwable =>
-                                try { pooled.free() } catch { case _: Throwable => () };
-                                throw ex
-                        };
-                        let _ = vExec.submit(new Runnable {
-                            def $run(_r: Runnable): Unit \ IO =
-                                try {
-                                    WebSocket.invokeMessage(session, WsMessage.Binary(vec), wsHandler)
-                                } catch {
-                                    case ex: Throwable =>
-                                        let raw = ex.getMessage();
-                                        let msg = if (Objects.isNull(raw)) ex.getClass().getName() else raw;
-                                        logServerWarn(logErrors, "WebSocket onMessage(binary) error on ${reqPath}: ${msg}")
-                                }
-                        });
-                        ()
-                    }
-                    def onCloseMessage(_l: AbstractReceiveListener, cm: CloseMessage, _ch: WebSocketChannel): Unit \ IO = {
-                        let code = cm.getCode();
-                        let rawReason = cm.getReason();
-                        let reason = if (Objects.isNull(rawReason)) "" else rawReason;
-                        fireCloseOnce(code, reason)
-                    }
-                    def onError(_l: AbstractReceiveListener, ch: WebSocketChannel, err: Throwable): Unit \ IO = {
-                        let raw = if (Objects.isNull(err)) "WebSocket error" else err.getMessage();
-                        let reason = if (Objects.isNull(raw)) err.getClass().getName() else raw;
-                        logServerWarn(logErrors, "WebSocket transport error on ${reqPath}: ${reason}");
-                        fireCloseOnce(1011, reason);
-                        try { ch.close() } catch { case _: Throwable => () }
-                    }
-                };
-                channel.addCloseTask(new ChannelListener[WebSocketChannel] {
-                    def handleEvent(_this: ChannelListener[WebSocketChannel], _ch: WebSocketChannel): Unit \ IO =
-                        fireCloseOnce(1006, "Connection closed")
-                });
-                channel.getReceiveSetter().set(listener);
-                channel.resumeReceives()
             }
         }
 
@@ -716,9 +552,7 @@ pub mod Weft.Server {
             }
         } catch {
             case ex: Throwable =>
-                let rawMsg = ex.getMessage();
-                let cls = ex.getClass().getName();
-                let safeMsg = if (Objects.isNull(rawMsg)) cls else "${cls}: ${rawMsg}";
+                let safeMsg = formatThrowable(ex);
                 logServerError(logErrors, "500 Unhandled server failure: ${safeMsg}");
                 try {
                     if (not exchange.isResponseStarted()) {
@@ -875,6 +709,32 @@ pub mod Weft.Server {
     def safeCloseOut(out: OutputStream): Unit \ IO =
         try { out.close() } catch { case _: Throwable => () }
 
+    def writeEmptyResponse(exchange: HttpServerExchange): Unit \ IO = {
+        let _ = exchange.setResponseContentLength(0i64);
+        let _ = exchange.endExchange();
+        ()
+    }
+
+    def writeFixedBytes(bodyBytes: Array[Int8, r], exchange: HttpServerExchange): Unit \ IO = {
+        let len = Array.length(bodyBytes);
+        if (len == 0) {
+            writeEmptyResponse(exchange)
+        } else {
+            let _ = exchange.setResponseContentLength(Int32.toInt64(len));
+            let out = exchange.getOutputStream();
+            try {
+                out.write(bodyBytes);
+                out.close()
+            } catch {
+                case ex: Throwable =>
+                    safeCloseOut(out);
+                    throw ex
+            };
+            let _ = exchange.endExchange();
+            ()
+        }
+    }
+
     def writeResponse(req: Request, res: Response, logErrors: Bool, exchange: HttpServerExchange): Unit \ IO = {
         let statusCode = Status.code(Response.status(res));
         let _ = exchange.setStatusCode(statusCode);
@@ -909,8 +769,7 @@ pub mod Weft.Server {
                         true
                     } catch {
                         case ex: Throwable =>
-                            let raw = ex.getMessage();
-                            let msg = if (Objects.isNull(raw)) ex.getClass().getName() else raw;
+                            let msg = formatThrowable(ex);
                             logServerError(logErrors, "Streaming response error on ${Request.method(req)} ${Request.path(req)}: ${msg}");
                             // Abort the underlying connection rather than sending a deceptive clean chunked EOF
                             try { exchange.getConnection().close() } catch { case _: Throwable => () };
@@ -921,52 +780,19 @@ pub mod Weft.Server {
                         ()
                     } else ()
                 case Body.Empty =>
-                    let _ = exchange.setResponseContentLength(0i64);
-                    let _ = exchange.endExchange();
-                    ()
+                    writeEmptyResponse(exchange)
                 case Body.Text(s) =>
-                    if (String.isEmpty(s)) {
-                        let _ = exchange.setResponseContentLength(0i64);
-                        let _ = exchange.endExchange();
-                        ()
-                    } else {
-                        let bodyBytes = s.getBytes(StandardCharsets.UTF_8);
-                        let _ = exchange.setResponseContentLength(Int32.toInt64(Array.length(bodyBytes)));
-                        let out = exchange.getOutputStream();
-                        try {
-                            out.write(bodyBytes);
-                            out.close()
-                        } catch {
-                            case ex: Throwable =>
-                                safeCloseOut(out);
-                                throw ex
-                        };
-                        let _ = exchange.endExchange();
-                        ()
-                    }
+                    if (String.isEmpty(s))
+                        writeEmptyResponse(exchange)
+                    else
+                        writeFixedBytes(s.getBytes(StandardCharsets.UTF_8), exchange)
                 case Body.Bytes(bodyVec) =>
-                    let len = Vector.length(bodyVec);
-                    if (len == 0) {
-                        let _ = exchange.setResponseContentLength(0i64);
-                        let _ = exchange.endExchange();
-                        ()
-                    } else {
+                    if (Vector.isEmpty(bodyVec))
+                        writeEmptyResponse(exchange)
+                    else
                         region rc {
-                            let bodyBytes = Vector.toArray(rc, bodyVec);
-                            let _ = exchange.setResponseContentLength(Int32.toInt64(len));
-                            let out = exchange.getOutputStream();
-                            try {
-                                out.write(bodyBytes);
-                                out.close()
-                            } catch {
-                                case ex: Throwable =>
-                                    safeCloseOut(out);
-                                    throw ex
-                            };
-                            let _ = exchange.endExchange();
-                            ()
+                            writeFixedBytes(Vector.toArray(rc, bodyVec), exchange)
                         }
-                    }
             }
         }
     }

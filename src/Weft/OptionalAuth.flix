@@ -1,8 +1,9 @@
 pub mod Weft.OptionalAuth {
     use Weft.Auth
+    use Weft.Auth.Principal
+    use Weft.Handler
     use Weft.HttpError
     use Weft.OptionalAuth
-    use Weft.Principal
     use Weft.Req
     use Weft.Session
 
@@ -21,14 +22,14 @@ pub mod Weft.OptionalAuth {
         Option.nonEmpty(current())
 
     pub def userId(): Option[String] \ OptionalAuth =
-        Option.map(Principal.id, current())
+        Option.map(Auth.principalId, current())
 
     pub def userName(): Option[String] \ OptionalAuth =
-        Option.map(Principal.name, current())
+        Option.map(Auth.principalName, current())
 
     pub def hasRole(role: String): Bool \ OptionalAuth =
         match current() {
-            case Some(p) => Principal.hasRole(role, p)
+            case Some(p) => Auth.principalHasRole(role, p)
             case None    => false
         }
 
@@ -105,5 +106,25 @@ pub mod Weft.OptionalAuth {
         };
         runWith(pOpt, f)
     }
+
+    // --- Route Middleware (for `Router.withMiddleware`) ---
+
+    ///
+    /// Route middleware discharging `OptionalAuth` from the active `Session` without failing for guests.
+    ///
+    pub def session(
+        loadUser: String -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - OptionalAuth) + Session + ef2] = () ->
+        runWithSession(loadUser, h)
+
+    ///
+    /// Route middleware discharging `OptionalAuth` from a Bearer token in `Req` without failing for guests.
+    ///
+    pub def bearer(
+        verify: String -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - OptionalAuth) + Req + ef2] = () ->
+        runWithBearer(verify, h)
 
 }

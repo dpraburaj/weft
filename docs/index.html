@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.25.0</span>
+        <span class="brand-version">v0.26.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -31,7 +31,7 @@
 
   <main class="container">
     <div class="notice">
-      <strong>Early alpha (v0.25.0):</strong> Weft is an experimental framework for Flix 0.82.2 and JDK 21+. APIs still move around, so treat it as a playground rather than a production dependency for now.
+      <strong>Early alpha (v0.26.0):</strong> Weft is an experimental framework for Flix 0.82.2 and JDK 21+. APIs still move around, so treat it as a playground rather than a production dependency for now.
     </div>
 
     <div class="intro-row">
@@ -65,7 +65,7 @@
     <div class="code-card">
       <div class="code-bar"><span>flix.toml</span></div>
       <pre><code>[dependencies]
-"github:dpraburaj/weft" = { version = "0.25.0", mount = "weft", security = "unrestricted" }</code></pre>
+"github:dpraburaj/weft" = { version = "0.26.0", mount = "weft", security = "unrestricted" }</code></pre>
     </div>
 
     <h2>What it looks like</h2>
@@ -84,17 +84,17 @@
       <div class="tab-panel active" data-panel="routing">
         <div class="code-card">
           <div class="code-bar"><span>src/Main.flix</span></div>
-          <pre><code class="language-flix">def createItem(): WithStatus[Json] \ {Req, HttpError, Auth, ItemStore} = {
+          <pre><code class="language-flix">def createItem(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Auth, ItemStore} = {
     Auth.requireRole("editor");
     let body  = Req.jsonBody();
     let title = Json.requireNonEmptyString("title", body);
     let item  = ItemStore.create(title, Auth.userName());
-    WithStatus.WithStatus(Status.created(), Item.toJson(item))
+    IntoResponse.withStatus(Status.created(), Item.toJson(item))
 }
 
 let protectedApi = Router.empty()
     |> Router.post("/items", createItem)
-    |> Router.withMiddleware(Middleware.bearerAuth(verifyToken)); // handles Auth
+    |> Router.withMiddleware(Auth.bearer(verifyToken)); // handles Auth
 
 let app: App[{ItemStore, Logger, Clock}] =
     Router.empty()
@@ -108,8 +108,7 @@ let app: App[{ItemStore, Logger, Clock}] =
 let ioApp: App[IO] = app
     |> Layer.provide(ItemStore.runWithDb(db))
     |> Layer.provide(Logger.runWithIO)
-    |> Layer.provide(Clock.runWithIO)
-    |> Layer.seal;</code></pre>
+    |> Layer.provide(Clock.runWithIO);</code></pre>
         </div>
       </div>
 
@@ -130,10 +129,10 @@ pub def testShopperAppliesPromoCode(): Unit \ {IO, Assert} =
     runner |> BehaviorRunner.record(
         "Cart &amp; Promotions", "Shopper", "Shopper applies WELCOME10 promo code",
         (_ctx, app) -> region rc {
-            let s = TestSession.make(rc);
+            let s = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
             Behavior.action("Submit WELCOME10 coupon with auto-CSRF", () -> {
                 let _ = TestSession.get("/", app, s);
-                let r = TestSession.postFormWithCsrf("/cart/promo", ("code", "WELCOME10") :: Nil, app, s);
+                let r = TestSession.postForm("/cart/promo", ("code", "WELCOME10") :: Nil, app, s);
                 TestAssert.redirectsTo("/cart", r)
             });
             Behavior.action("Verify discount appears in cart", () -> {
@@ -161,8 +160,8 @@ let createdId = Db.transactionHttp(() ->
         |> Insert.insertAndGetId
 );
 
-// Checks column types and nullability, and fails if any non-_weft_* SQLite table lacks a codec
-TableCodec.assertAllSqliteStrict(allTableMetas())</code></pre>
+// Checks column types and nullability via Db.dialect(), failing if any SQLite or Postgres table lacks a codec
+DbTest.assertSchemaStrict(allTableDefs())</code></pre>
         </div>
       </div>
 
@@ -237,43 +236,43 @@ TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
       <tbody>
         <tr>
           <td><strong>HTTP &amp; Routing</strong></td>
-          <td><code>Router</code>, <code>Layer</code>, <code>Req</code>, <code>Res</code>, <code>HttpError</code>, <code>Json</code>, <code>Multipart</code>, <code>StaticFiles</code>, <code>RequestStream</code></td>
-          <td>Radix-trie router, <code>Layer.provide</code> and <code>Layer.seal</code>, JSON codecs, streaming bodies, SSE, ETag/Range static files, streaming uploads.</td>
+          <td><code>Router</code>, <code>Layer</code>, <code>Req</code>, <code>Res</code>, <code>IntoResponse</code>, <code>HttpError</code>, <code>Json</code>, <code>Multipart</code>, <code>StaticFiles</code>, <code>RequestStream</code></td>
+          <td>Radix-trie router, auto-sealing <code>Layer.provide</code>, <code>IntoResponse.withStatus</code>, JSON codecs, streaming bodies, SSE, ETag/Range static files, streaming uploads.</td>
         </tr>
         <tr>
           <td><strong>Views &amp; Forms</strong></td>
-          <td><code>View</code>, <code>HtmlDoc</code>, <code>Htmx</code>, <code>FormView</code>, <code>Validate</code>, <code>Accept</code>, <code>Compression</code></td>
-          <td>HTML-escaping single-pass view ADT, HTMX fragment helpers, Codec-bound form rendering with 422 errors, content negotiation, gzip/deflate.</td>
+          <td><code>View</code>, <code>Htmx</code>, <code>FormView</code>, <code>Validate</code>, <code>ValidationError</code>, <code>Accept</code>, <code>Compression</code></td>
+          <td>Single pure HTML-escaping view ADT (<code>View</code>), HTMX fragment helpers, Codec-bound form rendering with 422 errors, content negotiation, <code>Compression.middleware</code> (gzip/deflate).</td>
         </tr>
         <tr>
           <td><strong>Auth &amp; Security</strong></td>
-          <td><code>Auth</code>, <code>OptionalAuth</code>, <code>Session</code>, <code>Csrf</code>, <code>Jwt</code>, <code>OAuth2</code>, <code>Crypto</code>, <code>Middleware</code></td>
-          <td>Bearer auth, HS256/RS256/EdDSA JWT + JWKS, OAuth2/OIDC PKCE, signed rotating sessions, CSRF, PBKDF2, CORS, CIDR rate limiting.</td>
+          <td><code>Auth</code>, <code>OptionalAuth</code>, <code>Session</code>, <code>Csrf</code>, <code>Jwt</code>, <code>OAuth2</code>, <code>Cors</code>, <code>Crypto</code>, <code>Middleware</code></td>
+          <td>Feature-owned middlewares (<code>Auth.bearer</code>, <code>Session.middleware</code>, <code>Csrf.middleware</code>, <code>Cors.middleware</code>), HS256/RS256/EdDSA JWT + JWKS, OAuth2/OIDC PKCE, signed rotating sessions, PBKDF2, CIDR rate limiting.</td>
         </tr>
         <tr>
           <td><strong>Database &amp; SQL</strong></td>
-          <td><code>Db</code>, <code>Db.Sqlite</code>, <code>Db.Postgres</code>, <code>Migration</code>, <code>Weft.Sql.*</code>, <code>TableCodec</code></td>
-          <td>SQLite WAL read pool, pooled PostgreSQL, nested savepoints, reversible migrations, typed SQL builder, strict two-way SQLite schema checks.</td>
+          <td><code>Db</code>, <code>Db.Sqlite</code>, <code>Db.Postgres</code>, <code>Db.ConnectionPool</code>, <code>Migration</code>, <code>Weft.Sql.*</code>, <code>TableCodec</code>, <code>Schema</code></td>
+          <td>Dialect-aware SQLite WAL read pool and pooled PostgreSQL, nested savepoints, reversible migrations, typed SQL builder, strict two-way SQLite and PostgreSQL schema checks.</td>
         </tr>
         <tr>
           <td><strong>Jobs &amp; Scheduler</strong></td>
-          <td><code>JobQueue</code>, <code>JobStore</code>, <code>JobBackend</code>, <code>JobWorker</code>, <code>Scheduler</code></td>
-          <td>Pure, InMemory, SQLite, and Postgres (<code>SKIP LOCKED</code>) queues, transactional outbox, deduplication, backoff retries, interval and UTC cron.</td>
+          <td><code>Job</code>, <code>JobQueue</code>, <code>JobStore</code>, <code>JobWorker</code>, <code>Schedule</code>, <code>Scheduler</code></td>
+          <td>Pure, InMemory, and dialect-aware DB queues (SQLite and Postgres <code>SKIP LOCKED</code>) wired directly as effects, transactional outbox, deduplication, backoff retries, interval and UTC cron.</td>
         </tr>
         <tr>
           <td><strong>Infra &amp; Backends</strong></td>
-          <td><code>Cache</code>, <code>RateLimiter</code>, <code>Storage</code>, <code>S3Storage</code>, <code>Mailer</code>, <code>HttpClient</code>, <code>Env</code>, <code>Redis</code></td>
-          <td>Pure/InMemory/SQL/Redis cache and rate limiter, local and SigV4 S3/R2/MinIO storage, Resend/HTTP mailer, pooled JDK 21 HTTP client.</td>
+          <td><code>Cache</code>, <code>RateLimiter</code>, <code>Storage</code>, <code>S3Storage</code>, <code>StaticStore</code>, <code>Mailer</code>, <code>HttpClient</code>, <code>Env</code>, <code>Redis</code></td>
+          <td>Pure/InMemory/SQL/Redis cache and rate limiter, standardized local/pure/recording storage and static stores, SigV4 S3/R2/MinIO, Resend/HTTP mailer, pooled JDK 21 HTTP client.</td>
         </tr>
         <tr>
           <td><strong>Server &amp; Ops</strong></td>
           <td><code>Server</code>, <code>TlsConfig</code>, <code>WebSocket</code>, <code>PubSub</code>, <code>Metrics</code>, <code>Tracing</code>, <code>Health</code></td>
-          <td>Undertow HTTP/1.1 + HTTP/2 + hot-reloading PEM TLS on virtual threads, WebSockets, PubSub, Prometheus metrics, W3C tracing, health probes.</td>
+          <td>Undertow HTTP/1.1 + HTTP/2 + hot-reloading PEM TLS on virtual threads, WebSockets, PubSub, Prometheus <code>Metrics.middleware</code>, W3C <code>Tracing.middleware</code>, health probes.</td>
         </tr>
         <tr>
           <td><strong>Testing &amp; Contracts</strong></td>
-          <td><code>Codec</code>, <code>Endpoint</code>, <code>ContractRouter</code>, <code>Behavior</code>, <code>BehaviorRunner</code>, <code>BehaviorUi</code>, <code>TestClient</code>, <code>TestSession</code>, <code>TestAssert</code>, <code>TestEffects</code>, <code>DbTest</code></td>
-          <td>Unified JSON/form codecs, OpenAPI 3.1, boundary fuzzing, dual-mode pure/real E2E runner, stateful cookie/CSRF browser, temp WAL SQLite helpers.</td>
+          <td><code>Codec</code>, <code>Endpoint</code>, <code>ContractFuzz</code>, <code>Behavior</code>, <code>BehaviorRunner</code>, <code>BehaviorUi</code>, <code>TestClient</code>, <code>TestSession</code>, <code>TestAssert</code>, <code>TestEffects</code>, <code>DbTest</code></td>
+          <td>Unified JSON/form codecs, <code>Router.toOpenApi</code> (OpenAPI 3.1), <code>ContractFuzz</code> boundary fuzzing, dual-mode pure/real E2E runner, stateful cookie/auto-CSRF browser, temp WAL SQLite and schema assertions.</td>
         </tr>
       </tbody>
     </table>
@@ -286,7 +285,7 @@ TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.25.0 · Apache 2.0</div>
+      <div>Weft v0.26.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="rationale.html">Rationale</a>
         <a href="getting-started.html">Getting Started</a>

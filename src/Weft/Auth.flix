@@ -1,8 +1,11 @@
 pub mod Weft.Auth {
     use Weft.Auth
+    use Weft.Auth.Principal
+    use Weft.Handler
     use Weft.HttpError
-    use Weft.Principal
+    use Weft.OptionalAuth
     use Weft.Req
+    use Weft.Response
     use Weft.Session
 
     ///
@@ -13,15 +16,41 @@ pub mod Weft.Auth {
     }
 
     ///
+    /// Authenticated identity provided by the `Auth` effect.
+    ///
+    pub enum Principal {
+        case Principal({
+            id    = String,
+            name  = String,
+            roles = List[String]
+        })
+    }
+
+    instance Eq[Principal] {
+        pub def eq(a: Principal, b: Principal): Bool =
+            let Principal.Principal(x) = a;
+            let Principal.Principal(y) = b;
+            x#id == y#id and x#name == y#name and x#roles == y#roles
+    }
+
+    pub def makePrincipal(id: String, name: String, roles: List[String]): Principal =
+        Principal.Principal({ id = id, name = name, roles = roles })
+
+    pub def principalId(p: Principal): String          = let Principal.Principal(r) = p; r#id
+    pub def principalName(p: Principal): String        = let Principal.Principal(r) = p; r#name
+    pub def principalRoles(p: Principal): List[String] = let Principal.Principal(r) = p; r#roles
+    pub def principalHasRole(role: String, p: Principal): Bool = List.memberOf(role, principalRoles(p))
+
+    ///
     /// Default session key storing the logged-in user's ID.
     ///
     pub def sessionUserIdKey(): String = "_weft_auth_user_id"
 
     pub def current(): Principal \ Auth             = Auth.principal()
-    pub def userId(): String \ Auth                 = Principal.id(Auth.principal())
-    pub def userName(): String \ Auth               = Principal.name(Auth.principal())
-    pub def roles(): List[String] \ Auth            = Principal.roles(Auth.principal())
-    pub def hasRole(role: String): Bool \ Auth      = Principal.hasRole(role, Auth.principal())
+    pub def userId(): String \ Auth                 = principalId(Auth.principal())
+    pub def userName(): String \ Auth               = principalName(Auth.principal())
+    pub def roles(): List[String] \ Auth            = principalRoles(Auth.principal())
+    pub def hasRole(role: String): Bool \ Auth      = principalHasRole(role, Auth.principal())
 
     ///
     /// Ensures the authenticated principal has `role`, raising `403 Forbidden` otherwise.
@@ -99,6 +128,74 @@ pub mod Weft.Auth {
         let uid = Session.get(key) |> HttpError.orUnauthorized("Authentication required");
         let p = loadUser(uid) |> HttpError.orUnauthorized("Invalid or expired user session");
         runWithPrincipal(p, f)
+    }
+
+    // --- Route Middleware (for `Router.withMiddleware`) ---
+
+    ///
+    /// Route middleware discharging `Auth` by verifying a Bearer token from `Req`.
+    /// Raises `401 Unauthorized` via `HttpError` if missing or invalid.
+    ///
+    pub def bearer(
+        verify: String -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + {Req, HttpError} + ef2] = () ->
+        runWithBearer(verify, h)
+
+    ///
+    /// Route middleware discharging `Auth` from the active `Session`, resolving the stored
+    /// user ID via `loadUser` or raising `401 Unauthorized`.
+    ///
+    pub def session(
+        loadUser: String -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + {Session, HttpError} + ef2] = () ->
+        runWithSession(loadUser, h)
+
+    ///
+    /// SSR route middleware discharging `Auth` from the active `Session`, redirecting
+    /// unauthenticated users with `303 See Other` to `loginUrl`.
+    ///
+    pub def sessionOrRedirect(
+        loginUrl: String,
+        loadUser: String -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + Session + ef2] = () -> {
+        let pOpt = match Session.get(sessionUserIdKey()) {
+            case Some(uid) => loadUser(uid)
+            case None      => None
+        };
+        match pOpt {
+            case Some(p) => runWithPrincipal(p, h)
+            case None    => Response.seeOther(loginUrl)
+        }
+    }
+
+    ///
+    /// Route middleware discharging `Auth` from an ambient `OptionalAuth` effect
+    /// (raising `401 Unauthorized` for anonymous visitors).
+    ///
+    pub def fromOptional(h: Handler[ef]): Handler[(ef - Auth) + {OptionalAuth, HttpError}] = () -> {
+        let p = OptionalAuth.requireAuth();
+        runWithPrincipal(p, h)
+    }
+
+    ///
+    /// SSR route middleware discharging `Auth` from an ambient `OptionalAuth` effect,
+    /// redirecting anonymous visitors with `303 See Other` to `loginUrl`.
+    ///
+    pub def fromOptionalOrRedirect(loginUrl: String, h: Handler[ef]): Handler[(ef - Auth) + OptionalAuth] = () ->
+        match OptionalAuth.current() {
+            case Some(p) => runWithPrincipal(p, h)
+            case None    => Response.seeOther(loginUrl)
+        }
+
+    ///
+    /// Route middleware guarding a route or sub-router by requiring a specific role (`403 Forbidden`).
+    ///
+    pub def guardRole(role: String, h: Handler[ef]): Handler[ef + {Auth, HttpError}] = () -> {
+        requireRole(role);
+        checked_ecast(h())
     }
 
 }

@@ -1,13 +1,13 @@
 pub mod Weft.Random {
+    use Weft.Crypto
     use Weft.Random
 
     import java.security.SecureRandom
-    import java.util.Base64
 
     ///
     /// Algebraic effect for cryptographically secure random byte generation.
     ///
-    /// Production code handles this with `Random.runWithSecureRandom` (`IO`);
+    /// Production code handles this with `Random.runWithSecure(sr)` / `Random.runWithSecureRandom` (`IO`);
     /// tests handle it purely and deterministically with `Random.runDeterministic`
     /// or `Random.runFixedSequence` (zero `IO`).
     ///
@@ -20,26 +20,14 @@ pub mod Weft.Random {
     /// (length `2 * numBytes`).
     ///
     pub def tokenHex(numBytes: Int32): String \ Random =
-        bytesToHex(Random.nextBytes(numBytes))
+        Crypto.hexEncode(Random.nextBytes(numBytes))
 
     ///
     /// Generates a URL-safe unpadded Base64 token from `numBytes` random bytes.
     /// Ideal for session IDs, CSRF tokens, and password-reset tokens.
     ///
-    pub def tokenBase64Url(numBytes: Int32): String \ Random = {
-        let bs = Random.nextBytes(numBytes);
-        if (Vector.isEmpty(bs))
-            ""
-        else
-            region rc {
-                let arr = Vector.toArray(rc, bs);
-                unsafe IO {
-                    let enc = Base64.getUrlEncoder();
-                    let unpadded = enc.withoutPadding();
-                    unpadded.encodeToString(arr)
-                }
-            }
-    }
+    pub def tokenBase64Url(numBytes: Int32): String \ Random =
+        Crypto.base64UrlEncode(Random.nextBytes(numBytes))
 
     ///
     /// Generates an RFC 4122 Version 4 UUID string from 16 random bytes.
@@ -48,7 +36,7 @@ pub mod Weft.Random {
         let raw = Random.nextBytes(16);
         let b6 = Int8.bitwiseOr(Int8.bitwiseAnd(Vector.get(6, raw), 15i8), 64i8);   // version 4
         let b8 = Int8.bitwiseOr(Int8.bitwiseAnd(Vector.get(8, raw), 63i8), -128i8); // variant 10xx
-        let hex = bytesToHex(
+        let hex = Crypto.hexEncode(
             Vector.mapWithIndex((i, b) -> if (i == 6) b6 else if (i == 8) b8 else b, raw)
         );
         let p1 = String.slice({start = 0}, {end = 8}, hex);
@@ -62,10 +50,16 @@ pub mod Weft.Random {
     // --- Handlers ---
 
     ///
-    /// Production handler backed by `java.security.SecureRandom`.
+    /// Allocates a reusable thread-safe `SecureRandom` instance once at server startup
+    /// for use with `Random.runWithSecure`.
     ///
-    pub def runWithSecureRandom(f: Unit -> a \ ef): a \ (ef - Random) + IO = {
-        let sr = new SecureRandom();
+    pub def makeSecure(): SecureRandom \ IO =
+        new SecureRandom()
+
+    ///
+    /// Production handler backed by a shared `SecureRandom` instance (avoids per-request allocation).
+    ///
+    pub def runWithSecure(sr: SecureRandom, f: Unit -> a \ ef): a \ (ef - Random) + IO =
         run {
             f()
         } with handler Random {
@@ -81,7 +75,13 @@ pub mod Weft.Random {
                     k(bs)
                 }
         }
-    }
+
+    ///
+    /// Production handler backed by a fresh `java.security.SecureRandom`.
+    /// For high-throughput servers, prefer `let sr = Random.makeSecure();` + `Random.runWithSecure(sr)`.
+    ///
+    pub def runWithSecureRandom(f: Unit -> a \ ef): a \ (ef - Random) + IO =
+        runWithSecure(new SecureRandom(), f)
 
     ///
     /// 100% pure deterministic handler backed by a local region SplitMix64 PRNG.
@@ -144,14 +144,11 @@ pub mod Weft.Random {
                 else if (rem <= 0)
                     fill(i, nextSplitMix64(state), 8)
                 else {
-                    let b = Int64.clampToInt8(min = -128i8, max = 127i8, Int64.bitwiseAnd(word, 255i64) - 128i64);
-                    // Preserve full byte range 0..255 mapped cleanly to Int8
                     let rawByte = Int64.bitwiseAnd(word, 255i64);
                     let signedByte = if (rawByte >= 128i64)
                         Int64.clampToInt8(min = -128i8, max = 127i8, rawByte - 256i64)
                     else
                         Int64.clampToInt8(min = -128i8, max = 127i8, rawByte);
-                    let _ = b;
                     Array.put(signedByte, i, arr);
                     fill(i + 1, Int64.logicalRightShift({ dist = 8 }, word), rem - 1)
                 }
@@ -159,39 +156,5 @@ pub mod Weft.Random {
             fill(0, 0i64, 0);
             Array.toVector(arr)
         }
-
-    def bytesToHex(bs: Vector[Int8]): String = region rc {
-        let sb = StringBuilder.empty(rc);
-        let len = Vector.length(bs);
-        def hexChar(n: Int32): Char = match n {
-            case 0  => '0'
-            case 1  => '1'
-            case 2  => '2'
-            case 3  => '3'
-            case 4  => '4'
-            case 5  => '5'
-            case 6  => '6'
-            case 7  => '7'
-            case 8  => '8'
-            case 9  => '9'
-            case 10 => 'a'
-            case 11 => 'b'
-            case 12 => 'c'
-            case 13 => 'd'
-            case 14 => 'e'
-            case _  => 'f'
-        };
-        def loop(i: Int32): Unit \ Write[rc] = {
-            if (i >= len) ()
-            else {
-                let v = Int32.bitwiseAnd(Int8.toInt32(Vector.get(i, bs)), 255);
-                StringBuilder.append(hexChar(Int32.logicalRightShift({ dist = 4 }, v)), sb);
-                StringBuilder.append(hexChar(Int32.bitwiseAnd(v, 15)), sb);
-                loop(i + 1)
-            }
-        };
-        loop(0);
-        StringBuilder.toString(sb)
-    }
 
 }

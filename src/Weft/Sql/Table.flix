@@ -2,14 +2,14 @@ pub mod Weft.Sql.Table {
     use Weft.Db
     use Weft.DbError
     use Weft.Page
+    use Weft.Page.KeysetPage
     use Weft.Row
     use Weft.Sql.Col
     use Weft.Sql.Delete
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.SortDir
     use Weft.Sql.Insert
-    use Weft.Sql.KeysetPage
     use Weft.Sql.Query
-    use Weft.Sql.SortDir
     use Weft.Sql.Table
     use Weft.Sql.Update
     use Weft.ToSql

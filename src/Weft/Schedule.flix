@@ -1,5 +1,6 @@
 pub mod Weft.Schedule {
     use Weft.Schedule
+    use Weft.Schedule.Task
 
     import java.time.Instant
     import java.time.ZoneOffset
@@ -17,6 +18,17 @@ pub mod Weft.Schedule {
             daysOfMonth = Set[Int32],
             months     = Set[Int32],
             daysOfWeek = Set[Int32]
+        })
+    }
+
+    ///
+    /// A named recurring task paired with its `Schedule` and effect-polymorphic action.
+    ///
+    pub enum Task[ef: Eff] {
+        case Task({
+            name     = String,
+            schedule = Schedule,
+            action   = Unit -> Unit \ ef
         })
     }
 
@@ -40,6 +52,19 @@ pub mod Weft.Schedule {
             case Schedule.Cron(c)     => "cron(${c#expr})"
         }
     }
+
+    // --- Scheduled Task Constructors & Accessors ---
+
+    pub def task(name: String, schedule: Schedule, action: Unit -> Unit \ ef): Task[ef] =
+        Task.Task({
+            name     = name,
+            schedule = schedule,
+            action   = action
+        })
+
+    pub def taskName(t: Task[ef]): String              = let Task.Task(r) = t; r#name
+    pub def taskSchedule(t: Task[ef]): Schedule        = let Task.Task(r) = t; r#schedule
+    pub def taskAction(t: Task[ef]): Unit -> Unit \ ef = let Task.Task(r) = t; r#action
 
     // --- Interval Constructors ---
 

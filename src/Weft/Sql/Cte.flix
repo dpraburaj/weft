@@ -41,10 +41,8 @@ pub mod Weft.Sql.Cte {
         Cte.Cte({ columns = cols | r })
     }
 
-    ///
-    /// Creates a `WITH RECURSIVE` CTE using `UNION ALL` between `baseQuery` and `recursiveQuery`.
-    ///
-    pub def recursive(
+    def recursiveWith(
+        op: String,
         name: String,
         cols: List[String],
         baseQuery: Query,
@@ -57,10 +55,21 @@ pub mod Weft.Sql.Cte {
             columns      = cols,
             recursive    = true,
             materialized = None,
-            bodySql      = "${bSql} UNION ALL ${rSql}",
+            bodySql      = "${bSql} ${op} ${rSql}",
             bodyParams   = List.append(bParams, rParams)
         })
     }
+
+    ///
+    /// Creates a `WITH RECURSIVE` CTE using `UNION ALL` between `baseQuery` and `recursiveQuery`.
+    ///
+    pub def recursive(
+        name: String,
+        cols: List[String],
+        baseQuery: Query,
+        recursiveQuery: Query
+    ): Cte =
+        recursiveWith("UNION ALL", name, cols, baseQuery, recursiveQuery)
 
     ///
     /// Creates a `WITH RECURSIVE` CTE using deduplicating `UNION` between `baseQuery` and `recursiveQuery`.
@@ -70,18 +79,8 @@ pub mod Weft.Sql.Cte {
         cols: List[String],
         baseQuery: Query,
         recursiveQuery: Query
-    ): Cte = {
-        let (bSql, bParams) = Query.toSql(baseQuery);
-        let (rSql, rParams) = Query.toSql(recursiveQuery);
-        Cte.Cte({
-            name         = name,
-            columns      = cols,
-            recursive    = true,
-            materialized = None,
-            bodySql      = "${bSql} UNION ${rSql}",
-            bodyParams   = List.append(bParams, rParams)
-        })
-    }
+    ): Cte =
+        recursiveWith("UNION", name, cols, baseQuery, recursiveQuery)
 
     ///
     /// Adds PostgreSQL / SQLite 3.35+ `AS MATERIALIZED (...)` optimization hint.

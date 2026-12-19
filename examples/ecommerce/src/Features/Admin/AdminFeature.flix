@@ -36,12 +36,12 @@ pub mod Features.Admin.AdminFeature {
     use Time.Clock
     use weft::Weft.Auth
     use weft::Weft.Cache
-    use weft::Weft.CsrfConfig
+    use weft::Weft.Csrf
+    use weft::Weft.Csrf.{Config => CsrfConfig}
     use weft::Weft.Handler
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.Htmx
     use weft::Weft.HttpError
-    use weft::Weft.Middleware
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Response
@@ -97,10 +97,10 @@ pub mod Features.Admin.AdminFeature {
         let withAcl: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
             base |> Router.withMiddleware(enforceAdminAclMiddleware);
         let withRole: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
-            withAcl |> Router.withMiddleware(Middleware.requireRole("admin"));
+            withAcl |> Router.withMiddleware(Auth.guardRole("admin"));
         let withCsrf: Router[{Req, HttpError, Auth, Session, Random, Clock, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
-            withRole |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
+            withRole |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
+        withCsrf |> Router.withMiddleware(Auth.sessionOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
 
     def requiredPermissionForAdminPath(path: String): Option[String] = {
@@ -173,7 +173,7 @@ pub mod Features.Admin.AdminFeature {
     // Overview, Orders, Payments, Fulfillments, Refunds, Returns & Drafts
     // =========================================================================
 
-    pub def overviewPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, DraftOrderStore} = {
+    pub def overviewPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, DraftOrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -181,7 +181,7 @@ pub mod Features.Admin.AdminFeature {
         AdminViews.overviewPage(settings, Some(Auth.current()), prods, orders, drafts, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def ordersPage(): HtmlDoc \ {Req, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+    pub def ordersPage(): View \ {Req, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -208,7 +208,7 @@ pub mod Features.Admin.AdminFeature {
             |> Response.withHeader("Content-Disposition", "attachment; filename=\"orders-export.csv\"")
     }
 
-    pub def orderDetailPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ReturnStore} = {
+    pub def orderDetailPage(): View \ {Req, HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ReturnStore} = {
         let oid = Req.requireInt64Param("id");
         let order = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -351,7 +351,7 @@ pub mod Features.Admin.AdminFeature {
 
     // --- Returns / RMA ---
 
-    pub def returnsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ReturnStore} = {
+    pub def returnsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ReturnStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -389,7 +389,7 @@ pub mod Features.Admin.AdminFeature {
 
     // --- Draft Orders ---
 
-    pub def draftOrdersPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, DraftOrderStore} = {
+    pub def draftOrdersPage(): View \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, DraftOrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();

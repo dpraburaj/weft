@@ -8,23 +8,16 @@ mod TestFailureCleanupSafety {
     use Weft.Cache
     use Weft.Db
     use Weft.Db.ConnectionPool
-    use Weft.Db.PoolConfig
-    use Weft.Db.PoolStats
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.DbErrorKind
+    use Weft.DbError.Kind
     use Weft.HttpError
     use Weft.Job
     use Weft.JobQueue
-    use Weft.JobRegistry
-    use Weft.JobSpec
-    use Weft.JobStatus
     use Weft.JobStore
     use Weft.JobWorker
     use Weft.Json
     use Weft.Metrics
-    use Weft.Middleware
     use Weft.PubSub
     use Weft.Random
     use Weft.Request
@@ -36,14 +29,12 @@ mod TestFailureCleanupSafety {
     use Weft.Server
     use Weft.ServerConfig
     use Weft.ServerHandle
-    use Weft.Span
     use Weft.SqlValue
     use Weft.Status
     use Weft.StorageError
     use Weft.TestEffects
     use Weft.Tracing
     use Weft.WebSocket
-    use Weft.WorkerConfig
 
     import java.util.Objects
     import java.io.ByteArrayInputStream
@@ -97,46 +88,46 @@ mod TestFailureCleanupSafety {
             let conn = driver.connect(jdbcUrl, new Properties());
             Ok(conn)
         };
-        let cfg = PoolConfig.make(2)
-            |> PoolConfig.withMinIdle(1)
-            |> PoolConfig.withAcquireTimeoutMs(60i64)
-            |> PoolConfig.withValidationTimeoutSec(0);
+        let cfg = ConnectionPool.config(2)
+            |> ConnectionPool.withMinIdle(1)
+            |> ConnectionPool.withAcquireTimeoutMs(60i64)
+            |> ConnectionPool.withValidationTimeoutSec(0);
 
         match ConnectionPool.open(cfg, factory) {
             case Err(msg) =>
                 cleanupSqliteFiles(dbPath);
                 Assert.fail("Failed to open pool: ${msg}")
             case Ok(pool) =>
-                assertEq(expected = 1i64, PoolStats.totalCreated(ConnectionPool.stats(pool)));
+                assertEq(expected = 1i64, ConnectionPool.totalCreated(ConnectionPool.stats(pool)));
 
                 // Returning Err(ConnectionFailed) from withConnection MUST evict (not return to idle)
-                let failedRes: Result[(DbErrorKind, String), Int32] =
-                    ConnectionPool.withConnection(pool, _conn -> checked_ecast(Err((DbErrorKind.ConnectionFailed, "socket reset"))));
+                let failedRes: Result[(Kind, String), Int32] =
+                    ConnectionPool.withConnection(pool, _conn -> checked_ecast(Err((Kind.ConnectionFailed, "socket reset"))));
                 match failedRes {
-                    case Err((DbErrorKind.ConnectionFailed, _)) => ()
+                    case Err((Kind.ConnectionFailed, _)) => ()
                     case _ => Assert.fail("Expected ConnectionFailed result")
                 };
-                assertEq(expected = 0, PoolStats.activeConnections(ConnectionPool.stats(pool)));
-                assertEq(expected = 0, PoolStats.idleConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 0, ConnectionPool.activeConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 0, ConnectionPool.idleConnections(ConnectionPool.stats(pool)));
 
                 // Next borrow must open a brand-new connection (#2) instead of reusing the evicted one
                 let c1 = match ConnectionPool.borrow(pool) {
                     case Ok(c)       => c
                     case Err((_, e)) => Assert.fail("Borrow c1 failed: ${e}"); unreachable!()
                 };
-                assertEq(expected = 2i64, PoolStats.totalCreated(ConnectionPool.stats(pool)));
+                assertEq(expected = 2i64, ConnectionPool.totalCreated(ConnectionPool.stats(pool)));
                 let c2 = match ConnectionPool.borrow(pool) {
                     case Ok(c)       => c
                     case Err((_, e)) => Assert.fail("Borrow c2 failed: ${e}"); unreachable!()
                 };
-                assertEq(expected = 2, PoolStats.activeConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 2, ConnectionPool.activeConnections(ConnectionPool.stats(pool)));
 
                 // Double release and double evict must be idempotent (no negative activeCount or inflated permits)
                 ConnectionPool.release(pool, c1);
                 ConnectionPool.release(pool, c1);
                 ConnectionPool.evict(pool, c2);
                 ConnectionPool.evict(pool, c2);
-                assertEq(expected = 0, PoolStats.activeConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 0, ConnectionPool.activeConnections(ConnectionPool.stats(pool)));
 
                 // Verify maxConnections=2 permits were NOT inflated past 2
                 let b1 = match ConnectionPool.borrow(pool) {
@@ -148,7 +139,7 @@ mod TestFailureCleanupSafety {
                     case Err((_, e)) => Assert.fail("Re-borrow 2 failed: ${e}"); unreachable!()
                 };
                 match ConnectionPool.borrow(pool) {
-                    case Err((DbErrorKind.ConnectionFailed, _)) => ()
+                    case Err((Kind.ConnectionFailed, _)) => ()
                     case Err((_, _)) => Assert.fail("Expected ConnectionFailed timeout")
                     case Ok(extra) =>
                         ConnectionPool.evict(pool, extra);
@@ -175,10 +166,10 @@ mod TestFailureCleanupSafety {
                 Ok(driver.connect(jdbcUrl, new Properties()))
             }
         };
-        let cfg1 = PoolConfig.make(1)
-            |> PoolConfig.withMinIdle(0)
-            |> PoolConfig.withAcquireTimeoutMs(80i64)
-            |> PoolConfig.withValidationTimeoutSec(0);
+        let cfg1 = ConnectionPool.config(1)
+            |> ConnectionPool.withMinIdle(0)
+            |> ConnectionPool.withAcquireTimeoutMs(80i64)
+            |> ConnectionPool.withValidationTimeoutSec(0);
 
         match ConnectionPool.open(cfg1, flakyFactory) {
             case Err(msg) =>
@@ -203,11 +194,11 @@ mod TestFailureCleanupSafety {
         };
 
         // Proactive LIFO tail eviction: steady head reuse still evicts expired tail connections
-        let cfg2 = PoolConfig.make(2)
-            |> PoolConfig.withMinIdle(0)
-            |> PoolConfig.withIdleTimeoutMs(40i64)
-            |> PoolConfig.withAcquireTimeoutMs(80i64)
-            |> PoolConfig.withValidationTimeoutSec(0);
+        let cfg2 = ConnectionPool.config(2)
+            |> ConnectionPool.withMinIdle(0)
+            |> ConnectionPool.withIdleTimeoutMs(40i64)
+            |> ConnectionPool.withAcquireTimeoutMs(80i64)
+            |> ConnectionPool.withValidationTimeoutSec(0);
         match ConnectionPool.open(cfg2, () -> Ok((new JDBC()).connect(jdbcUrl, new Properties()))) {
             case Err(msg) =>
                 cleanupSqliteFiles(dbPath);
@@ -224,7 +215,7 @@ mod TestFailureCleanupSafety {
                 // Put c1 at tail, c2 at head
                 ConnectionPool.release(pool, c1);
                 ConnectionPool.release(pool, c2);
-                assertEq(expected = 2, PoolStats.idleConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 2, ConnectionPool.idleConnections(ConnectionPool.stats(pool)));
 
                 // Wait past idleTimeoutMs while touching head midway so head stays fresh, tail expires
                 Thread.sleep(25i64);
@@ -240,9 +231,9 @@ mod TestFailureCleanupSafety {
                     case Err((_, e)) => Assert.fail("Head touch 2 failed: ${e}"); unreachable!()
                 };
                 // Borrow evicted expired tail c1 -> 0 idle left while head2 is active
-                assertEq(expected = 0, PoolStats.idleConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 0, ConnectionPool.idleConnections(ConnectionPool.stats(pool)));
                 ConnectionPool.release(pool, head2);
-                assertEq(expected = 1, PoolStats.idleConnections(ConnectionPool.stats(pool)));
+                assertEq(expected = 1, ConnectionPool.idleConnections(ConnectionPool.stats(pool)));
                 ConnectionPool.close(pool);
                 cleanupSqliteFiles(dbPath)
         }
@@ -254,7 +245,7 @@ mod TestFailureCleanupSafety {
 
     @Test
     def testNestedSavepointCommitFailurePreservesOuterTransaction(): Unit \ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail("Failed to open SQLite: ${e}")
             case Ok(db) =>
                 let res = run {
@@ -271,7 +262,7 @@ mod TestFailureCleanupSafety {
                             })
                         } with DbError.runToResult;
                         match innerRes {
-                            case Err((DbErrorKind.TransactionFailed, _)) => ()
+                            case Err((Kind.TransactionFailed, _)) => ()
                             case _ => Assert.fail("Expected TransactionFailed on broken nested savepoint release")
                         };
                         let _ = Db.execute("INSERT INTO items (name) VALUES (?)", SqlValue.text("outer-after") :: Nil);
@@ -366,6 +357,7 @@ mod TestFailureCleanupSafety {
             let _ = run {
                 Scheduler.tick(sched)
             } with ScheduleStore.runPure
+              with Weft.Random.runDeterministic(42i64)
               with TestEffects.runCollectingLogger;
             assertTrue(Cache.tryLock("_weft_sched_lock:nightly", "other-node", 60000i64))
         } with Cache.runPure
@@ -510,16 +502,16 @@ mod TestFailureCleanupSafety {
     def testJobWorkerAndSchedulerIsolateJvmExceptions(): Unit \ {Assert, IO} = {
         region rc {
             let nowRef = Ref.fresh(rc, 1000i64);
-            let reg = JobRegistry.empty()
-                |> JobRegistry.register("crash.job", _job -> {
+            let reg = JobWorker.emptyRegistry()
+                |> JobWorker.register("crash.job", _job -> {
                     throw new RuntimeException("unexpected NPE")
                 });
-            let cfg = WorkerConfig.default()
-                |> WorkerConfig.withRetryBackoffMs(500i64);
+            let cfg = JobWorker.defaultConfig()
+                |> JobWorker.withRetryBackoffMs(500i64);
 
             let ((jobAfter1, jobAfter2), jobLogs) = run {
                 let job = JobQueue.enqueue(
-                    JobSpec.make("crash.job", Json.obj(Nil)) |> JobSpec.withMaxAttempts(2)
+                    Job.spec("crash.job", Json.obj(Nil)) |> Job.withMaxAttempts(2)
                 );
                 let jobId = Job.id(job);
                 // Attempt 1 throws RuntimeException -> cleanly marked Pending for retry (NOT stuck Running!)
@@ -540,14 +532,14 @@ mod TestFailureCleanupSafety {
 
             match jobAfter1 {
                 case Some(j) =>
-                    assertEq(expected = JobStatus.Pending, Job.status(j));
+                    assertEq(expected = Weft.Job.Status.Pending, Job.status(j));
                     assertEq(expected = 1, Job.attempts(j));
                     assertTrue(String.contains({substr = "Unhandled RuntimeException: unexpected NPE"}, Option.getWithDefault("", Job.lastError(j))))
                 case None => Assert.fail("Expected job after attempt 1")
             };
             match jobAfter2 {
                 case Some(j) =>
-                    assertEq(expected = JobStatus.Dead, Job.status(j));
+                    assertEq(expected = Weft.Job.Status.Dead, Job.status(j));
                     assertEq(expected = 2, Job.attempts(j))
                 case None => Assert.fail("Expected job after attempt 2")
             };
@@ -580,11 +572,11 @@ mod TestFailureCleanupSafety {
 
     @Test
     def testMetricsAndTracingCleanupOnExceptionsAndAborts(): Unit \ {Assert, IO} = {
-        // 1. Middleware.metrics decrements in_flight gauge and records 500 on unhandled RuntimeException
+        // 1. Metrics.middleware decrements in_flight gauge and records 500 on unhandled RuntimeException
         let crashingApp: App[IO] = _ -> {
             throw new RuntimeException("metrics crash")
         };
-        let meteredApp = crashingApp |> Middleware.metrics;
+        let meteredApp = crashingApp |> Metrics.middleware;
         let promOut = run {
             let threw = try {
                 let _ = meteredApp(Request.get("/explode"));
@@ -600,8 +592,8 @@ mod TestFailureCleanupSafety {
         assertTrue(String.contains({substr = "weft_http_requests_in_flight 0.0"}, promOut));
         assertTrue(String.contains({substr = "weft_http_requests_total{method=\"GET\",status=\"500\",status_class=\"5xx\"} 1.0"}, promOut));
 
-        // 2. Middleware.tracing + Tracing.inSpan* record error spans on exceptions and aborts
-        let tracedCrashApp = crashingApp |> Middleware.tracing;
+        // 2. Tracing.middleware + Tracing.inSpan* record error spans on exceptions and aborts
+        let tracedCrashApp = crashingApp |> Tracing.middleware;
         let (_, spans) = run {
             let threw1 = try {
                 let _ = tracedCrashApp(Request.get("/trace-boom"));
@@ -642,7 +634,7 @@ mod TestFailureCleanupSafety {
 
             let dbErr = DbError.runToResult(() ->
                 Tracing.inSpanDb("child.db", "client", Nil, () ->
-                    DbError.raise(DbErrorKind.QueryFailed, "syntax error")
+                    DbError.raise(Kind.QueryFailed, "syntax error")
                 )
             );
             assertTrue(Result.isErr(dbErr))
@@ -652,8 +644,8 @@ mod TestFailureCleanupSafety {
 
         assertEq(expected = 6, List.length(spans));
         List.forEach(s -> {
-            assertFalse(Span.statusOk(s));
-            assertTrue(Option.nonEmpty(Span.errorMessage(s)))
+            assertFalse(Tracing.spanStatusOk(s));
+            assertTrue(Option.nonEmpty(Tracing.spanErrorMessage(s)))
         }, spans)
     }
 

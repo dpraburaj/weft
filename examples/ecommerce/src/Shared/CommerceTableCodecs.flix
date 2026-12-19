@@ -1,6 +1,6 @@
 pub mod Shared.CommerceTableCodecs {
+    use weft::Weft.Sql.Schema.TableDef
     use weft::Weft.Sql.TableCodec
-    use weft::Weft.Sql.TableCodec.TableMeta
 
     // =========================================================================
     // Enterprise Commerce SQLite TableCodecs (split into 4 focused groups to stay
@@ -33,17 +33,17 @@ pub mod Shared.CommerceTableCodecs {
     type alias ModOptionRow = { id = Int64, groupId = Int64, name = String, skuSuffix = String, priceDeltaCents = Int64, isDefault = Int32, position = Int32 }
     type alias CartRuleRow = { id = Int64, name = String, ruleKind = String, targetCategory = Option[String], targetSku = Option[String], buyQty = Int32, getQty = Int32, discountPct = Int32, discountCents = Int64, active = Int32, priority = Int32 }
 
-    pub def allMetas(): List[TableMeta] =
+    pub def allTableDefs(): List[TableDef] =
         List.flatten(
-            pricingTableMetas() ::
-            contentTableMetas() ::
-            productTableMetas() ::
-            opsTableMetas() ::
-            modifierTableMetas() ::
+            pricingTableDefs() ::
+            contentTableDefs() ::
+            productTableDefs() ::
+            opsTableDefs() ::
+            modifierTableDefs() ::
             Nil
         )
 
-    pub def pricingTableMetas(): List[TableMeta] = {
+    pub def pricingTableDefs(): List[TableDef] = {
         let groupsCodec: TableCodec[CustomerGroupRow] =
             TableCodec.make("customer_groups", id -> code -> name -> te -> dp -> {
                 id = id, code = code, name = name, taxExempt = te, defaultDiscPct = dp
@@ -109,15 +109,15 @@ pub mod Shared.CommerceTableCodecs {
                 |> TableCodec.intField("active", r -> r#active)
                 |> TableCodec.finish;
 
-        TableCodec.meta(groupsCodec) ::
-        TableCodec.meta(tiersCodec) ::
-        TableCodec.meta(rulesCodec) ::
-        TableCodec.meta(tableRatesCodec) ::
-        TableCodec.meta(storeViewsCodec) ::
+        TableCodec.toTableDef(groupsCodec) ::
+        TableCodec.toTableDef(tiersCodec) ::
+        TableCodec.toTableDef(rulesCodec) ::
+        TableCodec.toTableDef(tableRatesCodec) ::
+        TableCodec.toTableDef(storeViewsCodec) ::
         Nil
     }
 
-    pub def contentTableMetas(): List[TableMeta] = {
+    pub def contentTableDefs(): List[TableDef] = {
         let blocksCodec: TableCodec[CmsBlockRow] =
             TableCodec.make("cms_blocks", id -> ident -> t -> c -> act -> upd -> {
                 id = id, identifier = ident, title = t, content = c, active = act, updatedAt = upd
@@ -165,14 +165,14 @@ pub mod Shared.CommerceTableCodecs {
                 |> TableCodec.textField("created_at", r -> r#createdAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(blocksCodec) ::
-        TableCodec.meta(rewritesCodec) ::
-        TableCodec.meta(searchCodec) ::
-        TableCodec.meta(newsCodec) ::
+        TableCodec.toTableDef(blocksCodec) ::
+        TableCodec.toTableDef(rewritesCodec) ::
+        TableCodec.toTableDef(searchCodec) ::
+        TableCodec.toTableDef(newsCodec) ::
         Nil
     }
 
-    pub def productTableMetas(): List[TableMeta] = {
+    pub def productTableDefs(): List[TableDef] = {
         let attrsCodec: TableCodec[ProdAttrRow] =
             TableCodec.make("product_attributes", id -> pid -> c -> l -> v -> {
                 id = id, productId = pid, attrCode = c, attrLabel = l, attrValue = v
@@ -236,15 +236,15 @@ pub mod Shared.CommerceTableCodecs {
                 |> TableCodec.textField("created_at", r -> r#createdAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(attrsCodec) ::
-        TableCodec.meta(linksCodec) ::
-        TableCodec.meta(dlLinksCodec) ::
-        TableCodec.meta(custDlCodec) ::
-        TableCodec.meta(alertsCodec) ::
+        TableCodec.toTableDef(attrsCodec) ::
+        TableCodec.toTableDef(linksCodec) ::
+        TableCodec.toTableDef(dlLinksCodec) ::
+        TableCodec.toTableDef(custDlCodec) ::
+        TableCodec.toTableDef(alertsCodec) ::
         Nil
     }
 
-    pub def opsTableMetas(): List[TableMeta] = {
+    pub def opsTableDefs(): List[TableDef] = {
         let invCodec: TableCodec[SalesInvoiceRow] =
             TableCodec.make("sales_invoices", id -> num -> oid -> st -> sub -> tax -> shp -> tot -> cr -> {
                 id = id, invoiceNumber = num, orderId = oid, status = st, subtotalCents = sub, taxCents = tax, shippingCents = shp, totalCents = tot, createdAt = cr
@@ -308,15 +308,15 @@ pub mod Shared.CommerceTableCodecs {
                 |> TableCodec.int64Field("record_count", r -> r#recordCount)
                 |> TableCodec.finish;
 
-        TableCodec.meta(invCodec) ::
-        TableCodec.meta(memoCodec) ::
-        TableCodec.meta(rolesCodec) ::
-        TableCodec.meta(twoFaCodec) ::
-        TableCodec.meta(idxCodec) ::
+        TableCodec.toTableDef(invCodec) ::
+        TableCodec.toTableDef(memoCodec) ::
+        TableCodec.toTableDef(rolesCodec) ::
+        TableCodec.toTableDef(twoFaCodec) ::
+        TableCodec.toTableDef(idxCodec) ::
         Nil
     }
 
-    pub def modifierTableMetas(): List[TableMeta] = {
+    pub def modifierTableDefs(): List[TableDef] = {
         let mgCodec: TableCodec[ModGroupRow] =
             TableCodec.make("modifier_groups", id -> pid -> n -> st -> rq -> mn -> mx -> pos -> {
                 id = id, productId = pid, name = n, selectionType = st, required = rq, minSelect = mn, maxSelect = mx, position = pos
@@ -361,9 +361,9 @@ pub mod Shared.CommerceTableCodecs {
                 |> TableCodec.intField("priority", r -> r#priority)
                 |> TableCodec.finish;
 
-        TableCodec.meta(mgCodec) ::
-        TableCodec.meta(moCodec) ::
-        TableCodec.meta(crCodec) ::
+        TableCodec.toTableDef(mgCodec) ::
+        TableCodec.toTableDef(moCodec) ::
+        TableCodec.toTableDef(crCodec) ::
         Nil
     }
 }

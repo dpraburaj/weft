@@ -2,9 +2,10 @@ pub mod Weft.Migration {
     use Weft.Crypto
     use Weft.Db
     use Weft.DbError
-    use Weft.DbErrorKind
+    use Weft.DbError.Kind
     use Weft.Migration
     use Weft.Row
+    use Weft.Sql.Dialect
     use Weft.SqlValue
 
     ///
@@ -71,9 +72,23 @@ pub mod Weft.Migration {
     /// Applies all pending migrations in ascending `version` order, tracking applied
     /// versions and SHA-256 checksums in `_weft_migrations`. Safe and idempotent on startup.
     ///
+    /// Automatically acquires a transaction-scoped `pg_advisory_xact_lock` when running
+    /// against `Dialect.Postgres` so simultaneous container startups serialize DDL cleanly.
+    ///
     /// Returns the list of newly applied migration versions.
     ///
-    pub def runAll(migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
+    pub def runAll(migrations: List[Migration]): List[Int32] \ {Db, DbError} =
+        match Db.dialect() {
+            case Dialect.Postgres =>
+                Db.transaction(() -> {
+                    let _ = Db.querySql("SELECT pg_advisory_xact_lock(728391042)");
+                    runPending(migrations)
+                })
+            case _ =>
+                runPending(migrations)
+        }
+
+    def runPending(migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
         ensureMigrationsTable();
         let appliedRows = Db.querySql("SELECT version FROM _weft_migrations");
         let appliedSet = List.foldLeft((acc, row) -> {
@@ -113,30 +128,19 @@ pub mod Weft.Migration {
             );
             match attempt {
                 case Ok(appliedOpt) => appliedOpt
-                case Err((DbErrorKind.ConstraintViolation, msg)) =>
+                case Err((Kind.ConstraintViolation, msg)) =>
                     let nowRecorded = Option.nonEmpty(
                         Db.queryOne(
                             "SELECT version FROM _weft_migrations WHERE version = ?",
                             SqlValue.int(v) :: Nil
                         )
                     );
-                    if (nowRecorded) None else DbError.raise(DbErrorKind.ConstraintViolation, msg)
+                    if (nowRecorded) None else DbError.raise(Kind.ConstraintViolation, msg)
                 case Err((kind, msg)) =>
                     DbError.raise(kind, msg)
             }
         }, pending)
     }
-
-    ///
-    /// PostgreSQL multi-replica-safe migration runner that acquires a transaction-scoped
-    /// `pg_advisory_xact_lock` before running `runAll` so simultaneous container startups
-    /// serialize DDL cleanly instead of racing.
-    ///
-    pub def runAllPostgres(migrations: List[Migration]): List[Int32] \ {Db, DbError} =
-        Db.transaction(() -> {
-            let _ = Db.querySql("SELECT pg_advisory_xact_lock(728391042)");
-            runAll(migrations)
-        })
 
     ///
     /// Verifies that every previously applied migration's stored SHA-256 checksum matches
@@ -221,11 +225,11 @@ pub mod Weft.Migration {
     def rollbackOne(v: Int32, migrations: List[Migration]): Unit \ {Db, DbError} =
         match List.find(m -> version(m) == v, migrations) {
             case None =>
-                DbError.raise(DbErrorKind.QueryFailed, "Cannot roll back migration v${v}: definition not provided")
+                DbError.raise(Kind.MigrationFailed, "Cannot roll back migration v${v}: definition not provided")
             case Some(m) =>
                 match downSql(m) {
                     case None =>
-                        DbError.raise(DbErrorKind.QueryFailed, "Cannot roll back migration v${v} (${name(m)}): no downSql defined")
+                        DbError.raise(Kind.MigrationFailed, "Cannot roll back migration v${v} (${name(m)}): no downSql defined")
                     case Some(down) =>
                         Db.transaction(() -> {
                             let stmts = splitStatements(down);

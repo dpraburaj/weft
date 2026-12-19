@@ -1,7 +1,5 @@
 pub mod Weft.Htmx {
     use Weft.Csrf
-    use Weft.CsrfConfig
-    use Weft.HtmlDoc
     use Weft.Json
     use Weft.Random
     use Weft.Req
@@ -108,14 +106,14 @@ pub mod Weft.Htmx {
     /// Renders `view` as a `200 OK` HTML fragment (`text/html; charset=utf-8`, no `<!DOCTYPE html>`).
     ///
     pub def fragment(view: View): Response =
-        HtmlDoc.toResponse(View.render(view))
+        View.toResponse(view)
 
     ///
     /// Renders `view` as an HTML fragment with an explicit HTTP `Status`
     /// (for example `Status.unprocessableEntity()` when returning `422` validation errors).
     ///
     pub def fragmentWithStatus(st: Status, view: View): Response =
-        HtmlDoc.toResponseWithStatus(st, View.render(view))
+        View.toResponseWithStatus(st, view)
 
     ///
     /// Progressive-enhancement helper for `GET` routes:
@@ -123,13 +121,13 @@ pub mod Weft.Htmx {
     /// - Returns `fullPage()` (`<!DOCTYPE html>...`) for full browser loads, `hx-boost`, and history restores.
     ///
     pub def pageOrFragment(
-        fullPage: Unit -> HtmlDoc \ ef,
+        fullPage: Unit -> View \ ef,
         partialView: Unit -> View \ ef
     ): Response \ {Req} + ef =
         if (wantsFragment())
             fragment(partialView())
         else
-            HtmlDoc.toResponse(fullPage())
+            View.toResponse(fullPage())
 
     ///
     /// Progressive-enhancement helper for `POST` / mutation routes:
@@ -246,7 +244,7 @@ pub mod Weft.Htmx {
     /// `Middleware.csrf` without repeating hidden inputs.
     ///
     pub def csrfHeadersAttr(tok: String): View = {
-        let headerName = CsrfConfig.headerName(CsrfConfig.default());
+        let headerName = Csrf.headerName(Csrf.defaultConfig());
         let payload = Json.obj((headerName, Json.str(tok)) :: Nil);
         View.hxHeaders(Json.encode(payload))
     }

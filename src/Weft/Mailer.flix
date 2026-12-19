@@ -1,12 +1,11 @@
 pub mod Weft.Mailer {
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Email
     use Weft.HttpClient
     use Weft.Job
     use Weft.JobError
     use Weft.JobQueue
-    use Weft.JobRegistry
+    use Weft.JobWorker
+    use Weft.JobWorker.Registry
     use Weft.Json
     use Weft.Mailer
     use Weft.MailError
@@ -65,8 +64,8 @@ pub mod Weft.Mailer {
     /// Registers the built-in `"weft.mail.send"` job handler on `reg`, decoding the
     /// queued `Email` payload and delivering it via `Mailer` (retrying via `JobError` on failure).
     ///
-    pub def registerJobHandler(reg: JobRegistry[ef]): JobRegistry[ef + {Mailer, JobError}] =
-        JobRegistry.register(jobKind(), job -> {
+    pub def registerJobHandler(reg: Registry[ef]): Registry[ef + {Mailer, JobError}] =
+        JobWorker.register(jobKind(), job -> {
             match Email.fromJson(Job.payload(job)) {
                 case Err(errMsg) =>
                     JobError.fail("Invalid queued email payload: ${errMsg}")
@@ -163,14 +162,14 @@ pub mod Weft.Mailer {
         } with handler Mailer {
             def rawSend(email, k) = {
                 let payload = encode(email);
-                let req = ClientRequest.postJson(endpoint, payload)
-                    |> ClientRequest.withBearer(apiKey);
+                let req = HttpClient.postJsonReq(endpoint, payload)
+                    |> HttpClient.withBearer(apiKey);
                 let res = match HttpClient.send(req) {
                     case Err(errMsg) =>
                         Err("Mail HTTP transport error: ${errMsg}")
                     case Ok(resp) =>
-                        if (ClientResponse.isSuccess(resp)) {
-                            let msgId = match ClientResponse.parseJson(resp) {
+                        if (HttpClient.resIsSuccess(resp)) {
+                            let msgId = match HttpClient.resParseJson(resp) {
                                 case Ok(j) =>
                                     Option.flatMap(Json.asString, Json.getField("id", j))
                                         |> Option.getWithDefault("http-ok")
@@ -179,7 +178,7 @@ pub mod Weft.Mailer {
                             };
                             Ok(msgId)
                         } else {
-                            Err("Mail API returned HTTP ${ClientResponse.status(resp)}: ${ClientResponse.body(resp)}")
+                            Err("Mail API returned HTTP ${HttpClient.resStatus(resp)}: ${HttpClient.resBody(resp)}")
                         }
                 };
                 k(res)

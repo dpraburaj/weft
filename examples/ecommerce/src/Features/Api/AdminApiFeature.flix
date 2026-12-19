@@ -18,20 +18,17 @@ pub mod Features.Api.AdminApiFeature {
     use weft::Weft.Auth
     use weft::Weft.Cache
     use weft::Weft.Codec
-    use weft::Weft.ContractRouter
     use weft::Weft.Crypto
     use weft::Weft.Endpoint
-    use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HttpError
     use weft::Weft.Json
     use weft::Weft.Jwt
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
-    use weft::Weft.RateLimitConfig
+    use weft::Weft.Page
     use weft::Weft.RateLimiter
     use weft::Weft.Req
     use weft::Weft.Router
-    use weft::Weft.Sql.KeysetPage
     use weft::Weft.Status
     use weft::Weft.ValidationError
 
@@ -118,44 +115,32 @@ pub mod Features.Api.AdminApiFeature {
             |> Endpoint.jsonBody(Codecs.apiCreateWebhookCodec())
             |> Endpoint.jsonResponse(Status.created(), Codecs.apiWebhookViewCodec())
 
-    pub def adminEndpointMetas(): List[EndpointMeta] =
-        Endpoint.meta(issueTokenEp()) ::
-        Endpoint.meta(listProductsEp()) ::
-        Endpoint.meta(createProductEp()) ::
-        Endpoint.meta(adjustInventoryEp()) ::
-        Endpoint.meta(listOrdersEp()) ::
-        Endpoint.meta(fulfillOrderEp()) ::
-        Endpoint.meta(refundOrderEp()) ::
-        Endpoint.meta(analyticsEp()) ::
-        Endpoint.meta(createWebhookEp()) ::
-        Nil
-
     // =========================================================================
-    // ContractRouter (Used by BOTH Runtime App & `Spec.fuzzContracts`!)
+    // Typed Admin API Router (Used by Runtime, OpenAPI, BehaviorUi & ContractFuzz!)
     // =========================================================================
 
-    pub def protectedContractRouter(
+    pub def protectedRoutes(
         jwtSecret: String
-    ): ContractRouter[{Req, Cache, Clock, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] = {
+    ): Router[{Req, Cache, Clock, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] = {
         let jwtValidation = Jwt.defaultValidation() |> Jwt.withExpectedIssuer("weft-electronics");
-        let rawCr: ContractRouter[{Req, HttpError, ValidationError, Auth, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
-            ContractRouter.empty()
-                |> ContractRouter.implement(listProductsEp(), _ -> handleListProducts())
-                |> ContractRouter.implement(createProductEp(), handleCreateProduct)
-                |> ContractRouter.implement(adjustInventoryEp(), handleAdjustInventory)
-                |> ContractRouter.implement(listOrdersEp(), _ -> handleListOrders())
-                |> ContractRouter.implement(fulfillOrderEp(), handleFulfillOrder)
-                |> ContractRouter.implement(refundOrderEp(), handleRefundOrder)
-                |> ContractRouter.implement(analyticsEp(), _ -> Domain.analyticsToJson(AnalyticsStore.computeStoreAnalytics()))
-                |> ContractRouter.implement(createWebhookEp(), handleCreateWebhook);
+        let rawRouter: Router[{Req, HttpError, ValidationError, Auth, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
+            Router.empty()
+                |> Router.implement(listProductsEp(), _ -> handleListProducts())
+                |> Router.implement(createProductEp(), handleCreateProduct)
+                |> Router.implement(adjustInventoryEp(), handleAdjustInventory)
+                |> Router.implement(listOrdersEp(), _ -> handleListOrders())
+                |> Router.implement(fulfillOrderEp(), handleFulfillOrder)
+                |> Router.implement(refundOrderEp(), handleRefundOrder)
+                |> Router.implement(analyticsEp(), _ -> Domain.analyticsToJson(AnalyticsStore.computeStoreAnalytics()))
+                |> Router.implement(createWebhookEp(), handleCreateWebhook);
 
-        let withRole: ContractRouter[{Req, HttpError, ValidationError, Auth, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
-            rawCr |> ContractRouter.withMiddleware(Middleware.requireRole("admin"));
-        let withJwt: ContractRouter[{Req, HttpError, ValidationError, Clock, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
-            withRole |> ContractRouter.withMiddleware(Middleware.jwtHs256Auth(jwtSecret, jwtValidation, Jwt.toPrincipal));
-        let withValErr: ContractRouter[{Req, HttpError, Clock, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
-            withJwt |> ContractRouter.withMiddleware(h -> () -> ValidationError.runAsJson(h));
-        withValErr |> ContractRouter.withMiddleware(Middleware.routeErrorJson)
+        let withRole: Router[{Req, HttpError, ValidationError, Auth, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
+            rawRouter |> Router.withMiddleware(Auth.guardRole("admin"));
+        let withJwt: Router[{Req, HttpError, ValidationError, Clock, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
+            withRole |> Router.withMiddleware(Jwt.hs256Auth(jwtSecret, jwtValidation, Jwt.toPrincipal));
+        let withValErr: Router[{Req, HttpError, Clock, Cache, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore}] =
+            withJwt |> Router.withMiddleware(Middleware.routeValidationErrorJson);
+        withValErr |> Router.withMiddleware(Middleware.routeErrorJson)
     }
 
     ///
@@ -164,20 +149,20 @@ pub mod Features.Api.AdminApiFeature {
     pub def routes(
         jwtSecret: String
     ): Router[{Req, Cache, Clock, RateLimiter, CatalogStore, InventoryStore, OrderStore, AnalyticsStore, WebhookStore, UserStore}] = {
-        let tokenThrottle = RateLimitConfig.perMinute(20) |> RateLimitConfig.withPrefix("api_token");
+        let tokenThrottle = RateLimiter.perMinute(20) |> RateLimiter.withPrefix("api_token");
         let tokenBase: Router[{Req, HttpError, ValidationError, Clock, UserStore}] =
             Router.empty()
                 |> Router.implement(issueTokenEp(), inp -> handleIssueToken(jwtSecret, inp));
         let tokenValErr: Router[{Req, HttpError, Clock, UserStore}] =
-            tokenBase |> Router.withMiddleware(h -> () -> ValidationError.runAsJson(h));
+            tokenBase |> Router.withMiddleware(Middleware.routeValidationErrorJson);
         let tokenThrottled: Router[{Req, HttpError, Clock, RateLimiter, UserStore}] =
-            tokenValErr |> Router.withMiddleware(Middleware.throttleRoute(tokenThrottle, _ -> Option.getWithDefault("local", Req.header("X-Real-IP"))));
+            tokenValErr |> Router.withMiddleware(RateLimiter.routeMiddleware(tokenThrottle, () -> Option.getWithDefault("local", Req.header("X-Real-IP"))));
         let tokenRouter: Router[{Req, Clock, RateLimiter, UserStore}] =
             tokenThrottled |> Router.withMiddleware(Middleware.routeErrorJson);
 
         Router.empty()
             |> Router.merge(tokenRouter)
-            |> Router.mergeContract(protectedContractRouter(jwtSecret))
+            |> Router.merge(protectedRoutes(jwtSecret))
     }
 
     // =========================================================================
@@ -208,7 +193,7 @@ pub mod Features.Api.AdminApiFeature {
         let afterOpt = Req.optionalInt64Query("after");
         let perPage = Req.optionalIntQuery("per_page") |> Option.getWithDefault(10);
         let ksPage = CatalogStore.listProductsKeyset(afterOpt, perPage);
-        KeysetPage.toJson(Domain.productToJson, ksPage)
+        Page.keysetToJson(Domain.productToJson, ksPage)
     }
 
     def handleCreateProduct(inp: ApiCreateProduct): ApiProductView \ {Cache, CatalogStore} = {
@@ -259,7 +244,7 @@ pub mod Features.Api.AdminApiFeature {
         let afterOpt = Req.optionalInt64Query("after");
         let perPage = Req.optionalIntQuery("per_page") |> Option.getWithDefault(10);
         let ksPage = OrderStore.listOrdersKeyset(afterOpt, perPage);
-        KeysetPage.toJson(Domain.orderToJson, ksPage)
+        Page.keysetToJson(Domain.orderToJson, ksPage)
     }
 
     def handleFulfillOrder(inp: ApiFulfillOrder): Json \ {Req, HttpError, Auth, OrderStore} = {

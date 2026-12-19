@@ -17,15 +17,14 @@ pub mod Features.Auth.AuthFeature {
     use weft::Weft.Auth
     use weft::Weft.Codec
     use weft::Weft.Crypto
-    use weft::Weft.CsrfConfig
+    use weft::Weft.Csrf
+    use weft::Weft.Csrf.{Config => CsrfConfig}
     use weft::Weft.FormView
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
-    use weft::Weft.Middleware
     use weft::Weft.OptionalAuth
     use weft::Weft.Random
-    use weft::Weft.RateLimitConfig
     use weft::Weft.RateLimiter
     use weft::Weft.Req
     use weft::Weft.Response
@@ -33,8 +32,7 @@ pub mod Features.Auth.AuthFeature {
     use weft::Weft.Session
     use weft::Weft.Status
     use weft::Weft.Validate
-    use weft::Weft.ValidationErrors
-
+    use weft::Weft.ValidationError
     // --- Slice Route Builders ---
 
     pub def readRoutes(): Router[{Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore}] =
@@ -48,7 +46,7 @@ pub mod Features.Auth.AuthFeature {
             |> Router.get("/downloads/:token", downloadFile)
 
     pub def mutationRoutes(passwordIterations: Int32): Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] = {
-        let authThrottle = RateLimitConfig.perMinute(10) |> RateLimitConfig.withPrefix("auth");
+        let authThrottle = RateLimiter.perMinute(10) |> RateLimiter.withPrefix("auth");
         let throttledAuth: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] =
             Router.empty()
                 |> Router.post("/setup", () -> setupPost(passwordIterations))
@@ -57,7 +55,7 @@ pub mod Features.Auth.AuthFeature {
                 |> Router.post("/register", () -> registerPost(passwordIterations))
                 |> Router.post("/forgot-password", forgotPasswordPost)
                 |> Router.post("/reset-password/:token", () -> resetPasswordPost(passwordIterations))
-                |> Router.withMiddleware(Middleware.throttleRoute(authThrottle, clientIpKey));
+                |> Router.withMiddleware(RateLimiter.routeMiddleware(authThrottle, clientIpKey));
         throttledAuth |> Router.post("/logout", logoutPost)
     }
 
@@ -77,11 +75,11 @@ pub mod Features.Auth.AuthFeature {
                 |> Router.post("/wishlist/:pid/move-to-cart", moveWishlistItemToCartPost)
                 |> Router.post("/wishlist/add-all-to-cart", addAllWishlistToCartPost);
         let withCsrf: Router[{Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore, StoreCreditAndSegmentStore}] =
-            base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
+            base |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
+        withCsrf |> Router.withMiddleware(Auth.sessionOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
 
-    pub def downloadsPage(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, CartStore, ProductExtrasStore} = {
+    pub def downloadsPage(): View \ {HttpError, Auth, Session, Random, StoreSettingsStore, CartStore, ProductExtrasStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
         let settings = StoreSettingsStore.getStoreSettings();
         let dls = ProductExtrasStore.listCustomerDownloads(uid);
@@ -119,7 +117,7 @@ pub mod Features.Auth.AuthFeature {
             Response.seeOther("/")
         } else {
             let initMap = Map#{ "currency_code" => "USD" };
-            let fv = FormView.fromMap(Codecs.setupWizardCodec(), initMap, ValidationErrors.empty())
+            let fv = FormView.fromMap(Codecs.setupWizardCodec(), initMap, ValidationError.empty())
                 |> FormView.withSessionCsrf
                 |> FormView.withIdPrefix("setup-");
             IntoResponse.intoResponse(AuthViews.setupWizardPage(fv, Session.takeFlash("err")))
@@ -179,7 +177,7 @@ pub mod Features.Auth.AuthFeature {
 
     // --- Public Auth & Password Reset Handlers ---
 
-    pub def loginPage(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
+    pub def loginPage(): View \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let flashOk = Session.takeFlash("ok");
         let flashErr = Session.takeFlash("err");
@@ -269,8 +267,8 @@ pub mod Features.Auth.AuthFeature {
         }
     }
 
-    pub def registerPage(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} =
-        AuthViews.registerPage(StoreSettingsStore.getStoreSettings(), OptionalAuth.current(), Shared.CartContext.currentCount(), "", "", ValidationErrors.empty())
+    pub def registerPage(): View \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} =
+        AuthViews.registerPage(StoreSettingsStore.getStoreSettings(), OptionalAuth.current(), Shared.CartContext.currentCount(), "", "", ValidationError.empty())
 
     pub def registerPost(passwordIterations: Int32): Response \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, UserStore, CartStore} = {
         let form = Req.formParams();
@@ -285,11 +283,11 @@ pub mod Features.Auth.AuthFeature {
         });
         let errs =
             if (not String.isEmpty(email) and Option.nonEmpty(UserStore.findByEmail(email)))
-                ValidationErrors.add("email", "An account with this email already exists", errs0)
+                ValidationError.add("email", "An account with this email already exists", errs0)
             else
                 errs0;
 
-        if (not ValidationErrors.isEmpty(errs)) {
+        if (not ValidationError.isEmpty(errs)) {
             let doc = AuthViews.registerPage(
                 settings,
                 OptionalAuth.current(),
@@ -311,7 +309,7 @@ pub mod Features.Auth.AuthFeature {
         }
     }
 
-    pub def forgotPasswordPage(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} =
+    pub def forgotPasswordPage(): View \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} =
         AuthViews.forgotPasswordPage(
             StoreSettingsStore.getStoreSettings(),
             OptionalAuth.current(),
@@ -336,7 +334,7 @@ pub mod Features.Auth.AuthFeature {
         Response.seeOther("/forgot-password")
     }
 
-    pub def resetPasswordPage(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
+    pub def resetPasswordPage(): View \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
         let tok = Req.requireParam("token");
         AuthViews.resetPasswordPage(
             StoreSettingsStore.getStoreSettings(),
@@ -374,7 +372,7 @@ pub mod Features.Auth.AuthFeature {
 
     // --- Customer Account Portal & Wishlist Handlers ---
 
-    pub def accountPage(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, UserStore, CartStore, StoreCreditAndSegmentStore} = {
+    pub def accountPage(): View \ {HttpError, Auth, Session, Random, StoreSettingsStore, UserStore, CartStore, StoreCreditAndSegmentStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
         let user = UserStore.findById(uid) |> HttpError.orUnauthorized("Account not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -382,7 +380,7 @@ pub mod Features.Auth.AuthFeature {
         let creditBal = StoreCreditAndSegmentStore.getStoreCreditBalance(uid);
         let creditLedger = StoreCreditAndSegmentStore.listStoreCreditLedger(uid);
         let initMap = Map#{ "shipping_name" => user#name, "country" => "United States" };
-        let addrForm = FormView.fromMap(Codecs.addressFormCodec(), initMap, ValidationErrors.empty())
+        let addrForm = FormView.fromMap(Codecs.addressFormCodec(), initMap, ValidationError.empty())
             |> FormView.withSessionCsrf
             |> FormView.withIdPrefix("addr-");
         let flashOk = Session.takeFlash("ok");
@@ -445,7 +443,7 @@ pub mod Features.Auth.AuthFeature {
         Response.seeOther("/account")
     }
 
-    pub def wishlistPage(): HtmlDoc \ {HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore} = {
+    pub def wishlistPage(): View \ {HttpError, Auth, Session, Random, CatalogStore, StoreSettingsStore, UserStore, CartStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid session");
         let settings = StoreSettingsStore.getStoreSettings();
         let ids = UserStore.listWishlistProductIds(uid);

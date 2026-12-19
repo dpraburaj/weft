@@ -4,17 +4,16 @@ mod TestSqlQueryBuilder {
     use Assert.assertTrue
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.FromRow
     use Weft.Page
     use Weft.Row
+    use Weft.Row.FromRow
     use Weft.Sql.Col
     use Weft.Sql.Delete
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.SortDir
     use Weft.Sql.Insert
     use Weft.Sql.Query
-    use Weft.Sql.SortDir
     use Weft.Sql.Table
     use Weft.Sql.Update
     use Weft.SqlValue
@@ -154,9 +153,9 @@ mod TestSqlQueryBuilder {
             insParams
         );
 
-        // UPDATE with setExpr1 + WHERE
+        // UPDATE with setRawExpr1 + WHERE
         let upd = Update.table("products")
-            |> Update.setExpr1("stock", "stock - ?", 3)
+            |> Update.setRawExpr1("stock", "stock - ?", 3)
             |> Update.whereEq("id", 42i64)
             |> Update.whereGte("stock", 3);
         let (updSql, updParams) = Update.toSql(upd);
@@ -223,7 +222,7 @@ mod TestSqlQueryBuilder {
 
     @Test
     def testSqliteBatchInsertUpsertAndReturning(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             initTestSchema();
             let id1 = seedProducts();
             assertEq(expected = 1i64, id1);
@@ -251,7 +250,7 @@ mod TestSqlQueryBuilder {
 
     @Test
     def testSqliteTypedTableFindPaginateIlikeAndJoin(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             initTestSchema();
             let id1 = seedProducts();
             let tbl = productsTable();
@@ -303,14 +302,14 @@ mod TestSqlQueryBuilder {
 
     @Test
     def testSqliteAtomicUpdateDeleteAndTransactionResultRollback(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             initTestSchema();
             let id1 = seedProducts();
             let tbl = productsTable();
 
             let rollbackOutcome: Result[String, Unit] = Db.transactionResult(() -> {
                 let updated = Update.table("products")
-                    |> Update.setExpr1("stock", "stock - ?", 5)
+                    |> Update.setRawExpr1("stock", "stock - ?", 5)
                     |> Update.whereEq("id", id1)
                     |> Update.whereGte("stock", 5)
                     |> Update.execute;

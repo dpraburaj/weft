@@ -7,10 +7,9 @@ mod TestValidationAndNegotiation {
     use Weft.App
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.HtmlDoc
     use Weft.HttpError
+    use Weft.IntoResponse.WithStatus
     use Weft.Json
     use Weft.Middleware
     use Weft.Req
@@ -23,9 +22,8 @@ mod TestValidationAndNegotiation {
     use Weft.TestClient
     use Weft.TestEffects
     use Weft.Validate
-    use Weft.ValidationErrors
+    use Weft.ValidationError
     use Weft.View
-    use Weft.WithStatus
 
     @Test
     def testAccumulatingFormValidationAndSsrHtmlFieldErrors(): Unit \ Assert = {
@@ -51,16 +49,16 @@ mod TestValidationAndNegotiation {
         match res {
             case Ok(_) => Assert.fail("Expected validation errors for all 4 invalid fields")
             case Err(errs) =>
-                assertEq(expected = 4, ValidationErrors.count(errs));
-                assertTrue(ValidationErrors.hasField("email", errs));
-                assertTrue(ValidationErrors.hasField("name", errs));
-                assertTrue(ValidationErrors.hasField("price_cents", errs));
-                assertTrue(ValidationErrors.hasField("shipping", errs));
+                assertEq(expected = 4, ValidationError.count(errs));
+                assertTrue(ValidationError.hasField("email", errs));
+                assertTrue(ValidationError.hasField("name", errs));
+                assertTrue(ValidationError.hasField("price_cents", errs));
+                assertTrue(ValidationError.hasField("shipping", errs));
 
                 // SSR View helper renders inline field error
-                let html = View.renderString(View.frag(Vector#{
-                    ValidationErrors.fieldError("email", errs),
-                    ValidationErrors.fieldError("missing_field", errs)
+                let html = View.render(View.frag(Vector#{
+                    ValidationError.fieldError("email", errs),
+                    ValidationError.fieldError("missing_field", errs)
                 }));
                 assertTrue(String.contains({substr = "class=\"field-error\""}, html));
                 assertTrue(String.contains({substr = "Must be a valid email address"}, html))
@@ -202,7 +200,7 @@ mod TestValidationAndNegotiation {
 
         // SQLite SqlBlob & Row optional extractors round-trip
         let pngBytes = Vector#{-119i8, 80i8, 78i8, 71i8, 0i8, -1i8};
-        let dbRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let dbRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             let _ = Db.executeSql(
                 "CREATE TABLE assets (id INTEGER PRIMARY KEY, data BLOB NOT NULL, thumb BLOB, price_cents INTEGER, rating REAL, active INTEGER)"
             );

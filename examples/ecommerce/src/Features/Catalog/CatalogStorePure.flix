@@ -6,7 +6,7 @@ pub mod Features.Catalog.CatalogStorePure {
     }
     use Shared.Money
     use weft::Weft.Page
-    use weft::Weft.Sql.KeysetPage
+    use weft::Weft.Page.KeysetPage
 
     ///
     /// 100% pure region-scoped in-memory `CatalogStore` handler (Products, Gallery Images & Categories).
@@ -48,7 +48,7 @@ pub mod Features.Catalog.CatalogStorePure {
                     let hasMore = List.length(filtered) > limit;
                     let pageItems = List.take(limit, filtered);
                     let nextCur = if (hasMore) List.last(pageItems) |> Option.map(p -> "${p#id}") else None;
-                    k(KeysetPage.make(pageItems, limit, hasMore, nextCur))
+                    k(Page.keyset(pageItems, limit, hasMore, nextCur))
                 }
                 def listAllProducts(k) = k(Ref.get(prodsRef))
                 def findBySlug(slug, k) = k(List.find(p -> p#slug == slug, Ref.get(prodsRef)))

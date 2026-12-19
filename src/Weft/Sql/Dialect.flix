@@ -121,65 +121,13 @@ pub mod Weft.Sql.Dialect {
     /// resulting string directly against a database!
     ///
     pub def toDebugSql(sql: String, params: List[SqlValue]): String = region rc {
-        let sb = StringBuilder.empty(rc);
-        let len = String.length(sql);
-        let inSingle = Ref.fresh(rc, false);
-        let inDouble = Ref.fresh(rc, false);
         let remParams = Ref.fresh(rc, params);
-        def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
-            if (i >= len) ()
-            else {
-                let ch = String.charAt(i, sql);
-                if (Ref.get(inSingle)) {
-                    StringBuilder.append(ch, sb);
-                    if (ch == '\'') {
-                        if (i + 1 < len and String.charAt(i + 1, sql) == '\'') {
-                            StringBuilder.append('\'', sb);
-                            loop(i + 2)
-                        } else {
-                            Ref.put(false, inSingle);
-                            loop(i + 1)
-                        }
-                    } else {
-                        loop(i + 1)
-                    }
-                } else if (Ref.get(inDouble)) {
-                    StringBuilder.append(ch, sb);
-                    if (ch == '"') {
-                        if (i + 1 < len and String.charAt(i + 1, sql) == '"') {
-                            StringBuilder.append('"', sb);
-                            loop(i + 2)
-                        } else {
-                            Ref.put(false, inDouble);
-                            loop(i + 1)
-                        }
-                    } else {
-                        loop(i + 1)
-                    }
-                } else if (ch == '\'') {
-                    Ref.put(true, inSingle);
-                    StringBuilder.append(ch, sb);
-                    loop(i + 1)
-                } else if (ch == '"') {
-                    Ref.put(true, inDouble);
-                    StringBuilder.append(ch, sb);
-                    loop(i + 1)
-                } else if (ch == '?') {
-                    match Ref.get(remParams) {
-                        case v :: rest =>
-                            Ref.put(rest, remParams);
-                            StringBuilder.appendString(formatLiteral(v), sb)
-                        case Nil =>
-                            StringBuilder.append('?', sb)
-                    };
-                    loop(i + 1)
-                } else {
-                    StringBuilder.append(ch, sb);
-                    loop(i + 1)
-                }
-            };
-        loop(0);
-        StringBuilder.toString(sb)
+        replacePlaceholders(sql, () -> match Ref.get(remParams) {
+            case v :: rest =>
+                Ref.put(rest, remParams);
+                formatLiteral(v)
+            case Nil => "?"
+        })
     }
 
     ///
@@ -199,60 +147,54 @@ pub mod Weft.Sql.Dialect {
     }
 
     def rewriteNumberedPlaceholders(sql: String): String = region rc {
+        let idx = Ref.fresh(rc, 1);
+        replacePlaceholders(sql, () -> {
+            let n = Ref.get(idx);
+            Ref.put(n + 1, idx);
+            "\$${n}"
+        })
+    }
+
+    ///
+    /// Single comment- and quote-aware scanner replacing unquoted `?` placeholders
+    /// (skips `'...'`, `"..."`, `-- ...`, and `/* ... */`).
+    ///
+    def replacePlaceholders(sql: String, onPlaceholder: Unit -> String \ ef): String \ ef = region rc {
         let sb = StringBuilder.empty(rc);
         let len = String.length(sql);
-        let inSingle = Ref.fresh(rc, false);
-        let inDouble = Ref.fresh(rc, false);
-        let idx = Ref.fresh(rc, 1);
-        def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
+        def loop(i: Int32, mode: Int32): Unit \ ef + Write[rc] =
             if (i >= len) ()
             else {
                 let ch = String.charAt(i, sql);
-                if (Ref.get(inSingle)) {
-                    StringBuilder.append(ch, sb);
-                    if (ch == '\'') {
-                        if (i + 1 < len and String.charAt(i + 1, sql) == '\'') {
-                            StringBuilder.append('\'', sb);
-                            loop(i + 2)
-                        } else {
-                            Ref.put(false, inSingle);
-                            loop(i + 1)
-                        }
-                    } else {
-                        loop(i + 1)
-                    }
-                } else if (Ref.get(inDouble)) {
-                    StringBuilder.append(ch, sb);
-                    if (ch == '"') {
-                        if (i + 1 < len and String.charAt(i + 1, sql) == '"') {
-                            StringBuilder.append('"', sb);
-                            loop(i + 2)
-                        } else {
-                            Ref.put(false, inDouble);
-                            loop(i + 1)
-                        }
-                    } else {
-                        loop(i + 1)
-                    }
-                } else if (ch == '\'') {
-                    Ref.put(true, inSingle);
-                    StringBuilder.append(ch, sb);
-                    loop(i + 1)
-                } else if (ch == '"') {
-                    Ref.put(true, inDouble);
-                    StringBuilder.append(ch, sb);
-                    loop(i + 1)
-                } else if (ch == '?') {
-                    let n = Ref.get(idx);
-                    Ref.put(n + 1, idx);
-                    StringBuilder.appendString("\$${n}", sb);
-                    loop(i + 1)
-                } else {
-                    StringBuilder.append(ch, sb);
-                    loop(i + 1)
+                let nextCh = if (i + 1 < len) Some(String.charAt(i + 1, sql)) else None;
+                match mode {
+                    case 1 => // inside '...'
+                        StringBuilder.append(ch, sb);
+                        if (ch == '\'' and nextCh == Some('\'')) { StringBuilder.append('\'', sb); loop(i + 2, 1) }
+                        else if (ch == '\'') loop(i + 1, 0)
+                        else loop(i + 1, 1)
+                    case 2 => // inside "..."
+                        StringBuilder.append(ch, sb);
+                        if (ch == '"' and nextCh == Some('"')) { StringBuilder.append('"', sb); loop(i + 2, 2) }
+                        else if (ch == '"') loop(i + 1, 0)
+                        else loop(i + 1, 2)
+                    case 3 => // inside -- line comment
+                        StringBuilder.append(ch, sb);
+                        if (ch == '\n') loop(i + 1, 0) else loop(i + 1, 3)
+                    case 4 => // inside /* block comment */
+                        StringBuilder.append(ch, sb);
+                        if (ch == '*' and nextCh == Some('/')) { StringBuilder.append('/', sb); loop(i + 2, 0) }
+                        else loop(i + 1, 4)
+                    case _ =>
+                        if (ch == '\'') { StringBuilder.append(ch, sb); loop(i + 1, 1) }
+                        else if (ch == '"') { StringBuilder.append(ch, sb); loop(i + 1, 2) }
+                        else if (ch == '-' and nextCh == Some('-')) { StringBuilder.appendString("--", sb); loop(i + 2, 3) }
+                        else if (ch == '/' and nextCh == Some('*')) { StringBuilder.appendString("/*", sb); loop(i + 2, 4) }
+                        else if (ch == '?') { StringBuilder.appendString(onPlaceholder(), sb); loop(i + 1, 0) }
+                        else { StringBuilder.append(ch, sb); loop(i + 1, 0) }
                 }
             };
-        loop(0);
+        loop(0, 0);
         StringBuilder.toString(sb)
     }
 

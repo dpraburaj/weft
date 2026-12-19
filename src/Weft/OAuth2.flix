@@ -1,7 +1,5 @@
 pub mod Weft.OAuth2 {
     use Weft.Body
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Crypto
     use Weft.HttpClient
     use Weft.Json
@@ -208,15 +206,15 @@ pub mod Weft.OAuth2 {
             case Some(v) if not String.isEmpty(v) => List.append(baseFields, ("code_verifier", v) :: Nil)
             case _                                => baseFields
         };
-        let req = ClientRequest.postForm(c#tokenUrl, fields)
-            |> ClientRequest.withHeader("Accept", "application/json");
+        let req = HttpClient.postFormReq(c#tokenUrl, fields)
+            |> HttpClient.withHeader("Accept", "application/json");
         match HttpClient.send(req) {
             case Err(e) => Err("OAuth2 token request failed: ${e}")
             case Ok(resp) =>
-                if (not ClientResponse.isSuccess(resp))
-                    Err("OAuth2 token endpoint returned HTTP ${ClientResponse.status(resp)}: ${ClientResponse.body(resp)}")
+                if (not HttpClient.resIsSuccess(resp))
+                    Err("OAuth2 token endpoint returned HTTP ${HttpClient.resStatus(resp)}: ${HttpClient.resBody(resp)}")
                 else
-                    match ClientResponse.parseJson(resp) {
+                    match HttpClient.resParseJson(resp) {
                         case Err(e) => Err("Invalid OAuth2 token JSON: ${e}")
                         case Ok(j) =>
                             match Option.flatMap(Json.asString, Json.getField("access_token", j)) {
@@ -244,16 +242,16 @@ pub mod Weft.OAuth2 {
         match c#userInfoUrl {
             case None => Err("No userInfoUrl configured on OAuth2Config")
             case Some(url) =>
-                let req = ClientRequest.get(url)
-                    |> ClientRequest.withBearer(accessTokenStr)
-                    |> ClientRequest.withHeader("Accept", "application/json");
+                let req = HttpClient.getReq(url)
+                    |> HttpClient.withBearer(accessTokenStr)
+                    |> HttpClient.withHeader("Accept", "application/json");
                 match HttpClient.send(req) {
                     case Err(e) => Err("OAuth2 userinfo request failed: ${e}")
                     case Ok(resp) =>
-                        if (not ClientResponse.isSuccess(resp))
-                            Err("OAuth2 userinfo returned HTTP ${ClientResponse.status(resp)}: ${ClientResponse.body(resp)}")
+                        if (not HttpClient.resIsSuccess(resp))
+                            Err("OAuth2 userinfo returned HTTP ${HttpClient.resStatus(resp)}: ${HttpClient.resBody(resp)}")
                         else
-                            ClientResponse.parseJson(resp)
+                            HttpClient.resParseJson(resp)
                 }
         }
     }

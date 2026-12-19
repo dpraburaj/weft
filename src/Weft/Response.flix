@@ -188,6 +188,24 @@ pub mod Weft.Response {
         let Response.Response(r) = res;
         Response.Response({ headers = Headers.add(name, value, r#headers) | r })
 
+    ///
+    /// Appends `headerToken` to the `Vary` response header if not already present (case-insensitive)
+    /// and not already `*`.
+    ///
+    pub def appendVary(headerToken: String, res: Response): Response = {
+        let lowerTarget = String.toLowerCase(headerToken);
+        match header("Vary", res) {
+            case None => withHeader("Vary", headerToken, res)
+            case Some(existing) =>
+                let already = String.splitOn({substr = ","}, existing)
+                    |> List.exists(tok -> {
+                        let t = String.toLowerCase(String.trim(tok));
+                        t == lowerTarget or t == "*"
+                    });
+                if (already) res else withHeader("Vary", "${existing}, ${headerToken}", res)
+        }
+    }
+
     pub def withContentType(ct: String, res: Response): Response =
         withHeader("Content-Type", ct, res)
 

@@ -7,12 +7,9 @@ mod TestP2MainstreamParity {
     use Weft.Auth
     use Weft.Body
     use Weft.Cache
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Crypto
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.FromJson
     use Weft.Headers
@@ -27,8 +24,6 @@ mod TestP2MainstreamParity {
     use Weft.OpenApi
     use Weft.PubSub
     use Weft.Random
-    use Weft.RateLimitConfig
-    use Weft.RateLimitDecision
     use Weft.RateLimiter
     use Weft.Redis
     use Weft.Redis.RespValue
@@ -41,12 +36,10 @@ mod TestP2MainstreamParity {
     use Weft.ServerConfig
     use Weft.ServerHandle
     use Weft.Session
-    use Weft.SessionConfig
     use Weft.SessionStore
     use Weft.Status
     use Weft.Storage
     use Weft.StorageError
-    use Weft.StoredFile
     use Weft.TestClient
     use Weft.TestEffects
     use Weft.ToJson
@@ -151,7 +144,7 @@ mod TestP2MainstreamParity {
         );
         let allMigs = m1 :: m2 :: Nil;
 
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail(e)
             case Ok(db) =>
                 let res = DbError.runToResult(() -> Sqlite.runWith(db, () -> {
@@ -236,7 +229,7 @@ mod TestP2MainstreamParity {
             })
             |> Router.get("/api/tasks/:id", () -> Req.requireParam("id"));
 
-        let spec = OpenApi.fromRouter("Tasks API", "1.0.0", apiRouter)
+        let spec = Router.toOpenApi("Tasks API", "1.0.0", apiRouter)
             |> OpenApi.withDescription("Weft typed API")
             |> OpenApi.withServer("https://api.example.com", "Production")
             |> OpenApi.withBearerSecurity
@@ -329,7 +322,7 @@ mod TestP2MainstreamParity {
             |> Jwt.withExpectedIssuer("https://auth.example.com")
             |> Jwt.withExpectedAudience("weft-api");
 
-        // 1. HS256 sign, verify, reject wrong secret / expired / alg confusion, and Middleware.jwtHs256Auth
+        // 1. HS256 sign, verify, reject wrong secret / expired / alg confusion, and Jwt.hs256Auth
         let hsTok = Jwt.signHs256("super-jwt-secret", baseClaims);
         run {
             assertTrue(Result.isOk(Jwt.verifyHs256("super-jwt-secret", validation, hsTok)));
@@ -341,7 +334,7 @@ mod TestP2MainstreamParity {
                 Router.empty() |> Router.get("/me", () -> Auth.userName());
             let protectedRoutes: Router[{Req, HttpError, Clock}] =
                 Router.withMiddleware(
-                    h -> Middleware.jwtHs256Auth("super-jwt-secret", validation, Jwt.toPrincipal, h),
+                    h -> Jwt.hs256Auth("super-jwt-secret", validation, Jwt.toPrincipal, h),
                     authRouter
                 );
             let protectedApp: App[Clock] =
@@ -405,7 +398,7 @@ mod TestP2MainstreamParity {
                 Json.encode(Json.obj(("keys", Json.arr(jwk1 :: Nil)) :: Nil))
             else
                 Json.encode(Json.obj(("keys", Json.arr(jwk1 :: jwk2 :: Nil)) :: Nil));
-            Ok(ClientResponse.make(200, Headers.empty(), Body.text(body)))
+            Ok(HttpClient.makeResponse(200, Headers.empty(), Body.text(body)))
         })
           with Cache.runPure
           with TestEffects.runFixedClock(nowMs);
@@ -431,10 +424,10 @@ mod TestP2MainstreamParity {
             };
             (t, u)
         } with HttpClient.runRecording(req ->
-            if (String.contains({substr = "access_token"}, ClientRequest.url(req)))
-                Ok(ClientResponse.make(200, Headers.empty(), Body.text("{\"access_token\":\"gho_123\",\"token_type\":\"bearer\"}")))
+            if (String.contains({substr = "access_token"}, HttpClient.reqUrl(req)))
+                Ok(HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"access_token\":\"gho_123\",\"token_type\":\"bearer\"}")))
             else
-                Ok(ClientResponse.make(200, Headers.empty(), Body.text("{\"id\":7,\"login\":\"octocat\"}")))
+                Ok(HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"id\":7,\"login\":\"octocat\"}")))
         );
         assertTrue(Result.isOk(tokRes));
         assertTrue(Result.isOk(userRes));
@@ -448,7 +441,7 @@ mod TestP2MainstreamParity {
     @Test
     def testPubSubAndWebSocketsInProcessAndLiveUndertow(): Unit \ {Assert, IO} = {
         // 1. Pure PubSub recording
-        let (_, recorded) = PubSub.runPureRecording(() -> {
+        let (_, recorded) = PubSub.runRecording(() -> {
             let _ = PubSub.publish("room:1", "hello");
             let _ = PubSub.publish("room:1", "world");
             ()
@@ -561,20 +554,20 @@ mod TestP2MainstreamParity {
         } with S3Storage.runWithS3(cfg)
           with HttpClient.runRecording(req -> {
               // Every single S3 request must carry valid SigV4 Authorization & x-amz-date headers
-              let auth = Option.getWithDefault("", Headers.get("Authorization", ClientRequest.headers(req)));
-              let amzDate = Option.getWithDefault("", Headers.get("x-amz-date", ClientRequest.headers(req)));
+              let auth = Option.getWithDefault("", Headers.get("Authorization", HttpClient.reqHeaders(req)));
+              let amzDate = Option.getWithDefault("", Headers.get("x-amz-date", HttpClient.reqHeaders(req)));
               if (not String.startsWith({prefix = "AWS4-HMAC-SHA256 Credential=AKIA_TEST/"}, auth) or String.isEmpty(amzDate))
                   Err("Missing SigV4 headers")
-              else match ClientRequest.method(req) {
-                  case Method.Put    => Ok(ClientResponse.make(200, Headers.empty(), Body.empty()))
-                  case Method.Delete => Ok(ClientResponse.make(204, Headers.empty(), Body.empty()))
-                  case Method.Head   => Ok(ClientResponse.make(200, Headers.empty() |> Headers.set("Content-Length", "8"), Body.empty()))
+              else match HttpClient.reqMethod(req) {
+                  case Method.Put    => Ok(HttpClient.makeResponse(200, Headers.empty(), Body.empty()))
+                  case Method.Delete => Ok(HttpClient.makeResponse(204, Headers.empty(), Body.empty()))
+                  case Method.Head   => Ok(HttpClient.makeResponse(200, Headers.empty() |> Headers.set("Content-Length", "8"), Body.empty()))
                   case Method.Get =>
-                      if (String.contains({substr = "list-type=2"}, ClientRequest.url(req)))
-                          Ok(ClientResponse.make(200, Headers.empty(), Body.text(listXml)))
+                      if (String.contains({substr = "list-type=2"}, HttpClient.reqUrl(req)))
+                          Ok(HttpClient.makeResponse(200, Headers.empty(), Body.text(listXml)))
                       else
-                          Ok(ClientResponse.make(200, Headers.empty(), Body.text("hello-s3")))
-                  case _ => Ok(ClientResponse.make(405, Headers.empty(), Body.empty()))
+                          Ok(HttpClient.makeResponse(200, Headers.empty(), Body.text("hello-s3")))
+                  case _ => Ok(HttpClient.makeResponse(405, Headers.empty(), Body.empty()))
               }
           })
           with TestEffects.runFixedClock(fixedMs);
@@ -736,13 +729,13 @@ mod TestP2MainstreamParity {
                   with TestEffects.runFixedClock(10000i64);
 
                 // SessionStore over Redis
-                let sessCfg = SessionConfig.default("redis-sess-secret") |> SessionConfig.withTtlSeconds(3600);
+                let sessCfg = Session.config("redis-sess-secret") |> Session.withTtlSeconds(3600);
                 let sessApp = Router.empty()
                     |> Router.post("/set", () -> { Session.put("k", "from-redis"); "ok" })
                     |> Router.get("/get", () -> Session.getOrDefault("k", "miss"))
                     |> Router.toApp
                     |> Middleware.errorJson
-                    |> Middleware.session(sessCfg);
+                    |> Session.middleware(sessCfg);
                 run {
                     let r1 = TestClient.send(Request.post("/set"), sessApp);
                     let setCookie = Option.getWithDefault("", Response.header("Set-Cookie", r1));
@@ -762,17 +755,17 @@ mod TestP2MainstreamParity {
 
                 // RateLimiter over Redis
                 run {
-                    let rlCfg = RateLimitConfig.make(2, 10000i64);
+                    let rlCfg = RateLimiter.config(2, 10000i64);
                     let d1 = RateLimiter.check(rlCfg, "ip-1");
                     let d2 = RateLimiter.check(rlCfg, "ip-1");
                     let d3 = RateLimiter.check(rlCfg, "ip-1");
-                    assertTrue(RateLimitDecision.isAllowed(d1));
-                    assertEq(expected = 1, RateLimitDecision.remaining(d1));
-                    assertTrue(RateLimitDecision.isAllowed(d2));
-                    assertEq(expected = 0, RateLimitDecision.remaining(d2));
-                    assertTrue(RateLimitDecision.isBlocked(d3));
+                    assertTrue(RateLimiter.isAllowed(d1));
+                    assertEq(expected = 1, RateLimiter.decisionRemaining(d1));
+                    assertTrue(RateLimiter.isAllowed(d2));
+                    assertEq(expected = 0, RateLimiter.decisionRemaining(d2));
+                    assertTrue(RateLimiter.isBlocked(d3));
                     RateLimiter.clear(rlCfg, "ip-1");
-                    assertTrue(RateLimitDecision.isAllowed(RateLimiter.check(rlCfg, "ip-1")))
+                    assertTrue(RateLimiter.isAllowed(RateLimiter.check(rlCfg, "ip-1")))
                 } with Redis.runRateLimiter(redis, "testapp")
                   with TestEffects.runFixedClock(10000i64);
 

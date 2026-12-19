@@ -1,11 +1,10 @@
 pub mod Weft.Sql.TableCodec {
-    use Assert.fail
     use Weft.Db
     use Weft.DbError
+    use Weft.Page
     use Weft.Row
     use Weft.Sql.Col
     use Weft.Sql.Dialect
-    use Weft.Sql.Dialect.SqlType
     use Weft.Sql.Expr
     use Weft.Sql.Insert
     use Weft.Sql.Query
@@ -15,8 +14,8 @@ pub mod Weft.Sql.TableCodec {
     use Weft.Sql.Table
     use Weft.Sql.TableCodec
     use Weft.Sql.TableCodec.TableBuilder
-    use Weft.Sql.TableCodec.TableMeta
     use Weft.SqlValue
+    use Weft.ToSql
 
     ///
     /// Single-definition typed SQL table codec pairing:
@@ -36,17 +35,6 @@ pub mod Weft.Sql.TableCodec {
             decode     = Row -> row \ DbError,
             encodeAll  = row -> List[(String, SqlValue)],
             encodeNew  = row -> List[(String, SqlValue)]
-        })
-    }
-
-    ///
-    /// Type-erased table schema metadata (`TableCodec.meta(tc)`) so heterogeneous tables
-    /// can be verified against a live SQLite or PostgreSQL database in a single call.
-    ///
-    pub enum TableMeta {
-        case TableMeta({
-            name       = String,
-            columnDefs = List[ColumnDef]
         })
     }
 
@@ -305,8 +293,17 @@ pub mod Weft.Sql.TableCodec {
     }
 
     ///
-    /// Projects `tc` into a `Weft.Sql.Table[row]` for use with `Table.read`, `Table.all`,
-    /// `Table.findBy`, `Table.paginate`, `Table.fetchAll`, `Table.updateBy`, and `Table.deleteBy`.
+    /// Appends a nullable BLOB column (`Option[Vector[Int8]]`).
+    ///
+    pub def nullableBlobField(
+        colName: String,
+        getter: whole -> Option[Vector[Int8]],
+        b: TableBuilder[whole, Option[Vector[Int8]] -> next]
+    ): TableBuilder[whole, next] =
+        field(Col.nullableBlob(colName), Schema.blobCol(colName), getter, b)
+
+    ///
+    /// Projects `tc` into a `Weft.Sql.Table[row]`.
     ///
     pub def toTable(tc: TableCodec[row]): Table[row] = {
         let TableCodec.TableCodec(r) = tc;
@@ -314,19 +311,8 @@ pub mod Weft.Sql.TableCodec {
     }
 
     ///
-    /// Extracts type-erased `TableMeta` so multiple heterogeneous `TableCodec`s can be
-    /// verified together in `verifyAllSqlite` / `assertAllSqlite` / `verifyAllPostgres`.
-    ///
-    pub def meta(tc: TableCodec[row]): TableMeta = {
-        let TableCodec.TableCodec(r) = tc;
-        TableMeta.TableMeta({
-            name       = r#name,
-            columnDefs = r#columnDefs
-        })
-    }
-
-    ///
-    /// Derives a declarative `Schema.TableDef` (`CREATE TABLE IF NOT EXISTS ...`) from `tc`.
+    /// Derives a declarative `Schema.TableDef` (`CREATE TABLE IF NOT EXISTS ...`) from `tc`
+    /// for DDL generation and live schema verification (`Schema.verifyAll` / `DbTest.assertSchema`).
     ///
     pub def toTableDef(tc: TableCodec[row]): TableDef = {
         let TableCodec.TableCodec(r) = tc;
@@ -336,6 +322,33 @@ pub mod Weft.Sql.TableCodec {
             r#columnDefs
         )
     }
+
+    ///
+    /// Verifies `tc` against the active live database (`Db.dialect()`).
+    ///
+    pub def verify(tc: TableCodec[row]): Result[List[String], Unit] \ {Db, DbError} =
+        Schema.verify(toTableDef(tc))
+
+    ///
+    /// Direct query & CRUD helpers delegating to `Weft.Sql.Table` without requiring `TableCodec.toTable`.
+    ///
+    pub def all(tc: TableCodec[row]): List[row] \ {Db, DbError} =
+        Table.all(toTable(tc))
+
+    pub def findBy(tc: TableCodec[row], col: Col[v], value: v): Option[row] \ {Db, DbError} =
+        Table.findBy(toTable(tc), col, value)
+
+    pub def fetchAll(tc: TableCodec[row], q: Query): List[row] \ {Db, DbError} =
+        Table.fetchAll(toTable(tc), q)
+
+    pub def fetchOne(tc: TableCodec[row], q: Query): Option[row] \ {Db, DbError} =
+        Table.fetchOne(toTable(tc), q)
+
+    pub def paginate(tc: TableCodec[row], page: Int32, perPage: Int32, q: Query): Page[row] \ {Db, DbError} =
+        Table.paginate(toTable(tc), page, perPage, q)
+
+    pub def deleteBy(tc: TableCodec[row], col: Col[v], value: v): Int32 \ {Db, DbError} =
+        Table.deleteBy(toTable(tc), col, value)
 
     ///
     /// Renders `CREATE TABLE IF NOT EXISTS ...` SQL for `dialect`.
@@ -365,40 +378,26 @@ pub mod Weft.Sql.TableCodec {
         (r#encodeAll)(value)
     }
 
-    ///
-    /// Builds a parameterized `Insert` for `value`, automatically omitting `autoIncrement`
-    /// primary key columns so the database generates the primary key.
-    ///
+    def insertPairs(tableName: String, pairs: List[(String, SqlValue)]): Insert =
+        List.foldLeft(
+            (ins, pair) -> {
+                let (colName, sqlVal) = pair;
+                Insert.setExpr(colName, Expr.raw("?", sqlVal :: Nil), ins)
+            },
+            Insert.table(tableName),
+            pairs
+        )
+
     pub def insertRow(tc: TableCodec[row], value: row): Insert = {
         let TableCodec.TableCodec(r) = tc;
-        List.foldLeft(
-            (ins, pair) -> {
-                let (colName, sqlVal) = pair;
-                Insert.setExpr(colName, Expr.raw("?", sqlVal :: Nil), ins)
-            },
-            Insert.table(r#name),
-            (r#encodeNew)(value)
-        )
+        insertPairs(r#name, (r#encodeNew)(value))
     }
 
-    ///
-    /// Builds a parameterized `Insert` for `value` including ALL columns (even `autoIncrement` PKs).
-    ///
     pub def insertRowWithPk(tc: TableCodec[row], value: row): Insert = {
         let TableCodec.TableCodec(r) = tc;
-        List.foldLeft(
-            (ins, pair) -> {
-                let (colName, sqlVal) = pair;
-                Insert.setExpr(colName, Expr.raw("?", sqlVal :: Nil), ins)
-            },
-            Insert.table(r#name),
-            (r#encodeAll)(value)
-        )
+        insertPairs(r#name, (r#encodeAll)(value))
     }
 
-    ///
-    /// Builds a multi-row batch `Insert` for `values` (omitting `autoIncrement` columns).
-    ///
     pub def insertBatch(tc: TableCodec[row], values: List[row]): Insert = {
         let TableCodec.TableCodec(r) = tc;
         let nonAutoCols = r#columnDefs |> List.filterMap(cd -> {
@@ -414,280 +413,6 @@ pub mod Weft.Sql.TableCodec {
             base,
             values
         )
-    }
-
-    // =========================================================================
-    // Live Database Schema Drift Verification (SQLite & PostgreSQL)
-    // =========================================================================
-
-    ///
-    /// Verifies `tc` against the live SQLite database via `PRAGMA table_info(...)`.
-    ///
-    /// Checks:
-    /// 1. The table exists in SQLite.
-    /// 2. Every column declared on `tc` exists in the live table.
-    /// 3. Each column's SQLite type affinity is compatible with `tc`'s `SqlType`.
-    /// 4. Each column's nullability (`NOT NULL` / primary key vs nullable `Option[t]`) matches.
-    ///
-    /// Returns `Ok(())` when the live table matches `tc`, or `Err(drifts)` listing every mismatch.
-    ///
-    pub def verifySqlite(tc: TableCodec[row]): Result[List[String], Unit] \ {Db, DbError} =
-        verifyMetaSqlite(meta(tc))
-
-    ///
-    /// Verifies a list of type-erased `TableMeta` definitions against the live SQLite database.
-    ///
-    pub def verifyAllSqlite(tables: List[TableMeta]): Result[List[String], Unit] \ {Db, DbError} = {
-        let errors = tables |> List.flatMap(tm -> match verifyMetaSqlite(tm) {
-            case Ok(())     => Nil
-            case Err(errs)  => errs
-        });
-        if (List.isEmpty(errors)) Ok(()) else Err(errors)
-    }
-
-    ///
-    /// Test assertion helper: verifies all `tables` against the live SQLite database and fails
-    /// the test with a clear drift report if any table or column mismatches its `TableCodec`.
-    ///
-    pub def assertAllSqlite(tables: List[TableMeta]): Unit \ {Db, DbError, Assert} =
-        match verifyAllSqlite(tables) {
-            case Ok(())    => ()
-            case Err(errs) =>
-                let bulletList = errs |> List.map(e -> "  - ${e}") |> String.intercalate("\n");
-                fail("SQLite schema drift detected (${List.length(errs)} mismatch(es)):\n${bulletList}")
-        }
-
-    ///
-    /// Strict two-way SQLite schema verification:
-    /// 1. Verifies every declared `TableMeta` in `tables` against live SQLite columns.
-    /// 2. Verifies every non-internal SQLite table (ignoring `sqlite_*`, `_weft_*`, and `ignoreTables`)
-    ///    has a corresponding `TableMeta` in `tables`, catching newly migrated tables missing a codec!
-    ///
-    pub def verifyAllSqliteStrict(tables: List[TableMeta], ignoreTables: List[String]): Result[List[String], Unit] \ {Db, DbError} = {
-        let codecErrs = match verifyAllSqlite(tables) {
-            case Ok(())    => Nil
-            case Err(errs) => errs
-        };
-        let declaredNames = tables |> List.map(tm -> {
-            let TableMeta.TableMeta(r) = tm;
-            String.toLowerCase(r#name)
-        });
-        let ignoredLower = List.map(String.toLowerCase, ignoreTables);
-        let liveTables = Db.queryRows(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_weft_%' ORDER BY name",
-            Nil
-        ) |> List.map(Row.requireString("name"));
-        let uncoveredErrs = liveTables
-            |> List.filter(t -> {
-                let low = String.toLowerCase(t);
-                not List.memberOf(low, declaredNames) and not List.memberOf(low, ignoredLower)
-            })
-            |> List.map(t -> "Table '${t}' exists in SQLite but has no declared TableCodec");
-        let allErrs = List.append(codecErrs, uncoveredErrs);
-        if (List.isEmpty(allErrs)) Ok(()) else Err(allErrs)
-    }
-
-    ///
-    /// Strict two-way SQLite schema assertion (automatically ignores `sqlite_*` and `_weft_*` internal tables).
-    ///
-    pub def assertAllSqliteStrict(tables: List[TableMeta]): Unit \ {Db, DbError, Assert} =
-        assertAllSqliteStrictIgnoring(tables, Nil)
-
-    ///
-    /// Strict two-way SQLite schema assertion with an additional list of ignored table names.
-    ///
-    pub def assertAllSqliteStrictIgnoring(tables: List[TableMeta], ignoreTables: List[String]): Unit \ {Db, DbError, Assert} =
-        match verifyAllSqliteStrict(tables, ignoreTables) {
-            case Ok(())    => ()
-            case Err(errs) =>
-                let bulletList = errs |> List.map(e -> "  - ${e}") |> String.intercalate("\n");
-                fail("Strict SQLite schema drift detected (${List.length(errs)} mismatch(es)):\n${bulletList}")
-        }
-
-    ///
-    /// Verifies `tc` against a live PostgreSQL database via `information_schema.columns`.
-    ///
-    pub def verifyPostgres(tc: TableCodec[row]): Result[List[String], Unit] \ {Db, DbError} =
-        verifyMetaPostgres(meta(tc))
-
-    ///
-    /// Verifies a list of type-erased `TableMeta` definitions against a live PostgreSQL database.
-    ///
-    pub def verifyAllPostgres(tables: List[TableMeta]): Result[List[String], Unit] \ {Db, DbError} = {
-        let errors = tables |> List.flatMap(tm -> match verifyMetaPostgres(tm) {
-            case Ok(())     => Nil
-            case Err(errs)  => errs
-        });
-        if (List.isEmpty(errors)) Ok(()) else Err(errors)
-    }
-
-    ///
-    /// Test assertion helper for PostgreSQL live schema verification.
-    ///
-    pub def assertAllPostgres(tables: List[TableMeta]): Unit \ {Db, DbError, Assert} =
-        match verifyAllPostgres(tables) {
-            case Ok(())    => ()
-            case Err(errs) =>
-                let bulletList = errs |> List.map(e -> "  - ${e}") |> String.intercalate("\n");
-                fail("PostgreSQL schema drift detected (${List.length(errs)} mismatch(es)):\n${bulletList}")
-        }
-
-    // --- Internal Schema Verification Logic ---
-
-    def verifyMetaSqlite(tm: TableMeta): Result[List[String], Unit] \ {Db, DbError} = {
-        let TableMeta.TableMeta(r) = tm;
-        let quoted = Dialect.quoteIdent(r#name);
-        let pragmaRows = Db.querySql("PRAGMA table_info(${quoted})");
-        if (List.isEmpty(pragmaRows)) {
-            Err("Table '${r#name}': missing in SQLite database" :: Nil)
-        } else {
-            let liveMap = List.foldLeft((acc, row) -> {
-                let colName = Option.getWithDefault("", Row.getString("name", row));
-                let rawType = Option.getWithDefault("", Row.getString("type", row));
-                let notNullInt = Option.getWithDefault(0, Row.getInt("notnull", row));
-                let pkInt = Option.getWithDefault(0, Row.getInt("pk", row));
-                if (String.isEmpty(colName))
-                    acc
-                else
-                    Map.insert(String.toLowerCase(colName), (rawType, notNullInt != 0, pkInt > 0), acc)
-            }, Map.empty(), pragmaRows);
-            let drifts = r#columnDefs |> List.flatMap(cd -> {
-                let ColumnDef.ColumnDef(c) = cd;
-                match Map.get(String.toLowerCase(c#name), liveMap) {
-                    case None =>
-                        "Table '${r#name}' column '${c#name}': missing in live SQLite table" :: Nil
-                    case Some((liveType, liveNotNull, livePk)) =>
-                        let typeErrs =
-                            if (sqliteTypeCompatible(c#sqlType, liveType))
-                                Nil
-                            else
-                                "Table '${r#name}' column '${c#name}': expected type compatible with ${Dialect.renderType(Dialect.Sqlite, c#sqlType)}, found '${liveType}'" :: Nil;
-                        let expectedNonNull = c#isNotNull or c#isPrimaryKey;
-                        let actualNonNull = liveNotNull or livePk;
-                        let nullErrs =
-                            if (expectedNonNull == actualNonNull)
-                                Nil
-                            else if (expectedNonNull)
-                                "Table '${r#name}' column '${c#name}': expected NOT NULL in Flix codec, but live column is nullable" :: Nil
-                            else
-                                "Table '${r#name}' column '${c#name}': declared nullable (Option) in Flix codec, but live column is NOT NULL" :: Nil;
-                        List.append(typeErrs, nullErrs)
-                }
-            });
-            if (List.isEmpty(drifts)) Ok(()) else Err(drifts)
-        }
-    }
-
-    def sqliteTypeCompatible(expected: SqlType, actualRaw: String): Bool = {
-        let upper = String.toUpperCase(String.trim(actualRaw));
-        match expected {
-            case SqlType.Custom(_) => true
-            case SqlType.Int =>
-                String.contains({substr = "INT"}, upper)
-            case SqlType.BigInt =>
-                String.contains({substr = "INT"}, upper)
-            case SqlType.Boolean =>
-                String.contains({substr = "INT"}, upper) or String.contains({substr = "BOOL"}, upper)
-            case SqlType.Float =>
-                String.contains({substr = "REAL"}, upper) or
-                String.contains({substr = "FLOA"}, upper) or
-                String.contains({substr = "DOUB"}, upper) or
-                String.contains({substr = "NUM"}, upper) or
-                String.contains({substr = "DEC"}, upper)
-            case SqlType.Numeric(_, _) =>
-                String.contains({substr = "REAL"}, upper) or
-                String.contains({substr = "NUM"}, upper) or
-                String.contains({substr = "DEC"}, upper) or
-                String.contains({substr = "INT"}, upper)
-            case SqlType.Blob =>
-                String.contains({substr = "BLOB"}, upper) or String.isEmpty(upper)
-            case SqlType.Text =>
-                sqliteTextLike(upper)
-            case SqlType.Varchar(_) =>
-                sqliteTextLike(upper)
-            case SqlType.Timestamp =>
-                sqliteTextLike(upper) or String.contains({substr = "DATE"}, upper) or String.contains({substr = "TIME"}, upper) or String.contains({substr = "INT"}, upper)
-            case SqlType.TimestampTz =>
-                sqliteTextLike(upper) or String.contains({substr = "DATE"}, upper) or String.contains({substr = "TIME"}, upper) or String.contains({substr = "INT"}, upper)
-            case SqlType.Date =>
-                sqliteTextLike(upper) or String.contains({substr = "DATE"}, upper)
-            case SqlType.Uuid =>
-                sqliteTextLike(upper) or String.contains({substr = "UUID"}, upper)
-            case SqlType.Json =>
-                sqliteTextLike(upper) or String.contains({substr = "JSON"}, upper)
-            case SqlType.Jsonb =>
-                sqliteTextLike(upper) or String.contains({substr = "JSON"}, upper)
-        }
-    }
-
-    def sqliteTextLike(upper: String): Bool =
-        String.contains({substr = "TEXT"}, upper) or
-        String.contains({substr = "CHAR"}, upper) or
-        String.contains({substr = "CLOB"}, upper)
-
-    def verifyMetaPostgres(tm: TableMeta): Result[List[String], Unit] \ {Db, DbError} = {
-        let TableMeta.TableMeta(r) = tm;
-        let sql =
-            "SELECT column_name, data_type, udt_name, is_nullable " +
-            "FROM information_schema.columns " +
-            "WHERE table_schema = current_schema() AND table_name = ?";
-        let rows = Db.queryRows(sql, SqlValue.text(r#name) :: Nil);
-        if (List.isEmpty(rows)) {
-            Err("Table '${r#name}': missing in PostgreSQL schema" :: Nil)
-        } else {
-            let liveMap = List.foldLeft((acc, row) -> {
-                let colName = Option.getWithDefault("", Row.getString("column_name", row));
-                let dataType = Option.getWithDefault("", Row.getString("data_type", row));
-                let udtName = Option.getWithDefault("", Row.getString("udt_name", row));
-                let isNullableStr = Option.getWithDefault("YES", Row.getString("is_nullable", row));
-                if (String.isEmpty(colName))
-                    acc
-                else
-                    Map.insert(String.toLowerCase(colName), (dataType, udtName, String.toUpperCase(isNullableStr) == "NO"), acc)
-            }, Map.empty(), rows);
-            let drifts = r#columnDefs |> List.flatMap(cd -> {
-                let ColumnDef.ColumnDef(c) = cd;
-                match Map.get(String.toLowerCase(c#name), liveMap) {
-                    case None =>
-                        "Table '${r#name}' column '${c#name}': missing in live PostgreSQL table" :: Nil
-                    case Some((dataType, udtName, liveNotNull)) =>
-                        let combined = "${String.toUpperCase(dataType)} (${String.toUpperCase(udtName)})";
-                        let typeErrs =
-                            if (postgresTypeCompatible(c#sqlType, combined))
-                                Nil
-                            else
-                                "Table '${r#name}' column '${c#name}': expected ${Dialect.renderType(Dialect.Postgres, c#sqlType)}, found '${dataType}'" :: Nil;
-                        let expectedNonNull = c#isNotNull or c#isPrimaryKey;
-                        let nullErrs =
-                            if (expectedNonNull == liveNotNull)
-                                Nil
-                            else if (expectedNonNull)
-                                "Table '${r#name}' column '${c#name}': expected NOT NULL in Flix codec, but live column is nullable" :: Nil
-                            else
-                                "Table '${r#name}' column '${c#name}': declared nullable (Option) in Flix codec, but live column is NOT NULL" :: Nil;
-                        List.append(typeErrs, nullErrs)
-                }
-            });
-            if (List.isEmpty(drifts)) Ok(()) else Err(drifts)
-        }
-    }
-
-    def postgresTypeCompatible(expected: SqlType, upperCombined: String): Bool = match expected {
-        case SqlType.Custom(_)     => true
-        case SqlType.Int           => String.contains({substr = "INT4"}, upperCombined) or String.contains({substr = "INTEGER"}, upperCombined) or String.contains({substr = "INT2"}, upperCombined)
-        case SqlType.BigInt        => String.contains({substr = "INT8"}, upperCombined) or String.contains({substr = "BIGINT"}, upperCombined)
-        case SqlType.Float         => String.contains({substr = "FLOAT"}, upperCombined) or String.contains({substr = "DOUBLE"}, upperCombined) or String.contains({substr = "REAL"}, upperCombined) or String.contains({substr = "NUMERIC"}, upperCombined)
-        case SqlType.Numeric(_, _) => String.contains({substr = "NUMERIC"}, upperCombined) or String.contains({substr = "DECIMAL"}, upperCombined)
-        case SqlType.Text          => String.contains({substr = "TEXT"}, upperCombined) or String.contains({substr = "CHAR"}, upperCombined)
-        case SqlType.Varchar(_)    => String.contains({substr = "CHAR"}, upperCombined) or String.contains({substr = "TEXT"}, upperCombined)
-        case SqlType.Boolean       => String.contains({substr = "BOOL"}, upperCombined)
-        case SqlType.Blob          => String.contains({substr = "BYTEA"}, upperCombined)
-        case SqlType.Timestamp     => String.contains({substr = "TIMESTAMP"}, upperCombined)
-        case SqlType.TimestampTz   => String.contains({substr = "TIMESTAMPTZ"}, upperCombined) or String.contains({substr = "WITH TIME ZONE"}, upperCombined)
-        case SqlType.Date          => String.contains({substr = "DATE"}, upperCombined)
-        case SqlType.Uuid          => String.contains({substr = "UUID"}, upperCombined) or String.contains({substr = "TEXT"}, upperCombined)
-        case SqlType.Json          => String.contains({substr = "JSON"}, upperCombined)
-        case SqlType.Jsonb         => String.contains({substr = "JSONB"}, upperCombined)
     }
 
 }

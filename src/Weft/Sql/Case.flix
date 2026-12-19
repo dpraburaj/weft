@@ -1,7 +1,6 @@
 pub mod Weft.Sql.Case {
     use Weft.Sql.Case
     use Weft.Sql.Expr
-    use Weft.SqlValue
     use Weft.ToSql
 
     ///
@@ -89,27 +88,23 @@ pub mod Weft.Sql.Case {
                 let (s, ps) = Expr.toSql(se);
                 ("CASE ${s}", ps)
         };
-        let orderedBranches = List.reverse(r#branches);
-        let branchParts = List.map(match (w, t) -> {
-            let (ws, _) = Expr.toSql(w);
-            let (ts, _) = Expr.toSql(t);
-            "WHEN ${ws} THEN ${ts}"
-        }, orderedBranches);
-        let branchParams: List[SqlValue] = List.flatMap(match (w, t) -> {
-            let (_, wp) = Expr.toSql(w);
-            let (_, tp) = Expr.toSql(t);
-            List.append(wp, tp)
-        }, orderedBranches);
+        let (whenBody, branchParams) = if (List.isEmpty(r#branches)) {
+            ("", Nil)
+        } else {
+            let branchExprs = List.reverse(r#branches) |> List.map(match (w, t) -> {
+                let (ws, wp) = Expr.toSql(w);
+                let (ts, tp) = Expr.toSql(t);
+                Expr.raw("WHEN ${ws} THEN ${ts}", List.append(wp, tp))
+            });
+            let (s, ps) = Expr.join(" ", branchExprs);
+            (" ${s}", ps)
+        };
         let (elseSql, elseParams) = match r#elseExpr {
             case None => ("", Nil)
             case Some(ee) =>
                 let (s, ps) = Expr.toSql(ee);
                 (" ELSE ${s}", ps)
         };
-        let whenBody = if (List.isEmpty(branchParts))
-            ""
-        else
-            " " + String.intercalate(" ", branchParts);
         let allParams = List.append(subjParams, List.append(branchParams, elseParams));
         Expr.raw("${subjSql}${whenBody}${elseSql} END", allParams)
     }

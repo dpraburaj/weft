@@ -13,7 +13,7 @@ pub mod Features.Admin.AdminParityHandlers {
     use Shared.Money
     use weft::Weft.Auth
     use weft::Weft.Cache
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.Random
     use weft::Weft.Req
@@ -53,7 +53,7 @@ pub mod Features.Admin.AdminParityHandlers {
 
     // --- 1. Packing Slip ---
 
-    def packingSlipPage(): HtmlDoc \ {Req, HttpError, StoreSettingsStore, OrderStore} = {
+    def packingSlipPage(): View \ {Req, HttpError, StoreSettingsStore, OrderStore} = {
         let oid = Req.requireInt64Param("id");
         let order = OrderStore.findOrderById(oid) |> HttpError.orNotFound("Order #${oid} not found");
         let items = OrderStore.listOrderItems(oid);
@@ -132,7 +132,7 @@ pub mod Features.Admin.AdminParityHandlers {
 
     // --- 4. Multi-Location Inventory Levels ---
 
-    def inventoryLevelsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, TransferAndMetaStore} = {
+    def inventoryLevelsPage(): View \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, TransferAndMetaStore} = {
         let prods = CatalogStore.listAllProducts();
         let variants = InventoryStore.listAllVariants()
             |> List.filterMap(v -> List.find(p -> p#id == v#productId, prods) |> Option.map(p -> (p, v)));
@@ -210,7 +210,7 @@ pub mod Features.Admin.AdminParityHandlers {
 
     // --- 6. Contact Inquiries Inbox ---
 
-    def inquiriesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
+    def inquiriesPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
         AdminParityViews.inquiriesPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -230,7 +230,7 @@ pub mod Features.Admin.AdminParityHandlers {
 
     // --- 7. International Markets ---
 
-    def marketsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
+    def marketsPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, ContentAndAccessStore} =
         AdminParityViews.marketsPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),
@@ -251,7 +251,7 @@ pub mod Features.Admin.AdminParityHandlers {
 
     // --- 8. Marketing UTM Attribution Analytics ---
 
-    def attributionPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, PostPurchaseStore} =
+    def attributionPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore, PostPurchaseStore} =
         AdminParityViews.attributionPage(
             StoreSettingsStore.getStoreSettings(), Some(Auth.current()),
             CatalogStore.listAllProducts(), OrderStore.listAllOrders(),

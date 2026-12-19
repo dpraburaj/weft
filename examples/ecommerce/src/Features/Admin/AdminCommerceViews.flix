@@ -7,8 +7,7 @@ mod Features.Admin.AdminCommerceViews {
     }
     use Shared.Money
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -32,7 +31,7 @@ mod Features.Admin.AdminCommerceViews {
         insights: List[CustomerInsight],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -77,7 +76,7 @@ mod Features.Admin.AdminCommerceViews {
         creditBalanceCents: Int64,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -170,7 +169,7 @@ mod Features.Admin.AdminCommerceViews {
         discounts: List[PromoCode],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -260,7 +259,7 @@ mod Features.Admin.AdminCommerceViews {
         cards: List[GiftCard],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -321,7 +320,7 @@ mod Features.Admin.AdminCommerceViews {
         a: StoreAnalytics,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -383,7 +382,7 @@ mod Features.Admin.AdminCommerceViews {
         pages: List[CmsPage],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Online Store CMS Pages"), p(Vector#{ cls("muted"), text("Publish about pages, FAQs, shipping policies, and buying guides.") }) }) }),
@@ -439,7 +438,7 @@ mod Features.Admin.AdminCommerceViews {
         rules: List[TaxRule],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -543,7 +542,7 @@ mod Features.Admin.AdminCommerceViews {
         generatedJwtOpt: Option[String],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Store Settings & Branding"), p(Vector#{ cls("muted"), text("Customize your brand, currency, theme accent color, hero copy, payment mode, and API access.") }) }) }),
@@ -663,7 +662,7 @@ mod Features.Admin.AdminCommerceViews {
         deliveries: List[WebhookDelivery],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Webhooks & Integrations"), p(Vector#{ cls("muted"), text("HMAC-SHA256 signed outbound commerce events plus gateway-agnostic inbound payment webhooks at /webhooks/payments/:provider (e.g. generic, stripe, razorpay, custom).") }) }) }),

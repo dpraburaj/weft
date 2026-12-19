@@ -13,9 +13,8 @@ pub mod Features.Catalog.CatalogViews {
     use Shared.PricingEngine.{StoreView, TierPrice}
     use weft::Weft.Csrf
     use weft::Weft.FormView
-    use weft::Weft.HtmlDoc
     use weft::Weft.Page
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.Url
@@ -44,7 +43,7 @@ pub mod Features.Catalog.CatalogViews {
         pg: Page[Product],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             StorefrontExtrasViews.storeViewBar(storeViews, activeView, csrfTok, "/"),
@@ -272,7 +271,7 @@ pub mod Features.Catalog.CatalogViews {
         jsonLd: String,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let seoTitle = if (String.isEmpty(prod#metaTitle)) prod#name else prod#metaTitle;
         let seoDesc = if (String.isEmpty(prod#metaDescription)) prod#description else prod#metaDescription;
@@ -320,7 +319,7 @@ pub mod Features.Catalog.CatalogViews {
         userOpt: Option[Principal],
         cartCount: Int32,
         collections: List[Collection]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{
@@ -356,7 +355,7 @@ pub mod Features.Catalog.CatalogViews {
         cartCount: Int32,
         col: Collection,
         products: List[Product]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{
@@ -394,7 +393,7 @@ pub mod Features.Catalog.CatalogViews {
         userOpt: Option[Principal],
         cartCount: Int32,
         page: CmsPage
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = div(Vector#{
             cls("cms-article"),

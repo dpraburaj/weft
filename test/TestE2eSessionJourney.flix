@@ -5,55 +5,48 @@ mod TestE2eSessionJourney {
     use Time.Clock
     use Weft.App
     use Weft.Auth
+    use Weft.Auth.Principal
     use Weft.Body
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Crypto
     use Weft.Csrf
-    use Weft.CsrfConfig
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
+    use Weft.Db.Sqlite.{Db => SqliteDb}
     use Weft.DbError
-    use Weft.HtmlDoc
     use Weft.HttpClient
+    use Weft.HttpClient.{ClientRequest, ClientResponse}
     use Weft.HttpError
     use Weft.Job
     use Weft.JobQueue
-    use Weft.JobRegistry
     use Weft.JobStore
     use Weft.JobWorker
     use Weft.Json
     use Weft.Middleware
     use Weft.Migration
     use Weft.OptionalAuth
-    use Weft.Principal
     use Weft.Random
     use Weft.Req
     use Weft.Response
     use Weft.Router
     use Weft.Row
     use Weft.Session
-    use Weft.SessionConfig
     use Weft.SessionStore
     use Weft.SqlValue
-    use Weft.StaticConfig
     use Weft.StaticFiles
     use Weft.StaticStore
     use Weft.Status
     use Weft.TestEffects
     use Weft.TestSession
     use Weft.Validate
-    use Weft.ValidationErrors
+    use Weft.ValidationError
     use Weft.View
-    use Weft.WorkerConfig
 
     def loadUser(uid: String): Option[Principal] = match uid {
-        case "cust-1" => Some(Principal.make("cust-1", "Ada", "customer" :: Nil))
+        case "cust-1" => Some(Auth.makePrincipal("cust-1", "Ada", "customer" :: Nil))
         case _        => None
     }
 
-    def homeHandler(): HtmlDoc \ {OptionalAuth, Session, Random, Db, DbError} = {
+    def homeHandler(): View \ {OptionalAuth, Session, Random, Db, DbError} = {
         let who = Option.getWithDefault("Guest", OptionalAuth.userName());
         let flash = Session.takeFlash("notice");
         let cartSku = Session.get("cart_sku");
@@ -105,7 +98,7 @@ mod TestE2eSessionJourney {
         Response.seeOther("/checkout")
     }
 
-    def checkoutGetHandler(): HtmlDoc \ {Auth, Session, Random} = {
+    def checkoutGetHandler(): View \ {Auth, Session, Random} = {
         let sku = Session.getOrDefault("cart_sku", "empty");
         let flash = Option.getWithDefault("", Session.takeFlash("notice"));
         View.pageWithHead(
@@ -126,8 +119,8 @@ mod TestE2eSessionJourney {
                 |> Validate.minLength("address", 5)
         ) {
             case Err(errs) =>
-                let doc = View.page("Checkout Error", ValidationErrors.fieldError("address", errs));
-                HtmlDoc.toResponseWithStatus(Status.unprocessableEntity(), doc)
+                let doc = View.page("Checkout Error", ValidationError.fieldError("address", errs));
+                View.toResponseWithStatus(Status.unprocessableEntity(), doc)
             case Ok(shippingAddr) =>
                 let sku = Session.get("cart_sku") |> HttpError.orBadRequest("Cart is empty");
                 let prod = Db.queryOne("SELECT price_cents FROM products WHERE sku = ?", SqlValue.text(sku) :: Nil)
@@ -135,12 +128,12 @@ mod TestE2eSessionJourney {
                 let cents = Row.requireInt64("price_cents", prod);
 
                 let payRes = HttpClient.sendOrBadGateway(
-                    ClientRequest.postJson(
+                    HttpClient.postJsonReq(
                         "https://api.stripe.test/v1/charges",
                         Json.obj(("amount", Json.int64(cents)) :: ("sku", Json.str(sku)) :: Nil)
-                    ) |> ClientRequest.withBearer("sk_test_shop")
+                    ) |> HttpClient.withBearer("sk_test_shop")
                 );
-                HttpError.ensure(ClientResponse.isSuccess(payRes), Status.badRequest(), "Payment failed");
+                HttpError.ensure(HttpClient.resIsSuccess(payRes), Status.badRequest(), "Payment failed");
 
                 let orderId = Db.transactionHttp(() -> {
                     let oid = Db.insertAndGetId(
@@ -171,17 +164,17 @@ mod TestE2eSessionJourney {
     }
 
     def buildShopApp(): App[{Db, SessionStore, Random, Clock, StaticStore, HttpClient, JobQueue, Logger}] = {
-        let sessionCfg = SessionConfig.default("e2e-shop-secret");
-        let csrfCfg = CsrfConfig.default();
+        let sessionCfg = Session.config("e2e-shop-secret");
+        let csrfCfg = Csrf.defaultConfig();
 
         let storefrontRoutes: Router[{Db, DbError, Session, Random}] = Router.empty()
             |> Router.get("/", homeHandler)
-            |> Router.withMiddleware(Middleware.optionalSessionAuth(loadUser));
+            |> Router.withMiddleware(OptionalAuth.session(loadUser));
 
         let cartAndAuthRoutes: Router[{Req, HttpError, Db, DbError, Session}] = Router.empty()
             |> Router.post("/cart/add", addToCartHandler)
             |> Router.post("/login", loginHandler)
-            |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+            |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
 
         let checkoutBase: Router[{Req, HttpError, Auth, Db, DbError, Session, Random, HttpClient, JobQueue}] = Router.empty()
             |> Router.get("/checkout", checkoutGetHandler)
@@ -189,13 +182,13 @@ mod TestE2eSessionJourney {
             |> Router.get("/orders/:id", orderGetHandler);
 
         let checkoutWithCsrf: Router[{Req, HttpError, Auth, Db, DbError, Session, Random, HttpClient, JobQueue}] =
-            checkoutBase |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+            checkoutBase |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
         let checkoutRoutes: Router[{Req, HttpError, Db, DbError, Session, Random, HttpClient, JobQueue}] =
-            checkoutWithCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", loadUser));
+            checkoutWithCsrf |> Router.withMiddleware(Auth.sessionOrRedirect("/login", loadUser));
 
         let routed: App[{Db, DbError, HttpError, Session, Random, StaticStore, HttpClient, JobQueue}] =
             Router.empty()
-                |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
+                |> Router.merge(StaticFiles.routes("/static", StaticFiles.defaultConfig()))
                 |> Router.merge(storefrontRoutes)
                 |> Router.merge(cartAndAuthRoutes)
                 |> Router.merge(checkoutRoutes)
@@ -205,7 +198,7 @@ mod TestE2eSessionJourney {
             routed |> Middleware.dbErrorToHttpSafe;
         let withErr: App[{Db, Session, Random, StaticStore, HttpClient, JobQueue, Logger}] =
             withDbErr |> Middleware.errorNegotiated;
-        withErr |> Middleware.session(sessionCfg)
+        withErr |> Session.middleware(sessionCfg)
     }
 
     def seedShopDb(): Unit \ {Db, DbError} = {
@@ -282,7 +275,7 @@ mod TestE2eSessionJourney {
     }
 
     def wireShopApp(
-        db: Weft.Db.SqliteDb,
+        db: SqliteDb,
         staticAssets: Map[String, Vector[Int8]],
         stripeMock: ClientRequest -> Result[String, ClientResponse],
         stripeCallsRef: Ref[List[ClientRequest], Global]
@@ -294,7 +287,7 @@ mod TestE2eSessionJourney {
                     app(req)
                 } with SessionStore.runWithDb
                   with JobQueue.runWithDb
-                  with StaticStore.runPure(staticAssets)
+                  with StaticStore.runPureWith(staticAssets)
                   with HttpClient.runRecording(stripeMock);
                 unsafe { Read[Global], Write[Global] } as IO {
                     Ref.transform(xs -> List.append(xs, calls), stripeCallsRef)
@@ -310,15 +303,15 @@ mod TestE2eSessionJourney {
         }
     }
 
-    def drainReceiptJobs(db: Weft.Db.SqliteDb, sentEmailsRef: Ref[List[Int64], Global]): Result[(Weft.DbErrorKind, String), Int32] \ IO = {
-        let reg = JobRegistry.empty()
-            |> JobRegistry.register("email.receipt", job -> {
+    def drainReceiptJobs(db: SqliteDb, sentEmailsRef: Ref[List[Int64], Global]): Result[(Weft.DbError.Kind, String), Int32] \ IO = {
+        let reg = JobWorker.emptyRegistry()
+            |> JobWorker.register("email.receipt", job -> {
                 unsafe { Read[Global], Write[Global] } as IO {
                     Ref.transform(xs -> Job.id(job) :: xs, sentEmailsRef)
                 }
             });
         run {
-            JobWorker.drain(WorkerConfig.default(), reg)
+            JobWorker.drain(JobWorker.defaultConfig(), reg)
         } with JobStore.runWithDb
           with Sqlite.runWith(db)
           with DbError.runToResult
@@ -396,7 +389,7 @@ mod TestE2eSessionJourney {
     ///
     @Test
     def testFullEcommerceCheckoutJourneyWithTestSession(): Unit \ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail(e)
             case Ok(db) =>
                 let seedRes = run {
@@ -407,7 +400,7 @@ mod TestE2eSessionJourney {
 
                 let staticAssets = Map#{"logo.png" => Vector#{-119i8, 80i8, 78i8, 71i8}};
                 let stripeMock: ClientRequest -> Result[String, ClientResponse] =
-                    _req -> Ok(ClientResponse.json(200, Json.obj(("id", Json.str("ch_ok")) :: Nil)));
+                    _req -> Ok(HttpClient.jsonResponse(200, Json.obj(("id", Json.str("ch_ok")) :: Nil)));
                 let sentEmailsRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let stripeCallsRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let shopApp = wireShopApp(db, staticAssets, stripeMock, stripeCallsRef);
@@ -428,8 +421,8 @@ mod TestE2eSessionJourney {
     }
 
     def buildSessionErgonomicsApp(): App[{SessionStore, Random, Clock}] = {
-        let sessionCfg = SessionConfig.default("test-session-ergonomics-secret");
-        let csrfCfg = CsrfConfig.default();
+        let sessionCfg = Session.config("test-session-ergonomics-secret");
+        let csrfCfg = Csrf.defaultConfig();
 
         let webRoutes = Router.empty()
             |> Router.get("/page", () ->
@@ -475,7 +468,7 @@ mod TestE2eSessionJourney {
                 let name = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("name", j)));
                 Json.obj(("echo", Json.str(name)) :: ("count", Json.int(42)) :: Nil)
             })
-            |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+            |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
 
         let apiRoutes = Router.empty()
             |> Router.get("/api/info", () ->
@@ -494,7 +487,7 @@ mod TestE2eSessionJourney {
             |> Router.merge(apiRoutes)
             |> Router.toApp
             |> Middleware.errorNegotiated
-            |> Middleware.session(sessionCfg)
+            |> Session.middleware(sessionCfg)
     }
 
     @Test

@@ -2,16 +2,17 @@ pub mod Weft.Health {
     use Time.Clock
     use Weft.Db
     use Weft.Db.Postgres
-    use Weft.Db.PostgresDb
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteDb
     use Weft.DbError
     use Weft.Health
-    use Weft.HealthReport
-    use Weft.HealthReport.CheckOutcome
+    use Weft.Health.CheckOutcome
+    use Weft.Health.DrainState
+    use Weft.Health.Report
+    use Weft.IntoResponse
     use Weft.Json
     use Weft.Response
     use Weft.Router
+    use Weft.Status
 
     import java.util.concurrent.atomic.AtomicBoolean
 
@@ -31,6 +32,120 @@ pub mod Weft.Health {
     pub enum DrainState {
         case DrainState(AtomicBoolean)
     }
+
+    ///
+    /// Aggregate health/readiness evaluation report.
+    ///
+    pub enum Report {
+        case Report({
+            healthy  = Bool,
+            draining = Bool,
+            checks   = List[CheckOutcome]
+        })
+    }
+
+    ///
+    /// Outcome of a single readiness/dependency probe.
+    ///
+    pub enum CheckOutcome {
+        case CheckOutcome({
+            name       = String,
+            healthy    = Bool,
+            durationMs = Int64,
+            error      = Option[String]
+        })
+    }
+
+    instance Eq[CheckOutcome] {
+        pub def eq(a: CheckOutcome, b: CheckOutcome): Bool =
+            let CheckOutcome.CheckOutcome(x) = a;
+            let CheckOutcome.CheckOutcome(y) = b;
+            x#name == y#name and
+            x#healthy == y#healthy and
+            x#durationMs == y#durationMs and
+            x#error == y#error
+    }
+
+    instance Eq[Report] {
+        pub def eq(a: Report, b: Report): Bool =
+            let Report.Report(x) = a;
+            let Report.Report(y) = b;
+            x#healthy == y#healthy and
+            x#draining == y#draining and
+            x#checks == y#checks
+    }
+
+    instance IntoResponse[Report] {
+        pub def intoResponse(r: Report): Response = reportToResponse(r)
+    }
+
+    // --- Report & CheckOutcome Constructors, Accessors & Serialization ---
+
+    pub def makeOutcome(name: String, healthy: Bool, durationMs: Int64, error: Option[String]): CheckOutcome =
+        CheckOutcome.CheckOutcome({
+            name       = name,
+            healthy    = healthy,
+            durationMs = durationMs,
+            error      = error
+        })
+
+    pub def makeReport(healthy: Bool, draining: Bool, checks: List[CheckOutcome]): Report =
+        Report.Report({
+            healthy  = healthy,
+            draining = draining,
+            checks   = checks
+        })
+
+    pub def reportHealthy(r: Report): Bool              = let Report.Report(x) = r; x#healthy
+    pub def reportDraining(r: Report): Bool             = let Report.Report(x) = r; x#draining
+    pub def reportChecks(r: Report): List[CheckOutcome] = let Report.Report(x) = r; x#checks
+
+    pub def outcomeName(o: CheckOutcome): String          = let CheckOutcome.CheckOutcome(x) = o; x#name
+    pub def outcomeHealthy(o: CheckOutcome): Bool         = let CheckOutcome.CheckOutcome(x) = o; x#healthy
+    pub def outcomeDurationMs(o: CheckOutcome): Int64     = let CheckOutcome.CheckOutcome(x) = o; x#durationMs
+    pub def outcomeError(o: CheckOutcome): Option[String] = let CheckOutcome.CheckOutcome(x) = o; x#error
+
+    pub def reportToJson(r: Report): Json = {
+        let Report.Report(x) = r;
+        let statusStr =
+            if (x#draining) "draining"
+            else if (x#healthy) "ok"
+            else "degraded";
+        let checksObj = x#checks
+            |> List.map(o -> {
+                let CheckOutcome.CheckOutcome(c) = o;
+                let base =
+                    ("status",      Json.str(if (c#healthy) "up" else "down")) ::
+                    ("duration_ms", Json.int64(c#durationMs)) ::
+                    Nil;
+                let withErr = match c#error {
+                    case Some(msg) => ("error", Json.str(msg)) :: base
+                    case None      => base
+                };
+                (c#name, Json.obj(withErr))
+            })
+            |> Json.obj;
+        Json.obj(
+            ("status", Json.str(statusStr)) ::
+            ("checks", checksObj) ::
+            Nil
+        )
+    }
+
+    ///
+    /// Renders `r` as `200 OK` JSON when healthy (and not draining), or `503 Service Unavailable`
+    /// JSON when degraded or draining (with `Cache-Control: no-store`).
+    ///
+    pub def reportToResponse(r: Report): Response = {
+        let st = if (reportHealthy(r) and not reportDraining(r))
+            Status.ok()
+        else
+            Status.serviceUnavailable();
+        Json.toResponseWithStatus(st, reportToJson(r))
+            |> Response.withHeader("Cache-Control", "no-store")
+    }
+
+    // --- DrainState ---
 
     pub def makeDrainState(): DrainState \ IO =
         DrainState.DrainState(new AtomicBoolean(false))
@@ -81,34 +196,34 @@ pub mod Weft.Health {
     ///
     /// Registers a PostgreSQL pool readiness check via `Postgres.ping`.
     ///
-    pub def checkPostgres(name: String, db: PostgresDb, h: Health[ef]): Health[ef + IO] =
+    pub def checkPostgres(name: String, db: Weft.Db.Postgres.Db, h: Health[ef]): Health[ef + IO] =
         check(name, () -> Postgres.ping(db), h)
 
     ///
     /// Registers a SQLite readiness check via `Sqlite.ping`.
     ///
-    pub def checkSqlite(name: String, db: SqliteDb, h: Health[ef]): Health[ef + IO] =
+    pub def checkSqlite(name: String, db: Weft.Db.Sqlite.Db, h: Health[ef]): Health[ef + IO] =
         check(name, () -> Sqlite.ping(db), h)
 
     ///
     /// Evaluates every registered check in order, measuring per-check latency with `Clock.now()`,
     /// isolating `Abort` failures so a crashing probe reports `down` cleanly, and returning a
-    /// `HealthReport`.
+    /// `Report`.
     ///
-    pub def evaluate(h: Health[ef]): HealthReport \ (ef - Abort) + Clock = {
+    pub def evaluate(h: Health[ef]): Report \ (ef - Abort) + Clock = {
         let Health.Health(probes) = h;
         let outcomes = List.map(match (name, probe) -> {
             let startMs = Clock.now();
             let outcomeRes = Abort.runWithResult(() -> probe());
             let durationMs = Int64.max(0i64, Clock.now() - startMs);
             match outcomeRes {
-                case Ok(Ok(()))   => HealthReport.makeOutcome(name, true, durationMs, None)
-                case Ok(Err(msg)) => HealthReport.makeOutcome(name, false, durationMs, Some(msg))
-                case Err(aborted) => HealthReport.makeOutcome(name, false, durationMs, Some("Aborted: ${RichString.toString(aborted)}"))
+                case Ok(Ok(()))   => makeOutcome(name, true, durationMs, None)
+                case Ok(Err(msg)) => makeOutcome(name, false, durationMs, Some(msg))
+                case Err(aborted) => makeOutcome(name, false, durationMs, Some("Aborted: ${RichString.toString(aborted)}"))
             }
         }, probes);
-        let allHealthy = List.forAll(HealthReport.outcomeHealthy, outcomes);
-        HealthReport.make(allHealthy, false, outcomes)
+        let allHealthy = List.forAll(outcomeHealthy, outcomes);
+        makeReport(allHealthy, false, outcomes)
     }
 
     ///
@@ -129,7 +244,7 @@ pub mod Weft.Health {
     ///
     pub def readinessRoute(path: String, h: Health[ef]): Router[(ef - Abort) + Clock] =
         Router.empty()
-            |> Router.get(path, () -> HealthReport.toResponse(evaluate(h)))
+            |> Router.get(path, () -> reportToResponse(evaluate(h)))
 
     ///
     /// Like `readinessRoute`, additionally inspecting `drainState` so Kubernetes/load-balancer
@@ -144,9 +259,9 @@ pub mod Weft.Health {
         Router.empty()
             |> Router.get(path, () -> {
                 if (isDraining(drainState)) {
-                    HealthReport.make(false, true, Nil) |> HealthReport.toResponse
+                    makeReport(false, true, Nil) |> reportToResponse
                 } else {
-                    HealthReport.toResponse(evaluate(h))
+                    reportToResponse(evaluate(h))
                 }
             })
 

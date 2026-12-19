@@ -1,26 +1,83 @@
 pub mod Weft.SessionStore {
     use Weft.Db
     use Weft.DbError
-    use Weft.DbErrorKind
-    use Weft.InMemorySessionStore
+    use Weft.DbError.Kind
+    use Weft.Internal.SyncCell
     use Weft.Migration
     use Weft.Row
-    use Weft.SessionData
+    use Weft.Session
+    use Weft.Session.Data
     use Weft.SessionStore
+    use Weft.SessionStore.Memory
     use Weft.SqlValue
-
-    import java.lang.Throwable
-    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Pluggable session storage backend effect (`SessionStore.runPure`,
     /// `SessionStore.runInMemory`, or `SessionStore.runWithDb` + `Sqlite.runWith`).
     ///
     pub eff SessionStore {
-        def loadSession(id: String, nowMs: Int64): Option[SessionData]
-        def saveSession(session: SessionData): Unit
+        def loadSession(id: String, nowMs: Int64): Option[Data]
+        def saveSession(session: Data): Unit
         def deleteSession(id: String): Unit
         def pruneExpired(nowMs: Int64): Int32
+    }
+
+    ///
+    /// Thread-safe concurrent in-memory session store handle for virtual-thread servers.
+    ///
+    pub enum Memory {
+        case Memory(Int32, SyncCell[Map[String, Data]])
+    }
+
+    // --- Shared Pure In-Memory State Machine ---
+
+    type alias SessionMap = Map[String, Data]
+
+    def evictOldestSession(m: SessionMap): SessionMap = {
+        let victimOpt = Map.foldLeftWithKey((acc, sid, s) -> match acc {
+            case None => Some((sid, Session.dataExpiresAtMs(s)))
+            case Some((_, bestExp)) =>
+                let exp = Session.dataExpiresAtMs(s);
+                if (exp < bestExp) Some((sid, exp)) else acc
+        }, None, m);
+        match victimOpt {
+            case Some((sid, _)) => Map.remove(sid, m)
+            case None           => m
+        }
+    }
+
+    def stepLoadSession(id: String, nowMs: Int64, m: SessionMap): (Option[Data], SessionMap) =
+        match Map.get(id, m) {
+            case None => (None, m)
+            case Some(s) =>
+                if (Session.dataIsExpired(nowMs, s)) (None, Map.remove(id, m))
+                else (Some(s), m)
+        }
+
+    def stepSaveSession(maxEntriesOpt: Option[Int32], session: Data, m: SessionMap): (Unit, SessionMap) = {
+        let sid = Session.dataId(session);
+        let prepared = match maxEntriesOpt {
+            case Some(maxEntries) if not Map.memberOf(sid, m) and Map.size(m) >= maxEntries =>
+                let pruned = Map.filter(s -> not Session.dataIsExpired(Session.dataUpdatedAtMs(session), s), m);
+                if (Map.size(pruned) < maxEntries) pruned else evictOldestSession(pruned)
+            case _ =>
+                m
+        };
+        ((), Map.insert(sid, session, prepared))
+    }
+
+    def stepDeleteSession(id: String, m: SessionMap): (Unit, SessionMap) =
+        ((), Map.remove(id, m))
+
+    def stepPruneExpired(nowMs: Int64, m: SessionMap): (Int32, SessionMap) = {
+        let remaining = Map.filter(s -> not Session.dataIsExpired(nowMs, s), m);
+        (Map.size(m) - Map.size(remaining), remaining)
+    }
+
+    def modifyRef(stateRef: Ref[s, rc], step: s -> (b, s)): b \ {Read[rc], Write[rc]} = {
+        let (res, next) = step(Ref.get(stateRef));
+        Ref.put(next, stateRef);
+        res
     }
 
     // --- 1. Pure Region-Scoped Backend (Zero IO!) ---
@@ -35,32 +92,10 @@ pub mod Weft.SessionStore {
             run {
                 f()
             } with handler SessionStore {
-                def loadSession(id, nowMs, k) =
-                    match Map.get(id, Ref.get(store)) {
-                        case None => k(None)
-                        case Some(s) =>
-                            if (SessionData.isExpired(nowMs, s)) {
-                                Ref.transform(m -> Map.remove(id, m), store);
-                                k(None)
-                            } else {
-                                k(Some(s))
-                            }
-                    }
-                def saveSession(session, k) = {
-                    Ref.transform(m -> Map.insert(SessionData.id(session), session, m), store);
-                    k()
-                }
-                def deleteSession(id, k) = {
-                    Ref.transform(m -> Map.remove(id, m), store);
-                    k()
-                }
-                def pruneExpired(nowMs, k) = {
-                    let current = Ref.get(store);
-                    let remaining = Map.filter(s -> not SessionData.isExpired(nowMs, s), current);
-                    let removed = Map.size(current) - Map.size(remaining);
-                    Ref.put(remaining, store);
-                    k(removed)
-                }
+                def loadSession(id, nowMs, k) = k(modifyRef(store, m -> stepLoadSession(id, nowMs, m)))
+                def saveSession(session, k)   = k(modifyRef(store, m -> stepSaveSession(None, session, m)))
+                def deleteSession(id, k)      = k(modifyRef(store, m -> stepDeleteSession(id, m)))
+                def pruneExpired(nowMs, k)    = k(modifyRef(store, m -> stepPruneExpired(nowMs, m)))
             }
         }
 
@@ -70,104 +105,28 @@ pub mod Weft.SessionStore {
     /// Creates a new thread-safe bounded in-memory session store (default capacity: 100,000 sessions)
     /// for concurrent virtual-thread servers.
     ///
-    pub def makeInMemory(): InMemorySessionStore \ IO =
+    pub def makeInMemory(): Memory \ IO =
         makeInMemoryWithCapacity(100000)
 
     ///
     /// Creates a thread-safe in-memory session store bounded to at most `maxEntries` sessions,
     /// pruning expired entries and evicting the earliest-expiring session when full.
     ///
-    pub def makeInMemoryWithCapacity(maxEntries: Int32): InMemorySessionStore \ IO =
-        InMemorySessionStore.InMemorySessionStore(
-            new ReentrantLock(),
-            Int32.max(1, maxEntries),
-            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
-        )
-
-    def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
-        lock.lock();
-        try {
-            let r = action();
-            lock.unlock();
-            r
-        } catch {
-            case ex: Throwable =>
-                lock.unlock();
-                throw ex
-        }
-    }
-
-    def evictOldestSession(m: Map[String, SessionData]): Map[String, SessionData] = {
-        let victimOpt = Map.foldLeftWithKey((acc, sid, s) -> match acc {
-            case None => Some((sid, SessionData.expiresAtMs(s)))
-            case Some((_, bestExp)) =>
-                let exp = SessionData.expiresAtMs(s);
-                if (exp < bestExp) Some((sid, exp)) else acc
-        }, None, m);
-        match victimOpt {
-            case Some((sid, _)) => Map.remove(sid, m)
-            case None           => m
-        }
-    }
+    pub def makeInMemoryWithCapacity(maxEntries: Int32): Memory \ IO =
+        Memory.Memory(Int32.max(1, maxEntries), SyncCell.make(Map.empty()))
 
     ///
-    /// Handles `SessionStore` against a shared thread-safe `InMemorySessionStore`.
+    /// Handles `SessionStore` against a shared thread-safe `SessionStore.Memory`.
     ///
-    pub def runInMemory(store: InMemorySessionStore, f: Unit -> a \ ef): a \ (ef - SessionStore) + IO = {
-        let InMemorySessionStore.InMemorySessionStore(lock, maxEntries, mapRef) = store;
+    pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - SessionStore) + IO = {
+        let Memory.Memory(maxEntries, cell) = store;
         run {
             f()
         } with handler SessionStore {
-            def loadSession(id, nowMs, k) = {
-                let found = withLock(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        match Map.get(id, Ref.get(mapRef)) {
-                            case None => None
-                            case Some(s) =>
-                                if (SessionData.isExpired(nowMs, s)) {
-                                    Ref.transform(m -> Map.remove(id, m), mapRef);
-                                    None
-                                } else {
-                                    Some(s)
-                                }
-                        }
-                    }
-                );
-                k(found)
-            }
-            def saveSession(session, k) = {
-                withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let sid = SessionData.id(session);
-                    let cur = Ref.get(mapRef);
-                    let prepared = if (Map.memberOf(sid, cur) or Map.size(cur) < maxEntries) {
-                        cur
-                    } else {
-                        let nowMs = SessionData.updatedAtMs(session);
-                        let pruned = Map.filter(s -> not SessionData.isExpired(nowMs, s), cur);
-                        if (Map.size(pruned) < maxEntries) pruned else evictOldestSession(pruned)
-                    };
-                    Ref.put(Map.insert(sid, session, prepared), mapRef)
-                });
-                k()
-            }
-            def deleteSession(id, k) = {
-                withLock(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        Ref.transform(m -> Map.remove(id, m), mapRef)
-                    }
-                );
-                k()
-            }
-            def pruneExpired(nowMs, k) = {
-                let removed = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let current = Ref.get(mapRef);
-                    let remaining = Map.filter(s -> not SessionData.isExpired(nowMs, s), current);
-                    let count = Map.size(current) - Map.size(remaining);
-                    Ref.put(remaining, mapRef);
-                    count
-                });
-                k(removed)
-            }
+            def loadSession(id, nowMs, k) = k(SyncCell.modify(cell, m -> stepLoadSession(id, nowMs, m)))
+            def saveSession(session, k)   = k(SyncCell.modify(cell, m -> stepSaveSession(Some(maxEntries), session, m)))
+            def deleteSession(id, k)      = k(SyncCell.modify(cell, m -> stepDeleteSession(id, m)))
+            def pruneExpired(nowMs, k)    = k(SyncCell.modify(cell, m -> stepPruneExpired(nowMs, m)))
         }
     }
 
@@ -215,7 +174,7 @@ pub mod Weft.SessionStore {
                 match rowOpt {
                     case None => k(None)
                     case Some(s) =>
-                        if (SessionData.isExpired(nowMs, s)) {
+                        if (Session.dataIsExpired(nowMs, s)) {
                             let _ = Db.execute("DELETE FROM _weft_sessions WHERE id = ?", SqlValue.text(id) :: Nil);
                             k(None)
                         } else {
@@ -224,7 +183,7 @@ pub mod Weft.SessionStore {
                 }
             }
             def saveSession(session, k) = {
-                let payload = SessionData.encodePayload(session);
+                let payload = Session.encodePayload(session);
                 let _ = Db.execute(
                     "INSERT INTO _weft_sessions (id, payload, expires_at_ms, created_at_ms, updated_at_ms) " +
                     "VALUES (?, ?, ?, ?, ?) " +
@@ -232,11 +191,11 @@ pub mod Weft.SessionStore {
                     "payload = excluded.payload, " +
                     "expires_at_ms = excluded.expires_at_ms, " +
                     "updated_at_ms = excluded.updated_at_ms",
-                    SqlValue.text(SessionData.id(session)) ::
+                    SqlValue.text(Session.dataId(session)) ::
                     SqlValue.text(payload) ::
-                    SqlValue.int64(SessionData.expiresAtMs(session)) ::
-                    SqlValue.int64(SessionData.createdAtMs(session)) ::
-                    SqlValue.int64(SessionData.updatedAtMs(session)) ::
+                    SqlValue.int64(Session.dataExpiresAtMs(session)) ::
+                    SqlValue.int64(Session.dataCreatedAtMs(session)) ::
+                    SqlValue.int64(Session.dataUpdatedAtMs(session)) ::
                     Nil
                 );
                 k()
@@ -254,13 +213,13 @@ pub mod Weft.SessionStore {
             }
         }
 
-    def decodeSessionRow(row: Row): SessionData \ DbError = {
+    def decodeSessionRow(row: Row): Data \ DbError = {
         let rawPayload = Row.requireString("payload", row);
-        let (vals, fls) = match SessionData.decodePayload(rawPayload) {
+        let (vals, fls) = match Session.decodePayload(rawPayload) {
             case Ok(pair) => pair
-            case Err(msg) => DbError.raise(DbErrorKind.ColumnDecodeError, "Invalid session payload JSON: ${msg}")
+            case Err(msg) => DbError.raise(Kind.ColumnDecodeError, "Invalid session payload JSON: ${msg}")
         };
-        SessionData.make(
+        Session.makeData(
             Row.requireString("id", row),
             vals,
             fls,

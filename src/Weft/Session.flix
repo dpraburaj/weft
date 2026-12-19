@@ -2,12 +2,14 @@ pub mod Weft.Session {
     use Time.Clock
     use Weft.App
     use Weft.Cookie
+    use Weft.Cookie.SameSite
+    use Weft.Json
     use Weft.Random
     use Weft.Request
     use Weft.Response
     use Weft.Session
-    use Weft.SessionConfig
-    use Weft.SessionData
+    use Weft.Session.Config
+    use Weft.Session.Data
     use Weft.SessionStore
 
     ///
@@ -30,6 +32,232 @@ pub mod Weft.Session {
         def destroy(): Unit
     }
 
+    // --- Session Configuration ---
+
+    ///
+    /// Configuration for signed cookie-backed sessions (`Middleware.session` / `Session.middleware`).
+    ///
+    pub enum Config {
+        case Config({
+            cookieName            = String,
+            secret                = String,
+            previousSecrets       = List[String],
+            ttlSeconds            = Int32,
+            slidingExpiration     = Bool,
+            slidingRefreshSeconds = Option[Int32],
+            path                  = String,
+            domain                = Option[String],
+            httpOnly              = Bool,
+            secure                = Bool,
+            sameSite              = SameSite
+        })
+    }
+
+    ///
+    /// Creates a `Session.Config` signed with `secret` and sensible defaults:
+    /// - cookie `"weft_session"`, `Path=/`, `HttpOnly=true`, `SameSite=Lax`
+    /// - 7-day TTL (`604800` seconds)
+    /// - `Secure=false` by default for local HTTP dev (call `withSecure(true)` in HTTPS prod!)
+    /// - Zero-downtime key rotation via `withPreviousSecret` / `withPreviousSecrets`
+    /// - Optional sliding expiration via `withSlidingExpiration` / `withSlidingRefreshSeconds`
+    ///
+    pub def config(secret: String): Config =
+        Config.Config({
+            cookieName            = "weft_session",
+            secret                = secret,
+            previousSecrets       = Nil,
+            ttlSeconds            = 604800,
+            slidingExpiration     = false,
+            slidingRefreshSeconds = None,
+            path                  = "/",
+            domain                = None,
+            httpOnly              = true,
+            secure                = false,
+            sameSite              = SameSite.Lax
+        })
+
+    pub def cookieName(cfg: Config): String            = let Config.Config(r) = cfg; r#cookieName
+    pub def secret(cfg: Config): String                = let Config.Config(r) = cfg; r#secret
+    pub def previousSecrets(cfg: Config): List[String] = let Config.Config(r) = cfg; r#previousSecrets
+    pub def ttlSeconds(cfg: Config): Int32             = let Config.Config(r) = cfg; r#ttlSeconds
+    pub def slidingExpiration(cfg: Config): Bool       = let Config.Config(r) = cfg; r#slidingExpiration
+    pub def slidingRefreshSeconds(cfg: Config): Int32 =
+        let Config.Config(r) = cfg;
+        match r#slidingRefreshSeconds {
+            case Some(secs) => Int32.max(0, secs)
+            case None       => Int32.max(1, r#ttlSeconds / 2)
+        }
+    pub def path(cfg: Config): String                  = let Config.Config(r) = cfg; r#path
+    pub def domain(cfg: Config): Option[String]        = let Config.Config(r) = cfg; r#domain
+    pub def httpOnly(cfg: Config): Bool                = let Config.Config(r) = cfg; r#httpOnly
+    pub def secure(cfg: Config): Bool                  = let Config.Config(r) = cfg; r#secure
+    pub def sameSite(cfg: Config): SameSite            = let Config.Config(r) = cfg; r#sameSite
+
+    pub def withCookieName(name: String, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ cookieName = name | r })
+
+    ///
+    /// Appends a retired signing secret so existing session cookies remain valid and are
+    /// transparently re-signed with the primary `secret` on the user's next request.
+    ///
+    pub def withPreviousSecret(oldSecret: String, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        if (String.isEmpty(oldSecret))
+            cfg
+        else
+            Config.Config({ previousSecrets = List.append(r#previousSecrets, oldSecret :: Nil) | r })
+
+    ///
+    /// Sets the ordered list of retired signing secrets accepted during key rotation.
+    ///
+    pub def withPreviousSecrets(oldSecrets: List[String], cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        let nonEmpty = List.filter(s -> not String.isEmpty(s), oldSecrets);
+        Config.Config({ previousSecrets = nonEmpty | r })
+
+    pub def withTtlSeconds(secs: Int32, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ ttlSeconds = secs | r })
+
+    ///
+    /// Enables or disables sliding session expiration. When enabled, active sessions have
+    /// their TTL and cookie `Max-Age` automatically extended once `slidingRefreshSeconds`
+    /// (default: half of `ttlSeconds`) have elapsed since the last save.
+    ///
+    pub def withSlidingExpiration(flag: Bool, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ slidingExpiration = flag | r })
+
+    ///
+    /// Enables sliding session expiration and sets the minimum interval (in seconds) between
+    /// automatic TTL extensions (use `0` to extend on every authenticated request).
+    ///
+    pub def withSlidingRefreshSeconds(secs: Int32, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({
+            slidingExpiration     = true,
+            slidingRefreshSeconds = Some(Int32.max(0, secs))
+            | r
+        })
+
+    pub def withPath(p: String, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ path = p | r })
+
+    pub def withDomain(d: String, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ domain = Some(d) | r })
+
+    pub def withHttpOnly(flag: Bool, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ httpOnly = flag | r })
+
+    pub def withSecure(flag: Bool, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ secure = flag | r })
+
+    pub def withSameSite(ss: SameSite, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ sameSite = ss | r })
+
+    // --- Session Snapshot Data ---
+
+    ///
+    /// Immutable snapshot of a persisted HTTP session.
+    ///
+    pub enum Data {
+        case Data({
+            id          = String,
+            values      = Map[String, String],
+            flashes     = Map[String, String],
+            expiresAtMs = Int64,
+            createdAtMs = Int64,
+            updatedAtMs = Int64
+        })
+    }
+
+    instance Eq[Data] {
+        pub def eq(a: Data, b: Data): Bool =
+            let Data.Data(x) = a;
+            let Data.Data(y) = b;
+            x#id == y#id and
+            x#values == y#values and
+            x#flashes == y#flashes and
+            x#expiresAtMs == y#expiresAtMs and
+            x#createdAtMs == y#createdAtMs and
+            x#updatedAtMs == y#updatedAtMs
+    }
+
+    instance ToString[Data] {
+        pub def toString(s: Data): String =
+            "SessionData(id=${dataId(s)}, expiresAtMs=${dataExpiresAtMs(s)}, payload=${encodePayload(s)})"
+    }
+
+    pub def makeData(
+        id: String,
+        values: Map[String, String],
+        flashes: Map[String, String],
+        expiresAtMs: Int64,
+        createdAtMs: Int64,
+        updatedAtMs: Int64
+    ): Data =
+        Data.Data({
+            id          = id,
+            values      = values,
+            flashes     = flashes,
+            expiresAtMs = expiresAtMs,
+            createdAtMs = createdAtMs,
+            updatedAtMs = updatedAtMs
+        })
+
+    pub def dataId(s: Data): String                  = let Data.Data(r) = s; r#id
+    pub def dataValues(s: Data): Map[String, String] = let Data.Data(r) = s; r#values
+    pub def dataFlashes(s: Data): Map[String, String]= let Data.Data(r) = s; r#flashes
+    pub def dataExpiresAtMs(s: Data): Int64          = let Data.Data(r) = s; r#expiresAtMs
+    pub def dataCreatedAtMs(s: Data): Int64          = let Data.Data(r) = s; r#createdAtMs
+    pub def dataUpdatedAtMs(s: Data): Int64          = let Data.Data(r) = s; r#updatedAtMs
+
+    pub def dataIsExpired(nowMs: Int64, s: Data): Bool =
+        dataExpiresAtMs(s) <= nowMs
+
+    ///
+    /// Serializes `values` and `flashes` as a JSON string for SQL/external storage.
+    ///
+    pub def encodePayload(s: Data): String = {
+        let valsObj = Json.JObject(Map.map(Json.str, dataValues(s)));
+        let flashObj = Json.JObject(Map.map(Json.str, dataFlashes(s)));
+        Json.encode(
+            Json.obj(
+                ("values", valsObj) ::
+                ("flashes", flashObj) ::
+                Nil
+            )
+        )
+    }
+
+    ///
+    /// Decodes a JSON payload produced by `encodePayload` into `(values, flashes)`.
+    ///
+    pub def decodePayload(raw: String): Result[String, (Map[String, String], Map[String, String])] =
+        match Json.parse(raw) {
+            case Err(msg) => Err(msg)
+            case Ok(j) =>
+                let vals = decodeStringMap(Json.getField("values", j));
+                let fls = decodeStringMap(Json.getField("flashes", j));
+                Ok((vals, fls))
+        }
+
+    def decodeStringMap(opt: Option[Json]): Map[String, String] =
+        match Option.flatMap(Json.asObject, opt) {
+            case None => Map.empty()
+            case Some(m) =>
+                Map.foldLeftWithKey((acc, k, v) -> match Json.asString(v) {
+                    case Some(s) => Map.insert(k, s, acc)
+                    case None    => acc
+                }, Map.empty(), m)
+        }
+
     ///
     /// Convenience helper: checks whether `key` exists in the current session.
     ///
@@ -50,7 +278,7 @@ pub mod Weft.Session {
     /// and redirects still persist flash messages and session updates cleanly.
     ///
     pub def middleware(
-        cfg: SessionConfig,
+        cfg: Config,
         app: App[ef]
     ): App[(ef - Session) + {SessionStore, Random, Clock}] = req ->
         runWithRequest(cfg, req, () -> app(req))
@@ -61,15 +289,15 @@ pub mod Weft.Session {
     /// to the returned `Response`.
     ///
     pub def runWithRequest(
-        cfg: SessionConfig,
+        cfg: Config,
         req: Request,
         f: Unit -> Response \ ef
     ): Response \ (ef - Session) + {SessionStore, Random, Clock} = {
         let nowMs = Clock.now();
-        let incomingCookieOpt = Request.cookie(SessionConfig.cookieName(cfg), req)
+        let incomingCookieOpt = Request.cookie(cookieName(cfg), req)
             |> Option.flatMap(Cookie.verifySignedRotating(
-                SessionConfig.secret(cfg),
-                SessionConfig.previousSecrets(cfg)
+                secret(cfg),
+                previousSecrets(cfg)
             ));
         let (loadedOpt, rotatedFromOldKey) = match incomingCookieOpt {
             case Some((sid, needsResign)) => (SessionStore.loadSession(sid, nowMs), needsResign)
@@ -77,17 +305,17 @@ pub mod Weft.Session {
         };
 
         region rc {
-            let initId = Option.map(SessionData.id, loadedOpt);
+            let initId = Option.map(dataId, loadedOpt);
             let initValues = match loadedOpt {
-                case Some(s) => SessionData.values(s)
+                case Some(s) => dataValues(s)
                 case None    => Map.empty()
             };
             let initFlashes = match loadedOpt {
-                case Some(s) => SessionData.flashes(s)
+                case Some(s) => dataFlashes(s)
                 case None    => Map.empty()
             };
             let initCreatedAt = match loadedOpt {
-                case Some(s) => SessionData.createdAtMs(s)
+                case Some(s) => dataCreatedAtMs(s)
                 case None    => nowMs
             };
 
@@ -186,11 +414,11 @@ pub mod Weft.Session {
                 Response.withCookie(expired, res)
             } else {
                 let isDirty = Ref.get(dirtyRef);
-                let slidingDue = if (SessionConfig.slidingExpiration(cfg)) {
+                let slidingDue = if (slidingExpiration(cfg)) {
                     match loadedOpt {
                         case Some(existing) =>
-                            let refreshIntervalMs = Int32.toInt64(SessionConfig.slidingRefreshSeconds(cfg)) * 1000i64;
-                            (Clock.now() - SessionData.updatedAtMs(existing)) >= refreshIntervalMs
+                            let refreshIntervalMs = Int32.toInt64(slidingRefreshSeconds(cfg)) * 1000i64;
+                            (Clock.now() - dataUpdatedAtMs(existing)) >= refreshIntervalMs
                         case None =>
                             false
                     }
@@ -203,8 +431,8 @@ pub mod Weft.Session {
                         case None      => Random.tokenBase64Url(32)
                     };
                     let saveNow = Clock.now();
-                    let ttlMs = Int32.toInt64(SessionConfig.ttlSeconds(cfg)) * 1000i64;
-                    let data = SessionData.make(
+                    let ttlMs = Int32.toInt64(ttlSeconds(cfg)) * 1000i64;
+                    let data = makeData(
                         finalId,
                         Ref.get(valuesRef),
                         Ref.get(flashesRef),
@@ -231,28 +459,89 @@ pub mod Weft.Session {
         }
     }
 
+    ///
+    /// 100% pure region-scoped `Session` handler for unit-testing handlers without
+    /// `SessionStore`, `Random`, or `Clock`. Returns `(result, finalSessionValues)`.
+    ///
+    pub def runPure(
+        initialValues: Map[String, String],
+        f: Unit -> a \ ef
+    ): (a, Map[String, String]) \ (ef - Session) =
+        region rc {
+            let sidRef = Ref.fresh(rc, "pure-session-1");
+            let genRef = Ref.fresh(rc, 1);
+            let valuesRef = Ref.fresh(rc, initialValues);
+            let flashesRef = Ref.fresh(rc, Map.empty());
+            let res = run {
+                f()
+            } with handler Session {
+                def sessionId(k) = k(Ref.get(sidRef))
+                def get(key, k)  = k(Map.get(key, Ref.get(valuesRef)))
+                def put(key, value, k) = {
+                    Ref.transform(m -> Map.insert(key, value, m), valuesRef);
+                    k()
+                }
+                def remove(key, k) = {
+                    Ref.transform(m -> Map.remove(key, m), valuesRef);
+                    k()
+                }
+                def clear(k) = {
+                    Ref.put(Map.empty(), valuesRef);
+                    Ref.put(Map.empty(), flashesRef);
+                    k()
+                }
+                def regenerate(k) = {
+                    let n = Ref.get(genRef) + 1;
+                    Ref.put(n, genRef);
+                    let nextId = "pure-session-${n}";
+                    Ref.put(nextId, sidRef);
+                    k(nextId)
+                }
+                def putFlash(key, message, k) = {
+                    Ref.transform(m -> Map.insert(key, message, m), flashesRef);
+                    k()
+                }
+                def takeFlash(key, k) = {
+                    let fls = Ref.get(flashesRef);
+                    match Map.get(key, fls) {
+                        case None => k(None)
+                        case Some(msg) =>
+                            Ref.put(Map.remove(key, fls), flashesRef);
+                            k(Some(msg))
+                    }
+                }
+                def peekFlashes(k) = k(Ref.get(flashesRef))
+                def destroy(k) = {
+                    Ref.put(Map.empty(), valuesRef);
+                    Ref.put(Map.empty(), flashesRef);
+                    k()
+                }
+            };
+            (res, Ref.get(valuesRef))
+        }
+
     // --- Internal Cookie Builders ---
 
-    def buildSessionCookie(cfg: SessionConfig, sessionId: String): Cookie = {
-        let c0 = Cookie.makeSigned(SessionConfig.secret(cfg), SessionConfig.cookieName(cfg), sessionId)
-            |> Cookie.withPath(SessionConfig.path(cfg))
-            |> Cookie.withMaxAge(SessionConfig.ttlSeconds(cfg))
-            |> Cookie.withHttpOnly(SessionConfig.httpOnly(cfg))
-            |> Cookie.withSecure(SessionConfig.secure(cfg))
-            |> Cookie.withSameSite(SessionConfig.sameSite(cfg));
-        match SessionConfig.domain(cfg) {
+    def buildSessionCookie(cfg: Config, sessionId: String): Cookie = {
+        let c0 = Cookie.makeSigned(secret(cfg), cookieName(cfg), sessionId)
+            |> Cookie.withPath(path(cfg))
+            |> Cookie.withMaxAge(ttlSeconds(cfg))
+            |> Cookie.withHttpOnly(httpOnly(cfg))
+            |> Cookie.withSecure(secure(cfg))
+            |> Cookie.withSameSite(sameSite(cfg));
+        match domain(cfg) {
             case Some(d) => Cookie.withDomain(d, c0)
             case None    => c0
         }
     }
 
-    def buildExpiredCookie(cfg: SessionConfig): Cookie = {
-        let c0 = Cookie.expired(SessionConfig.cookieName(cfg))
-            |> Cookie.withPath(SessionConfig.path(cfg))
-            |> Cookie.withHttpOnly(SessionConfig.httpOnly(cfg))
-            |> Cookie.withSecure(SessionConfig.secure(cfg))
-            |> Cookie.withSameSite(SessionConfig.sameSite(cfg));
-        match SessionConfig.domain(cfg) {
+    def buildExpiredCookie(cfg: Config): Cookie = {
+        let c0 = Cookie.expired(cookieName(cfg))
+            |> Cookie.withPath(path(cfg))
+            |> Cookie.withHttpOnly(httpOnly(cfg))
+            |> Cookie.withSecure(secure(cfg))
+            |> Cookie.withSameSite(sameSite(cfg));
+        match domain(cfg) {
             case Some(d) => Cookie.withDomain(d, c0)
             case None    => c0
         }

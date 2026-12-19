@@ -2,10 +2,11 @@ pub mod Shared.Layout {
     use Shared.Artwork
     use Shared.Domain.StoreSettings
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
     use weft::Weft.Htmx
-    use weft::Weft.Principal
-    use weft::Weft.ValidationErrors
+    use weft::Weft.Auth
+    use weft::Weft.Auth.Principal
+    use weft::Weft.ValidationError
+    use weft::Weft.ValidationError.ValidationErrors
     use weft::Weft.View
     use weft::Weft.View.{
         a, action, aside, attr, attrIf, body, button, cls, clsIf, div, footer,
@@ -33,7 +34,7 @@ pub mod Shared.Layout {
         metaDescOpt: Option[String],
         extraHeadOpt: Option[String],
         bodyContent: View
-    ): HtmlDoc = {
+    ): View = {
         let safeAccent = sanitizeColor(accentColor);
         let accentStyle = "<style>:root{--accent:${safeAccent};}</style>";
         View.document(
@@ -81,7 +82,7 @@ pub mod Shared.Layout {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyView: View
-    ): HtmlDoc =
+    ): View =
         renderHtmlDocumentWithMeta(
             "${pageTitle} — ${settings#storeName}",
             csrfTok,
@@ -120,7 +121,7 @@ pub mod Shared.Layout {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyView: View
-    ): HtmlDoc =
+    ): View =
         renderShellWithSeo(settings, pageTitle, Some(settings#tagline), None, csrfTok, userOpt, cartCount, flashOk, flashErr, bodyView)
 
     pub def renderShell(
@@ -131,7 +132,7 @@ pub mod Shared.Layout {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyView: View
-    ): HtmlDoc =
+    ): View =
         renderShellWithSettings(
             Shared.Domain.defaultStoreSettings(),
             pageTitle,
@@ -146,7 +147,7 @@ pub mod Shared.Layout {
     ///
     /// Clean setup wizard / standalone centered shell.
     ///
-    pub def renderSetupShell(pageTitle: String, csrfTok: String, bodyView: View): HtmlDoc =
+    pub def renderSetupShell(pageTitle: String, csrfTok: String, bodyView: View): View =
         renderHtmlDocumentWithMeta(
             "${pageTitle} — Store Setup",
             csrfTok,
@@ -177,7 +178,7 @@ pub mod Shared.Layout {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyView: View
-    ): HtmlDoc =
+    ): View =
         renderHtmlDocumentWithMeta(
             "${pageTitle} — ${settings#storeName} Admin",
             csrfTok,
@@ -211,7 +212,7 @@ pub mod Shared.Layout {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyView: View
-    ): HtmlDoc =
+    ): View =
         renderAdminShellWithSettings(
             Shared.Domain.defaultStoreSettings(),
             pageTitle, activeNav, csrfTok, userOpt,
@@ -302,7 +303,7 @@ pub mod Shared.Layout {
                         cls("admin-user-row"),
                         div(Vector#{
                             cls("admin-user-meta"),
-                            div(Vector#{ cls("admin-user-name"), text(Principal.name(p)) }),
+                            div(Vector#{ cls("admin-user-name"), text(Auth.principalName(p)) }),
                             div(Vector#{ cls("admin-user-role"), text("Store Admin") })
                         }),
                         form(Vector#{
@@ -379,8 +380,8 @@ pub mod Shared.Layout {
                                 link("/account/downloads", "Downloads"),
                                 link("/account", "Account"),
                                 link("/orders", "Orders"),
-                                when(Principal.hasRole("admin", p), link("/admin", "Admin")),
-                                span(Vector#{ cls("nav-user"), text("Hi, ${Principal.name(p)}") }),
+                                when(Auth.principalHasRole("admin", p), link("/admin", "Admin")),
+                                span(Vector#{ cls("nav-user"), text("Hi, ${Auth.principalName(p)}") }),
                                 form(Vector#{
                                     method("post"),
                                     action("/logout"),
@@ -480,7 +481,7 @@ pub mod Shared.Layout {
         placeholderStr: String,
         errs: ValidationErrors
     ): View = {
-        let fieldErr = ValidationErrors.firstForField(fieldName, errs);
+        let fieldErr = ValidationError.firstForField(fieldName, errs);
         div(Vector#{
             cls("form-group"),
             label(Vector#{ for_(fieldName), text(labelText) }),

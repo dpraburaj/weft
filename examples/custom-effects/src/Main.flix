@@ -95,24 +95,25 @@ mod BookmarkApp {
     use Time.Clock
     use weft::Weft.App
     use weft::Weft.Auth
+    use weft::Weft.Auth.Principal
     use weft::Weft.Codec
-    use weft::Weft.CorsConfig
+    use weft::Weft.Cors
     use weft::Weft.Endpoint
     use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
-    use weft::Weft.Principal
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Status
-    use weft::Weft.WithStatus
 
     pub def verifyToken(token: String): Option[Principal] = match token {
-        case "editor-token" => Some(Principal.make("u-1", "ada", "editor" :: Nil))
-        case "viewer-token" => Some(Principal.make("u-2", "bob", "viewer" :: Nil))
+        case "editor-token" => Some(Auth.makePrincipal("u-1", "ada", "editor" :: Nil))
+        case "viewer-token" => Some(Auth.makePrincipal("u-2", "bob", "viewer" :: Nil))
         case _              => None
     }
 
@@ -144,7 +145,7 @@ mod BookmarkApp {
         );
         let created = BookmarkStore.create(title, url, Auth.userName());
         Notifier.notify("bookmark.created", "${Auth.userName()} added '${title}'");
-        WithStatus.WithStatus(Status.created(), BookmarkDomain.bookmarkToJson(created))
+        IntoResponse.withStatus(Status.created(), BookmarkDomain.bookmarkToJson(created))
     }
 
     def deleteBookmark(): Response \ {Req, HttpError, Auth, BookmarkStore, Notifier} = {
@@ -194,7 +195,7 @@ mod BookmarkApp {
         let writeRoutes = Router.empty()
             |> Router.post("/bookmarks", createBookmark)
             |> Router.delete("/bookmarks/:id", deleteBookmark)
-            |> Router.withMiddleware(Middleware.bearerAuth(verifyToken));
+            |> Router.withMiddleware(Auth.bearer(verifyToken));
 
         Router.empty()
             |> Router.get("/bookmarks", listBookmarks)
@@ -202,7 +203,7 @@ mod BookmarkApp {
             |> Router.merge(writeRoutes)
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.cors(CorsConfig.permissive())
+            |> Cors.middleware(Cors.permissive())
             |> Middleware.timingHeader
             |> Middleware.requestLogger
     }

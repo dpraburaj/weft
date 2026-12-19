@@ -23,7 +23,7 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.25.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.26.0", mount = "weft", security = "unrestricted" }
 ```
 
 Requires **Flix 0.82.2+** and **JDK 21+**.
@@ -81,13 +81,13 @@ def main(): Unit \ IO = {
 
 ### Effect-Accumulating Router & Middleware
 
-Capabilities (`Req`, `Res`, `HttpError`, `Auth`, `Session`, `Db`, `JobQueue`, and your own domain effects) are modeled as Flix algebraic effects. `Router[ef]` tracks the union of every handler's effects and middleware discharges them incrementally — `Server.serve` won't compile until every custom effect is handled:
+Capabilities (`Req`, `Res`, `HttpError`, `Auth`, `Session`, `Db`, `JobQueue`, and your own domain effects) are modeled as Flix algebraic effects. `Router[ef]` tracks the union of every handler's effects and middleware (including feature-owned middlewares like `Auth.bearer`, `Cors.middleware`, `Session.middleware`, `Csrf.middleware`, `RateLimiter.middleware`, `Compression.middleware`, `Metrics.middleware`, and `Tracing.middleware`) discharges them incrementally — `Server.serve` won't compile until every custom effect is handled:
 
 ```flix
 let protectedApi = Router.empty()
     |> Router.post("/items", createItem)         // {Req, HttpError, Auth, ItemStore}
     |> Router.delete("/items/:id", deleteItem)
-    |> Router.withMiddleware(Middleware.bearerAuth(verifyToken)); // discharges Auth
+    |> Router.withMiddleware(Auth.bearer(verifyToken)); // discharges Auth
 
 let app: App[{ItemStore, Logger, Clock}] =
     Router.empty()
@@ -96,13 +96,14 @@ let app: App[{ItemStore, Logger, Clock}] =
         |> Router.toApp                          // discharges Req & Res, adds HttpError
         |> Middleware.errorJson                  // discharges HttpError
         |> Middleware.recoverAbort               // discharges Abort
+        |> Cors.middleware(Cors.permissive())
         |> Middleware.securityHeaders
         |> Middleware.requestLogger;             // adds Logger & Clock
 ```
 
 ### Dual-Mode E2E Testing & Living Behaviors (`/_behaviors`)
 
-Because `app` tracks every capability in its Flix effect row, the **exact same E2E test** runs in-process against both **100% pure in-memory handlers** (`E2E_MODE=pure`, zero IO/DB) and **real SQLite WAL / PostgreSQL handlers** (`E2E_MODE=real` or `both`), while automatically publishing plain-English product stories, verified assertions, and HTTP traces to `/_behaviors` (see [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md) for authoring guidelines):
+Because `app` tracks every capability in its Flix effect row, the **exact same E2E test** runs in-process against both **100% pure in-memory handlers** (`E2E_MODE=pure`, zero IO/DB) and **real SQLite WAL / PostgreSQL handlers** (`E2E_MODE=real` or `both`), while automatically publishing plain-English product stories, verified assertions, and HTTP traces to `/_behaviors` (via `BehaviorUi.withRouter` and optional `BehaviorUi.withStepHumanizer`). `Behavior.action` and `Behavior.noteAssertion` are 100% pure (`\ Assert`, zero JVM global state), `TestSession.withAutoCsrf` automates CSRF headers across browser journeys, and `Session.runPure` lets you unit-test `Session` handlers with zero IO (see [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md) for authoring guidelines):
 
 ```flix
 // Wire pure + real backends once with BehaviorRunner
@@ -117,7 +118,7 @@ let runner = BehaviorRunner.make(
 
 // Every E2E test is a living PM/QA/Eng spec (cookies, auto-CSRF, GraphQL, Bearer, JSON path)
 runner |> BehaviorRunner.record("Checkout", "Shopper", "Applies promo code at checkout", (_ctx, app) -> region rc {
-    let browser = TestSession.make(rc);
+    let browser = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
     Behavior.action("Sign in and apply WELCOME10", () -> {
         let login = TestSession.submitLoginForm("/login", ("email", "ada@example.com") :: ("password", "secret") :: Nil, app, browser);
         TestAssert.redirectsTo("/", login);
@@ -129,7 +130,7 @@ runner |> BehaviorRunner.record("Checkout", "Shopper", "Applies promo code at ch
 
 ### Database, `Weft.Sql.*` & Migrations
 
-`Weft.Db` is driver-agnostic across **SQLite** (WAL + concurrent read pool) and **PostgreSQL** (pooled JDBC), paired with reversible migrations (`Migration`) and the composable `Weft.Sql.*` builder (CTEs, windows, `CASE`, subqueries, upserts, keyset pagination, typed `Col`/`Table`, and `Schema` DDL):
+`Weft.Db` is driver-agnostic across **SQLite** (WAL + concurrent read pool via `Sqlite.inMemoryConfig`/`fileConfig`) and **PostgreSQL** (pooled JDBC via `Postgres.config`/`fromDatabaseUrl` and `ConnectionPool.config`). `Db.dialect()` automatically selects SQLite vs PostgreSQL in `Migration.runAll`, `JobStore.initSchema`/`runWithDb`, `Schema.execCreateTable`/`execCreateIndex`/`execAlterTable`, and `Schema.verify`/`verifyAll`/`verifyAllStrict` (with `DbTest.withMigratedSqlite`, `DbTest.assertSchema`, and `DbTest.assertSchemaStrict`), paired with the composable `Weft.Sql.*` builder (CTEs, windows, `CASE`, subqueries, upserts, keyset pagination via `Page.KeysetPage`, typed `Col`/`Table`/`TableCodec`, and `Schema` DDL):
 
 ```flix
 let createdId = Db.transactionHttp(() ->
@@ -144,15 +145,15 @@ let createdId = Db.transactionHttp(() ->
 
 | Area | Key Modules | Highlights |
 |---|---|---|
-| **HTTP & Routing** | `Router`, `Layer`, `Req`, `Res`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.toOpenApi`), `Layer.provide` + `Layer.seal` (1-step effect wiring with JVM 64KB method-limit protection), binary/streaming/SSE bodies, `ETag`/Range static files, zero-buffering uploads |
-| **Views, HTMX & Forms** | `View`, `HtmlDoc`, `Htmx`, `FormView`, `Validate`, `ValidationErrors`, `Accept`, `Compression` | Pure XSS-safe single-pass HTML ADT (`IntoResponse`), `Htmx` progressive-enhancement (`pageOrFragment`, `fragmentOrRedirect`, `oob`, `withTrigger`, `csrfHeadersAttr`), `Codec`-bound `FormView` (auto constraints, `aria-invalid`, CSRF & inline `422` errors), `Accept` negotiation, `gzip`/`deflate` |
-| **Auth & Security** | `Auth`, `OptionalAuth`, `Session`, `Csrf`, `Jwt`, `OAuth2`, `Crypto`, `Middleware` | Bearer, HS256/RS256/EdDSA JWT + JWKS, OAuth2/OIDC PKCE, signed rotating sessions, CSRF, PBKDF2, CORS, CIDR-aware throttling |
-| **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Migration`, `Weft.Sql.*`, `TableCodec` | SQLite WAL read pool, pooled Postgres, nested savepoints, reversible/advisory-locked migrations, full SQL query/DML/DDL builder, single-definition `TableCodec` + strict two-way SQLite (`assertAllSqliteStrict`) & Postgres schema drift verification |
-| **Jobs & Scheduling** | `JobQueue`, `JobStore`, `JobBackend`, `JobWorker`, `Scheduler` | Pure/InMemory/SQLite/Postgres (`SKIP LOCKED`) backends, transactional outbox, deduplication, retries, graceful draining, interval & UTC cron |
-| **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 HTTP client |
-| **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + PubSub, Prometheus, W3C tracing, `/healthz`/`/readyz` |
-| **Contracts & Behaviors** | `Codec`, `Endpoint`, `ContractRouter`, `Behavior`, `BehaviorRunner`, `BehaviorUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s with compile-time reverse URLs (`Endpoint.url`), generative boundary fuzzing (`ContractRouter.fuzz`), dual-mode E2E-as-Spec runner (`BehaviorRunner.make`/`bridgePureApp`/`record` with `E2E_MODE=pure\|real\|both` + failure snapshots), `Behavior.action(...)` PM Story View, zero-JS `/_behaviors` portal, Markdown/JSON exports, and `/_docs/swagger` |
-| **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects`, `DbTest` | Stateless & stateful cookie/auto-CSRF/HTMX/GraphQL/Bearer/HTML testing, `bodyContainsText` & `jsonPath*` assertions, 1-call `TestEffects.runWebInfra`, temp pooled WAL SQLite lifecycle (`DbTest.withTempWalDb`), and outbox email/webhook recording (`DbTest.drainJobsRecording`) |
+| **HTTP & Routing** | `Router`, `Layer`, `Req`, `Res`, `IntoResponse`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.schemas`, `Router.toOpenApi`), auto-sealing `Layer.provide` / `Layer.provideThunk` (1-step effect wiring with built-in JVM 64KB method-limit protection), `IntoResponse.withStatus`, binary/streaming/SSE bodies, `ETag`/Range static files (`StaticFiles.Config`/`File`), zero-buffering uploads (`Multipart.Form`/`UploadedFile`) |
+| **Views, HTMX & Forms** | `View`, `Htmx`, `FormView`, `Validate`, `ValidationError`, `Accept`, `Compression` | Single pure XSS-safe HTML ADT `View` (`View.page`/`pageWithHead`/`document`/`render`/`toResponse`, `IntoResponse`), `Htmx` progressive-enhancement (`pageOrFragment`, `fragmentOrRedirect`, `oob`, `withTrigger`, `csrfHeadersAttr`), `Codec`-bound `FormView` (auto constraints, `aria-invalid`, CSRF & inline `422` `ValidationError.ValidationErrors`), `Accept` negotiation, `Compression.middleware` (`gzip`/`deflate`) |
+| **Auth & Security** | `Auth`, `OptionalAuth`, `Session`, `Csrf`, `Jwt`, `OAuth2`, `Cors`, `Crypto`, `Middleware` | Feature-owned middlewares: `Auth.bearer`/`session`/`sessionOrRedirect`/`guardRole`/`fromOptional`, `OptionalAuth.bearer`/`session`, `Jwt.hs256Auth`/`jwksAuth` (HS256/RS256/EdDSA + JWKS), OAuth2/OIDC PKCE, `Session.middleware` + `Session.runPure`, `Csrf.middleware`/`protect` (`Cookie.SameSite`), `Cors.middleware`, PBKDF2, CIDR-aware `RateLimiter.middleware` |
+| **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Db.ConnectionPool`, `Migration`, `Weft.Sql.*`, `TableCodec`, `Schema` | Dialect-aware `Db.dialect()` across SQLite WAL (`Sqlite.inMemoryConfig`/`fileConfig`) and pooled Postgres (`Postgres.config`/`fromDatabaseUrl`, `ConnectionPool.config`), nested savepoints, dialect-auto `Migration.runAll`, full `Weft.Sql.*` query/DML/DDL builder (`Query`/`Insert`/`Update`/`Delete`/`Expr`/`Table`/`Schema`, `Row.FromRow`), single-definition `TableCodec` + unified two-way SQLite & Postgres drift checks (`Schema.verify`/`verifyAll`/`verifyAllStrict`) |
+| **Jobs & Scheduling** | `Job`, `JobQueue`, `JobStore`, `JobWorker`, `Schedule`, `Scheduler` | Pure, `JobStore.runInMemory`, and dialect-aware `JobStore.runWithDb` (SQLite & Postgres `FOR UPDATE SKIP LOCKED`) wired directly via algebraic effects, transactional outbox, deduplication, retries, graceful draining (`JobWorker.Config`/`Registry`, `Job.Spec`/`Status`), interval & UTC cron (`Schedule.Task`) |
+| **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `StaticStore`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, standardized `runPure`/`runPureWith`/`runRecording`/`runWithDir` handlers (`Storage`, `StaticStore`, `Storage.StoredFile`), AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 `HttpClient` (`ClientRequest`/`ClientResponse`) |
+| **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + `PubSub` (`PubSub.runRecording`), Prometheus `Metrics.middleware`/`middlewareWithPathLabel`, W3C `Tracing.middleware` (`Span`/`TraceContext`), `/healthz`/`/readyz` (`Health.Report`) |
+| **Contracts & Behaviors** | `Codec`, `Endpoint`, `ContractFuzz`, `Behavior`, `BehaviorRunner`, `BehaviorUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s (`Endpoint.url`, `Router.implement`, `Router.toOpenApi`), generative boundary & codec-law fuzzing (`ContractFuzz.assertContracts`/`assertCodecLawful`), dual-mode E2E-as-Spec runner (`BehaviorRunner.make`/`bridgePureApp`/`record` with `E2E_MODE=pure\|real\|both` + failure snapshots), 100% pure (`\ Assert`) `Behavior.action` & `Behavior.noteAssertion`, zero-JS `/_behaviors` portal (`BehaviorUi.withRouter`, `BehaviorUi.withStepHumanizer`), Markdown/JSON exports, and `/_docs/swagger` |
+| **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects`, `DbTest` | Stateless & stateful cookie/`TestSession.withAutoCsrf`/HTMX/GraphQL/Bearer/HTML testing, `Session.runPure`, `bodyContainsText` & `jsonPath*` assertions, 1-call `TestEffects.runWebInfra`, `DbTest.withMigratedSqlite`/`withTempWalDb`/`assertSchema`/`assertSchemaStrict`, and outbox email/webhook recording (`DbTest.drainJobsRecording`) |
 
 ## Examples
 

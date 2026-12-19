@@ -6,8 +6,7 @@ mod Features.Checkout.CheckoutViews {
     use Shared.Money
     use weft::Weft.Csrf
     use weft::Weft.FormView
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -31,7 +30,7 @@ mod Features.Checkout.CheckoutViews {
         applyStoreCredit: Bool,
         activePlanOpt: Option[SellingPlan],
         flashOk: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -92,7 +91,7 @@ mod Features.Checkout.CheckoutViews {
         emailVal: String,
         errOpt: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = div(Vector#{
             cls("panel"),
@@ -136,7 +135,7 @@ mod Features.Checkout.CheckoutViews {
         guestBasePathOpt: Option[String],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         Shared.Layout.renderShellWithSettings(
             settings,
@@ -150,7 +149,7 @@ mod Features.Checkout.CheckoutViews {
         )
     }
 
-    pub def invoicePage(settings: StoreSettings, order: Order, items: List[OrderItem]): HtmlDoc = {
+    pub def invoicePage(settings: StoreSettings, order: Order, items: List[OrderItem]): View = {
         let sym = Money.currencySymbolFor(order#currencyCode);
         View.page(
             "Invoice ${order#orderNumber} — ${settings#storeName}",
@@ -217,7 +216,7 @@ mod Features.Checkout.CheckoutViews {
         userOpt: Option[Principal],
         cartCount: Int32,
         orders: List[Order]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         Shared.Layout.renderShellWithSettings(settings, "Your Orders", csrfTok, userOpt, cartCount, None, None, renderOrdersHistoryBody(orders))
     }

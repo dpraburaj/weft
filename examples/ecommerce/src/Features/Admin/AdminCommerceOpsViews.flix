@@ -10,8 +10,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
     use Shared.PricingEngine.{CatalogPriceRule, CustomerGroup, StoreView, TableRateRule, TierPrice}
     use Shared.Totp
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -32,7 +31,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         flashOk: Option[String],
         flashErr: Option[String],
         bodyFn: String -> View
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let prodCount = List.length(prods);
         let pendingCount = List.count(o -> o#fulfillmentStatus == "unfulfilled" and o#status != "cancelled", orders);
@@ -60,7 +59,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         users: List[CustomerInsight],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Groups, Tier Pricing & Catalog Rules", "pricing", userOpt, prods, orders, flashOk, flashErr, csrfTok -> {
             let sym = settings#currencySymbol;
             frag(Vector#{
@@ -325,7 +324,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         views: List[StoreView],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Multi-Store Views & Currencies", "stores", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             div(Vector#{
                 cls("admin-card"),
@@ -365,7 +364,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         blocks: List[CmsBlock],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "CMS Static Blocks", "cms-blocks", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             div(Vector#{
                 cls("admin-card"),
@@ -414,7 +413,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         rewrites: List[UrlRewrite],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "SEO URL Rewrites", "url-rewrites", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             div(Vector#{
                 cls("admin-card"),
@@ -463,7 +462,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         terms: List[SearchTerm],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Search Terms & Synonyms", "search", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             div(Vector#{
                 cls("admin-card"),
@@ -507,7 +506,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         subs: List[NewsletterSubscriber],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Newsletter Subscribers", "newsletter", userOpt, prods, orders, flashOk, flashErr, _ ->
             div(Vector#{
                 cls("admin-card"),
@@ -540,7 +539,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         invoices: List[SalesInvoice],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Sales Invoices", "invoices", userOpt, prods, orders, flashOk, flashErr, csrfTok -> {
             let sym = settings#currencySymbol;
             div(Vector#{
@@ -593,7 +592,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         memos: List[CreditMemo],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Credit Memos", "credit-memos", userOpt, prods, orders, flashOk, flashErr, csrfTok -> {
             let sym = settings#currencySymbol;
             div(Vector#{
@@ -650,7 +649,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         twoFaOpt: Option[AdminTwoFactor],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Admin ACL Roles & TOTP 2FA", "security", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -744,7 +743,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         alerts: List[StockAlert],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Cache Management, Indexers & Alerts", "system", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{
@@ -833,7 +832,7 @@ pub mod Features.Admin.AdminCommerceOpsViews {
         modifierGroups: List[(ModifierGroup, List[ModifierOption])],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} =
+    ): View \ {Session, Random} =
         renderPage(settings, "Product Attributes, Links & Downloads — ${prod#name}", "products", userOpt, prods, orders, flashOk, flashErr, csrfTok ->
             frag(Vector#{
                 div(Vector#{

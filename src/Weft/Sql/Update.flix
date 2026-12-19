@@ -1,9 +1,9 @@
 pub mod Weft.Sql.Update {
     use Weft.Db
     use Weft.DbError
-    use Weft.DbErrorKind
-    use Weft.FromRow
+    use Weft.DbError.Kind
     use Weft.Row
+    use Weft.Row.FromRow
     use Weft.Sql.Cte
     use Weft.Sql.Dialect
     use Weft.Sql.Expr
@@ -62,33 +62,33 @@ pub mod Weft.Sql.Update {
     /// Sets `col = ?` bound to `ToSql.toSql(v)`.
     ///
     pub def set(col: String, v: a, u: Update): Update with ToSql[a] =
-        setValExpr(col, Expr.lit(v), u)
+        setExpr(col, Expr.lit(v), u)
 
     ///
     /// Sets `col = <expr>` using any composable `Weft.Sql.Expr` (arithmetic, `CASE`, `Func`, scalar subquery).
     ///
-    pub def setValExpr(col: String, expr: Expr, u: Update): Update = {
+    pub def setExpr(col: String, expr: Expr, u: Update): Update = {
         let Update.Update(r) = u;
         Update.Update({ assignments = (col, expr) :: r#assignments | r })
     }
 
     ///
-    /// Sets `col = <exprSql>` with explicit bind parameters (e.g. `setExpr("stock", "stock - ?", ...)`).
+    /// Sets `col = <exprSql>` with explicit bind parameters (e.g. `setRawExpr("stock", "stock - ?", ...)`).
     ///
-    pub def setExpr(col: String, exprSql: String, params: List[SqlValue], u: Update): Update =
-        setValExpr(col, Expr.raw(exprSql, params), u)
+    pub def setRawExpr(col: String, exprSql: String, params: List[SqlValue], u: Update): Update =
+        setExpr(col, Expr.raw(exprSql, params), u)
 
     ///
-    /// Sets `col = <exprSql>` with a single `ToSql` bind parameter (e.g. `setExpr1("stock", "stock - ?", qty)`).
+    /// Sets `col = <exprSql>` with a single `ToSql` bind parameter (e.g. `setRawExpr1("stock", "stock - ?", qty)`).
     ///
-    pub def setExpr1(col: String, exprSql: String, v: a, u: Update): Update with ToSql[a] =
-        setExpr(col, exprSql, ToSql.toSql(v) :: Nil, u)
+    pub def setRawExpr1(col: String, exprSql: String, v: a, u: Update): Update with ToSql[a] =
+        setRawExpr(col, exprSql, ToSql.toSql(v) :: Nil, u)
 
     ///
     /// Sets `col = <rawSql>` with no bind parameters (e.g. `"CURRENT_TIMESTAMP"`).
     ///
     pub def setRaw(col: String, rawSql: String, u: Update): Update =
-        setExpr(col, rawSql, Nil, u)
+        setRawExpr(col, rawSql, Nil, u)
 
     // --- UPDATE ... FROM ... (SQLite 3.33+ & PostgreSQL) ---
 
@@ -198,19 +198,16 @@ pub mod Weft.Sql.Update {
             case Some(a) => "${r#table} AS ${a}"
             case None    => r#table
         };
-        let orderedSets = List.reverse(r#assignments);
-        let setSql = orderedSets
-            |> List.map(match (c, e) -> "${c} = ${fst(Expr.toSql(e))}")
-            |> String.intercalate(", ");
-        let setParams = List.flatMap(match (_, e) -> snd(Expr.toSql(e)), orderedSets);
+        let (setSql, setParams) = List.reverse(r#assignments)
+            |> List.map(match (c, e) -> {
+                let (s, p) = Expr.toSql(e);
+                Expr.raw("${c} = ${s}", p)
+            })
+            |> Expr.join(", ");
 
-        let (fromSql, fromParams) = match List.reverse(r#fromSources) {
-            case Nil => ("", Nil)
-            case fs =>
-                let s = fs |> List.map(fst) |> String.intercalate(", ");
-                let ps = List.flatMap(snd, fs);
-                (" FROM ${s}", ps)
-        };
+        let (fromSql, fromParams) = List.reverse(r#fromSources)
+            |> List.map(match (s, p) -> Expr.raw(s, p))
+            |> Expr.renderClause("FROM", ", ");
 
         let (whereSql, whereParams) = match List.reverse(r#wheres) {
             case Nil => ("", Nil)
@@ -219,13 +216,7 @@ pub mod Weft.Sql.Update {
                 (" WHERE ${s}", ps)
         };
 
-        let (returningSql, returningParams) = if (List.isEmpty(r#returning)) {
-            ("", Nil)
-        } else {
-            let s = r#returning |> List.map(e -> fst(Expr.toSql(e))) |> String.intercalate(", ");
-            let ps = List.flatMap(e -> snd(Expr.toSql(e)), r#returning);
-            (" RETURNING ${s}", ps)
-        };
+        let (returningSql, returningParams) = Expr.renderClause("RETURNING", ", ", r#returning);
 
         (
             "${withSql}UPDATE ${targetSql} SET ${setSql}${fromSql}${whereSql}${returningSql}",
@@ -262,19 +253,29 @@ pub mod Weft.Sql.Update {
     pub def executeSafe(u: Update): Int32 \ {Db, DbError} = {
         let Update.Update(r) = u;
         if (List.isEmpty(r#wheres))
-            DbError.raise(DbErrorKind.QueryFailed, "Refusing unfiltered UPDATE on '${r#table}': add at least one WHERE predicate or use Update.execute")
+            DbError.raise(Kind.QueryFailed, "Refusing unfiltered UPDATE on '${r#table}': add at least one WHERE predicate or use Update.execute")
         else
             execute(u)
     }
 
     pub def fetchAllWith(decode: Row -> a \ ef, u: Update): List[a] \ {Db, DbError} + ef = {
-        let (sql, params) = toSql(u);
-        Db.queryMap(sql, params, decode)
+        let Update.Update(r) = u;
+        if (List.isEmpty(r#assignments))
+            Nil
+        else {
+            let (sql, params) = toSql(u);
+            Db.writeQueryMap(sql, params, decode)
+        }
     }
 
     pub def fetchOneWith(decode: Row -> a \ ef, u: Update): Option[a] \ {Db, DbError} + ef = {
-        let (sql, params) = toSql(u);
-        Db.queryOneMap(sql, params, decode)
+        let Update.Update(r) = u;
+        if (List.isEmpty(r#assignments))
+            None
+        else {
+            let (sql, params) = toSql(u);
+            Db.writeQueryOneMap(sql, params, decode)
+        }
     }
 
     pub def fetchAll(u: Update): List[a] \ {Db, DbError} with FromRow[a] =

@@ -1,31 +1,43 @@
 pub mod Weft.DbError {
     use Weft.DbError
-    use Weft.DbErrorKind
+    use Weft.DbError.Kind
     use Weft.HttpError
 
     ///
     /// Zero-shot algebraic effect for database errors.
     ///
     pub eff DbError {
-        def raise(kind: DbErrorKind, message: String): Void
+        def raise(kind: Kind, message: String): Void
+    }
+
+    ///
+    /// Categorized database error kinds.
+    ///
+    pub enum Kind with Eq, ToString {
+        case ConnectionFailed
+        case QueryFailed
+        case ConstraintViolation
+        case ColumnDecodeError
+        case MigrationFailed
+        case TransactionFailed
     }
 
     pub def queryFailed(msg: String): a \ DbError =
-        DbError.raise(DbErrorKind.QueryFailed, msg)
+        DbError.raise(Kind.QueryFailed, msg)
 
     pub def constraintViolation(msg: String): a \ DbError =
-        DbError.raise(DbErrorKind.ConstraintViolation, msg)
+        DbError.raise(Kind.ConstraintViolation, msg)
 
     pub def columnDecode(msg: String): a \ DbError =
-        DbError.raise(DbErrorKind.ColumnDecodeError, msg)
+        DbError.raise(Kind.ColumnDecodeError, msg)
 
     pub def migrationFailed(msg: String): a \ DbError =
-        DbError.raise(DbErrorKind.MigrationFailed, msg)
+        DbError.raise(Kind.MigrationFailed, msg)
 
     ///
-    /// Handles `DbError` by returning `Result[(DbErrorKind, String), a]`.
+    /// Handles `DbError` by returning `Result[(Kind, String), a]`.
     ///
-    pub def runToResult(f: Unit -> a \ ef): Result[(DbErrorKind, String), a] \ (ef - DbError) =
+    pub def runToResult(f: Unit -> a \ ef): Result[(Kind, String), a] \ (ef - DbError) =
         run {
             Ok(f())
         } with handler DbError {
@@ -42,8 +54,8 @@ pub mod Weft.DbError {
             f()
         } with handler DbError {
             def raise(kind, msg, _k) = match kind {
-                case DbErrorKind.ConstraintViolation => HttpError.conflict(msg)
-                case _                               => HttpError.internalError("Database error (${kind}): ${msg}")
+                case Kind.ConstraintViolation => HttpError.conflict(msg)
+                case _                        => HttpError.internalError("Database error (${kind}): ${msg}")
             }
         }
 
@@ -57,7 +69,7 @@ pub mod Weft.DbError {
             f()
         } with handler DbError {
             def raise(kind, msg, _k) = match kind {
-                case DbErrorKind.ConstraintViolation =>
+                case Kind.ConstraintViolation =>
                     Logger.warn("Database constraint violation: ${msg}");
                     HttpError.conflict("A resource conflict occurred")
                 case _ =>

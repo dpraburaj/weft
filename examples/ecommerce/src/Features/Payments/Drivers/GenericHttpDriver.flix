@@ -3,9 +3,8 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError
     }
-    use weft::Weft.ClientRequest
-    use weft::Weft.ClientResponse
     use weft::Weft.HttpClient
+    use weft::Weft.HttpClient.ClientResponse
     use weft::Weft.Json
     use weft::Weft.Method
 
@@ -42,9 +41,9 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
                 else if (paymentMethod == "manual")
                     k(Ok({ gateway = "manual", gatewayRef = "manual_pending", kind = "authorization", status = "pending" }))
                 else {
-                    let baseReq = ClientRequest.make(Method.Post, "${cleanBase}/charge")
-                        |> ClientRequest.withBearer(apiKey)
-                        |> ClientRequest.withJson(Json.obj(
+                    let baseReq = HttpClient.makeReq(Method.Post, "${cleanBase}/charge")
+                        |> HttpClient.withBearer(apiKey)
+                        |> HttpClient.withJson(Json.obj(
                             ("amountCents", Json.int64(amountCents)) ::
                             ("currencyCode", Json.str(currencyCode)) ::
                             ("paymentMethod", Json.str(paymentMethod)) ::
@@ -52,35 +51,35 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
                             ("description", Json.str(desc)) ::
                             Nil
                         ))
-                        |> ClientRequest.withTimeoutMs(10000i64);
+                        |> HttpClient.withTimeoutMs(10000i64);
                     let req = match idemOpt {
-                        case Some(ik) => ClientRequest.withHeader("Idempotency-Key", ik, baseReq)
+                        case Some(ik) => HttpClient.withHeader("Idempotency-Key", ik, baseReq)
                         case None     => baseReq
                     };
                     k(parseGenericResponse(gwName, "sale", HttpClient.send(req)))
                 }
             }
             def capture(gatewayRef, amountCents, k) = {
-                let req = ClientRequest.make(Method.Post, "${cleanBase}/capture")
-                    |> ClientRequest.withBearer(apiKey)
-                    |> ClientRequest.withJson(Json.obj(
+                let req = HttpClient.makeReq(Method.Post, "${cleanBase}/capture")
+                    |> HttpClient.withBearer(apiKey)
+                    |> HttpClient.withJson(Json.obj(
                         ("gatewayRef", Json.str(gatewayRef)) ::
                         ("amountCents", Json.int64(amountCents)) ::
                         Nil
                     ))
-                    |> ClientRequest.withTimeoutMs(10000i64);
+                    |> HttpClient.withTimeoutMs(10000i64);
                 k(parseGenericResponse(gwName, "capture", HttpClient.send(req)))
             }
             def refund(gatewayRef, amountCents, reason, k) = {
-                let req = ClientRequest.make(Method.Post, "${cleanBase}/refund")
-                    |> ClientRequest.withBearer(apiKey)
-                    |> ClientRequest.withJson(Json.obj(
+                let req = HttpClient.makeReq(Method.Post, "${cleanBase}/refund")
+                    |> HttpClient.withBearer(apiKey)
+                    |> HttpClient.withJson(Json.obj(
                         ("gatewayRef", Json.str(gatewayRef)) ::
                         ("amountCents", Json.int64(amountCents)) ::
                         ("reason", Json.str(reason)) ::
                         Nil
                     ))
-                    |> ClientRequest.withTimeoutMs(10000i64);
+                    |> HttpClient.withTimeoutMs(10000i64);
                 k(parseGenericResponse(gwName, "refund", HttpClient.send(req)))
             }
             def verifyAndParseWebhook(provider, rawPayload, headers, k) =
@@ -96,8 +95,8 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
         match res {
             case Err(netErr) => Err("Payment gateway transport error: ${netErr}")
             case Ok(resp) =>
-                let body = ClientResponse.body(resp);
-                if (ClientResponse.isSuccess(resp)) {
+                let body = HttpClient.resBody(resp);
+                if (HttpClient.resIsSuccess(resp)) {
                     match Json.parse(body) {
                         case Ok(j) =>
                             let idField = match Json.getField("gatewayRef", j) {
@@ -121,9 +120,9 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
                         case Ok(j) =>
                             match Json.getField("error", j) {
                                 case Some(Json.JString(m)) => m
-                                case _                     => "Gateway '${gateway}' returned HTTP ${ClientResponse.status(resp)}"
+                                case _                     => "Gateway '${gateway}' returned HTTP ${HttpClient.resStatus(resp)}"
                             }
-                        case Err(_) => "Gateway '${gateway}' returned HTTP ${ClientResponse.status(resp)}"
+                        case Err(_) => "Gateway '${gateway}' returned HTTP ${HttpClient.resStatus(resp)}"
                     };
                     Err(msg)
                 }

@@ -25,7 +25,7 @@ pub mod Features.Catalog.CatalogFeature {
     use weft::Weft.Cache
     use weft::Weft.Codec
     use weft::Weft.FormView
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.Htmx
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
@@ -33,7 +33,8 @@ pub mod Features.Catalog.CatalogFeature {
     use weft::Weft.Middleware
     use weft::Weft.OptionalAuth
     use weft::Weft.Page
-    use weft::Weft.Principal
+    use weft::Weft.Auth
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Response
@@ -41,8 +42,7 @@ pub mod Features.Catalog.CatalogFeature {
     use weft::Weft.Session
     use weft::Weft.SseEvent
     use weft::Weft.Status
-    use weft::Weft.ValidationErrors
-
+    use weft::Weft.ValidationError
     // --- Slice Route Builders ---
 
     pub def publicReadRoutes(baseUrl: String): Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
@@ -204,9 +204,9 @@ pub mod Features.Catalog.CatalogFeature {
                 case Some(uid) => List.memberOf(prod#id, UserStore.listWishlistProductIds(uid))
                 case None      => false
             };
-            let defaultAuthor = Option.map(Principal.name, OptionalAuth.current()) |> Option.getWithDefault("");
+            let defaultAuthor = Option.map(Auth.principalName, OptionalAuth.current()) |> Option.getWithDefault("");
             let initMap = Map#{ "author_name" => defaultAuthor, "rating" => "5" };
-            let reviewForm = FormView.fromMap(Codecs.reviewFormCodec(), initMap, ValidationErrors.empty())
+            let reviewForm = FormView.fromMap(Codecs.reviewFormCodec(), initMap, ValidationError.empty())
                 |> FormView.withSessionCsrf
                 |> FormView.withIdPrefix("rev-");
             let cartCount = Shared.CartContext.currentCount();
@@ -264,14 +264,14 @@ pub mod Features.Catalog.CatalogFeature {
                         CatalogViews.reviewsSectionPartial(prod, ReviewStore.listReviews(prod#id), fv, None)
                     )
                 else {
-                    Session.putFlash("err", "Please check your review fields: ${ValidationErrors.summary(errs)}");
+                    Session.putFlash("err", "Please check your review fields: ${ValidationError.summary(errs)}");
                     Response.seeOther("/products/${slug}")
                 }
             case Ok(inp) =>
                 let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
                 let isVerified = Option.nonEmpty(uidOpt);
                 let _ = ReviewStore.addReview(prod#id, uidOpt, inp#authorName, inp#rating, inp#title, inp#body, isVerified);
-                let freshForm = FormView.fromMap(codec, Map#{ "rating" => "5" }, ValidationErrors.empty())
+                let freshForm = FormView.fromMap(codec, Map#{ "rating" => "5" }, ValidationError.empty())
                     |> FormView.withSessionCsrf
                     |> FormView.withIdPrefix("rev-");
                 let updatedReviews = ReviewStore.listReviews(prod#id);
@@ -285,13 +285,13 @@ pub mod Features.Catalog.CatalogFeature {
         }
     }
 
-    pub def collectionsIndex(): HtmlDoc \ {OptionalAuth, Session, Random, CollectionStore, StoreSettingsStore, CartStore} = {
+    pub def collectionsIndex(): View \ {OptionalAuth, Session, Random, CollectionStore, StoreSettingsStore, CartStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let cols = CollectionStore.listCollections();
         CatalogViews.collectionsIndexPage(settings, OptionalAuth.current(), Shared.CartContext.currentCount(), cols)
     }
 
-    pub def collectionDetail(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, CollectionStore, StoreSettingsStore, CartStore} = {
+    pub def collectionDetail(): View \ {Req, HttpError, OptionalAuth, Session, Random, CollectionStore, StoreSettingsStore, CartStore} = {
         let handle = Req.requireParam("handle");
         let col = CollectionStore.findCollectionByHandle(handle)
             |> HttpError.orNotFound("Collection '${handle}' not found");
@@ -300,7 +300,7 @@ pub mod Features.Catalog.CatalogFeature {
         CatalogViews.collectionDetailPage(settings, OptionalAuth.current(), Shared.CartContext.currentCount(), col, prods)
     }
 
-    pub def cmsPage(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
+    pub def cmsPage(): View \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
         let handle = Req.requireParam("handle");
         let page = StoreSettingsStore.findCmsPage(handle)
             |> Option.filter(p -> p#published)

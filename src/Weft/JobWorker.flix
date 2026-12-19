@@ -1,22 +1,98 @@
 pub mod Weft.JobWorker {
+    use Time.Clock
     use Weft.Job
     use Weft.JobError
-    use Weft.JobRegistry
+    use Weft.JobHandler
     use Weft.JobStore
-    use Weft.WorkerConfig
+    use Weft.JobWorker.Config
+    use Weft.JobWorker.Registry
+    use Weft.Server
     use Weft.WorkerHandle
-    use Time.Clock
 
-    import java.util.Objects
     import java.lang.Exception
-    import java.lang.InterruptedException
-    import java.lang.Runnable
-    import java.lang.Thread
-    import java.lang.Throwable
-    import java.util.concurrent.CountDownLatch
-    import java.util.concurrent.TimeUnit
-    import java.util.concurrent.atomic.AtomicBoolean
-    import java.util.logging.{Logger => JulLogger}
+
+    ///
+    /// Configuration for a job worker / background runner.
+    ///
+    pub enum Config {
+        case Config({
+            queue          = String,
+            concurrency    = Int32,
+            pollIntervalMs = Int64,
+            retryBackoffMs = Int64
+        })
+    }
+
+    ///
+    /// Effect-polymorphic registry mapping job `kind` strings to handlers.
+    ///
+    pub enum Registry[ef: Eff] {
+        case Registry(Map[String, JobHandler[ef]])
+    }
+
+    // --- Worker Configuration ---
+
+    pub def defaultConfig(): Config =
+        Config.Config({
+            queue          = "default",
+            concurrency    = 2,
+            pollIntervalMs = 200i64,
+            retryBackoffMs = 1000i64
+        })
+
+    pub def withQueue(q: String, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ queue = q | r })
+
+    pub def withConcurrency(n: Int32, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ concurrency = Int32.max(1, n) | r })
+
+    pub def withPollIntervalMs(ms: Int64, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ pollIntervalMs = Int64.max(10i64, ms) | r })
+
+    pub def withRetryBackoffMs(ms: Int64, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ retryBackoffMs = Int64.max(0i64, ms) | r })
+
+    pub def cfgQueue(cfg: Config): String         = let Config.Config(r) = cfg; r#queue
+    pub def cfgConcurrency(cfg: Config): Int32    = let Config.Config(r) = cfg; r#concurrency
+    pub def cfgPollIntervalMs(cfg: Config): Int64 = let Config.Config(r) = cfg; r#pollIntervalMs
+    pub def cfgRetryBackoffMs(cfg: Config): Int64 = let Config.Config(r) = cfg; r#retryBackoffMs
+
+    // --- Handler Registry ---
+
+    ///
+    /// Returns an empty pure `Registry[{}]`.
+    ///
+    pub def emptyRegistry(): Registry[{}] = Registry.Registry(Map.empty())
+
+    ///
+    /// Registers a handler for `kind`, widening the registry's effect row to `ef1 + ef2`.
+    ///
+    pub def register(kind: String, h: JobHandler[ef1], reg: Registry[ef2]): Registry[ef1 + ef2] =
+        let Registry.Registry(m) = reg;
+        let widenedMap: Map[String, JobHandler[ef1 + ef2]] =
+            Map.map(existing -> j -> checked_ecast(existing(j)), m);
+        let widenedHandler: JobHandler[ef1 + ef2] = j -> checked_ecast(h(j));
+        Registry.Registry(Map.insert(kind, widenedHandler, widenedMap))
+
+    ///
+    /// Looks up a handler by job `kind`.
+    ///
+    pub def lookup(kind: String, reg: Registry[ef]): Option[JobHandler[ef]] =
+        let Registry.Registry(m) = reg;
+        Map.get(kind, m)
+
+    ///
+    /// Lists all registered job kinds.
+    ///
+    pub def registeredKinds(reg: Registry[ef]): List[String] =
+        let Registry.Registry(m) = reg;
+        Map.keysOf(m) |> Set.toList
+
+    // --- Execution ---
 
     ///
     /// Claims and processes at most one due job from `cfg#queue`.
@@ -26,16 +102,16 @@ pub mod Weft.JobWorker {
     /// - Completely effect-polymorphic (no `IO` required!) so it runs identically in pure tests and live servers.
     ///
     pub def runNext(
-        cfg: WorkerConfig,
-        reg: JobRegistry[ef]
+        cfg: Config,
+        reg: Registry[ef]
     ): Bool \ (ef - JobError - Abort) + {JobStore, Clock, Logger} =
         let now = Clock.now();
-        match JobStore.claimNext(WorkerConfig.queue(cfg), now) {
+        match JobStore.claimNext(cfgQueue(cfg), now) {
             case None => false
             case Some(job) =>
                 let id = Job.id(job);
                 let kind = Job.kind(job);
-                match JobRegistry.lookup(kind, reg) {
+                match lookup(kind, reg) {
                     case None =>
                         let msg = "No handler registered for job kind '${kind}'";
                         JobStore.markDead(id, msg, Clock.now());
@@ -48,9 +124,7 @@ pub mod Weft.JobWorker {
                             } catch {
                                 case ex: Exception =>
                                     let msg = unsafe IO {
-                                        let raw = ex.getMessage();
-                                        let cls = ex.getClass().getSimpleName();
-                                        "Unhandled ${cls}: ${if (Objects.isNull(raw)) "no message" else raw}"
+                                        "Unhandled ${Server.formatThrowable(checked_cast(ex))}"
                                     };
                                     Err(msg)
                             }
@@ -67,7 +141,7 @@ pub mod Weft.JobWorker {
                                 true
                             case Err(reason) =>
                                 if (Job.attempts(job) < Job.maxAttempts(job)) {
-                                    let backoff = computeBackoff(WorkerConfig.retryBackoffMs(cfg), Job.attempts(job));
+                                    let backoff = computeBackoff(cfgRetryBackoffMs(cfg), Job.attempts(job));
                                     let nextRunAt = doneAt + backoff;
                                     JobStore.markRetry(id, nextRunAt, reason, doneAt);
                                     Logger.warn("Job #${id} (${kind}) failed attempt ${Job.attempts(job)}/${Job.maxAttempts(job)}, retrying in ${backoff}ms: ${reason}");
@@ -86,8 +160,8 @@ pub mod Weft.JobWorker {
     /// number of jobs processed.
     ///
     pub def drain(
-        cfg: WorkerConfig,
-        reg: JobRegistry[ef]
+        cfg: Config,
+        reg: Registry[ef]
     ): Int32 \ (ef - JobError - Abort) + {JobStore, Clock, Logger} =
         def loop(processed: Int32) = {
             if (runNext(cfg, reg))
@@ -116,67 +190,16 @@ pub mod Weft.JobWorker {
     /// `WorkerHandle.stop` / `WorkerHandle.stopGracefully` wakes idle workers immediately
     /// while allowing in-flight jobs to finish cleanly before shutting down.
     ///
-    pub def startBackground(cfg: WorkerConfig, runOnce: Unit -> Bool \ IO): WorkerHandle \ IO = {
-        let running = new AtomicBoolean(true);
-        let stopSignal = new CountDownLatch(1);
-        let count = WorkerConfig.concurrency(cfg);
-        let pollMs = WorkerConfig.pollIntervalMs(cfg);
-        let threads = List.range(0, count) |> List.map(idx -> {
-            let task = new Runnable {
-                def $run(_this: Runnable): Unit \ IO =
-                    workerLoop(running, stopSignal, pollMs, 0, runOnce)
-            };
-            Thread.ofVirtual().name("weft-worker-${WorkerConfig.queue(cfg)}-${idx}").start(task)
-        });
-        WorkerHandle.WorkerHandle(running, stopSignal, threads)
-    }
-
-    def workerLoop(
-        running: AtomicBoolean,
-        stopSignal: CountDownLatch,
-        pollMs: Int64,
-        consecutiveErrors: Int32,
-        runOnce: Unit -> Bool \ IO
-    ): Unit \ IO = {
-        if (running.get()) {
-            let outcome = try {
-                Ok(runOnce())
-            } catch {
-                case ex: Exception =>
-                    let raw = ex.getMessage();
-                    let cls = ex.getClass().getSimpleName();
-                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
-                    JulLogger.getLogger("weft.jobs").warning("JobWorker poll loop error: ${msg}");
-                    Err(())
-                case ex: Throwable =>
-                    let raw = ex.getMessage();
-                    let cls = ex.getClass().getName();
-                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
-                    JulLogger.getLogger("weft.jobs").severe("JobWorker fatal error: ${msg}");
-                    throw ex
-            };
-            let (didWork, nextErrors) = match outcome {
-                case Ok(w)   => (w, 0)
-                case Err(()) => (false, Int32.min(10, consecutiveErrors + 1))
-            };
-            if (not didWork and running.get()) {
-                let waitMs = if (nextErrors > 0) {
-                    let maxErrBackoff = Int64.max(pollMs * 16i64, 5000i64);
-                    Int64.min(maxErrBackoff, computeBackoff(Int64.max(50i64, pollMs), nextErrors))
-                } else {
-                    pollMs
-                };
-                try {
-                    let _ = stopSignal.await(waitMs, TimeUnit.MILLISECONDS);
-                    ()
-                } catch {
-                    case _: InterruptedException => ()
-                }
-            } else ();
-            workerLoop(running, stopSignal, pollMs, nextErrors, runOnce)
-        } else {
-            ()
-        }
+    pub def startBackground(cfg: Config, runOnce: Unit -> Bool \ IO): WorkerHandle \ IO = {
+        let pollMs = cfgPollIntervalMs(cfg);
+        WorkerHandle.spawnLoop(
+            "weft-worker-${cfgQueue(cfg)}",
+            cfgConcurrency(cfg),
+            pollMs,
+            Int64.max(50i64, pollMs),
+            "weft.jobs",
+            runOnce
+        )
     }
 
     ///

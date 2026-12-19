@@ -4,9 +4,8 @@ mod TestSqliteDb {
     use Assert.assertTrue
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.DbErrorKind
+    use Weft.DbError.Kind
     use Weft.HttpError
     use Weft.Json
     use Weft.Middleware
@@ -24,7 +23,7 @@ mod TestSqliteDb {
     @Test
     def testSqliteCrudAndAllSqlValueTypes(): Unit \ {Assert, IO} = {
         let res = run {
-            Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+            Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
                 let _ = Db.executeSql(
                     "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, score REAL, big INTEGER, active INTEGER, note TEXT)"
                 );
@@ -73,7 +72,7 @@ mod TestSqliteDb {
 
     @Test
     def testSqliteTransactionsCommitAndRollbackOnEffects(): Unit \ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail(e)
             case Ok(db) =>
                 let setup = run {
@@ -96,7 +95,7 @@ mod TestSqliteDb {
                 } with Sqlite.runWith(db)
                   with DbError.runToResult;
                 match failedTx {
-                    case Err((DbErrorKind.ConstraintViolation, _)) => ()
+                    case Err((Kind.ConstraintViolation, _)) => ()
                     case other => Assert.fail("Expected ConstraintViolation, got: ${other}")
                 };
 
@@ -129,7 +128,7 @@ mod TestSqliteDb {
             Nil;
 
         let res = run {
-            Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+            Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
                 // Out-of-order input list should apply in ascending version order [1, 2]
                 let firstRun = Migration.runAll(migs);
                 assertEq(expected = 1 :: 2 :: Nil, firstRun);
@@ -149,7 +148,7 @@ mod TestSqliteDb {
 
     @Test
     def testDbErrorToHttpMiddlewareMapsConstraintTo409(): Unit \ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail(e)
             case Ok(db) =>
                 let _ = run {
@@ -194,7 +193,7 @@ mod TestSqliteDb {
 
         // Session 1: open file DB, migrate, insert
         let s1 = run {
-            Sqlite.withDb(SqliteConfig.file(tmpPath), () -> {
+            Sqlite.withDb(Sqlite.fileConfig(tmpPath), () -> {
                 let _ = Db.executeSql("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
                 let _ = Db.execute("INSERT INTO kv (k, v) VALUES (?, ?)", SqlValue.text("lang") :: SqlValue.text("Flix") :: Nil);
                 ()
@@ -208,7 +207,7 @@ mod TestSqliteDb {
 
         // Session 2: reopen same file DB and verify persisted row
         let s2 = run {
-            Sqlite.withDb(SqliteConfig.file(tmpPath), () -> {
+            Sqlite.withDb(Sqlite.fileConfig(tmpPath), () -> {
                 Db.queryOneMap("SELECT v FROM kv WHERE k = ?", SqlValue.text("lang") :: Nil, r -> Row.requireString("v", r))
             })
         } with DbError.runToResult;

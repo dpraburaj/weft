@@ -2,10 +2,136 @@ pub mod Weft.Multipart {
     use Weft.Body
     use Weft.Headers
     use Weft.HttpError
-    use Weft.MultipartForm
+    use Weft.Multipart.Form
+    use Weft.Multipart.UploadedFile
     use Weft.Req
     use Weft.Request
-    use Weft.UploadedFile
+
+    ///
+    /// Represents a file uploaded in a `multipart/form-data` request.
+    ///
+    pub enum UploadedFile {
+        case UploadedFile({
+            fieldName   = String,
+            fileName    = String,
+            contentType = String,
+            data        = Vector[Int8]
+        })
+    }
+
+    instance Eq[UploadedFile] {
+        pub def eq(a: UploadedFile, b: UploadedFile): Bool =
+            let UploadedFile.UploadedFile(x) = a;
+            let UploadedFile.UploadedFile(y) = b;
+            x#fieldName == y#fieldName and
+            x#fileName == y#fileName and
+            x#contentType == y#contentType and
+            x#data == y#data
+    }
+
+    ///
+    /// Parsed `multipart/form-data` payload containing text fields and uploaded binary files.
+    ///
+    pub enum Form {
+        case Form({
+            fields = Map[String, List[String]],
+            files  = Map[String, List[UploadedFile]]
+        })
+    }
+
+    instance Eq[Form] {
+        pub def eq(a: Form, b: Form): Bool =
+            let Form.Form(x) = a;
+            let Form.Form(y) = b;
+            x#fields == y#fields and x#files == y#files
+    }
+
+    // --- UploadedFile Constructors & Accessors ---
+
+    ///
+    /// Constructs an `UploadedFile` from its metadata and raw bytes.
+    ///
+    pub def makeUploadedFile(fieldName: String, fileName: String, contentType: String, data: Vector[Int8]): UploadedFile =
+        UploadedFile.UploadedFile({
+            fieldName   = fieldName,
+            fileName    = fileName,
+            contentType = contentType,
+            data        = data
+        })
+
+    pub def fileFieldName(f: UploadedFile): String   = let UploadedFile.UploadedFile(r) = f; r#fieldName
+    pub def fileName(f: UploadedFile): String        = let UploadedFile.UploadedFile(r) = f; r#fileName
+    pub def fileContentType(f: UploadedFile): String = let UploadedFile.UploadedFile(r) = f; r#contentType
+    pub def fileData(f: UploadedFile): Vector[Int8]  = let UploadedFile.UploadedFile(r) = f; r#data
+    pub def fileSize(f: UploadedFile): Int32         = Vector.length(fileData(f))
+    pub def fileAsText(f: UploadedFile): String      = Body.utf8String(fileData(f))
+
+    // --- Form Constructors, Accessors & Validating Extractors ---
+
+    pub def emptyForm(): Form =
+        Form.Form({
+            fields = Map.empty(),
+            files  = Map.empty()
+        })
+
+    pub def makeForm(fields: Map[String, List[String]], files: Map[String, List[UploadedFile]]): Form =
+        Form.Form({
+            fields = fields,
+            files  = files
+        })
+
+    pub def fieldsMap(form: Form): Map[String, List[String]] =
+        let Form.Form(r) = form;
+        r#fields
+
+    pub def filesMap(form: Form): Map[String, List[UploadedFile]] =
+        let Form.Form(r) = form;
+        r#files
+
+    ///
+    /// Returns the first value for text field `name`, if present.
+    ///
+    pub def field(name: String, form: Form): Option[String] =
+        List.head(fieldAll(name, form))
+
+    ///
+    /// Returns all values for text field `name` in order.
+    ///
+    pub def fieldAll(name: String, form: Form): List[String] =
+        Map.getWithDefault(name, Nil, fieldsMap(form))
+
+    ///
+    /// Returns the first uploaded file for `name`, if present.
+    ///
+    pub def file(name: String, form: Form): Option[UploadedFile] =
+        List.head(files(name, form))
+
+    ///
+    /// Returns all uploaded files for `name` in order.
+    ///
+    pub def files(name: String, form: Form): List[UploadedFile] =
+        Map.getWithDefault(name, Nil, filesMap(form))
+
+    ///
+    /// Returns every uploaded file across all field names.
+    ///
+    pub def allFiles(form: Form): List[UploadedFile] =
+        Map.valuesOf(filesMap(form)) |> List.flatten
+
+    pub def requireField(name: String, form: Form): String \ HttpError =
+        field(name, form) |> HttpError.orBadRequest("Missing required multipart field '${name}'")
+
+    pub def requireNonEmptyField(name: String, form: Form): String \ HttpError =
+        let v = String.trim(requireField(name, form));
+        if (String.isEmpty(v))
+            HttpError.badRequest("Multipart field '${name}' must not be empty")
+        else
+            v
+
+    pub def requireFile(name: String, form: Form): UploadedFile \ HttpError =
+        file(name, form) |> HttpError.orBadRequest("Missing required file upload '${name}'")
+
+    // --- Multipart Parsing & Encoding ---
 
     ///
     /// Extracts the `boundary` parameter from a `Content-Type: multipart/form-data; boundary=...` header.
@@ -34,13 +160,13 @@ pub mod Weft.Multipart {
     /// Preserves exact raw bytes of uploaded files without UTF-8 lossy conversion.
     /// Enforces `defaultMaxParts()` (`1000` parts).
     ///
-    pub def parse(boundary: String, rawBody: Vector[Int8]): Result[String, MultipartForm] =
+    pub def parse(boundary: String, rawBody: Vector[Int8]): Result[String, Form] =
         parseWithMaxParts(defaultMaxParts(), boundary, rawBody)
 
     ///
     /// Like `parse`, enforcing a custom maximum part count `maxParts`.
     ///
-    pub def parseWithMaxParts(maxParts: Int32, boundary: String, rawBody: Vector[Int8]): Result[String, MultipartForm] = {
+    pub def parseWithMaxParts(maxParts: Int32, boundary: String, rawBody: Vector[Int8]): Result[String, Form] = {
         let safeMaxParts = Int32.max(1, maxParts);
         if (String.isEmpty(boundary))
             Err("Multipart boundary must not be empty")
@@ -60,14 +186,14 @@ pub mod Weft.Multipart {
                         partCount: Int32,
                         fieldsAcc: Map[String, List[String]],
                         filesAcc: Map[String, List[UploadedFile]]
-                    ): Result[String, MultipartForm] = {
+                    ): Result[String, Form] = {
                         // Closing delimiter `--`
                         if (pos + 2 <= totalLen and
                             Vector.get(pos, rawBody) == 45i8 and
                             Vector.get(pos + 1, rawBody) == 45i8) {
                             let finalFields = Map.map(List.reverse, fieldsAcc);
                             let finalFiles = Map.map(List.reverse, filesAcc);
-                            Ok(MultipartForm.make(finalFields, finalFiles))
+                            Ok(makeForm(finalFields, finalFiles))
                         } else if (partCount >= safeMaxParts) {
                             Err("Multipart payload exceeds maximum allowed part count (${safeMaxParts})")
                         } else {
@@ -97,7 +223,7 @@ pub mod Weft.Multipart {
                                                                         "application/octet-stream",
                                                                         Headers.get("Content-Type", headers)
                                                                     );
-                                                                    let uf = UploadedFile.make(fieldName, fname, ct, payloadBytes);
+                                                                    let uf = makeUploadedFile(fieldName, fname, ct, payloadBytes);
                                                                     let prev = Map.getWithDefault(fieldName, Nil, filesAcc);
                                                                     let nextFiles = Map.insert(fieldName, uf :: prev, filesAcc);
                                                                     loop(nextDelimIdx + delimLen, partCount + 1, fieldsAcc, nextFiles)
@@ -119,9 +245,9 @@ pub mod Weft.Multipart {
     }
 
     ///
-    /// Parses a `multipart/form-data` `Request` into a `MultipartForm`.
+    /// Parses a `multipart/form-data` `Request` into a `Form`.
     ///
-    pub def parseRequest(req: Request): Result[String, MultipartForm] =
+    pub def parseRequest(req: Request): Result[String, Form] =
         match Request.header("Content-Type", req) {
             case None => Err("Missing Content-Type header for multipart/form-data")
             case Some(ct) =>
@@ -135,7 +261,7 @@ pub mod Weft.Multipart {
     /// Parses the ambient `Req` as `multipart/form-data`, raising `415 Unsupported Media Type`
     /// if the `Content-Type` is not `multipart/form-data` or `400 Bad Request` if malformed.
     ///
-    pub def fromReq(): MultipartForm \ {Req, HttpError} = {
+    pub def fromReq(): Form \ {Req, HttpError} = {
         let req = Req.current();
         let ctHeader = Request.header("Content-Type", req)
             |> HttpError.unwrapOr(Weft.Status.unsupportedMediaType(), "Expected Content-Type: multipart/form-data");
@@ -166,12 +292,12 @@ pub mod Weft.Multipart {
         let fileChunks = List.flatMap(f -> {
             let hdr = Body.utf8Bytes(
                 "--${boundary}\r\n" +
-                "Content-Disposition: form-data; name=\"${escapeQuoted(UploadedFile.fieldName(f))}\"; " +
-                "filename=\"${escapeQuoted(UploadedFile.fileName(f))}\"\r\n" +
-                "Content-Type: ${UploadedFile.contentType(f)}\r\n\r\n"
+                "Content-Disposition: form-data; name=\"${escapeQuoted(fileFieldName(f))}\"; " +
+                "filename=\"${escapeQuoted(fileName(f))}\"\r\n" +
+                "Content-Type: ${fileContentType(f)}\r\n\r\n"
             );
             let crlf = Body.utf8Bytes("\r\n");
-            hdr :: UploadedFile.data(f) :: crlf :: Nil
+            hdr :: fileData(f) :: crlf :: Nil
         }, files);
         let closing = Body.utf8Bytes("--${boundary}--\r\n");
         let allChunks = List.append(List.append(fieldChunks, fileChunks), closing :: Nil);

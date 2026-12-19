@@ -13,8 +13,8 @@ mod TestUpstreamTesting {
     use Weft.Email
     use Weft.HttpError
     use Weft.JobQueue
-    use Weft.JobRegistry
     use Weft.JobStore
+    use Weft.JobWorker
     use Weft.Json
     use Weft.Layer
     use Weft.Mailer
@@ -27,6 +27,7 @@ mod TestUpstreamTesting {
     use Weft.Response
     use Weft.Router
     use Weft.SessionStore
+    use Weft.Sql.Schema
     use Weft.Sql.TableCodec
     use Weft.StaticStore
     use Weft.Status
@@ -152,11 +153,11 @@ mod TestUpstreamTesting {
             let initRes = run {
                 let _ = Db.execute("CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL)", Nil);
                 JobStore.initSchema();
-                TableCodec.assertAllSqliteStrict(TableCodec.meta(noteCodec) :: Nil);
+                DbTest.assertSchemaStrict(TableCodec.toTableDef(noteCodec) :: Nil);
                 // Now add an uncovered table and verify strict mode catches it
                 let _ = Db.execute("CREATE TABLE orphan_audit (id INTEGER PRIMARY KEY)", Nil);
-                let strictRes = TableCodec.verifyAllSqliteStrict(TableCodec.meta(noteCodec) :: Nil, Nil);
-                let ignoredRes = TableCodec.verifyAllSqliteStrict(TableCodec.meta(noteCodec) :: Nil, "orphan_audit" :: Nil);
+                let strictRes = Schema.verifyAllStrict(TableCodec.toTableDef(noteCodec) :: Nil, Nil);
+                let ignoredRes = Schema.verifyAllStrict(TableCodec.toTableDef(noteCodec) :: Nil, "orphan_audit" :: Nil);
                 (strictRes, ignoredRes)
             } with Sqlite.runWith(db)
               with DbError.runToResult;
@@ -178,8 +179,8 @@ mod TestUpstreamTesting {
               with Clock.runWithIO;
             assertTrue(Result.isOk(enqRes));
 
-            let reg = JobRegistry.empty()
-                |> JobRegistry.register("send_welcome", _job -> {
+            let reg = JobWorker.emptyRegistry()
+                |> JobWorker.register("send_welcome", _job -> {
                     let _ = Mailer.sendResult(Email.make("noreply@weft.dev", "ada@example.com", "Welcome") |> Email.withText("Hi Ada"));
                     ()
                 });

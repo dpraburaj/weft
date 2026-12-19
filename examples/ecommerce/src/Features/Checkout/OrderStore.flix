@@ -3,11 +3,11 @@ pub mod Features.Checkout.OrderStore {
     use Features.Checkout.OrderStorePure
     use Features.Payments.PaymentGateway
     use Features.Payments.PaymentGateway.{
-        NormalizedPaymentEvent, PaymentWebhookError, PaymentWebhookEventKind, PaymentWebhookReceipt
+        NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError, PaymentWebhookEventKind, PaymentWebhookReceipt
     }
     use Shared.Domain
     use Shared.Domain.{
-        CartLine, CheckoutInput, FulfillError, Fulfillment, GiftCard, Order,
+        CartLine, CartSummary, CheckoutInput, FulfillError, Fulfillment, GiftCard, Order,
         OrderEvent, OrderItem, PaymentTransaction, PlaceOrderError, PromoCode,
         Refund, RefundError, ShippingRate, StoreSettings, TaxRule, User
     }
@@ -15,17 +15,18 @@ pub mod Features.Checkout.OrderStore {
     use Time.Clock
     use weft::Weft.Db
     use weft::Weft.DbError
+    use weft::Weft.DbError.Kind
     use weft::Weft.JobQueue
     use weft::Weft.Json
     use weft::Weft.Metrics
+    use weft::Weft.Page.KeysetPage
     use weft::Weft.PubSub
     use weft::Weft.Random
     use weft::Weft.Row
     use weft::Weft.Sql.Delete
+    use weft::Weft.Sql.Expr.SortDir
     use weft::Weft.Sql.Insert
-    use weft::Weft.Sql.KeysetPage
     use weft::Weft.Sql.Query
-    use weft::Weft.Sql.SortDir
     use weft::Weft.Sql.Update
     use weft::Weft.SqlValue
     use weft::Weft.ToSql
@@ -145,36 +146,65 @@ pub mod Features.Checkout.OrderStore {
         "o.customer_note" :: "o.internal_note" :: "o.created_at" :: Nil
 
     def decodeOrder(r: Row): Order \ DbError = {
-        id                = Row.requireInt64("id", r),
-        orderNumber       = Row.requireString("order_number", r),
-        userId            = Row.optionalInt64("user_id", r),
-        customerEmail     = Row.requireString("customer_email", r),
-        accessToken       = Row.requireString("access_token", r),
-        idempotencyKey    = Row.optionalString("idempotency_key", r),
-        paymentMethod     = Row.requireString("payment_method", r),
-        currencyCode      = Row.requireString("currency_code", r),
-        shippingName      = Row.requireString("shipping_name", r),
-        address           = Row.requireString("address", r),
-        city              = Row.requireString("city", r),
-        stateRegion       = Row.requireString("region", r),
-        postalCode        = Row.requireString("postal_code", r),
-        country           = Row.requireString("country", r),
-        shippingMethod    = Row.requireString("shipping_method", r),
-        promoCode         = Row.optionalString("promo_code", r),
-        giftCardCode      = Row.optionalString("gift_card_code", r),
-        subtotalCents     = Row.requireInt64("subtotal_cents", r),
-        discountCents     = Row.requireInt64("discount_cents", r),
-        shippingCents     = Row.requireInt64("shipping_cents", r),
-        taxCents          = Row.requireInt64("tax_cents", r),
-        giftCardCents     = Row.requireInt64("gift_card_cents", r),
-        totalCents        = Row.requireInt64("total_cents", r),
-        refundedCents     = Row.requireInt64("refunded_cents", r),
-        status            = Row.requireString("status", r),
-        financialStatus   = Row.requireString("financial_status", r),
-        fulfillmentStatus = Row.requireString("fulfillment_status", r),
-        customerNote      = Row.requireString("customer_note", r),
-        internalNote      = Row.requireString("internal_note", r),
-        createdAt         = Row.requireString("created_at", r)
+        let res = region rc {
+            let errRef = Ref.fresh(rc, None);
+            let reqS = col -> match Row.getString(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected String in column '${col}'"), errRef); "" }
+            };
+            let reqI64 = col -> match Row.getInt64(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected Int64 in column '${col}'"), errRef); 0i64 }
+            };
+            let optS = col -> if (Row.isNull(col, r)) None else match Row.getString(col, r) {
+                case Some(v) => Some(v)
+                case None    => { Ref.put(Some("Expected nullable String in column '${col}'"), errRef); None }
+            };
+            let optI64 = col -> if (Row.isNull(col, r)) None else match Row.getInt64(col, r) {
+                case Some(v) => Some(v)
+                case None    => { Ref.put(Some("Expected nullable Int64 in column '${col}'"), errRef); None }
+            };
+            let ord = {
+                id                = reqI64("id"),
+                orderNumber       = reqS("order_number"),
+                userId            = optI64("user_id"),
+                customerEmail     = reqS("customer_email"),
+                accessToken       = reqS("access_token"),
+                idempotencyKey    = optS("idempotency_key"),
+                paymentMethod     = reqS("payment_method"),
+                currencyCode      = reqS("currency_code"),
+                shippingName      = reqS("shipping_name"),
+                address           = reqS("address"),
+                city              = reqS("city"),
+                stateRegion       = reqS("region"),
+                postalCode        = reqS("postal_code"),
+                country           = reqS("country"),
+                shippingMethod    = reqS("shipping_method"),
+                promoCode         = optS("promo_code"),
+                giftCardCode      = optS("gift_card_code"),
+                subtotalCents     = reqI64("subtotal_cents"),
+                discountCents     = reqI64("discount_cents"),
+                shippingCents     = reqI64("shipping_cents"),
+                taxCents          = reqI64("tax_cents"),
+                giftCardCents     = reqI64("gift_card_cents"),
+                totalCents        = reqI64("total_cents"),
+                refundedCents     = reqI64("refunded_cents"),
+                status            = reqS("status"),
+                financialStatus   = reqS("financial_status"),
+                fulfillmentStatus = reqS("fulfillment_status"),
+                customerNote      = reqS("customer_note"),
+                internalNote      = reqS("internal_note"),
+                createdAt         = reqS("created_at")
+            };
+            match Ref.get(errRef) {
+                case Some(msg) => Err(msg)
+                case None      => Ok(ord)
+            }
+        };
+        match res {
+            case Ok(ord)  => ord
+            case Err(msg) => DbError.raise(Kind.ColumnDecodeError, msg)
+        }
     }
 
     def dbDefaultLocationName(): String \ {Db, DbError} =
@@ -445,6 +475,88 @@ pub mod Features.Checkout.OrderStore {
             orderId
         }
 
+    def dbReloadActiveGiftCard(giftCardOpt: Option[GiftCard]): Option[GiftCard] \ {Db, DbError} =
+        Option.flatMap(gc ->
+            Query.table("gift_cards")
+                |> Query.columns("id" :: "code" :: "initial_cents" :: "balance_cents" :: "recipient_email" :: "note" :: "active" :: "created_at" :: Nil)
+                |> Query.whereEq("id", gc#id)
+                |> Query.whereEq("active", 1)
+                |> Query.fetchOneWith(r -> {
+                    id = Row.requireInt64("id", r), code = Row.requireString("code", r),
+                    initialCents = Row.requireInt64("initial_cents", r), balanceCents = Row.requireInt64("balance_cents", r),
+                    recipientEmail = Row.requireString("recipient_email", r), note = Row.requireString("note", r),
+                    active = Row.requireInt("active", r) != 0, createdAt = Row.requireString("created_at", r)
+                })
+        , giftCardOpt)
+
+    def dbFinalizePlacedOrder(
+        d: Int32,
+        ownerKey: String,
+        orderNum: String,
+        userOpt: Option[User],
+        customerEmail: String,
+        accessToken: String,
+        input: CheckoutInput,
+        settings: StoreSettings,
+        promoOpt: Option[PromoCode],
+        summary: CartSummary,
+        lines: List[CartLine],
+        payRes: PaymentChargeResult
+    ): Result[PlaceOrderError, Order] \ {Db, DbError, JobQueue, Clock} =
+        if (d < 0)
+            dbFinalizePlacedOrder(d + 1, ownerKey, orderNum, userOpt, customerEmail, accessToken, input, settings, promoOpt, summary, lines, payRes)
+        else {
+            // 5. Increment promo usage counter if applied
+            Option.forEach(p -> {
+                let _ = Db.execute(
+                    "UPDATE promo_codes SET usage_count = usage_count + 1 WHERE code = ?",
+                    SqlValue.text(p#code) :: Nil
+                );
+                ()
+            }, promoOpt);
+
+            let finStatus =
+                if (payRes#status == "succeeded") "paid"
+                else if (payRes#status == "authorized") "authorized"
+                else "pending";
+            let ordStatus = if (finStatus == "paid") "paid" else "pending";
+            let orderId = dbInsertOrderAndItems(
+                orderNum, userOpt, customerEmail, accessToken, input,
+                settings#currencyCode, promoOpt, summary, ordStatus, finStatus, lines
+            );
+
+            dbInsertPaymentTx(
+                orderId, payRes#kind, payRes#gateway, payRes#gatewayRef,
+                summary#totalCents, settings#currencyCode, payRes#status, ""
+            );
+
+            let _ = Delete.table("cart_items")
+                |> Delete.whereEq("owner_key", ownerKey)
+                |> Delete.execute;
+
+            let sym = settings#currencySymbol;
+            dbLogEvent(orderId, "order_placed", "Order ${orderNum} placed (${Money.formatCentsIn(sym, summary#totalCents)} via ${payRes#gateway})", customerEmail);
+
+            let emailPayload = Json.obj(
+                ("orderId",      Json.int64(orderId)) ::
+                ("orderNumber",  Json.str(orderNum)) ::
+                ("email",        Json.str(customerEmail)) ::
+                ("customerName", Json.str(input#shippingName)) ::
+                ("totalDisplay", Json.str(Money.formatCentsIn(sym, summary#totalCents))) ::
+                ("storeName",    Json.str(settings#storeName)) ::
+                ("accessToken",  Json.str(accessToken)) ::
+                Nil
+            );
+            let _ = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirmation_email", emailPayload);
+
+            match dbFindOrderById(orderId) {
+                case Some(ord) =>
+                    dbEnqueueWebhooksForTopic("orders/create", Domain.orderToJson(ord));
+                    Ok(ord)
+                case None => Err(PlaceOrderError.OrderReloadFailed(orderId))
+            }
+        }
+
     pub def dbPlaceOrderAtomic(
         userOpt: Option[User],
         ownerKey: String,
@@ -483,18 +595,7 @@ pub mod Features.Checkout.OrderStore {
                             Err(PlaceOrderError.EmptyCart)
                         else {
                             let autoDiscounts = dbLoadAutoDiscounts();
-                            let freshGc = Option.flatMap(gc ->
-                                Query.table("gift_cards")
-                                    |> Query.columns("id" :: "code" :: "initial_cents" :: "balance_cents" :: "recipient_email" :: "note" :: "active" :: "created_at" :: Nil)
-                                    |> Query.whereEq("id", gc#id)
-                                    |> Query.whereEq("active", 1)
-                                    |> Query.fetchOneWith(r -> {
-                                        id = Row.requireInt64("id", r), code = Row.requireString("code", r),
-                                        initialCents = Row.requireInt64("initial_cents", r), balanceCents = Row.requireInt64("balance_cents", r),
-                                        recipientEmail = Row.requireString("recipient_email", r), note = Row.requireString("note", r),
-                                        active = Row.requireInt("active", r) != 0, createdAt = Row.requireString("created_at", r)
-                                    })
-                            , giftCardOpt);
+                            let freshGc = dbReloadActiveGiftCard(giftCardOpt);
                             let summary = Domain.summarizeCheckoutWithTaxClasses(
                                 lines, promoOpt, autoDiscounts, input#shippingMethod, input#country, input#stateRegion,
                                 freshGc, settings#freeShipThresholdCents, shippingRates, taxRules, input#customerNote,
@@ -532,55 +633,10 @@ pub mod Features.Checkout.OrderStore {
                                                 case Err(payErr) =>
                                                     Err(PlaceOrderError.PaymentDeclined(payErr))
                                                 case Ok(payRes) =>
-                                                    // 5. Increment promo usage counter if applied
-                                                    Option.forEach(p -> {
-                                                        let _ = Db.execute(
-                                                            "UPDATE promo_codes SET usage_count = usage_count + 1 WHERE code = ?",
-                                                            SqlValue.text(p#code) :: Nil
-                                                        );
-                                                        ()
-                                                    }, promoOpt);
-
-                                                    let finStatus =
-                                                        if (payRes#status == "succeeded") "paid"
-                                                        else if (payRes#status == "authorized") "authorized"
-                                                        else "pending";
-                                                    let ordStatus = if (finStatus == "paid") "paid" else "pending";
-                                                    let orderId = dbInsertOrderAndItems(
-                                                        orderNum, userOpt, customerEmail, accessToken, input,
-                                                        settings#currencyCode, promoOpt, summary, ordStatus, finStatus, lines
-                                                    );
-
-                                                    dbInsertPaymentTx(
-                                                        orderId, payRes#kind, payRes#gateway, payRes#gatewayRef,
-                                                        summary#totalCents, settings#currencyCode, payRes#status, ""
-                                                    );
-
-                                                    let _ = Delete.table("cart_items")
-                                                        |> Delete.whereEq("owner_key", ownerKey)
-                                                        |> Delete.execute;
-
-                                                    let sym = settings#currencySymbol;
-                                                    dbLogEvent(orderId, "order_placed", "Order ${orderNum} placed (${Money.formatCentsIn(sym, summary#totalCents)} via ${payRes#gateway})", customerEmail);
-
-                                                    let emailPayload = Json.obj(
-                                                        ("orderId",      Json.int64(orderId)) ::
-                                                        ("orderNumber",  Json.str(orderNum)) ::
-                                                        ("email",        Json.str(customerEmail)) ::
-                                                        ("customerName", Json.str(input#shippingName)) ::
-                                                        ("totalDisplay", Json.str(Money.formatCentsIn(sym, summary#totalCents))) ::
-                                                        ("storeName",    Json.str(settings#storeName)) ::
-                                                        ("accessToken",  Json.str(accessToken)) ::
-                                                        Nil
-                                                    );
-                                                    let _ = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirmation_email", emailPayload);
-
-                                                    match dbFindOrderById(orderId) {
-                                                        case Some(ord) =>
-                                                            dbEnqueueWebhooksForTopic("orders/create", Domain.orderToJson(ord));
-                                                            Ok(ord)
-                                                        case None => Err(PlaceOrderError.OrderReloadFailed(orderId))
-                                                    }
+                                                    dbFinalizePlacedOrder(
+                                                        0, ownerKey, orderNum, userOpt, customerEmail, accessToken,
+                                                        input, settings, promoOpt, summary, lines, payRes
+                                                    )
                                             }
                                     }
                             }

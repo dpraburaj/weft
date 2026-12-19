@@ -4,6 +4,7 @@ pub mod Features.Catalog.StoreSettingsStore {
     use Shared.Domain.{AdminAuditEntry, CmsPage, StoreSettings}
     use weft::Weft.Db
     use weft::Weft.DbError
+    use weft::Weft.DbError.Kind
     use weft::Weft.Row
     use weft::Weft.Sql.Insert
     use weft::Weft.Sql.Query
@@ -119,6 +120,48 @@ pub mod Features.Catalog.StoreSettingsStore {
         }
     }
 
+    def decodeStoreSettings(r: Row): StoreSettings \ DbError = {
+        let res = region rc {
+            let errRef = Ref.fresh(rc, None);
+            let reqS = col -> match Row.getString(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected String in column '${col}'"), errRef); "" }
+            };
+            let reqI = col -> match Row.getInt(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected Int32 in column '${col}'"), errRef); 0 }
+            };
+            let reqI64 = col -> match Row.getInt64(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected Int64 in column '${col}'"), errRef); 0i64 }
+            };
+            let s = {
+                storeName              = reqS("store_name"),
+                tagline                = reqS("tagline"),
+                announcementText       = reqS("announcement_text"),
+                freeShipThresholdCents = reqI64("free_ship_threshold_cents"),
+                supportEmail           = reqS("support_email"),
+                storeAddress           = reqS("store_address"),
+                currencyCode           = reqS("currency_code"),
+                currencySymbol         = reqS("currency_symbol"),
+                heroKicker             = reqS("hero_kicker"),
+                heroTitle              = reqS("hero_title"),
+                heroSubtitle           = reqS("hero_subtitle"),
+                accentColor            = reqS("accent_color"),
+                paymentMode            = reqS("payment_mode"),
+                guestCheckoutEnabled   = reqI("guest_checkout_enabled") != 0
+            };
+            match Ref.get(errRef) {
+                case Some(msg) => Err(msg)
+                case None      => Ok(s)
+            }
+        };
+        match res {
+            case Ok(s)    => s
+            case Err(msg) => DbError.raise(Kind.ColumnDecodeError, msg)
+        }
+    }
+
     def dbGetStoreSettings(): StoreSettings \ {Db, DbError} =
         Query.table("store_settings")
             |> Query.columns(
@@ -128,22 +171,7 @@ pub mod Features.Catalog.StoreSettingsStore {
                 "payment_mode" :: "guest_checkout_enabled" :: Nil
             )
             |> Query.whereEq("id", 1i64)
-            |> Query.fetchOneWith(r -> {
-                storeName              = Row.requireString("store_name", r),
-                tagline                = Row.requireString("tagline", r),
-                announcementText       = Row.requireString("announcement_text", r),
-                freeShipThresholdCents = Row.requireInt64("free_ship_threshold_cents", r),
-                supportEmail           = Row.requireString("support_email", r),
-                storeAddress           = Row.requireString("store_address", r),
-                currencyCode           = Row.requireString("currency_code", r),
-                currencySymbol         = Row.requireString("currency_symbol", r),
-                heroKicker             = Row.requireString("hero_kicker", r),
-                heroTitle              = Row.requireString("hero_title", r),
-                heroSubtitle           = Row.requireString("hero_subtitle", r),
-                accentColor            = Row.requireString("accent_color", r),
-                paymentMode            = Row.requireString("payment_mode", r),
-                guestCheckoutEnabled   = Row.requireInt("guest_checkout_enabled", r) != 0
-            })
+            |> Query.fetchOneWith(decodeStoreSettings)
             |> Option.getWithDefault(Domain.defaultStoreSettings())
 
     def dbUpdateStoreSettings(s: StoreSettings): Unit \ {Db, DbError} = {

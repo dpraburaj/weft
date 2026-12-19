@@ -5,12 +5,11 @@ mod Tests.Api.AdminRestApi {
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
     use Support.Fixtures
+    use Support.PureHarness
     use weft::Weft.Behavior
     use weft::Weft.Body
-    use weft::Weft.ClientRequest
-    use weft::Weft.ClientResponse
+    use weft::Weft.ContractFuzz
     use weft::Weft.Crypto
-    use weft::Weft.Endpoint
     use weft::Weft.Headers
     use weft::Weft.HttpClient
     use weft::Weft.JobQueue
@@ -19,10 +18,10 @@ mod Tests.Api.AdminRestApi {
     use weft::Weft.Json
     use weft::Weft.Mailer
     use weft::Weft.OpenApi
+    use weft::Weft.Router
     use weft::Weft.TestAssert
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
-    use weft::Weft.WorkerConfig
 
     /// JWT issuance rejects non-admins (401), paginates products by keyset cursor, creates product & adjusts inventory.
     @Test
@@ -47,12 +46,12 @@ mod Tests.Api.AdminRestApi {
                 let p1 = E2EHarness.getBearer("/api/admin/v1/products?per_page=2", tok, app, api);
                 TestAssert.ok(p1);
                 TestAssert.bodyContains("AUD-DAC-01", p1);
-                TestAssert.jsonPathEq("has_more", Json.bool(true), p1);
+                TestAssert.jsonPathEq("hasMore", Json.bool(true), p1);
 
                 let p2 = E2EHarness.getBearer("/api/admin/v1/products?per_page=2&after=2", tok, app, api);
                 TestAssert.ok(p2);
                 TestAssert.bodyContains("\"id\":3", p2);
-                TestAssert.jsonPathEq("has_more", Json.bool(true), p2)
+                TestAssert.jsonPathEq("hasMore", Json.bool(true), p2)
             });
 
             Behavior.action("Create a new catalog product and adjust variant inventory via Bearer JWT", () -> {
@@ -124,14 +123,14 @@ mod Tests.Api.AdminRestApi {
     /// Pure OpenAPI 3.0 derivation check and HMAC-SHA256 outgoing webhook job signature verification.
     @Test
     pub def testPureOpenApiDerivationAndHmacWebhookJobSignature(): Unit \ Assert = {
-        let doc = Endpoint.toOpenApi("Weft Commerce Admin API", "3.0.0", AdminApiFeature.adminEndpointMetas());
+        let doc = Router.toOpenApi("Weft Commerce Admin API", "3.0.0", AdminApiFeature.routes("openapi-doc"));
         let docJson = Json.encode(OpenApi.toJson(doc));
         assertTrue(String.contains({substr = "/api/admin/v1/products"}, docJson));
         assertTrue(String.contains({substr = "/api/admin/v1/orders/{id}/fulfill"}, docJson));
 
         let secret = "whsec_test_987654321";
         let bodyJson = Json.obj(("orderNumber", Json.str("WE-HMAC-1")) :: Nil);
-        let mockResp = ClientResponse.make(200, Headers.empty(), Body.text("{\"received\":true}"));
+        let mockResp = HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"received\":true}"));
         let reg = ShopApp.jobRegistry(Fixtures.testBaseUrl());
         let sentReqs = TestEffects.runStandard(1735689600000i64, 99i64, () ->
             WebhookStore.runPure(() ->
@@ -146,7 +145,7 @@ mod Tests.Api.AdminRestApi {
                             Nil
                         ));
                         let (_, reqs) = HttpClient.runRecording(_ -> Ok(mockResp), () ->
-                            Mailer.runPure(() -> JobWorker.drain(WorkerConfig.default(), reg))
+                            Mailer.runPure(() -> JobWorker.drain(JobWorker.defaultConfig(), reg))
                         );
                         reqs
                     })
@@ -157,8 +156,29 @@ mod Tests.Api.AdminRestApi {
         match sentReqs {
             case req :: _ =>
                 let expectedSig = Crypto.hmacSha256Base64Url(secret, Json.encode(bodyJson));
-                assertEq(expected = Some(expectedSig), ClientRequest.header("X-Weft-Hmac-Sha256", req))
+                assertEq(expected = Some(expectedSig), HttpClient.reqHeader("X-Weft-Hmac-Sha256", req))
             case Nil => Assert.fail("Expected webhook HTTP request")
         }
+    }
+
+    /// Pure generative & boundary contract fuzzing across all Admin API endpoints via `Weft.ContractFuzz`.
+    @Test
+    pub def testAdminApiContractFuzzing(): Unit \ Assert = {
+        let _ = PureHarness.runPureShop(app -> region rc {
+            let api = TestSession.make(rc);
+            let tokRes = E2EHarness.postJson("/api/auth/token", "{\"email\":\"admin@weftelectronics.com\",\"password\":\"admin123\"}", app, api);
+            TestAssert.ok(tokRes);
+            let tok = TestAssert.jsonPathString("token", tokRes);
+
+            let fuzzCfg = ContractFuzz.defaultConfig()
+                |> ContractFuzz.withSeed(77i64)
+                |> ContractFuzz.withSamples(3)
+                |> ContractFuzz.withBearer(tok)
+                |> ContractFuzz.withPathParam("id", "1");
+            let summary = ContractFuzz.assertContracts(fuzzCfg, app, AdminApiFeature.protectedRoutes(Fixtures.testSecret()));
+            assertTrue(ContractFuzz.passed(summary));
+            assertEq(expected = 8, ContractFuzz.endpointsChecked(summary))
+        });
+        ()
     }
 }

@@ -1,8 +1,8 @@
 pub mod Weft.Sql.Insert {
     use Weft.Db
     use Weft.DbError
-    use Weft.FromRow
     use Weft.Row
+    use Weft.Row.FromRow
     use Weft.Sql.Cte
     use Weft.Sql.Dialect
     use Weft.Sql.Expr
@@ -207,6 +207,13 @@ pub mod Weft.Sql.Insert {
 
     // --- Pure SQL Compilation ---
 
+    def renderOptWhere(opt: Option[Expr]): (String, List[SqlValue]) = match opt {
+        case None    => ("", Nil)
+        case Some(e) =>
+            let (s, ps) = Expr.toSql(e);
+            (" WHERE ${s}", ps)
+    }
+
     ///
     /// Compiles `ins` into `(sqlString, orderedParams)`.
     ///
@@ -223,21 +230,24 @@ pub mod Weft.Sql.Insert {
                 ("INSERT INTO ${r#table}${colsClause} ${selSql}", selParams)
             case None =>
                 if (not List.isEmpty(r#batchCols)) {
-                    let colsStr = String.intercalate(", ", r#batchCols);
                     let rows = List.reverse(r#batchRows);
-                    let placeholders = List.repeat(List.length(r#batchCols), "?") |> String.intercalate(", ");
-                    let rowTuple = "(${placeholders})";
-                    let valuesSql = List.repeat(List.length(rows), rowTuple) |> String.intercalate(", ");
-                    let flatParams = List.flatten(rows);
-                    ("INSERT INTO ${r#table} (${colsStr}) VALUES ${valuesSql}", flatParams)
+                    if (List.isEmpty(rows)) {
+                        ("INSERT INTO ${r#table} DEFAULT VALUES", Nil)
+                    } else {
+                        let colsStr = String.intercalate(", ", r#batchCols);
+                        let placeholders = List.repeat(List.length(r#batchCols), "?") |> String.intercalate(", ");
+                        let rowTuple = "(${placeholders})";
+                        let valuesSql = List.repeat(List.length(rows), rowTuple) |> String.intercalate(", ");
+                        let flatParams = List.flatten(rows);
+                        ("INSERT INTO ${r#table} (${colsStr}) VALUES ${valuesSql}", flatParams)
+                    }
                 } else {
                     let entries = List.reverse(r#singleCols);
                     if (List.isEmpty(entries)) {
                         ("INSERT INTO ${r#table} DEFAULT VALUES", Nil)
                     } else {
                         let colsStr = entries |> List.map(fst) |> String.intercalate(", ");
-                        let valsStr = entries |> List.map(match (_, e) -> fst(Expr.toSql(e))) |> String.intercalate(", ");
-                        let params = List.flatMap(match (_, e) -> snd(Expr.toSql(e)), entries);
+                        let (valsStr, params) = entries |> List.map(snd) |> Expr.join(", ");
                         ("INSERT INTO ${r#table} (${colsStr}) VALUES (${valsStr})", params)
                     }
                 }
@@ -250,44 +260,25 @@ pub mod Weft.Sql.Insert {
                     ""
                 else
                     " (" + String.intercalate(", ", cols) + ")";
-                let (twSql, twParams) = match targetWhereOpt {
-                    case None => ("", Nil)
-                    case Some(we) =>
-                        let (s, p) = Expr.toSql(we);
-                        (" WHERE ${s}", p)
-                };
+                let (twSql, twParams) = renderOptWhere(targetWhereOpt);
                 (" ON CONFLICT${targetSql}${twSql} DO NOTHING", twParams)
             case Some(ConflictAction.DoUpdate(conflictCols, targetWhereOpt, assigns, updateWhereOpt)) =>
                 let target = String.intercalate(", ", conflictCols);
-                let (twSql, twParams) = match targetWhereOpt {
-                    case None => ("", Nil)
-                    case Some(we) =>
-                        let (s, p) = Expr.toSql(we);
-                        (" WHERE ${s}", p)
-                };
-                let sets = assigns
-                    |> List.map(match (c, e) -> "${c} = ${fst(Expr.toSql(e))}")
-                    |> String.intercalate(", ");
-                let setParams = List.flatMap(match (_, e) -> snd(Expr.toSql(e)), assigns);
-                let (uwSql, uwParams) = match updateWhereOpt {
-                    case None => ("", Nil)
-                    case Some(wExpr) =>
-                        let (wSql, wParams) = Expr.toSql(wExpr);
-                        (" WHERE ${wSql}", wParams)
-                };
+                let (twSql, twParams) = renderOptWhere(targetWhereOpt);
+                let (sets, setParams) = assigns
+                    |> List.map(match (c, e) -> {
+                        let (s, p) = Expr.toSql(e);
+                        Expr.raw("${c} = ${s}", p)
+                    })
+                    |> Expr.join(", ");
+                let (uwSql, uwParams) = renderOptWhere(updateWhereOpt);
                 (
                     " ON CONFLICT (${target})${twSql} DO UPDATE SET ${sets}${uwSql}",
                     List.flatten(twParams :: setParams :: uwParams :: Nil)
                 )
         };
 
-        let (returningSql, returningParams) = if (List.isEmpty(r#returning)) {
-            ("", Nil)
-        } else {
-            let s = r#returning |> List.map(e -> fst(Expr.toSql(e))) |> String.intercalate(", ");
-            let ps = List.flatMap(e -> snd(Expr.toSql(e)), r#returning);
-            (" RETURNING ${s}", ps)
-        };
+        let (returningSql, returningParams) = Expr.renderClause("RETURNING", ", ", r#returning);
 
         (
             "${withSql}${baseSql}${conflictSql}${returningSql}",
@@ -323,13 +314,23 @@ pub mod Weft.Sql.Insert {
     }
 
     pub def fetchAllWith(decode: Row -> a \ ef, ins: Insert): List[a] \ {Db, DbError} + ef = {
-        let (sql, params) = toSql(ins);
-        Db.queryMap(sql, params, decode)
+        let Insert.Insert(r) = ins;
+        if (not List.isEmpty(r#batchCols) and List.isEmpty(r#batchRows))
+            Nil
+        else {
+            let (sql, params) = toSql(ins);
+            Db.writeQueryMap(sql, params, decode)
+        }
     }
 
     pub def fetchOneWith(decode: Row -> a \ ef, ins: Insert): Option[a] \ {Db, DbError} + ef = {
-        let (sql, params) = toSql(ins);
-        Db.queryOneMap(sql, params, decode)
+        let Insert.Insert(r) = ins;
+        if (not List.isEmpty(r#batchCols) and List.isEmpty(r#batchRows))
+            None
+        else {
+            let (sql, params) = toSql(ins);
+            Db.writeQueryOneMap(sql, params, decode)
+        }
     }
 
     pub def fetchOne(ins: Insert): Option[a] \ {Db, DbError} with FromRow[a] =

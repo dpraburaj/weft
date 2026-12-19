@@ -4,9 +4,9 @@ mod TestSqlQueryBuilderAdvanced {
     use Assert.assertTrue
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Migration
+    use Weft.Page
     use Weft.Row
     use Weft.Sql
     use Weft.Sql.Case
@@ -16,14 +16,13 @@ mod TestSqlQueryBuilderAdvanced {
     use Weft.Sql.Dialect
     use Weft.Sql.Dialect.SqlType
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.NullsOrder
+    use Weft.Sql.Expr.SortDir
     use Weft.Sql.Func
     use Weft.Sql.Insert
-    use Weft.Sql.KeysetPage
-    use Weft.Sql.NullsOrder
     use Weft.Sql.Query
     use Weft.Sql.Schema
     use Weft.Sql.Schema.ForeignKeyAction
-    use Weft.Sql.SortDir
     use Weft.Sql.Table
     use Weft.Sql.Update
     use Weft.Sql.Window
@@ -203,7 +202,7 @@ mod TestSqlQueryBuilderAdvanced {
 
         // UPDATE ... FROM ... + DELETE ... USING ...
         let updFrom = Update.tableAs("products", "p")
-            |> Update.setValExpr("price_cents", Expr.col("adj.new_price"))
+            |> Update.setExpr("price_cents", Expr.col("adj.new_price"))
             |> Update.fromTable("price_adjustments adj")
             |> Update.filter(Expr.colEq("adj.product_id", "p.id"))
             |> Update.whereEq("adj.batch", "q4");
@@ -339,7 +338,7 @@ mod TestSqlQueryBuilderAdvanced {
 
     @Test
     def testSqliteRecursiveCteAndWindowFunctions(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             setupEcommerceAnalyticsSchema();
             seedAnalyticsData();
 
@@ -408,7 +407,7 @@ mod TestSqlQueryBuilderAdvanced {
 
     @Test
     def testSqliteCaseFilteredAggregatesSubqueriesSetOpsAndEscapedLike(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             setupEcommerceAnalyticsSchema();
             seedAnalyticsData();
 
@@ -445,7 +444,7 @@ mod TestSqlQueryBuilderAdvanced {
             )
                 |> Query.columns("sku" :: Nil)
                 |> Query.orderByAsc("sku")
-                |> Query.fetchScalarsWith(Row.requireString("sku"));
+                |> Query.fetchAllWith(Row.requireString("sku"));
             assertEq(expected = "FIL-2" :: "TEA-1" :: Nil, aboveAvg);
 
             let matchedTuples = Query.table("items")
@@ -457,7 +456,7 @@ mod TestSqlQueryBuilderAdvanced {
                     Nil
                 ))
                 |> Query.orderByAsc("sku")
-                |> Query.fetchScalarsWith(Row.requireString("sku"));
+                |> Query.fetchAllWith(Row.requireString("sku"));
             assertEq(expected = "ESP-1" :: "TEA-1" :: Nil, matchedTuples);
 
             // 3. Compound UNION / EXCEPT + count
@@ -465,17 +464,17 @@ mod TestSqlQueryBuilderAdvanced {
             let tea = Query.table("items") |> Query.columns("sku" :: Nil) |> Query.whereEq("category", "tea");
             let unionQ = cheap |> Query.union(tea) |> Query.orderByAsc("sku");
             assertEq(expected = 3i64, Query.count(unionQ));
-            assertEq(expected = "ESP-1" :: "ESP-2" :: "TEA-1" :: Nil, Query.fetchScalarsWith(Row.requireString("sku"), unionQ));
+            assertEq(expected = "ESP-1" :: "ESP-2" :: "TEA-1" :: Nil, Query.fetchAllWith(Row.requireString("sku"), unionQ));
 
             // 4. Safe escaped LIKE (`100%` and `_AA` must NOT act as SQL wildcards!)
             let pctMatch = Query.table("items")
                 |> Query.whereContains("name", "100%")
-                |> Query.fetchScalarsWith(Row.requireString("sku"));
+                |> Query.fetchAllWith(Row.requireString("sku"));
             assertEq(expected = "ESP-2" :: Nil, pctMatch);
 
             let underscoreMatch = Query.table("items")
                 |> Query.whereIcontains("name", "kenya_aa")
-                |> Query.fetchScalarsWith(Row.requireString("sku"));
+                |> Query.fetchAllWith(Row.requireString("sku"));
             assertEq(expected = "FIL-2" :: Nil, underscoreMatch)
         }));
         assertTrue(Result.isOk(res))
@@ -483,7 +482,7 @@ mod TestSqlQueryBuilderAdvanced {
 
     @Test
     def testSqliteInsertFromSelectUpsertAndUpdateFrom(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             setupEcommerceAnalyticsSchema();
             seedAnalyticsData();
 
@@ -516,7 +515,7 @@ mod TestSqlQueryBuilderAdvanced {
             let adjSubq = Query.table("items_archive")
                 |> Query.selectCols(Expr.col("sku") :: (Expr.add(Expr.col("price_cents"), Expr.lit(250i64)) |> Expr.as_("bumped")) :: Nil);
             let updCount = Update.table("items")
-                |> Update.setValExpr("price_cents", Expr.col("adj.bumped"))
+                |> Update.setExpr("price_cents", Expr.col("adj.bumped"))
                 |> Update.fromSubquery(adjSubq, "adj")
                 |> Update.filter(Expr.colEq("items.sku", "adj.sku"))
                 |> Update.executeSafe;
@@ -533,7 +532,7 @@ mod TestSqlQueryBuilderAdvanced {
 
     @Test
     def testSqliteExecuteSafeAndKeysetPagination(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             setupEcommerceAnalyticsSchema();
             seedAnalyticsData();
 
@@ -549,26 +548,26 @@ mod TestSqlQueryBuilderAdvanced {
             let baseQ = Query.table("items") |> Query.columns("id" :: "sku" :: Nil);
 
             let p1 = Query.keysetPaginateWith("id", SortDir.Asc, 2, (None: Option[Int64]), cursorOf, decodeIdSku, baseQ);
-            assertEq(expected = 2, KeysetPage.count(p1));
-            assertTrue(KeysetPage.hasMore(p1));
-            assertEq(expected = Some("2"), KeysetPage.nextCursor(p1));
+            assertEq(expected = 2, Page.keysetCount(p1));
+            assertTrue(Page.keysetHasMore(p1));
+            assertEq(expected = Some("2"), Page.keysetNextCursor(p1));
 
             let p2 = Query.keysetPaginateWith("id", SortDir.Asc, 2, Some(2i64), cursorOf, decodeIdSku, baseQ);
-            assertEq(expected = 2, KeysetPage.count(p2));
-            assertTrue(KeysetPage.hasMore(p2));
-            assertEq(expected = Some("4"), KeysetPage.nextCursor(p2));
+            assertEq(expected = 2, Page.keysetCount(p2));
+            assertTrue(Page.keysetHasMore(p2));
+            assertEq(expected = Some("4"), Page.keysetNextCursor(p2));
 
             let p3 = Query.keysetPaginateWith("id", SortDir.Asc, 2, Some(4i64), cursorOf, decodeIdSku, baseQ);
-            assertEq(expected = 1, KeysetPage.count(p3));
-            assertFalse(KeysetPage.hasMore(p3));
-            assertEq(expected = None, KeysetPage.nextCursor(p3))
+            assertEq(expected = 1, Page.keysetCount(p3));
+            assertFalse(Page.keysetHasMore(p3));
+            assertEq(expected = None, Page.keysetNextCursor(p3))
         }));
         assertTrue(Result.isOk(res))
     }
 
     @Test
     def testSqliteTypedColAggregatesAndSchemaMigrationRollback(): Unit \ {Assert, IO} = {
-        let res = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let res = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             setupEcommerceAnalyticsSchema();
             seedAnalyticsData();
 

@@ -37,16 +37,18 @@ mod ShopApp {
     use Features.StoreViews.StoreViewStore
     use Time.Clock
     use weft::Weft.App
+    use weft::Weft.Auth
     use weft::Weft.Cache
-    use weft::Weft.CorsConfig
-    use weft::Weft.CsrfConfig
+    use weft::Weft.Compression
+    use weft::Weft.Cors
+    use weft::Weft.Csrf
     use weft::Weft.Health
     use weft::Weft.HttpClient
     use weft::Weft.HttpError
     use weft::Weft.JobError
-    use weft::Weft.JobRegistry
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
+    use weft::Weft.JobWorker.{Registry => JobRegistry}
     use weft::Weft.Mailer
     use weft::Weft.Metrics
     use weft::Weft.Middleware
@@ -58,9 +60,7 @@ mod ShopApp {
     use weft::Weft.Schedule
     use weft::Weft.Scheduler
     use weft::Weft.Session
-    use weft::Weft.SessionConfig
     use weft::Weft.SessionStore
-    use weft::Weft.StaticConfig
     use weft::Weft.StaticFiles
     use weft::Weft.StaticStore
     use weft::Weft.Tracing
@@ -86,7 +86,7 @@ mod ShopApp {
 
     pub def jobRegistry(baseUrl: String): JobRegistry[{Mailer, HttpClient, WebhookStore, Clock, JobError}] = {
         let reg1: JobRegistry[{Mailer, HttpClient, WebhookStore, Clock, JobError}] =
-            JobRegistry.empty() |> CheckoutJobs.register(baseUrl);
+            JobWorker.emptyRegistry() |> CheckoutJobs.register(baseUrl);
         reg1 |> AdminJobs.register
     }
 
@@ -113,10 +113,10 @@ mod ShopApp {
         buildWithBaseUrl(sessionSecret, passwordIterations, "http://127.0.0.1:8080")
 
     pub def buildWithBaseUrl(sessionSecret: String, passwordIterations: Int32, baseUrl: String): App[ShopEffects] = {
-        let sessionCfg = SessionConfig.default(sessionSecret)
-            |> SessionConfig.withCookieName("weft_shop_session")
-            |> SessionConfig.withTtlSeconds(86400 * 7);
-        let csrfCfg = CsrfConfig.default();
+        let sessionCfg = Session.config(sessionSecret)
+            |> Session.withCookieName("weft_shop_session")
+            |> Session.withTtlSeconds(86400 * 7);
+        let csrfCfg = Csrf.defaultConfig();
 
         // 1. Public Storefront, SEO, Collections, CMS, Blog, Policies, Password Gate, Cart, Compare, Downloads, Setup Wizard & Auth read routes
         let publicReadBase: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
@@ -127,7 +127,7 @@ mod ShopApp {
                 |> Router.merge(StorefrontExtrasFeature.readRoutes())
                 |> Router.merge(ContentAndAccessFeature.readRoutes());
         let publicReadRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, PostPurchaseStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore}] =
-            publicReadBase |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
+            publicReadBase |> Router.withMiddleware(OptionalAuth.session(Features.Auth.loadPrincipalByIdStr));
 
         // 2a. Storefront CSRF mutations (Cart HTMX + Modifiers + Grouped + Store Credit + Selling Plans, Reviews, Compare, Store View Switch, Newsletter, Stock Alerts, Blog Comments, Password Gate, Abandoned Checkout Capture)
         let storeMutBase: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] =
@@ -137,21 +137,21 @@ mod ShopApp {
                 |> Router.merge(StorefrontExtrasFeature.mutationRoutes())
                 |> Router.merge(ContentAndAccessFeature.writeRoutes());
         let storeMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] =
-            storeMutBase |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+            storeMutBase |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
         let storeMutRouter: Router[{Req, HttpError, Session, Random, Metrics, CatalogStore, InventoryStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, ModifierStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] =
-            storeMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
+            storeMutWithCsrf |> Router.withMiddleware(OptionalAuth.session(Features.Auth.loadPrincipalByIdStr));
 
         // 2b. Rate-limited Auth, 2FA Verification, Setup Wizard & Password Reset CSRF mutations
         let authMutWithCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] =
-            AuthFeature.mutationRoutes(passwordIterations) |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+            AuthFeature.mutationRoutes(passwordIterations) |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
         let authMutRouter: Router[{Req, HttpError, Session, Random, RateLimiter, Clock, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, AdminSecurityStore}] =
-            authMutWithCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr));
+            authMutWithCsrf |> Router.withMiddleware(OptionalAuth.session(Features.Auth.loadPrincipalByIdStr));
 
         // 3. Authenticated Customer, Subscriptions, Checkout/Tracking, Merchant Admin, GraphQL, REST APIs & Payment Webhooks
         let customerSubRouter: Router[{Req, HttpError, Session, Random, StoreSettingsStore, CartStore, UserStore, StoreCreditAndSegmentStore, SubscriptionStore}] =
             ContentAndAccessFeature.customerRoutes()
-                |> Router.withMiddleware(Middleware.csrf(csrfCfg))
-                |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr));
+                |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg))
+                |> Router.withMiddleware(Auth.sessionOrRedirect("/login", Features.Auth.loadPrincipalByIdStr));
         let accountRouter: Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, UserStore, CartStore, ProductExtrasStore, StoreCreditAndSegmentStore, SubscriptionStore}] =
             Router.empty()
                 |> Router.merge(AuthFeature.accountRoutes(csrfCfg, passwordIterations))
@@ -176,7 +176,7 @@ mod ShopApp {
             Router.empty()
                 |> Router.merge(Health.livenessRoute("/healthz"))
                 |> Router.merge(Metrics.routes("/metrics"))
-                |> Router.merge(StaticFiles.routes("/static", StaticConfig.default()))
+                |> Router.merge(StaticFiles.routes("/static", StaticFiles.defaultConfig()))
                 |> Router.merge(CatalogFeature.mediaRoutes())
                 |> Router.merge(paymentWebhookRouter)
                 |> Router.merge(graphQlRouter)
@@ -206,13 +206,13 @@ mod ShopApp {
         let withErr: App[DomainEffects + {Cache, RateLimiter, Metrics, Session, Random, Clock, StaticStore}] =
             routed |> Middleware.errorNegotiated;
         let withSession: App[DomainEffects + {SessionStore, Cache, RateLimiter, Metrics, Random, Clock, StaticStore}] =
-            withErr |> Middleware.session(sessionCfg);
+            withErr |> Session.middleware(sessionCfg);
         withSession
-            |> Middleware.cors(CorsConfig.permissive())
-            |> Middleware.compress
+            |> Cors.middleware(Cors.permissive())
+            |> Compression.middleware
             |> Middleware.securityHeaders
-            |> Middleware.metrics
-            |> Middleware.tracing
+            |> Metrics.middleware
+            |> Tracing.middleware
             |> Middleware.timingHeader
             |> Middleware.requestLogger
     }

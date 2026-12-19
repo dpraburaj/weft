@@ -6,7 +6,7 @@ pub mod Weft.Req {
     use Weft.Json
     use Weft.Method
     use Weft.Multipart
-    use Weft.MultipartForm
+    use Weft.Multipart.Form
     use Weft.Req
     use Weft.Request
     use Weft.Status
@@ -188,7 +188,7 @@ pub mod Weft.Req {
     /// Parses the request body as `multipart/form-data` (preserving exact binary file bytes).
     /// Raises `415 Unsupported Media Type` for non-multipart requests or `400 Bad Request` if malformed.
     ///
-    pub def multipartForm(): MultipartForm \ {Req, HttpError} =
+    pub def multipartForm(): Form \ {Req, HttpError} =
         Multipart.fromReq()
 
     def ensureUrlEncodedForm(): Unit \ {Req, HttpError} =

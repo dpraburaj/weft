@@ -7,18 +7,18 @@ mod Tests.Admin.SystemAndDbHealth {
     use Time.Clock
     use weft::Weft.Behavior
     use weft::Weft.Cache
-    use weft::Weft.ClientRequest
     use weft::Weft.Db.Sqlite
     use weft::Weft.DbError
+    use weft::Weft.DbTest
     use weft::Weft.Email
     use weft::Weft.Health
+    use weft::Weft.HttpClient
     use weft::Weft.JobStore
     use weft::Weft.RateLimiter
     use weft::Weft.Response
     use weft::Weft.Scheduler
     use weft::Weft.ScheduleStore
     use weft::Weft.SessionStore
-    use weft::Weft.Sql.TableCodec
     use weft::Weft.TestAssert
     use weft::Weft.TestClient
     use weft::Weft.TestSession
@@ -100,12 +100,12 @@ mod Tests.Admin.SystemAndDbHealth {
             })
         })
 
-    /// Verifies that all 58 live SQLite tables match their declared TableCodecs with zero drift and zero uncovered tables.
+    /// Verifies that all 58 live SQLite tables match their declared TableDefs & TableCodecs with zero drift and zero uncovered tables.
     @Test
     pub def testLiveSqliteSchemaMatchesAllTableCodecs(): Unit \ {IO, Assert} =
         DbHarness.withTestEnv((db, _app) -> {
             let checkRes = run {
-                TableCodec.assertAllSqliteStrict(TableCodecs.allTableMetas())
+                DbTest.assertSchemaStrict(TableCodecs.allTableDefs())
             } with Sqlite.runWith(db)
               with DbError.runToResult;
             match checkRes {
@@ -166,7 +166,7 @@ mod Tests.Admin.SystemAndDbHealth {
                 match (ordEmails, whReqs) {
                     case (e :: _, r :: _) =>
                         assertTrue(String.contains({substr = "Confirmed"}, Email.subject(e)));
-                        assertTrue(Option.nonEmpty(ClientRequest.header("X-Weft-Hmac-Sha256", r)))
+                        assertTrue(Option.nonEmpty(HttpClient.reqHeader("X-Weft-Hmac-Sha256", r)))
                     case _ => Assert.fail("Expected confirmation email and signed webhook")
                 };
 

@@ -25,13 +25,13 @@ pub mod Features.Checkout.CheckoutFeature {
     use Shared.PricingEngine
     use weft::Weft.Auth
     use weft::Weft.Codec
-    use weft::Weft.CsrfConfig
+    use weft::Weft.Csrf
+    use weft::Weft.Csrf.{Config => CsrfConfig}
     use weft::Weft.FormView
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.Htmx
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
-    use weft::Weft.Middleware
     use weft::Weft.OptionalAuth
     use weft::Weft.Random
     use weft::Weft.Req
@@ -39,8 +39,7 @@ pub mod Features.Checkout.CheckoutFeature {
     use weft::Weft.Router
     use weft::Weft.Session
     use weft::Weft.Status
-    use weft::Weft.ValidationErrors
-
+    use weft::Weft.ValidationError
     // --- Slice Route Builders ---
 
     ///
@@ -58,8 +57,8 @@ pub mod Features.Checkout.CheckoutFeature {
                 |> Router.get("/orders/t/:token/invoice", guestOrderInvoice)
                 |> Router.post("/orders/t/:token/return", guestOrderReturnPost);
         let withCsrf: Router[{Req, HttpError, OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, OrderStore, ReturnStore, CartStore, UserStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, ModifierStore, StoreCreditAndSegmentStore, PostPurchaseStore, SubscriptionStore, ContentAndAccessStore}] =
-            base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        withCsrf |> Router.withMiddleware(Middleware.optionalSessionAuth(Features.Auth.loadPrincipalByIdStr))
+            base |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
+        withCsrf |> Router.withMiddleware(OptionalAuth.session(Features.Auth.loadPrincipalByIdStr))
     }
 
     ///
@@ -74,8 +73,8 @@ pub mod Features.Checkout.CheckoutFeature {
                 |> Router.post("/orders/:id/return", orderReturnPost)
                 |> Router.post("/orders/:id/reorder", reorderPost);
         let withCsrf: Router[{Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, SalesDocStore}] =
-            base |> Router.withMiddleware(Middleware.csrf(csrfCfg));
-        withCsrf |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
+            base |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
+        withCsrf |> Router.withMiddleware(Auth.sessionOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
 
     // --- Checkout Handlers (Guest + Signed-In) ---
@@ -223,7 +222,7 @@ pub mod Features.Checkout.CheckoutFeature {
                 Session.putFlash("err", "Add at least one item to your cart before checking out.");
                 Response.seeOther("/cart")
             } else {
-                let fv = FormView.fromValue(Codecs.checkoutInputCodec(), effDefaults, ValidationErrors.empty())
+                let fv = FormView.fromValue(Codecs.checkoutInputCodec(), effDefaults, ValidationError.empty())
                     |> FormView.withSessionCsrf
                     |> FormView.withIdPrefix("chk-");
                 let flashOk = Session.takeFlash("ok");
@@ -344,7 +343,7 @@ pub mod Features.Checkout.CheckoutFeature {
                     case Ok(input) =>
                         let guestEmailBad = Option.isEmpty(userOpt) and (String.isEmpty(String.trim(input#customerEmail)) or not String.contains({substr = "@"}, input#customerEmail));
                         if (guestEmailBad) {
-                            let errs = ValidationErrors.add("customer_email", "A valid email address is required for guest order confirmation & tracking", ValidationErrors.empty());
+                            let errs = ValidationError.add("customer_email", "A valid email address is required for guest order confirmation & tracking", ValidationError.empty());
                             let fv = FormView.fromMap(codec, rawForm, errs)
                                 |> FormView.withSessionCsrf
                                 |> FormView.withIdPrefix("chk-");
@@ -388,7 +387,7 @@ pub mod Features.Checkout.CheckoutFeature {
                                 case Err(PlaceOrderError.InsufficientGiftCardBalance(code)) =>
                                     HttpError.conflict("Gift card '${code}' balance changed during checkout")
                                 case Err(PlaceOrderError.PaymentDeclined(reason)) =>
-                                    let fv = FormView.fromMap(codec, rawForm, ValidationErrors.empty())
+                                    let fv = FormView.fromMap(codec, rawForm, ValidationError.empty())
                                         |> FormView.withSessionCsrf
                                         |> FormView.withIdPrefix("chk-");
                                     let doc = CheckoutViews.checkoutPage(settings, OptionalAuth.current(), Option.isEmpty(userOpt), allRates, summary, fv, Some("Payment declined: ${reason}"), creditBal, applyCredit, planOpt, None);
@@ -489,7 +488,7 @@ pub mod Features.Checkout.CheckoutFeature {
 
     // --- Public Order Tracking & Tokenized Guest Order Portal ---
 
-    pub def trackPage(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
+    pub def trackPage(): View \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         CheckoutViews.trackOrderPage(settings, OptionalAuth.current(), Shared.CartContext.currentCount(), "", "", None, Session.takeFlash("err"))
     }
@@ -511,7 +510,7 @@ pub mod Features.Checkout.CheckoutFeature {
         }
     }
 
-    pub def guestOrderDetail(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, SalesDocStore} = {
+    pub def guestOrderDetail(): View \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, SalesDocStore} = {
         let tok = Req.requireParam("token");
         let order = OrderStore.findOrderByToken(tok) |> HttpError.orNotFound("Order link not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -531,7 +530,7 @@ pub mod Features.Checkout.CheckoutFeature {
         )
     }
 
-    pub def guestOrderInvoice(): HtmlDoc \ {Req, HttpError, StoreSettingsStore, OrderStore} = {
+    pub def guestOrderInvoice(): View \ {Req, HttpError, StoreSettingsStore, OrderStore} = {
         let tok = Req.requireParam("token");
         let order = OrderStore.findOrderByToken(tok) |> HttpError.orNotFound("Order invoice not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -560,14 +559,14 @@ pub mod Features.Checkout.CheckoutFeature {
 
     // --- Authenticated Customer Order History, Receipt, Invoice & Return ---
 
-    pub def ordersList(): HtmlDoc \ {HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, CartStore} = {
+    pub def ordersList(): View \ {HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, CartStore} = {
         let uid = Int64.fromString(Auth.userId()) |> HttpError.orUnauthorized("Invalid user session");
         let settings = StoreSettingsStore.getStoreSettings();
         let orders = OrderStore.listOrdersForUser(uid);
         CheckoutViews.ordersHistoryPage(settings, Some(Auth.current()), Shared.CartContext.authCount(), orders)
     }
 
-    pub def orderDetail(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, SalesDocStore} = {
+    pub def orderDetail(): View \ {Req, HttpError, Auth, Session, Random, StoreSettingsStore, OrderStore, ReturnStore, CartStore, SalesDocStore} = {
         let orderId = Req.requireInt64Param("id");
         let order = OrderStore.findOrderById(orderId) |> HttpError.orNotFound("Order #${orderId} not found");
         let isOwner = match order#userId {
@@ -593,7 +592,7 @@ pub mod Features.Checkout.CheckoutFeature {
         }
     }
 
-    pub def orderInvoice(): HtmlDoc \ {Req, HttpError, Auth, StoreSettingsStore, OrderStore} = {
+    pub def orderInvoice(): View \ {Req, HttpError, Auth, StoreSettingsStore, OrderStore} = {
         let orderId = Req.requireInt64Param("id");
         let order = OrderStore.findOrderById(orderId) |> HttpError.orNotFound("Order #${orderId} not found");
         let isOwner = match order#userId {

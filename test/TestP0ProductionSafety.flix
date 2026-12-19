@@ -6,20 +6,18 @@ mod TestP0ProductionSafety {
     use Weft.App
     use Weft.Body
     use Weft.Cookie
-    use Weft.CorsConfig
+    use Weft.Cors
     use Weft.Crypto
     use Weft.Db
     use Weft.DbError
     use Weft.Headers
     use Weft.Job
-    use Weft.JobStatus
     use Weft.JobStore
     use Weft.JobWorker
     use Weft.Json
     use Weft.Method
     use Weft.Middleware
     use Weft.Random
-    use Weft.RateLimitConfig
     use Weft.RateLimiter
     use Weft.Request
     use Weft.Response
@@ -29,14 +27,13 @@ mod TestP0ProductionSafety {
     use Weft.ServerConfig
     use Weft.ServerHandle
     use Weft.Session
-    use Weft.SessionConfig
     use Weft.SessionStore
+    use Weft.Sql.Dialect
     use Weft.SqlValue
     use Weft.Status
     use Weft.TestClient
     use Weft.TestEffects
     use Weft.TlsConfig
-    use Weft.WorkerConfig
     use Weft.WorkerHandle
 
     import java.io.ByteArrayInputStream
@@ -118,12 +115,12 @@ mod TestP0ProductionSafety {
             |> Request.withHeader("X-Forwarded-For", "1.2.3.4");
         assertEq(expected = Some("198.51.100.99"), Request.clientIp(trusted, untrustedReq));
 
-        // End-to-end throttleTrustedProxy with CIDR defeats leftmost XFF rotation attack
+        // End-to-end RateLimiter.middlewareTrustedProxy with CIDR defeats leftmost XFF rotation attack
         let app = Router.empty()
             |> Router.get("/login", () -> "ok")
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.throttleTrustedProxy("10.0.0.0/8" :: Nil, RateLimitConfig.make(1, 60000i64));
+            |> RateLimiter.middlewareTrustedProxy("10.0.0.0/8" :: Nil, RateLimiter.config(1, 60000i64));
 
         run {
             let r1 = app(
@@ -149,15 +146,15 @@ mod TestP0ProductionSafety {
 
     @Test
     def testCorsPreflightValidation(): Unit \ Assert = {
-        let cfg = CorsConfig.origins("https://app.example.com" :: Nil)
-            |> CorsConfig.withMethods("GET" :: "POST" :: Nil)
-            |> CorsConfig.withHeaders("Content-Type" :: "Authorization" :: Nil);
+        let cfg = Cors.origins("https://app.example.com" :: Nil)
+            |> Cors.withMethods("GET" :: "POST" :: Nil)
+            |> Cors.withHeaders("Content-Type" :: "Authorization" :: Nil);
 
         let app = Router.empty()
             |> Router.post("/orders", () -> "created")
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.cors(cfg);
+            |> Cors.middleware(cfg);
 
         // Allowed origin + method + headers -> 204 with ACAO and Vary
         let okPre = app(
@@ -234,16 +231,16 @@ mod TestP0ProductionSafety {
             |> Router.get("/me", () -> Session.getOrDefault("user", "guest"))
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.session(cfg);
+            |> Session.middleware(cfg);
 
         // 2. Zero-downtime key rotation across active sessions
-        let appV1 = buildApp(SessionConfig.default("secret-v1") |> SessionConfig.withTtlSeconds(100));
+        let appV1 = buildApp(Session.config("secret-v1") |> Session.withTtlSeconds(100));
         let appV2Rotating = buildApp(
-            SessionConfig.default("secret-v2")
-                |> SessionConfig.withPreviousSecret("secret-v1")
-                |> SessionConfig.withTtlSeconds(100)
+            Session.config("secret-v2")
+                |> Session.withPreviousSecret("secret-v1")
+                |> Session.withTtlSeconds(100)
         );
-        let appV2Only = buildApp(SessionConfig.default("secret-v2") |> SessionConfig.withTtlSeconds(100));
+        let appV2Only = buildApp(Session.config("secret-v2") |> Session.withTtlSeconds(100));
 
         region rc {
             let nowMs = Ref.fresh(rc, 1000000i64);
@@ -277,9 +274,9 @@ mod TestP0ProductionSafety {
             );
 
             // 3. Sliding session expiration with refresh threshold
-            let slidingCfg = SessionConfig.default("sliding-secret")
-                |> SessionConfig.withTtlSeconds(100)
-                |> SessionConfig.withSlidingRefreshSeconds(40);
+            let slidingCfg = Session.config("sliding-secret")
+                |> Session.withTtlSeconds(100)
+                |> Session.withSlidingRefreshSeconds(40);
             let slidingApp = buildApp(slidingCfg);
             Ref.put(1000000i64, nowMs);
 
@@ -330,9 +327,9 @@ mod TestP0ProductionSafety {
         let wasInterrupted = new AtomicBoolean(false);
         let ranOnce = new AtomicBoolean(false);
 
-        let cfg = WorkerConfig.default()
-            |> WorkerConfig.withConcurrency(1)
-            |> WorkerConfig.withPollIntervalMs(5000i64);
+        let cfg = JobWorker.defaultConfig()
+            |> JobWorker.withConcurrency(1)
+            |> JobWorker.withPollIntervalMs(5000i64);
 
         let h1 = JobWorker.startBackground(cfg, () -> {
             if (ranOnce.compareAndSet(false, true)) {
@@ -359,9 +356,9 @@ mod TestP0ProductionSafety {
         assertEq(expected = 0, WorkerHandle.activeThreadCount(h1));
 
         // 2. Idle worker with 10s pollInterval wakes up immediately via stopSignal (< 500ms)
-        let idleCfg = WorkerConfig.default()
-            |> WorkerConfig.withConcurrency(2)
-            |> WorkerConfig.withPollIntervalMs(10000i64);
+        let idleCfg = JobWorker.defaultConfig()
+            |> JobWorker.withConcurrency(2)
+            |> JobWorker.withPollIntervalMs(10000i64);
         let hIdle = JobWorker.startBackground(idleCfg, () -> checked_ecast(false));
         Thread.sleep(30i64);
         let t0 = System.currentTimeMillis();
@@ -411,20 +408,21 @@ mod TestP0ProductionSafety {
             );
 
             let res = DbError.runToResult(() ->
-                Db.runMock(
+                Db.runMockWithDialect(
+                    Dialect.Postgres,
                     (sql, _params) -> {
                         Ref.put(sql, capturedSql);
                         mockRow :: Nil
                     },
                     (_sql, _params) -> 0,
                     (_sql, _params) -> 0i64,
-                    () -> JobStore.runWithPostgresDb(() -> JobStore.claimNext("emails", 2000i64))
+                    () -> JobStore.runWithDb(() -> JobStore.claimNext("emails", 2000i64))
                 )
             );
             match res {
                 case Ok(Some(job)) =>
                     assertEq(expected = 7i64, Job.id(job));
-                    assertEq(expected = JobStatus.Running, Job.status(job));
+                    assertEq(expected = Weft.Job.Status.Running, Job.status(job));
                     assertEq(expected = 1, Job.attempts(job))
                 case _ =>
                     Assert.fail("Expected claimed job from Postgres SKIP LOCKED query")

@@ -1,13 +1,16 @@
 pub mod Weft.Db.Jdbc {
     use Weft.Db
     use Weft.Db.ConnectionPool
-    use Weft.DbErrorKind
+    use Weft.DbError.Kind
     use Weft.Row
+    use Weft.Sql.Dialect
     use Weft.SqlValue
 
     import java.util.Objects
+    import java.lang.AutoCloseable
     import java.lang.Exception
     import java.lang.Throwable
+    import java.math.BigDecimal
     import java.sql.Connection
     import java.sql.PreparedStatement
     import java.sql.ResultSet
@@ -37,13 +40,13 @@ pub mod Weft.Db.Jdbc {
         pool: ConnectionPool,
         pinnedConn: Ref[Option[Connection], r],
         connBroken: Ref[Bool, r],
-        action: Connection -> Result[(DbErrorKind, String), b] \ IO
-    ): Result[(DbErrorKind, String), b] \ {Read[r], Write[r], IO} =
+        action: Connection -> Result[(Kind, String), b] \ IO
+    ): Result[(Kind, String), b] \ {Read[r], Write[r], IO} =
         match Ref.get(pinnedConn) {
             case Some(conn) =>
                 let res = action(conn);
                 match res {
-                    case Err((DbErrorKind.ConnectionFailed, _)) => Ref.put(true, connBroken)
+                    case Err((Kind.ConnectionFailed, _)) => Ref.put(true, connBroken)
                     case _                                      => ()
                 };
                 res
@@ -51,8 +54,9 @@ pub mod Weft.Db.Jdbc {
         }
 
     pub def runPooledDb(
+        dialect: Dialect,
         boolAsInt: Bool,
-        insertFn: (Connection, String, List[SqlValue]) -> Result[(DbErrorKind, String), Int64] \ IO,
+        insertFn: (Connection, String, List[SqlValue]) -> Result[(Kind, String), Int64] \ IO,
         pool: ConnectionPool,
         f: Unit -> a \ ef
     ): a \ (ef - Db) + IO =
@@ -61,44 +65,43 @@ pub mod Weft.Db.Jdbc {
             let connBroken: Ref[Bool, rc] = Ref.fresh(rc, false);
             let txDepth: Ref[Int32, rc] = Ref.fresh(rc, 0);
 
-            def finishOuterConn(conn: Connection): Unit \ {Read[rc], Write[rc], IO} = {
-                let broken = Ref.get(connBroken);
+            def evictOuterConn(conn: Connection): Unit \ {Write[rc], IO} = {
                 Ref.put(None, pinnedConn);
                 Ref.put(false, connBroken);
                 Ref.put(0, txDepth);
-                if (broken)
-                    ConnectionPool.evict(pool, conn)
-                else
+                ConnectionPool.evict(pool, conn)
+            };
+
+            def finishOuterConn(conn: Connection): Unit \ {Read[rc], Write[rc], IO} = {
+                if (Ref.get(connBroken)) {
+                    evictOuterConn(conn)
+                } else {
+                    Ref.put(None, pinnedConn);
+                    Ref.put(false, connBroken);
+                    Ref.put(0, txDepth);
                     ConnectionPool.release(pool, conn)
+                }
             };
 
             def cleanupLeakedTx(): Unit \ {Read[rc], Write[rc], IO} =
                 match Ref.get(pinnedConn) {
                     case None => ()
                     case Some(conn) =>
-                        let broken = Ref.get(connBroken);
-                        Ref.put(None, pinnedConn);
-                        Ref.put(false, connBroken);
-                        Ref.put(0, txDepth);
-                        if (broken) {
-                            ConnectionPool.evict(pool, conn)
-                        } else {
-                            try {
-                                conn.rollback();
-                                conn.setAutoCommit(true);
-                                ConnectionPool.release(pool, conn)
-                            } catch {
-                                case _: Throwable =>
-                                    ConnectionPool.evict(pool, conn)
-                            }
-                        }
+                        let (_, ok) = rollbackSavepoint(conn, 1, Ref.get(connBroken));
+                        if (ok) finishOuterConn(conn) else evictOuterConn(conn)
                 };
 
             let result = try {
                 let out = run {
                     f()
                 } with handler Db {
+                    def rawDialect(k) =
+                        k(dialect)
+
                     def rawQueryRows(sql, params, k) =
+                        k(runOnConn(pool, pinnedConn, connBroken, conn -> doQuery(boolAsInt, conn, sql, params)))
+
+                    def rawWriteQueryRows(sql, params, k) =
                         k(runOnConn(pool, pinnedConn, connBroken, conn -> doQuery(boolAsInt, conn, sql, params)))
 
                     def rawExecute(sql, params, k) =
@@ -114,15 +117,17 @@ pub mod Weft.Db.Jdbc {
                                 case Err(e) => Err(e)
                                 case Ok(conn) =>
                                     try {
-                                        conn.setAutoCommit(false);
-                                        Ref.put(Some(conn), pinnedConn);
-                                        Ref.put(false, connBroken);
-                                        Ref.put(1, txDepth);
-                                        Ok(())
+                                        match beginSavepoint(conn, 0) {
+                                            case Ok(newDepth) =>
+                                                Ref.put(Some(conn), pinnedConn);
+                                                Ref.put(false, connBroken);
+                                                Ref.put(newDepth, txDepth);
+                                                Ok(())
+                                            case Err((k2, msg, _)) =>
+                                                ConnectionPool.evict(pool, conn);
+                                                Err((k2, msg))
+                                        }
                                     } catch {
-                                        case ex: SQLException =>
-                                            ConnectionPool.evict(pool, conn);
-                                            Err((DbErrorKind.TransactionFailed, "Failed to begin transaction: ${ex.getMessage()}"))
                                         case ex: Throwable =>
                                             ConnectionPool.evict(pool, conn);
                                             throw ex
@@ -131,17 +136,15 @@ pub mod Weft.Db.Jdbc {
                         } else {
                             match Ref.get(pinnedConn) {
                                 case None =>
-                                    Err((DbErrorKind.TransactionFailed, "Nested transaction missing pinned connection"))
+                                    Err((Kind.TransactionFailed, "Nested transaction missing pinned connection"))
                                 case Some(conn) =>
-                                    try {
-                                        execRaw(conn, "SAVEPOINT _weft_sp_${depth}");
-                                        Ref.put(depth + 1, txDepth);
-                                        Ok(())
-                                    } catch {
-                                        case ex: SQLException =>
-                                            let (k2, _) = classifySqlException(ex);
-                                            if (k2 == DbErrorKind.ConnectionFailed) Ref.put(true, connBroken) else ();
-                                            Err((DbErrorKind.TransactionFailed, "Failed to create savepoint: ${ex.getMessage()}"))
+                                    match beginSavepoint(conn, depth) {
+                                        case Ok(newDepth) =>
+                                            Ref.put(newDepth, txDepth);
+                                            Ok(())
+                                        case Err((k2, msg, broken)) =>
+                                            if (broken) Ref.put(true, connBroken) else ();
+                                            Err((k2, msg))
                                     }
                             }
                         };
@@ -150,49 +153,28 @@ pub mod Weft.Db.Jdbc {
 
                     def rawCommitTx(k) = {
                         let depth = Ref.get(txDepth);
+                        let nextDepth = Int32.max(0, depth - 1);
                         let res = match Ref.get(pinnedConn) {
                             case None =>
-                                Err((DbErrorKind.TransactionFailed, "No active transaction to commit"))
+                                Err((Kind.TransactionFailed, "No active transaction to commit"))
                             case Some(conn) =>
                                 try {
-                                    if (depth <= 1) {
-                                        conn.commit();
-                                        conn.setAutoCommit(true);
-                                        finishOuterConn(conn);
-                                        Ok(())
-                                    } else {
-                                        let spLevel = depth - 1;
-                                        execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}");
-                                        Ref.put(spLevel, txDepth);
-                                        Ok(())
+                                    match commitSavepoint(conn, depth) {
+                                        case Ok(nd) =>
+                                            if (nd == 0) finishOuterConn(conn) else Ref.put(nd, txDepth);
+                                            Ok(())
+                                        case Err((k2, msg, broken)) =>
+                                            if (depth <= 1) {
+                                                evictOuterConn(conn)
+                                            } else {
+                                                if (broken) Ref.put(true, connBroken) else ();
+                                                Ref.put(nextDepth, txDepth)
+                                            };
+                                            Err((k2, msg))
                                     }
                                 } catch {
-                                    case ex: SQLException =>
-                                        if (depth <= 1) {
-                                            try { conn.rollback() } catch { case _: Throwable => () };
-                                            Ref.put(None, pinnedConn);
-                                            Ref.put(false, connBroken);
-                                            Ref.put(0, txDepth);
-                                            ConnectionPool.evict(pool, conn)
-                                        } else {
-                                            let spLevel = depth - 1;
-                                            try { execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
-                                            try { execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
-                                            let (k2, _) = classifySqlException(ex);
-                                            if (k2 == DbErrorKind.ConnectionFailed) Ref.put(true, connBroken) else ();
-                                            Ref.put(spLevel, txDepth)
-                                        };
-                                        Err((DbErrorKind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}"))
                                     case ex: Throwable =>
-                                        if (depth <= 1) {
-                                            try { conn.rollback() } catch { case _: Throwable => () };
-                                            Ref.put(None, pinnedConn);
-                                            Ref.put(false, connBroken);
-                                            Ref.put(0, txDepth);
-                                            ConnectionPool.evict(pool, conn)
-                                        } else {
-                                            Ref.put(depth - 1, txDepth)
-                                        };
+                                        if (depth <= 1) evictOuterConn(conn) else Ref.put(nextDepth, txDepth);
                                         throw ex
                                 }
                         };
@@ -204,31 +186,11 @@ pub mod Weft.Db.Jdbc {
                         match Ref.get(pinnedConn) {
                             case None => ()
                             case Some(conn) =>
-                                try {
-                                    if (depth <= 1) {
-                                        if (Ref.get(connBroken)) {
-                                            finishOuterConn(conn)
-                                        } else {
-                                            conn.rollback();
-                                            conn.setAutoCommit(true);
-                                            finishOuterConn(conn)
-                                        }
-                                    } else {
-                                        let spLevel = depth - 1;
-                                        execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}");
-                                        execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}");
-                                        Ref.put(spLevel, txDepth)
-                                    }
-                                } catch {
-                                    case _: Throwable =>
-                                        if (depth <= 1) {
-                                            Ref.put(None, pinnedConn);
-                                            Ref.put(false, connBroken);
-                                            Ref.put(0, txDepth);
-                                            ConnectionPool.evict(pool, conn)
-                                        } else {
-                                            Ref.put(depth - 1, txDepth)
-                                        }
+                                let (nextDepth, ok) = rollbackSavepoint(conn, depth, Ref.get(connBroken));
+                                if (depth <= 1) {
+                                    if (ok) finishOuterConn(conn) else evictOuterConn(conn)
+                                } else {
+                                    Ref.put(nextDepth, txDepth)
                                 }
                         };
                         k()
@@ -244,6 +206,181 @@ pub mod Weft.Db.Jdbc {
             result
         }
 
+    // --- Shared Savepoint Transaction Primitives ---
+
+    ///
+    /// Begins a top-level transaction (`depth == 0`, disabling auto-commit) or creates
+    /// nested `SAVEPOINT _weft_sp_${depth}` (`depth > 0`).
+    ///
+    /// Returns `Ok(newDepth)` on success, or `Err((Kind.TransactionFailed, msg, isConnBroken))`
+    /// on `SQLException`. Non-SQL `Throwable`s propagate unchanged.
+    ///
+    pub def beginSavepoint(
+        conn: Connection,
+        depth: Int32
+    ): Result[(Kind, String, Bool), Int32] \ IO =
+        try {
+            if (depth == 0) {
+                conn.setAutoCommit(false);
+                Ok(1)
+            } else {
+                execRaw(conn, "SAVEPOINT _weft_sp_${depth}");
+                Ok(depth + 1)
+            }
+        } catch {
+            case ex: SQLException =>
+                let (k, _) = classifySqlException(ex);
+                let prefix = if (depth == 0) "Failed to begin transaction" else "Failed to create savepoint";
+                Err((Kind.TransactionFailed, "${prefix}: ${ex.getMessage()}", k == Kind.ConnectionFailed))
+        }
+
+    ///
+    /// Commits a top-level transaction (`depth <= 1`) or releases nested savepoint
+    /// `_weft_sp_${depth - 1}` (`depth > 1`).
+    ///
+    /// On `SQLException`: rolls back the outer transaction (or rolls back & releases the
+    /// failed savepoint) and returns `Err((Kind.TransactionFailed, msg, isConnBroken))`.
+    /// On non-SQL `Throwable`: rolls back an outer transaction before rethrowing.
+    ///
+    pub def commitSavepoint(
+        conn: Connection,
+        depth: Int32
+    ): Result[(Kind, String, Bool), Int32] \ IO = {
+        let nextDepth = Int32.max(0, depth - 1);
+        try {
+            if (depth <= 1) {
+                conn.commit();
+                conn.setAutoCommit(true);
+                Ok(0)
+            } else {
+                execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${nextDepth}");
+                Ok(nextDepth)
+            }
+        } catch {
+            case ex: SQLException =>
+                if (depth <= 1) {
+                    try { conn.rollback() } catch { case _: Throwable => () };
+                    safeRestoreAutoCommit(conn);
+                    Err((Kind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}", true))
+                } else {
+                    try { execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${nextDepth}") } catch { case _: Throwable => () };
+                    try { execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${nextDepth}") } catch { case _: Throwable => () };
+                    let (k, _) = classifySqlException(ex);
+                    Err((Kind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}", k == Kind.ConnectionFailed))
+                }
+            case ex: Throwable =>
+                if (depth <= 1) {
+                    try { conn.rollback() } catch { case _: Throwable => () };
+                    safeRestoreAutoCommit(conn)
+                } else ();
+                throw ex
+        }
+    }
+
+    ///
+    /// Rolls back a top-level transaction (`depth <= 1`, restoring auto-commit) or rolls back
+    /// and releases nested savepoint `_weft_sp_${depth - 1}` (`depth > 1`).
+    ///
+    /// Returns `(nextDepth, ok)` where `ok` is `true` if rollback & auto-commit restore
+    /// succeeded cleanly, or `false` if skipped (`skipOuterRollback`) or an exception occurred.
+    ///
+    pub def rollbackSavepoint(
+        conn: Connection,
+        depth: Int32,
+        skipOuterRollback: Bool
+    ): (Int32, Bool) \ IO = {
+        let nextDepth = Int32.max(0, depth - 1);
+        try {
+            if (depth <= 1) {
+                if (not skipOuterRollback) {
+                    conn.rollback();
+                    conn.setAutoCommit(true)
+                } else ();
+                (0, not skipOuterRollback)
+            } else {
+                execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${nextDepth}");
+                execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${nextDepth}");
+                (nextDepth, true)
+            }
+        } catch {
+            case _: Throwable =>
+                if (depth <= 1) safeRestoreAutoCommit(conn) else ();
+                (nextDepth, false)
+        }
+    }
+
+    // --- Resource-Bracketing Helpers ---
+
+    def bracketPs(
+        boolAsInt: Bool,
+        mkPs: Unit -> PreparedStatement \ IO,
+        params: List[SqlValue],
+        f: PreparedStatement -> a \ ef
+    ): Result[(Kind, String), a] \ ef + IO =
+        try {
+            let ps = mkPs();
+            try {
+                bindParams(boolAsInt, ps, params);
+                let out = f(ps);
+                safeClose(checked_cast(ps));
+                Ok(out)
+            } catch {
+                case ex: SQLException =>
+                    safeClose(checked_cast(ps));
+                    Err(classifySqlException(ex))
+                case ex: Throwable =>
+                    safeClose(checked_cast(ps));
+                    throw ex
+            }
+        } catch {
+            case ex: SQLException => Err(classifySqlException(ex))
+        }
+
+    def withPrepared(
+        boolAsInt: Bool,
+        conn: Connection,
+        sql: String,
+        params: List[SqlValue],
+        f: PreparedStatement -> a \ ef
+    ): Result[(Kind, String), a] \ ef + IO =
+        bracketPs(boolAsInt, () -> conn.prepareStatement(sql), params, f)
+
+    def withPreparedKeys(
+        boolAsInt: Bool,
+        conn: Connection,
+        sql: String,
+        params: List[SqlValue],
+        f: PreparedStatement -> a \ ef
+    ): Result[(Kind, String), a] \ ef + IO =
+        bracketPs(boolAsInt, () -> conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS), params, f)
+
+    def withResultSet(rs: ResultSet, f: ResultSet -> a \ ef): a \ ef + IO =
+        try {
+            let out = f(rs);
+            safeClose(checked_cast(rs));
+            out
+        } catch {
+            case ex: Throwable =>
+                safeClose(checked_cast(rs));
+                throw ex
+        }
+
+    def withStatement(conn: Connection, f: Statement -> a \ ef): a \ ef + IO = {
+        let stmt = conn.createStatement();
+        try {
+            let out = f(stmt);
+            safeClose(checked_cast(stmt));
+            out
+        } catch {
+            case ex: Throwable =>
+                safeClose(checked_cast(stmt));
+                throw ex
+        }
+    }
+
+    def readFirstInt64(rs: ResultSet): Int64 \ IO =
+        if (rs.next()) rs.getLong(1) else 0i64
+
     // --- Statement & Query Execution ---
 
     pub def doQuery(
@@ -251,108 +388,34 @@ pub mod Weft.Db.Jdbc {
         conn: Connection,
         sql: String,
         params: List[SqlValue]
-    ): Result[(DbErrorKind, String), List[Row]] \ IO =
-        try {
-            let ps = conn.prepareStatement(sql);
-            try {
-                bindParams(boolAsInt, ps, params);
-                let rs = ps.executeQuery();
-                try {
-                    let rows = readAllRows(rs);
-                    safeCloseRs(rs);
-                    safeClosePs(ps);
-                    Ok(rows)
-                } catch {
-                    case ex: SQLException =>
-                        safeCloseRs(rs);
-                        safeClosePs(ps);
-                        Err(classifySqlException(ex))
-                    case ex: Throwable =>
-                        safeCloseRs(rs);
-                        safeClosePs(ps);
-                        throw ex
-                }
-            } catch {
-                case ex: SQLException =>
-                    safeClosePs(ps);
-                    Err(classifySqlException(ex))
-                case ex: Throwable =>
-                    safeClosePs(ps);
-                    throw ex
-            }
-        } catch {
-            case ex: SQLException => Err(classifySqlException(ex))
-        }
+    ): Result[(Kind, String), List[Row]] \ IO =
+        withPrepared(boolAsInt, conn, sql, params, ps ->
+            withResultSet(ps.executeQuery(), readAllRows)
+        )
 
     pub def doExecute(
         boolAsInt: Bool,
         conn: Connection,
         sql: String,
         params: List[SqlValue]
-    ): Result[(DbErrorKind, String), Int32] \ IO =
-        try {
-            let ps = conn.prepareStatement(sql);
-            try {
-                bindParams(boolAsInt, ps, params);
-                let affected = ps.executeUpdate();
-                safeClosePs(ps);
-                Ok(affected)
-            } catch {
-                case ex: SQLException =>
-                    safeClosePs(ps);
-                    Err(classifySqlException(ex))
-                case ex: Throwable =>
-                    safeClosePs(ps);
-                    throw ex
-            }
-        } catch {
-            case ex: SQLException => Err(classifySqlException(ex))
-        }
+    ): Result[(Kind, String), Int32] \ IO =
+        withPrepared(boolAsInt, conn, sql, params, ps -> ps.executeUpdate())
 
     pub def doInsertAndGetIdSqlite(
         conn: Connection,
         sql: String,
         params: List[SqlValue]
-    ): Result[(DbErrorKind, String), Int64] \ IO =
-        try {
-            let ps = conn.prepareStatement(sql);
-            try {
-                bindParams(true, ps, params);
-                let _ = ps.executeUpdate();
-                safeClosePs(ps)
-            } catch {
-                case ex: Throwable =>
-                    safeClosePs(ps);
-                    throw ex
-            };
-            let idStmt = conn.createStatement();
-            try {
-                let rs = idStmt.executeQuery("SELECT last_insert_rowid()");
+    ): Result[(Kind, String), Int64] \ IO =
+        match withPrepared(true, conn, sql, params, ps -> { let _ = ps.executeUpdate(); () }) {
+            case Err(e) => Err(e)
+            case Ok(()) =>
                 try {
-                    let id = if (rs.next()) rs.getLong(1) else 0i64;
-                    safeCloseRs(rs);
-                    safeCloseStmt(idStmt);
-                    Ok(id)
+                    Ok(withStatement(conn, idStmt ->
+                        withResultSet(idStmt.executeQuery("SELECT last_insert_rowid()"), readFirstInt64)
+                    ))
                 } catch {
-                    case ex: SQLException =>
-                        safeCloseRs(rs);
-                        safeCloseStmt(idStmt);
-                        Err(classifySqlException(ex))
-                    case ex: Throwable =>
-                        safeCloseRs(rs);
-                        safeCloseStmt(idStmt);
-                        throw ex
+                    case ex: SQLException => Err(classifySqlException(ex))
                 }
-            } catch {
-                case ex: SQLException =>
-                    safeCloseStmt(idStmt);
-                    Err(classifySqlException(ex))
-                case ex: Throwable =>
-                    safeCloseStmt(idStmt);
-                    throw ex
-            }
-        } catch {
-            case ex: SQLException => Err(classifySqlException(ex))
         }
 
     ///
@@ -364,98 +427,30 @@ pub mod Weft.Db.Jdbc {
         conn: Connection,
         sql: String,
         params: List[SqlValue]
-    ): Result[(DbErrorKind, String), Int64] \ IO = {
-        let upper = String.toUpperCase(sql);
-        let hasReturning = String.contains({substr = " RETURNING "}, upper) or
-            String.contains({substr = "\nRETURNING "}, upper);
-        if (hasReturning) {
-            try {
-                let ps = conn.prepareStatement(sql);
-                try {
-                    bindParams(false, ps, params);
-                    let rs = ps.executeQuery();
-                    try {
-                        let id = if (rs.next()) rs.getLong(1) else 0i64;
-                        safeCloseRs(rs);
-                        safeClosePs(ps);
-                        Ok(id)
-                    } catch {
-                        case ex: SQLException =>
-                            safeCloseRs(rs);
-                            safeClosePs(ps);
-                            Err(classifySqlException(ex))
-                        case ex: Throwable =>
-                            safeCloseRs(rs);
-                            safeClosePs(ps);
-                            throw ex
-                    }
-                } catch {
-                    case ex: SQLException =>
-                        safeClosePs(ps);
-                        Err(classifySqlException(ex))
-                    case ex: Throwable =>
-                        safeClosePs(ps);
-                        throw ex
-                }
-            } catch {
-                case ex: SQLException => Err(classifySqlException(ex))
-            }
+    ): Result[(Kind, String), Int64] \ IO =
+        if (hasReturningClause(sql)) {
+            withPrepared(false, conn, sql, params, ps ->
+                withResultSet(ps.executeQuery(), readFirstInt64)
+            )
         } else {
-            try {
-                let ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
-                try {
-                    bindParams(false, ps, params);
-                    let _ = ps.executeUpdate();
-                    let rs = ps.getGeneratedKeys();
-                    try {
-                        let id = if (rs.next()) rs.getLong(1) else 0i64;
-                        safeCloseRs(rs);
-                        safeClosePs(ps);
-                        Ok(id)
-                    } catch {
-                        case ex: SQLException =>
-                            safeCloseRs(rs);
-                            safeClosePs(ps);
-                            Err(classifySqlException(ex))
-                        case ex: Throwable =>
-                            safeCloseRs(rs);
-                            safeClosePs(ps);
-                            throw ex
-                    }
-                } catch {
-                    case ex: SQLException =>
-                        safeClosePs(ps);
-                        Err(classifySqlException(ex))
-                    case ex: Throwable =>
-                        safeClosePs(ps);
-                        throw ex
-                }
-            } catch {
-                case ex: SQLException => Err(classifySqlException(ex))
-            }
+            withPreparedKeys(false, conn, sql, params, ps -> {
+                let _ = ps.executeUpdate();
+                withResultSet(ps.getGeneratedKeys(), readFirstInt64)
+            })
         }
-    }
 
-    pub def execRaw(conn: Connection, sql: String): Unit \ IO = {
-        let stmt = conn.createStatement();
-        try {
-            let _ = stmt.execute(sql);
-            safeCloseStmt(stmt)
-        } catch {
-            case ex: Throwable =>
-                safeCloseStmt(stmt);
-                throw ex
-        }
-    }
+    pub def execRaw(conn: Connection, sql: String): Unit \ IO =
+        withStatement(conn, stmt -> { let _ = stmt.execute(sql); () })
 
-    pub def safeCloseStmt(stmt: Statement): Unit \ IO =
-        try { stmt.close() } catch { case _: Throwable => () }
+    pub def safeClose(c: AutoCloseable): Unit \ IO =
+        if (Objects.isNull(c)) ()
+        else try { c.close() } catch { case _: Throwable => () }
 
-    pub def safeClosePs(ps: PreparedStatement): Unit \ IO =
-        try { ps.close() } catch { case _: Throwable => () }
+    pub def safeCloseStmt(stmt: Statement): Unit \ IO = safeClose(checked_cast(stmt))
 
-    pub def safeCloseRs(rs: ResultSet): Unit \ IO =
-        try { rs.close() } catch { case _: Throwable => () }
+    pub def safeClosePs(ps: PreparedStatement): Unit \ IO = safeClose(checked_cast(ps))
+
+    pub def safeCloseRs(rs: ResultSet): Unit \ IO = safeClose(checked_cast(rs))
 
     pub def safeRestoreAutoCommit(conn: Connection): Unit \ IO =
         try { conn.setAutoCommit(true) } catch { case _: Throwable => () }
@@ -506,16 +501,29 @@ pub mod Weft.Db.Jdbc {
                     SqlValue.SqlNull
                 else
                     match obj.getClass().getName() {
+                        case "java.lang.Byte"       => SqlValue.SqlInt(rs.getInt(idx))
                         case "java.lang.Short"      => SqlValue.SqlInt(rs.getInt(idx))
                         case "java.lang.Integer"    => SqlValue.SqlInt(rs.getInt(idx))
                         case "java.lang.Long"       => SqlValue.SqlInt64(rs.getLong(idx))
                         case "java.lang.Double"     => SqlValue.SqlFloat(rs.getDouble(idx))
                         case "java.lang.Float"      => SqlValue.SqlFloat(rs.getDouble(idx))
-                        case "java.math.BigDecimal" => SqlValue.SqlFloat(rs.getDouble(idx))
+                        case "java.math.BigDecimal" =>
+                            let bd: BigDecimal = unchecked_cast(obj as BigDecimal);
+                            let stripped = bd.stripTrailingZeros();
+                            if (stripped.scale() <= 0) {
+                                try {
+                                    SqlValue.SqlInt64(stripped.longValueExact())
+                                } catch {
+                                    case _: Exception => SqlValue.SqlFloat(bd.doubleValue())
+                                }
+                            } else {
+                                SqlValue.SqlFloat(bd.doubleValue())
+                            }
                         case "java.lang.Boolean"    => SqlValue.SqlBool(rs.getBoolean(idx))
                         case "[B"                   =>
                             let bs = rs.getBytes(idx);
-                            SqlValue.SqlBlob(unsafe Read[Global] as IO { Array.toVector(bs) })
+                            if (Objects.isNull(bs)) SqlValue.SqlNull
+                            else SqlValue.SqlBlob(unsafe Read[Global] as IO { Array.toVector(bs) })
                         case _                      => SqlValue.SqlText(rs.getString(idx))
                     };
                 loopCols(idx + 1, (colName, sqlVal) :: acc)
@@ -528,20 +536,57 @@ pub mod Weft.Db.Jdbc {
     /// Classifies JDBC `SQLException`s using standard SQLSTATE codes (PostgreSQL, MySQL, etc.)
     /// with message fallback for SQLite.
     ///
-    pub def classifySqlException(ex: SQLException): (DbErrorKind, String) = {
+    pub def classifySqlException(ex: SQLException): (Kind, String) \ IO = {
         let rawMsg = ex.getMessage();
         let msg = if (Objects.isNull(rawMsg)) "SQL error" else rawMsg;
-        let stateObj = unsafe IO { ex.getSQLState() };
+        let stateObj = ex.getSQLState();
         let state = if (Objects.isNull(stateObj)) "" else stateObj;
         let upper = String.toUpperCase(msg);
         if (String.startsWith({prefix = "23"}, state) or String.contains({substr = "CONSTRAINT"}, upper))
-            (DbErrorKind.ConstraintViolation, msg)
+            (Kind.ConstraintViolation, msg)
         else if (String.startsWith({prefix = "08"}, state))
-            (DbErrorKind.ConnectionFailed, msg)
+            (Kind.ConnectionFailed, msg)
         else if (String.startsWith({prefix = "40"}, state))
-            (DbErrorKind.TransactionFailed, msg)
+            (Kind.TransactionFailed, msg)
         else
-            (DbErrorKind.QueryFailed, msg)
+            (Kind.QueryFailed, msg)
+    }
+
+    def hasReturningClause(sql: String): Bool = {
+        let upper = String.toUpperCase(sql);
+        let len = String.length(upper);
+        def isWs(c: Char): Bool = c == ' ' or c == '\t' or c == '\n' or c == '\r';
+        def loop(i: Int32, inSingle: Bool, inDouble: Bool): Bool =
+            if (i >= len) false
+            else {
+                let ch = String.charAt(i, upper);
+                if (inSingle) {
+                    if (ch == '\'' and i + 1 < len and String.charAt(i + 1, upper) == '\'')
+                        loop(i + 2, true, false)
+                    else if (ch == '\'')
+                        loop(i + 1, false, false)
+                    else
+                        loop(i + 1, true, false)
+                } else if (inDouble) {
+                    if (ch == '"' and i + 1 < len and String.charAt(i + 1, upper) == '"')
+                        loop(i + 2, false, true)
+                    else if (ch == '"')
+                        loop(i + 1, false, false)
+                    else
+                        loop(i + 1, false, true)
+                } else if (ch == '\'') {
+                    loop(i + 1, true, false)
+                } else if (ch == '"') {
+                    loop(i + 1, false, true)
+                } else if (ch == 'R' and i > 0 and isWs(String.charAt(i - 1, upper)) and i + 9 < len and
+                           String.slice({start = i}, {end = i + 9}, upper) == "RETURNING" and
+                           isWs(String.charAt(i + 9, upper))) {
+                    true
+                } else {
+                    loop(i + 1, false, false)
+                }
+            };
+        loop(0, false, false)
     }
 
 }

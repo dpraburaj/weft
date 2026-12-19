@@ -8,8 +8,6 @@ mod TestStaticFiles {
     use Weft.Request
     use Weft.Response
     use Weft.Router
-    use Weft.StaticConfig
-    use Weft.StaticFile
     use Weft.StaticFiles
     use Weft.StaticStore
     use Weft.Status
@@ -52,7 +50,7 @@ mod TestStaticFiles {
             "docs/index.html" => docsIndex
         };
 
-        let app = StaticFiles.routes("/static", StaticConfig.default())
+        let app = StaticFiles.routes("/static", StaticFiles.defaultConfig())
             |> Router.toApp
             |> Middleware.errorJson;
 
@@ -108,7 +106,7 @@ mod TestStaticFiles {
             // 7. Missing file -> 404
             let rMissing = TestClient.get("/static/does-not-exist.js", app);
             assertEq(expected = Status.notFound(), Response.status(rMissing))
-        } with StaticStore.runPure(assets)
+        } with StaticStore.runPureWith(assets)
     }
 
     @Test
@@ -127,11 +125,11 @@ mod TestStaticFiles {
             "public.txt"               => Body.utf8Bytes("hello")
         };
 
-        let strictApp = StaticFiles.routes("/static", StaticConfig.default())
+        let strictApp = StaticFiles.routes("/static", StaticFiles.defaultConfig())
             |> Router.toApp
             |> Middleware.errorJson;
 
-        let dotfilesApp = StaticFiles.routes("/static", StaticConfig.default() |> StaticConfig.withDotfiles(true))
+        let dotfilesApp = StaticFiles.routes("/static", StaticFiles.defaultConfig() |> StaticFiles.withDotfiles(true))
             |> Router.toApp
             |> Middleware.errorJson;
 
@@ -144,7 +142,7 @@ mod TestStaticFiles {
             let rWellKnown = TestClient.get("/static/.well-known/security.txt", dotfilesApp);
             assertEq(expected = Status.ok(), Response.status(rWellKnown));
             assertEq(expected = "Contact: sec@shop.test", Response.body(rWellKnown))
-        } with StaticStore.runPure(assets)
+        } with StaticStore.runPureWith(assets)
     }
 
     @Test
@@ -174,7 +172,7 @@ mod TestStaticFiles {
             ()
         };
 
-        let app = StaticFiles.routes("/assets", StaticConfig.default())
+        let app = StaticFiles.routes("/assets", StaticFiles.defaultConfig())
             |> Router.toApp
             |> Middleware.errorJson;
 
@@ -194,7 +192,7 @@ mod TestStaticFiles {
             // Traversal to sibling secret.txt and hidden .env are blocked
             assertEq(expected = Status.notFound(), Response.status(TestClient.get("/assets/../secret.txt", app)));
             assertEq(expected = Status.notFound(), Response.status(TestClient.get("/assets/.env", app)))
-        } with StaticStore.runFromDir(pubDir.toString());
+        } with StaticStore.runWithDir(pubDir.toString());
 
         // Clean up temp files
         let _ = Files.deleteIfExists(dotFile);

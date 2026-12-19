@@ -27,15 +27,15 @@ pub mod Support.DbHarness {
     use weft::Weft.App
     use weft::Weft.BehaviorUi
     use weft::Weft.Cache
-    use weft::Weft.ClientRequest
     use weft::Weft.Db
     use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.SqliteDb
+    use weft::Weft.Db.Sqlite.{Db => SqliteDb}
     use weft::Weft.DbError
     use weft::Weft.DbTest
     use weft::Weft.Email
     use weft::Weft.Health
     use weft::Weft.Health.DrainState
+    use weft::Weft.HttpClient.ClientRequest
     use weft::Weft.HttpError
     use weft::Weft.JobQueue
     use weft::Weft.Layer
@@ -121,16 +121,14 @@ pub mod Support.DbHarness {
                 |> Layer.provide(Cache.runWithDb)
                 |> Layer.provide(RateLimiter.runWithDb)
                 |> Layer.provide(Storage.runInMemory(storageStore))
-                |> Layer.provide(StorageError.runToHttpError)
-                |> Layer.seal;
+                |> Layer.provide(StorageError.runToHttpError);
 
         let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
             infraStep1
                 |> Layer.provide(PubSub.runInMemory(pubsubBroker))
                 |> Layer.provide(Metrics.runInMemory(metricsStore))
                 |> Layer.provide(Tracing.runNoop)
-                |> Layer.provide(StaticStore.runPure(staticAssets))
-                |> Layer.seal;
+                |> Layer.provide(StaticStore.runPureWith(staticAssets));
 
         let wiredShopApp: App[IO] =
             infraWired |> LiveServer.wireSqliteAndIo(db);

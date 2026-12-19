@@ -3,9 +3,8 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError, PaymentWebhookEventKind
     }
-    use weft::Weft.ClientRequest
-    use weft::Weft.ClientResponse
     use weft::Weft.HttpClient
+    use weft::Weft.HttpClient.ClientResponse
     use weft::Weft.Json
     use weft::Weft.Method
 
@@ -99,34 +98,34 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
                     if (String.isEmpty(payId))
                         k(Err("Missing Razorpay payment ID token."))
                     else {
-                        let req = ClientRequest.make(Method.Post, "https://api.razorpay.com/v1/payments/${payId}/capture")
-                            |> ClientRequest.withBasicAuth(keyId, keySecret)
-                            |> ClientRequest.withJson(Json.obj(
+                        let req = HttpClient.makeReq(Method.Post, "https://api.razorpay.com/v1/payments/${payId}/capture")
+                            |> HttpClient.withBasicAuth(keyId, keySecret)
+                            |> HttpClient.withJson(Json.obj(
                                 ("amount", Json.int64(amountCents)) ::
                                 ("currency", Json.str(String.toUpperCase(currencyCode))) ::
                                 Nil
                             ))
-                            |> ClientRequest.withTimeoutMs(10000i64);
+                            |> HttpClient.withTimeoutMs(10000i64);
                         k(parseRazorpayResponse("sale", HttpClient.send(req)))
                     }
                 }
             }
             def capture(gatewayRef, amountCents, k) = {
-                let req = ClientRequest.make(Method.Post, "https://api.razorpay.com/v1/payments/${gatewayRef}/capture")
-                    |> ClientRequest.withBasicAuth(keyId, keySecret)
-                    |> ClientRequest.withJson(Json.obj(("amount", Json.int64(amountCents)) :: Nil))
-                    |> ClientRequest.withTimeoutMs(10000i64);
+                let req = HttpClient.makeReq(Method.Post, "https://api.razorpay.com/v1/payments/${gatewayRef}/capture")
+                    |> HttpClient.withBasicAuth(keyId, keySecret)
+                    |> HttpClient.withJson(Json.obj(("amount", Json.int64(amountCents)) :: Nil))
+                    |> HttpClient.withTimeoutMs(10000i64);
                 k(parseRazorpayResponse("capture", HttpClient.send(req)))
             }
             def refund(gatewayRef, amountCents, reason, k) = {
-                let req = ClientRequest.make(Method.Post, "https://api.razorpay.com/v1/payments/${gatewayRef}/refund")
-                    |> ClientRequest.withBasicAuth(keyId, keySecret)
-                    |> ClientRequest.withJson(Json.obj(
+                let req = HttpClient.makeReq(Method.Post, "https://api.razorpay.com/v1/payments/${gatewayRef}/refund")
+                    |> HttpClient.withBasicAuth(keyId, keySecret)
+                    |> HttpClient.withJson(Json.obj(
                         ("amount", Json.int64(amountCents)) ::
                         ("notes", Json.obj(("reason", Json.str(reason)) :: Nil)) ::
                         Nil
                     ))
-                    |> ClientRequest.withTimeoutMs(10000i64);
+                    |> HttpClient.withTimeoutMs(10000i64);
                 k(parseRazorpayResponse("refund", HttpClient.send(req)))
             }
             def verifyAndParseWebhook(_provider, rawPayload, headers, k) =
@@ -140,8 +139,8 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
         match res {
             case Err(netErr) => Err("Razorpay transport error: ${netErr}")
             case Ok(resp) =>
-                let body = ClientResponse.body(resp);
-                if (ClientResponse.isSuccess(resp)) {
+                let body = HttpClient.resBody(resp);
+                if (HttpClient.resIsSuccess(resp)) {
                     match Json.parse(body) {
                         case Ok(j) =>
                             let idStr = match Json.getField("id", j) {
@@ -162,9 +161,9 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
                         case Ok(j) =>
                             match Json.getField("error", j) |> Option.flatMap(e -> Json.getField("description", e)) {
                                 case Some(Json.JString(m)) => m
-                                case _                     => "Razorpay returned HTTP ${ClientResponse.status(resp)}"
+                                case _                     => "Razorpay returned HTTP ${HttpClient.resStatus(resp)}"
                             }
-                        case Err(_) => "Razorpay returned HTTP ${ClientResponse.status(resp)}"
+                        case Err(_) => "Razorpay returned HTTP ${HttpClient.resStatus(resp)}"
                     };
                     Err(msg)
                 }

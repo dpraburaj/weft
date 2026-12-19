@@ -1,12 +1,12 @@
 pub mod Weft.Sql.Delete {
     use Weft.Db
     use Weft.DbError
-    use Weft.DbErrorKind
-    use Weft.FromRow
+    use Weft.DbError.Kind
     use Weft.Row
+    use Weft.Row.FromRow
     use Weft.Sql.Cte
-    use Weft.Sql.Dialect
     use Weft.Sql.Delete
+    use Weft.Sql.Dialect
     use Weft.Sql.Expr
     use Weft.Sql.Query
     use Weft.SqlValue
@@ -155,26 +155,16 @@ pub mod Weft.Sql.Delete {
             case Some(a) => "${r#table} AS ${a}"
             case None    => r#table
         };
-        let (usingSql, usingParams) = match List.reverse(r#usingSources) {
-            case Nil => ("", Nil)
-            case us =>
-                let s = us |> List.map(fst) |> String.intercalate(", ");
-                let ps = List.flatMap(snd, us);
-                (" USING ${s}", ps)
-        };
+        let (usingSql, usingParams) = List.reverse(r#usingSources)
+            |> List.map(match (s, p) -> Expr.raw(s, p))
+            |> Expr.renderClause("USING", ", ");
         let (whereSql, whereParams) = match List.reverse(r#wheres) {
             case Nil => ("", Nil)
             case ws  =>
                 let (s, ps) = Expr.toSql(Expr.allOf(ws));
                 (" WHERE ${s}", ps)
         };
-        let (returningSql, returningParams) = if (List.isEmpty(r#returning)) {
-            ("", Nil)
-        } else {
-            let s = r#returning |> List.map(e -> fst(Expr.toSql(e))) |> String.intercalate(", ");
-            let ps = List.flatMap(e -> snd(Expr.toSql(e)), r#returning);
-            (" RETURNING ${s}", ps)
-        };
+        let (returningSql, returningParams) = Expr.renderClause("RETURNING", ", ", r#returning);
         (
             "${withSql}DELETE FROM ${targetSql}${usingSql}${whereSql}${returningSql}",
             List.flatten(withParams :: usingParams :: whereParams :: returningParams :: Nil)
@@ -205,19 +195,19 @@ pub mod Weft.Sql.Delete {
     pub def executeSafe(d: Delete): Int32 \ {Db, DbError} = {
         let Delete.Delete(r) = d;
         if (List.isEmpty(r#wheres))
-            DbError.raise(DbErrorKind.QueryFailed, "Refusing unfiltered DELETE on '${r#table}': add at least one WHERE predicate or use Delete.execute")
+            DbError.raise(Kind.QueryFailed, "Refusing unfiltered DELETE on '${r#table}': add at least one WHERE predicate or use Delete.execute")
         else
             execute(d)
     }
 
     pub def fetchAllWith(decode: Row -> a \ ef, d: Delete): List[a] \ {Db, DbError} + ef = {
         let (sql, params) = toSql(d);
-        Db.queryMap(sql, params, decode)
+        Db.writeQueryMap(sql, params, decode)
     }
 
     pub def fetchOneWith(decode: Row -> a \ ef, d: Delete): Option[a] \ {Db, DbError} + ef = {
         let (sql, params) = toSql(d);
-        Db.queryOneMap(sql, params, decode)
+        Db.writeQueryOneMap(sql, params, decode)
     }
 
     pub def fetchAll(d: Delete): List[a] \ {Db, DbError} with FromRow[a] =

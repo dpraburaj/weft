@@ -75,6 +75,7 @@ mod Tests.Api.BehaviorPortalAndOpenApi {
             TestAssert.bodyContains("Story &amp; Verification (2 steps", allRes);
             TestAssert.bodyContains("Add 2 qualifying accessories to cart", allRes);
             TestAssert.bodyContains("What happened", allRes);
+            TestAssert.bodyContains("Open admin page (/admin/system)", allRes);
             TestAssert.bodyContains("Status is 403 Forbidden", allRes);
             TestAssert.bodyContains("/cart/add", allRes);
             TestAssert.bodyContains("product_id=1&amp;qty=2", allRes);

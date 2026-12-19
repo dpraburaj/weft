@@ -1,18 +1,24 @@
 pub mod Weft.RateLimiter {
     use Time.Clock
+    use Weft.Accept
+    use Weft.App
     use Weft.Db
     use Weft.DbError
+    use Weft.Handler
     use Weft.HttpError
-    use Weft.InMemoryRateLimiter
+    use Weft.Internal.SyncCell
+    use Weft.Json
     use Weft.Migration
-    use Weft.RateLimitConfig
-    use Weft.RateLimitDecision
     use Weft.RateLimiter
+    use Weft.RateLimiter.Config
+    use Weft.RateLimiter.Decision
+    use Weft.RateLimiter.Memory
+    use Weft.Req
+    use Weft.Request
+    use Weft.Response
     use Weft.Row
     use Weft.SqlValue
-
-    import java.lang.Throwable
-    import java.util.concurrent.locks.ReentrantLock
+    use Weft.Status
 
     ///
     /// Algebraic effect for fixed-window rate limiting and throttling.
@@ -23,65 +29,203 @@ pub mod Weft.RateLimiter {
     /// - `RateLimiter.runWithDb` (persistent SQL backend via `Weft.Db`)
     ///
     pub eff RateLimiter {
-        def hit(key: String, maxRequests: Int32, windowMs: Int64, nowMs: Int64): RateLimitDecision
-        def peek(key: String, maxRequests: Int32, windowMs: Int64, nowMs: Int64): RateLimitDecision
+        def hit(key: String, maxRequests: Int32, windowMs: Int64, nowMs: Int64): Decision
+        def peek(key: String, maxRequests: Int32, windowMs: Int64, nowMs: Int64): Decision
         def reset(key: String): Unit
         def pruneExpired(nowMs: Int64): Int32
+    }
+
+    // --- Store, Config & Decision Types ---
+
+    ///
+    /// Thread-safe concurrent in-memory rate limiter store for virtual-thread servers.
+    /// Stores `(hitCount, windowResetAtMs)` per scoped key.
+    ///
+    pub enum Memory {
+        case Memory(Int32, SyncCell[Map[String, (Int32, Int64)]])
+    }
+
+    ///
+    /// Fixed-window rate limit policy (`maxRequests` per `windowMs` milliseconds).
+    ///
+    pub enum Config {
+        case Config({
+            maxRequests = Int32,
+            windowMs    = Int64,
+            keyPrefix   = String
+        })
+    }
+
+    instance Eq[Config] {
+        pub def eq(a: Config, b: Config): Bool =
+            let Config.Config(x) = a;
+            let Config.Config(y) = b;
+            x#maxRequests == y#maxRequests and
+            x#windowMs == y#windowMs and
+            x#keyPrefix == y#keyPrefix
+    }
+
+    pub def config(maxRequests: Int32, windowMs: Int64): Config =
+        Config.Config({
+            maxRequests = Int32.max(1, maxRequests),
+            windowMs    = Int64.max(1i64, windowMs),
+            keyPrefix   = "rl"
+        })
+
+    pub def perSecond(maxRequests: Int32): Config =
+        config(maxRequests, 1000i64)
+
+    pub def perMinute(maxRequests: Int32): Config =
+        config(maxRequests, 60000i64)
+
+    pub def perHour(maxRequests: Int32): Config =
+        config(maxRequests, 3600000i64)
+
+    pub def maxRequests(cfg: Config): Int32 = let Config.Config(r) = cfg; r#maxRequests
+    pub def windowMs(cfg: Config): Int64    = let Config.Config(r) = cfg; r#windowMs
+    pub def keyPrefix(cfg: Config): String  = let Config.Config(r) = cfg; r#keyPrefix
+
+    pub def withPrefix(prefix: String, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ keyPrefix = prefix | r })
+
+    ///
+    /// Builds the namespaced bucket key (`"<prefix>:<key>"`).
+    ///
+    pub def scopedKey(key: String, cfg: Config): String =
+        let p = keyPrefix(cfg);
+        if (String.isEmpty(p)) key else "${p}:${key}"
+
+    ///
+    /// Immutable outcome of a rate-limit check for a single key and window.
+    ///
+    pub enum Decision {
+        case Decision({
+            allowed      = Bool,
+            limit        = Int32,
+            remaining    = Int32,
+            resetAtMs    = Int64,
+            retryAfterMs = Int64
+        })
+    }
+
+    instance Eq[Decision] {
+        pub def eq(a: Decision, b: Decision): Bool =
+            let Decision.Decision(x) = a;
+            let Decision.Decision(y) = b;
+            x#allowed == y#allowed and
+            x#limit == y#limit and
+            x#remaining == y#remaining and
+            x#resetAtMs == y#resetAtMs and
+            x#retryAfterMs == y#retryAfterMs
+    }
+
+    pub def makeDecision(
+        allowed: Bool,
+        limit: Int32,
+        remaining: Int32,
+        resetAtMs: Int64,
+        retryAfterMs: Int64
+    ): Decision =
+        Decision.Decision({
+            allowed      = allowed,
+            limit        = Int32.max(0, limit),
+            remaining    = Int32.max(0, remaining),
+            resetAtMs    = resetAtMs,
+            retryAfterMs = Int64.max(0i64, retryAfterMs)
+        })
+
+    pub def isAllowed(d: Decision): Bool          = let Decision.Decision(r) = d; r#allowed
+    pub def isBlocked(d: Decision): Bool          = not isAllowed(d)
+    pub def limit(d: Decision): Int32             = let Decision.Decision(r) = d; r#limit
+    pub def decisionRemaining(d: Decision): Int32 = let Decision.Decision(r) = d; r#remaining
+    pub def resetAtMs(d: Decision): Int64         = let Decision.Decision(r) = d; r#resetAtMs
+    pub def retryAfterMs(d: Decision): Int64      = let Decision.Decision(r) = d; r#retryAfterMs
+
+    ///
+    /// Window reset timestamp in whole Unix seconds (suitable for `X-RateLimit-Reset`).
+    ///
+    pub def resetAtSeconds(d: Decision): Int64 =
+        (resetAtMs(d) + 999i64) / 1000i64
+
+    ///
+    /// Ceiling retry delay in seconds (`0` when allowed, at least `1` when blocked).
+    /// Suitable for the HTTP `Retry-After` header.
+    ///
+    pub def retryAfterSeconds(d: Decision): Int64 =
+        if (isAllowed(d))
+            0i64
+        else
+            Int64.max(1i64, (retryAfterMs(d) + 999i64) / 1000i64)
+
+    ///
+    /// Attaches standard `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`
+    /// headers (and `Retry-After` when blocked) to `res`.
+    ///
+    pub def applyHeaders(d: Decision, res: Response): Response = {
+        let r1 = res
+            |> Response.withHeader("X-RateLimit-Limit", "${limit(d)}")
+            |> Response.withHeader("X-RateLimit-Remaining", "${decisionRemaining(d)}")
+            |> Response.withHeader("X-RateLimit-Reset", "${resetAtSeconds(d)}");
+        if (isBlocked(d))
+            Response.withHeader("Retry-After", "${retryAfterSeconds(d)}", r1)
+        else
+            r1
     }
 
     // --- Ergonomic Helpers ---
 
     ///
     /// Records one attempt against `key` using `cfg` and `Clock.now()`, returning the
-    /// resulting `RateLimitDecision`.
+    /// resulting `RateLimiter.Decision`.
     ///
-    pub def check(cfg: RateLimitConfig, key: String): RateLimitDecision \ {RateLimiter, Clock} =
+    pub def check(cfg: Config, key: String): Decision \ {RateLimiter, Clock} =
         RateLimiter.hit(
-            RateLimitConfig.scopedKey(key, cfg),
-            RateLimitConfig.maxRequests(cfg),
-            RateLimitConfig.windowMs(cfg),
+            scopedKey(key, cfg),
+            maxRequests(cfg),
+            windowMs(cfg),
             Clock.now()
         )
 
     ///
     /// Records one attempt and returns `true` if allowed or `false` if throttled.
     ///
-    pub def attempt(cfg: RateLimitConfig, key: String): Bool \ {RateLimiter, Clock} =
-        RateLimitDecision.isAllowed(check(cfg, key))
+    pub def attempt(cfg: Config, key: String): Bool \ {RateLimiter, Clock} =
+        isAllowed(check(cfg, key))
 
     ///
     /// Inspects the remaining allowance for `key` without consuming a hit.
     ///
-    pub def inspect(cfg: RateLimitConfig, key: String): RateLimitDecision \ {RateLimiter, Clock} =
+    pub def inspect(cfg: Config, key: String): Decision \ {RateLimiter, Clock} =
         RateLimiter.peek(
-            RateLimitConfig.scopedKey(key, cfg),
-            RateLimitConfig.maxRequests(cfg),
-            RateLimitConfig.windowMs(cfg),
+            scopedKey(key, cfg),
+            maxRequests(cfg),
+            windowMs(cfg),
             Clock.now()
         )
 
     ///
     /// Returns the number of remaining requests allowed in the current window for `key`.
     ///
-    pub def remaining(cfg: RateLimitConfig, key: String): Int32 \ {RateLimiter, Clock} =
-        RateLimitDecision.remaining(inspect(cfg, key))
+    pub def remaining(cfg: Config, key: String): Int32 \ {RateLimiter, Clock} =
+        decisionRemaining(inspect(cfg, key))
 
     ///
     /// Resets the rate-limit bucket for `key` under `cfg`.
     ///
-    pub def clear(cfg: RateLimitConfig, key: String): Unit \ RateLimiter =
-        RateLimiter.reset(RateLimitConfig.scopedKey(key, cfg))
+    pub def clear(cfg: Config, key: String): Unit \ RateLimiter =
+        RateLimiter.reset(scopedKey(key, cfg))
 
     ///
     /// Enforces `cfg` for `key`, raising `429 Too Many Requests` via `HttpError` when exceeded.
     /// Ideal inside login, OTP, or password-reset handlers.
     ///
-    pub def enforce(cfg: RateLimitConfig, key: String): RateLimitDecision \ {RateLimiter, Clock, HttpError} = {
+    pub def enforce(cfg: Config, key: String): Decision \ {RateLimiter, Clock, HttpError} = {
         let d = check(cfg, key);
-        if (RateLimitDecision.isAllowed(d))
+        if (isAllowed(d))
             d
         else {
-            let secs = RateLimitDecision.retryAfterSeconds(d);
+            let secs = retryAfterSeconds(d);
             HttpError.tooManyRequests("Too many requests. Please retry after ${secs}s.")
         }
     }
@@ -93,7 +237,7 @@ pub mod Weft.RateLimiter {
         maxRequests: Int32,
         windowMs: Int64,
         nowMs: Int64
-    ): (RateLimitDecision, (Int32, Int64)) = {
+    ): (Decision, (Int32, Int64)) = {
         let safeMax = Int32.max(1, maxRequests);
         let safeWin = Int64.max(1i64, windowMs);
         let (curHits, resetAt) = match existing {
@@ -103,10 +247,10 @@ pub mod Weft.RateLimiter {
         if (curHits < safeMax) {
             let nextHits = curHits + 1;
             let rem = safeMax - nextHits;
-            (RateLimitDecision.make(true, safeMax, rem, resetAt, 0i64), (nextHits, resetAt))
+            (makeDecision(true, safeMax, rem, resetAt, 0i64), (nextHits, resetAt))
         } else {
             let retryMs = Int64.max(0i64, resetAt - nowMs);
-            (RateLimitDecision.make(false, safeMax, 0, resetAt, retryMs), (curHits, resetAt))
+            (makeDecision(false, safeMax, 0, resetAt, retryMs), (curHits, resetAt))
         }
     }
 
@@ -115,7 +259,7 @@ pub mod Weft.RateLimiter {
         maxRequests: Int32,
         windowMs: Int64,
         nowMs: Int64
-    ): RateLimitDecision = {
+    ): Decision = {
         let safeMax = Int32.max(1, maxRequests);
         let safeWin = Int64.max(1i64, windowMs);
         match existing {
@@ -123,82 +267,17 @@ pub mod Weft.RateLimiter {
                 let rem = Int32.max(0, safeMax - hits);
                 let allowed = rem > 0;
                 let retryMs = if (allowed) 0i64 else Int64.max(0i64, resetMs - nowMs);
-                RateLimitDecision.make(allowed, safeMax, rem, resetMs, retryMs)
+                makeDecision(allowed, safeMax, rem, resetMs, retryMs)
             case _ =>
-                RateLimitDecision.make(true, safeMax, safeMax, nowMs + safeWin, 0i64)
+                makeDecision(true, safeMax, safeMax, nowMs + safeWin, 0i64)
         }
     }
 
-    // --- 1. Pure Region-Scoped Backend (Zero IO!) ---
+    // --- Shared Pure In-Memory State Machine ---
 
-    ///
-    /// 100% pure in-memory `RateLimiter` handler backed by a local `region rc`.
-    /// Pairs with `TestEffects.runFixedClock` / `runSteppingClock` for deterministic tests.
-    ///
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - RateLimiter) =
-        region rc {
-            let buckets = Ref.fresh(rc, Map.empty());
-            run {
-                f()
-            } with handler RateLimiter {
-                def hit(key, maxReqs, winMs, nowMs, k) = {
-                    let existing = Map.get(key, Ref.get(buckets));
-                    let (decision, nextState) = evalHit(existing, maxReqs, winMs, nowMs);
-                    Ref.transform(m -> Map.insert(key, nextState, m), buckets);
-                    k(decision)
-                }
-                def peek(key, maxReqs, winMs, nowMs, k) = {
-                    let existing = Map.get(key, Ref.get(buckets));
-                    k(evalPeek(existing, maxReqs, winMs, nowMs))
-                }
-                def reset(key, k) = {
-                    Ref.transform(m -> Map.remove(key, m), buckets);
-                    k()
-                }
-                def pruneExpired(nowMs, k) = {
-                    let current = Ref.get(buckets);
-                    let remaining = Map.filter(match (_, resetMs) -> nowMs < resetMs, current);
-                    let removed = Map.size(current) - Map.size(remaining);
-                    Ref.put(remaining, buckets);
-                    k(removed)
-                }
-            }
-        }
+    type alias BucketMap = Map[String, (Int32, Int64)]
 
-    // --- 2. Thread-Safe Concurrent In-Memory Backend ---
-
-    ///
-    /// Creates a thread-safe bounded in-memory rate limiter store (default capacity: 100,000 buckets)
-    /// for concurrent virtual-thread servers.
-    ///
-    pub def makeInMemory(): InMemoryRateLimiter \ IO =
-        makeInMemoryWithCapacity(100000)
-
-    ///
-    /// Creates a thread-safe in-memory rate limiter store bounded to at most `maxEntries` buckets,
-    /// automatically pruning expired windows and evicting the earliest-resetting bucket when full.
-    ///
-    pub def makeInMemoryWithCapacity(maxEntries: Int32): InMemoryRateLimiter \ IO =
-        InMemoryRateLimiter.InMemoryRateLimiter(
-            new ReentrantLock(),
-            Int32.max(1, maxEntries),
-            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
-        )
-
-    def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
-        lock.lock();
-        try {
-            let r = action();
-            lock.unlock();
-            r
-        } catch {
-            case ex: Throwable =>
-                lock.unlock();
-                throw ex
-        }
-    }
-
-    def evictOldestBucket(m: Map[String, (Int32, Int64)]): Map[String, (Int32, Int64)] = {
+    def evictOldestBucket(m: BucketMap): BucketMap = {
         let victimOpt = Map.foldLeftWithKey((acc, k, v) -> {
             let (_, resetMs) = v;
             match acc {
@@ -213,55 +292,90 @@ pub mod Weft.RateLimiter {
         }
     }
 
+    def stepHit(
+        maxEntriesOpt: Option[Int32],
+        key: String,
+        maxReqs: Int32,
+        winMs: Int64,
+        nowMs: Int64,
+        m: BucketMap
+    ): (Decision, BucketMap) = {
+        let existing = Map.get(key, m);
+        let (decision, nextState) = evalHit(existing, maxReqs, winMs, nowMs);
+        let prepared = match maxEntriesOpt {
+            case Some(maxEntries) if Option.isEmpty(existing) and Map.size(m) >= maxEntries =>
+                let pruned = Map.filter(match (_, resetMs) -> nowMs < resetMs, m);
+                if (Map.size(pruned) < maxEntries) pruned else evictOldestBucket(pruned)
+            case _ =>
+                m
+        };
+        (decision, Map.insert(key, nextState, prepared))
+    }
+
+    def stepPeek(key: String, maxReqs: Int32, winMs: Int64, nowMs: Int64, m: BucketMap): Decision =
+        evalPeek(Map.get(key, m), maxReqs, winMs, nowMs)
+
+    def stepReset(key: String, m: BucketMap): (Unit, BucketMap) =
+        ((), Map.remove(key, m))
+
+    def stepPruneExpired(nowMs: Int64, m: BucketMap): (Int32, BucketMap) = {
+        let remaining = Map.filter(match (_, resetMs) -> nowMs < resetMs, m);
+        (Map.size(m) - Map.size(remaining), remaining)
+    }
+
+    def modifyRef(stateRef: Ref[s, rc], step: s -> (b, s)): b \ {Read[rc], Write[rc]} = {
+        let (res, next) = step(Ref.get(stateRef));
+        Ref.put(next, stateRef);
+        res
+    }
+
+    // --- 1. Pure Region-Scoped Backend (Zero IO!) ---
+
     ///
-    /// Handles `RateLimiter` against a shared thread-safe `InMemoryRateLimiter`.
+    /// 100% pure in-memory `RateLimiter` handler backed by a local `region rc`.
+    /// Pairs with `TestEffects.runFixedClock` / `runSteppingClock` for deterministic tests.
     ///
-    pub def runInMemory(store: InMemoryRateLimiter, f: Unit -> a \ ef): a \ (ef - RateLimiter) + IO = {
-        let InMemoryRateLimiter.InMemoryRateLimiter(lock, maxEntries, mapRef) = store;
+    pub def runPure(f: Unit -> a \ ef): a \ (ef - RateLimiter) =
+        region rc {
+            let buckets = Ref.fresh(rc, Map.empty());
+            run {
+                f()
+            } with handler RateLimiter {
+                def hit(key, maxReqs, winMs, nowMs, k)  = k(modifyRef(buckets, m -> stepHit(None, key, maxReqs, winMs, nowMs, m)))
+                def peek(key, maxReqs, winMs, nowMs, k) = k(stepPeek(key, maxReqs, winMs, nowMs, Ref.get(buckets)))
+                def reset(key, k)                       = k(modifyRef(buckets, m -> stepReset(key, m)))
+                def pruneExpired(nowMs, k)              = k(modifyRef(buckets, m -> stepPruneExpired(nowMs, m)))
+            }
+        }
+
+    // --- 2. Thread-Safe Concurrent In-Memory Backend ---
+
+    ///
+    /// Creates a thread-safe bounded in-memory rate limiter store (default capacity: 100,000 buckets)
+    /// for concurrent virtual-thread servers.
+    ///
+    pub def makeInMemory(): Memory \ IO =
+        makeInMemoryWithCapacity(100000)
+
+    ///
+    /// Creates a thread-safe in-memory rate limiter store bounded to at most `maxEntries` buckets,
+    /// automatically pruning expired windows and evicting the earliest-resetting bucket when full.
+    ///
+    pub def makeInMemoryWithCapacity(maxEntries: Int32): Memory \ IO =
+        Memory.Memory(Int32.max(1, maxEntries), SyncCell.make(Map.empty()))
+
+    ///
+    /// Handles `RateLimiter` against a shared thread-safe `RateLimiter.Memory`.
+    ///
+    pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - RateLimiter) + IO = {
+        let Memory.Memory(maxEntries, cell) = store;
         run {
             f()
         } with handler RateLimiter {
-            def hit(key, maxReqs, winMs, nowMs, k) = {
-                let decision = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let cur = Ref.get(mapRef);
-                    let existing = Map.get(key, cur);
-                    let (d, nextState) = evalHit(existing, maxReqs, winMs, nowMs);
-                    let prepared = if (Option.nonEmpty(existing) or Map.size(cur) < maxEntries) {
-                        cur
-                    } else {
-                        let pruned = Map.filter(match (_, resetMs) -> nowMs < resetMs, cur);
-                        if (Map.size(pruned) < maxEntries) pruned else evictOldestBucket(pruned)
-                    };
-                    Ref.put(Map.insert(key, nextState, prepared), mapRef);
-                    d
-                });
-                k(decision)
-            }
-            def peek(key, maxReqs, winMs, nowMs, k) = {
-                let decision = withLock(lock, () -> unsafe Read[Global] as IO {
-                    let existing = Map.get(key, Ref.get(mapRef));
-                    evalPeek(existing, maxReqs, winMs, nowMs)
-                });
-                k(decision)
-            }
-            def reset(key, k) = {
-                withLock(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        Ref.transform(m -> Map.remove(key, m), mapRef)
-                    }
-                );
-                k()
-            }
-            def pruneExpired(nowMs, k) = {
-                let removed = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let current = Ref.get(mapRef);
-                    let remaining = Map.filter(match (_, resetMs) -> nowMs < resetMs, current);
-                    let count = Map.size(current) - Map.size(remaining);
-                    Ref.put(remaining, mapRef);
-                    count
-                });
-                k(removed)
-            }
+            def hit(key, maxReqs, winMs, nowMs, k)  = k(SyncCell.modify(cell, m -> stepHit(Some(maxEntries), key, maxReqs, winMs, nowMs, m)))
+            def peek(key, maxReqs, winMs, nowMs, k) = k(SyncCell.read(cell, m -> stepPeek(key, maxReqs, winMs, nowMs, m)))
+            def reset(key, k)                       = k(SyncCell.modify(cell, m -> stepReset(key, m)))
+            def pruneExpired(nowMs, k)              = k(SyncCell.modify(cell, m -> stepPruneExpired(nowMs, m)))
         }
     }
 
@@ -328,11 +442,11 @@ pub mod Weft.RateLimiter {
                     match rowOpt {
                         case Some((hits, resetAt)) =>
                             if (hits <= safeMax)
-                                RateLimitDecision.make(true, safeMax, safeMax - hits, resetAt, 0i64)
+                                makeDecision(true, safeMax, safeMax - hits, resetAt, 0i64)
                             else
-                                RateLimitDecision.make(false, safeMax, 0, resetAt, Int64.max(0i64, resetAt - nowMs))
+                                makeDecision(false, safeMax, 0, resetAt, Int64.max(0i64, resetAt - nowMs))
                         case None =>
-                            RateLimitDecision.make(true, safeMax, safeMax - 1, freshReset, 0i64)
+                            makeDecision(true, safeMax, safeMax - 1, freshReset, 0i64)
                     }
                 });
                 k(decision)
@@ -357,5 +471,78 @@ pub mod Weft.RateLimiter {
                 k(count)
             }
         }
+
+    // --- HTTP Throttling Middleware ---
+
+    ///
+    /// App-level rate-limiting middleware keyed safely by the direct peer socket IP
+    /// (`Request.remoteAddr`, falling back to `"unknown"`).
+    ///
+    /// Does NOT blindly trust spoofable `X-Forwarded-For` / `X-Real-IP` headers.
+    /// If running behind a reverse proxy (Nginx/Caddy/ALB), use `RateLimiter.middlewareTrustedProxy`.
+    ///
+    pub def middleware(cfg: Config, app: App[ef]): App[ef + {RateLimiter, Clock}] =
+        middlewareBy(cfg, req -> Option.getWithDefault("unknown", Request.remoteAddr(req)), app)
+
+    ///
+    /// App-level rate-limiting middleware for deployments behind known reverse proxies.
+    /// Only inspects `X-Forwarded-For` / `X-Real-IP` when `Request.remoteAddr` matches an
+    /// entry in `trustedProxies`.
+    ///
+    pub def middlewareTrustedProxy(
+        trustedProxies: List[String],
+        cfg: Config,
+        app: App[ef]
+    ): App[ef + {RateLimiter, Clock}] =
+        middlewareBy(cfg, req -> Option.getWithDefault("unknown", Request.clientIp(trustedProxies, req)), app)
+
+    ///
+    /// App-level rate-limiting middleware using a custom key extractor `keyFn`.
+    ///
+    pub def middlewareBy(
+        cfg: Config,
+        keyFn: Request -> String \ ef2,
+        app: App[ef1]
+    ): App[ef1 + ef2 + {RateLimiter, Clock}] = req -> {
+        let decision = check(cfg, keyFn(req));
+        if (isAllowed(decision))
+            applyHeaders(decision, app(req))
+        else
+            tooManyRequestsResponse(req, decision)
+    }
+
+    ///
+    /// Route-level rate-limiting middleware for `Router.withMiddleware`.
+    /// `keyFn` may use any active effects (such as `Req` or `Auth.userId()`).
+    ///
+    pub def routeMiddleware(
+        cfg: Config,
+        keyFn: Unit -> String \ ef2,
+        h: Handler[ef1]
+    ): Handler[ef1 + ef2 + {Req, RateLimiter, Clock}] = () -> {
+        let decision = check(cfg, keyFn());
+        if (isAllowed(decision))
+            applyHeaders(decision, checked_ecast(h()))
+        else
+            tooManyRequestsResponse(Req.request(), decision)
+    }
+
+    def tooManyRequestsResponse(req: Request, decision: Decision): Response = {
+        let secs = retryAfterSeconds(decision);
+        let msg = "Too many requests. Please retry after ${secs}s.";
+        let base = if (Accept.prefersHtml(req)) {
+            HttpError.renderHtml(Status.tooManyRequests(), msg)
+        } else {
+            let payload = Json.obj(
+                ("status",       Json.int(429)) ::
+                ("reason",       Json.str("Too Many Requests")) ::
+                ("error",        Json.str(msg)) ::
+                ("retryAfterMs", Json.int64(retryAfterMs(decision))) ::
+                Nil
+            );
+            Json.toResponseWithStatus(Status.tooManyRequests(), payload)
+        };
+        applyHeaders(decision, base)
+    }
 
 }

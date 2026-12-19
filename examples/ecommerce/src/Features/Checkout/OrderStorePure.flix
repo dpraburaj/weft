@@ -10,7 +10,8 @@ pub mod Features.Checkout.OrderStorePure {
         PaymentTransaction, PlaceOrderError, Refund, RefundError
     }
     use Shared.Money
-    use weft::Weft.Sql.KeysetPage
+    use weft::Weft.Page
+    use weft::Weft.Page.KeysetPage
 
     ///
     /// 100% pure region-scoped stateful in-memory `OrderStore` handler for zero-DB, zero-IO vertical-slice unit tests.
@@ -165,7 +166,7 @@ pub mod Features.Checkout.OrderStorePure {
                     let hasMore = List.length(filtered) > limit;
                     let pageItems = List.take(limit, filtered);
                     let nextCur = if (hasMore) List.last(pageItems) |> Option.map(o -> "${o#id}") else None;
-                    k(KeysetPage.make(pageItems, limit, hasMore, nextCur))
+                    k(Page.keyset(pageItems, limit, hasMore, nextCur))
                 }
                 def listPaymentTransactions(oid, k) = k(List.filter(t -> t#orderId == oid, Ref.get(txRef)))
                 def captureOrderPayment(oid, actor, k) = {

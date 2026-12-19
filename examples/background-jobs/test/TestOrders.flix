@@ -2,8 +2,8 @@ mod TestOrders {
     use OrderJobsApp.Mailer
     use Time.Clock
     use weft::Weft.Behavior
+    use weft::Weft.Job.{Status => JobStatus}
     use weft::Weft.JobQueue
-    use weft::Weft.JobStatus
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
     use weft::Weft.Json
@@ -12,7 +12,6 @@ mod TestOrders {
     use weft::Weft.TestAssert
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
-    use weft::Weft.WorkerConfig
 
     def runPureEnv(
         now: Ref[Int64, r],
@@ -41,7 +40,7 @@ mod TestOrders {
         let now = Ref.fresh(rc, 1000i64);
         let sentEmails = Ref.fresh(rc, Nil);
         let reg = OrderJobsApp.buildRegistry();
-        let cfg = WorkerConfig.default() |> WorkerConfig.withRetryBackoffMs(1000i64);
+        let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(1000i64);
 
         runPureEnv(now, sentEmails, baseApp ->
             Behavior.recordPure(
@@ -100,7 +99,7 @@ mod TestOrders {
         let now = Ref.fresh(rc, 1000i64);
         let sentEmails = Ref.fresh(rc, Nil);
         let reg = OrderJobsApp.buildRegistry();
-        let cfg = WorkerConfig.default() |> WorkerConfig.withRetryBackoffMs(1000i64);
+        let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(1000i64);
 
         runPureEnv(now, sentEmails, baseApp ->
             Behavior.recordPure(
@@ -112,7 +111,7 @@ mod TestOrders {
                     let client = TestSession.make(rc);
 
                     Behavior.action("Enqueue retryable webhook job for order ORD-42", () -> {
-                        let res = TestSession.postText("/orders/ORD-42/webhook", "", app, client);
+                        let res = TestSession.post("/orders/ORD-42/webhook", app, client);
                         TestAssert.status(202, res)
                     });
 

@@ -1,13 +1,12 @@
 pub mod Features.Checkout.CheckoutJobs {
     use Features.Checkout.WebhookStore
     use Time.Clock
-    use weft::Weft.ClientRequest
-    use weft::Weft.ClientResponse
     use weft::Weft.Crypto
     use weft::Weft.HttpClient
     use weft::Weft.Job
     use weft::Weft.JobError
-    use weft::Weft.JobRegistry
+    use weft::Weft.JobWorker
+    use weft::Weft.JobWorker.{Registry => JobRegistry}
     use weft::Weft.Json
     use weft::Weft.Mailer
     use weft::Weft.MailError
@@ -25,14 +24,14 @@ pub mod Features.Checkout.CheckoutJobs {
     ///
     pub def register(baseUrl: String, reg: JobRegistry[ef]): JobRegistry[ef + {Mailer, HttpClient, WebhookStore, Clock, JobError}] =
         reg
-            |> JobRegistry.register("order.confirmation_email", handleOrderConfirmation)
-            |> JobRegistry.register("order.fulfillment_email", handleFulfillmentEmail)
-            |> JobRegistry.register("order.refund_email", handleRefundEmail)
-            |> JobRegistry.register("draft.invoice_email", handleDraftInvoiceEmail)
-            |> JobRegistry.register("giftcard.issued_email", handleGiftCardEmail)
-            |> JobRegistry.register("auth.password_reset_email", job -> handlePasswordResetEmail(baseUrl, job))
-            |> JobRegistry.register("return.status_email", handleReturnStatusEmail)
-            |> JobRegistry.register("webhook.deliver", handleWebhookDelivery)
+            |> JobWorker.register("order.confirmation_email", handleOrderConfirmation)
+            |> JobWorker.register("order.fulfillment_email", handleFulfillmentEmail)
+            |> JobWorker.register("order.refund_email", handleRefundEmail)
+            |> JobWorker.register("draft.invoice_email", handleDraftInvoiceEmail)
+            |> JobWorker.register("giftcard.issued_email", handleGiftCardEmail)
+            |> JobWorker.register("auth.password_reset_email", job -> handlePasswordResetEmail(baseUrl, job))
+            |> JobWorker.register("return.status_email", handleReturnStatusEmail)
+            |> JobWorker.register("webhook.deliver", handleWebhookDelivery)
 
     def handleOrderConfirmation(job: Job): Unit \ {Mailer, JobError} = {
         let p = Job.payload(job);
@@ -166,18 +165,18 @@ pub mod Features.Checkout.CheckoutJobs {
             let rawBody = Json.encode(bodyJson);
             let sig = Crypto.hmacSha256Base64Url(secret, rawBody);
             let deliveryId = "wh-${Job.id(job)}";
-            let req = ClientRequest.postJson(targetUrl, bodyJson)
-                |> ClientRequest.withHeader("X-Weft-Topic", topic)
-                |> ClientRequest.withHeader("X-Weft-Delivery-Id", deliveryId)
-                |> ClientRequest.withHeader("X-Weft-Hmac-Sha256", sig)
-                |> ClientRequest.withTimeoutMs(5000i64);
+            let req = HttpClient.postJsonReq(targetUrl, bodyJson)
+                |> HttpClient.withHeader("X-Weft-Topic", topic)
+                |> HttpClient.withHeader("X-Weft-Delivery-Id", deliveryId)
+                |> HttpClient.withHeader("X-Weft-Hmac-Sha256", sig)
+                |> HttpClient.withTimeoutMs(5000i64);
             let startMs = Clock.now();
             let res = HttpClient.send(req);
             let durMs = Int64.max(0i64, Clock.now() - startMs);
             let preview = if (String.length(rawBody) > 160) String.sliceLeft({end = 160}, rawBody) + "…" else rawBody;
             match res {
                 case Ok(resp) =>
-                    let code = ClientResponse.status(resp);
+                    let code = HttpClient.resStatus(resp);
                     let ok = code >= 200 and code < 300;
                     WebhookStore.recordWebhookDelivery(subId, topic, targetUrl, code, ok, durMs, preview);
                     if (ok) () else JobError.fail("Webhook returned HTTP ${code}")

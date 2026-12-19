@@ -1,6 +1,6 @@
 pub mod Shared.StorefrontTableCodecs {
+    use weft::Weft.Sql.Schema.TableDef
     use weft::Weft.Sql.TableCodec
-    use weft::Weft.Sql.TableCodec.TableMeta
 
     // Extended Commerce SQLite TableCodecs (14 tables, split into 3 lean groups).
 
@@ -78,10 +78,10 @@ pub mod Shared.StorefrontTableCodecs {
         exchangeVariantId = Int64, quantity = Int32, priceDiffCents = Int64, status = String, createdAt = String
     }
 
-    pub def allMetas(): List[TableMeta] =
-        List.flatten(checkoutAndCustomerMetas() :: inventoryAndSubMetas() :: contentAndMetaMetas() :: Nil)
+    pub def allTableDefs(): List[TableDef] =
+        List.flatten(checkoutAndCustomerTableDefs() :: inventoryAndSubTableDefs() :: contentAndMetaTableDefs() :: Nil)
 
-    def checkoutAndCustomerMetas(): List[TableMeta] = {
+    def checkoutAndCustomerTableDefs(): List[TableDef] = {
         let abCodec: TableCodec[AbandonedRow] =
             TableCodec.make("abandoned_checkouts", id -> tok -> uid -> em -> items -> sub -> cur -> st -> sent -> ca -> ua -> {
                 id = id, recoveryToken = tok, userId = uid, customerEmail = em, itemsJson = items,
@@ -144,10 +144,10 @@ pub mod Shared.StorefrontTableCodecs {
                 |> TableCodec.textField("created_at", x -> x#createdAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(abCodec) :: TableCodec.meta(crCodec) :: TableCodec.meta(segCodec) :: TableCodec.meta(exCodec) :: Nil
+        TableCodec.toTableDef(abCodec) :: TableCodec.toTableDef(crCodec) :: TableCodec.toTableDef(segCodec) :: TableCodec.toTableDef(exCodec) :: Nil
     }
 
-    def inventoryAndSubMetas(): List[TableMeta] = {
+    def inventoryAndSubTableDefs(): List[TableDef] = {
         let trCodec: TableCodec[TransferRow] =
             TableCodec.make("inventory_transfers", id -> rf -> src -> dst -> sup -> vid -> qo -> qr -> st -> nt -> ca -> {
                 id = id, reference = rf, sourceLocation = src, destinationLocation = dst, supplierName = sup,
@@ -198,10 +198,10 @@ pub mod Shared.StorefrontTableCodecs {
                 |> TableCodec.textField("created_at", x -> x#createdAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(trCodec) :: TableCodec.meta(spCodec) :: TableCodec.meta(subCodec) :: Nil
+        TableCodec.toTableDef(trCodec) :: TableCodec.toTableDef(spCodec) :: TableCodec.toTableDef(subCodec) :: Nil
     }
 
-    def contentAndMetaMetas(): List[TableMeta] = {
+    def contentAndMetaTableDefs(): List[TableDef] = {
         let artCodec: TableCodec[BlogArtRow] =
             TableCodec.make("blog_articles", id -> sl -> ti -> au -> tg -> ex -> bd -> pub_ -> ca -> {
                 id = id, slug = sl, title = ti, author = au, tags = tg, excerpt = ex, body = bd, published = pub_, createdAt = ca
@@ -302,10 +302,10 @@ pub mod Shared.StorefrontTableCodecs {
                 |> TableCodec.textField("updated_at", x -> x#updatedAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(artCodec) :: TableCodec.meta(comCodec) :: TableCodec.meta(menuCodec) ::
-        TableCodec.meta(polCodec) :: TableCodec.meta(mdCodec) :: TableCodec.meta(meCodec) ::
-        TableCodec.meta(mfCodec) :: TableCodec.meta(accCodec) ::
-        List.append(opsAndMarketingMetas(), Nil)
+        TableCodec.toTableDef(artCodec) :: TableCodec.toTableDef(comCodec) :: TableCodec.toTableDef(menuCodec) ::
+        TableCodec.toTableDef(polCodec) :: TableCodec.toTableDef(mdCodec) :: TableCodec.toTableDef(meCodec) ::
+        TableCodec.toTableDef(mfCodec) :: TableCodec.toTableDef(accCodec) ::
+        List.append(opsAndMarketingTableDefs(), Nil)
     }
 
     type alias InvLevelRow = {
@@ -328,7 +328,7 @@ pub mod Shared.StorefrontTableCodecs {
         taxInclusive = Int32, dutyRateBps = Int64, createdAt = String
     }
 
-    def opsAndMarketingMetas(): List[TableMeta] = {
+    def opsAndMarketingTableDefs(): List[TableDef] = {
         let lvlCodec: TableCodec[InvLevelRow] =
             TableCodec.make("inventory_levels", id -> vid -> lid -> lnm -> av -> cm -> ua -> {
                 id = id, variantId = vid, locationId = lid, locationName = lnm, available = av, committed = cm, updatedAt = ua
@@ -384,6 +384,6 @@ pub mod Shared.StorefrontTableCodecs {
                 |> TableCodec.textField("created_at", x -> x#createdAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(lvlCodec) :: TableCodec.meta(attrCodec) :: TableCodec.meta(inqCodec) :: TableCodec.meta(mktCodec) :: Nil
+        TableCodec.toTableDef(lvlCodec) :: TableCodec.toTableDef(attrCodec) :: TableCodec.toTableDef(inqCodec) :: TableCodec.toTableDef(mktCodec) :: Nil
     }
 }

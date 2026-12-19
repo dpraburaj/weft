@@ -7,7 +7,8 @@ pub mod Weft.FormView {
     use Weft.OpenApi.Schema
     use Weft.Random
     use Weft.Session
-    use Weft.ValidationErrors
+    use Weft.ValidationError
+    use Weft.ValidationError.ValidationErrors
     use Weft.View
 
     ///
@@ -41,7 +42,7 @@ pub mod Weft.FormView {
     /// Creates an empty `FormView[a]` for `codec` (initial `GET` render).
     ///
     pub def empty(codec: Codec[a]): FormView[a] =
-        fromMap(codec, Map.empty(), ValidationErrors.empty())
+        fromMap(codec, Map.empty(), ValidationError.empty())
 
     ///
     /// Creates a `FormView[a]` from raw submitted form parameters (`Req.formParams()`) and
@@ -88,6 +89,14 @@ pub mod Weft.FormView {
     }
 
     ///
+    /// Decodes the current submitted form values using the bound `Codec[a]`.
+    ///
+    pub def decode(fv: FormView[a]): Result[ValidationErrors, a] = {
+        let FormView.FormView(r) = fv;
+        Codec.decodeFormMap(r#codec, r#values)
+    }
+
+    ///
     /// Attaches an explicit CSRF token string to `fv` (rendered by `csrfInput` and `autoFields`).
     ///
     pub def withCsrf(tok: String, fv: FormView[a]): FormView[a] = {
@@ -121,22 +130,22 @@ pub mod Weft.FormView {
 
     pub def errorsFor(fieldName: String, fv: FormView[a]): List[String] = {
         let FormView.FormView(r) = fv;
-        ValidationErrors.forField(fieldName, r#errors)
+        ValidationError.forField(fieldName, r#errors)
     }
 
     pub def firstErrorFor(fieldName: String, fv: FormView[a]): Option[String] = {
         let FormView.FormView(r) = fv;
-        ValidationErrors.firstForField(fieldName, r#errors)
+        ValidationError.firstForField(fieldName, r#errors)
     }
 
     pub def hasError(fieldName: String, fv: FormView[a]): Bool = {
         let FormView.FormView(r) = fv;
-        ValidationErrors.hasField(fieldName, r#errors)
+        ValidationError.hasField(fieldName, r#errors)
     }
 
     pub def hasAnyErrors(fv: FormView[a]): Bool = {
         let FormView.FormView(r) = fv;
-        not ValidationErrors.isEmpty(r#errors)
+        not ValidationError.isEmpty(r#errors)
     }
 
     pub def domIdFor(fieldName: String, fv: FormView[a]): String = {
@@ -166,10 +175,10 @@ pub mod Weft.FormView {
     ///
     pub def errorSummary(fv: FormView[a]): View = {
         let FormView.FormView(r) = fv;
-        if (ValidationErrors.isEmpty(r#errors)) {
+        if (ValidationError.isEmpty(r#errors)) {
             View.empty()
         } else {
-            let items = Map.toList(ValidationErrors.toMap(r#errors))
+            let items = Map.toList(ValidationError.toMap(r#errors))
                 |> List.flatMap(match (f, msgs) ->
                     List.map(m -> View.liText("${humanizeLabel(f)}: ${m}"), msgs)
                 );

@@ -11,8 +11,8 @@ Weft exists to test a simple thesis: *use strong static types and algebraic effe
 Every duplicated artifact eventually drifts. When two mechanisms describe the same thing, one of them should not exist.
 
 - **E2E tests *are* the specification (`Weft.Behavior` & `Weft.BehaviorUi`).** Instead of maintaining separate Gherkin files, spec DSLs, or Confluence docs alongside tests, normal end-to-end tests emit their own plain-English behavior catalog, live HTTP step traces, Markdown spec, JSON report, and `/_behaviors` portal.
-- **Endpoints drive both runtime and API docs (`Weft.Endpoint` & `Weft.OpenApi`).** One typed endpoint declaration wires routing, validation, reverse URLs, and OpenAPI 3.1 / Swagger UI (`/_docs/swagger`).
-- **Tables drive both queries and drift checks (`Weft.Sql.TableCodec`).** One table definition powers typed SQL queries *and* live SQLite/PostgreSQL schema drift verification.
+- **Endpoints drive both runtime and API docs (`Weft.Endpoint`, `Weft.Router`, & `Weft.ContractFuzz`).** One typed endpoint declaration wires routing (`Router.implement`), validation, reverse URLs, boundary fuzzing (`ContractFuzz.assertContracts`), and OpenAPI 3.1 / Swagger UI (`Router.toOpenApi` / `/_docs/swagger`).
+- **Tables drive both queries and drift checks (`Weft.Sql.TableCodec` & `Weft.Sql.Schema`).** One table definition powers typed SQL queries *and* dialect-aware live SQLite/PostgreSQL schema drift verification (`Schema.verifyAllStrict` / `DbTest.assertSchemaStrict`).
 
 If an abstraction stops pulling its weight, delete it — regardless of sunk cost.
 

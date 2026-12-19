@@ -1,6 +1,7 @@
 pub mod Weft.Job {
     use Weft.Job
-    use Weft.JobStatus
+    use Weft.Job.Spec
+    use Weft.Job.Status
     use Weft.Json
 
     ///
@@ -12,7 +13,7 @@ pub mod Weft.Job {
             queue       = String,
             kind        = String,
             payload     = Json,
-            status      = JobStatus,
+            status      = Status,
             attempts    = Int32,
             maxAttempts = Int32,
             runAtMs     = Int64,
@@ -20,6 +21,30 @@ pub mod Weft.Job {
             uniqueKey   = Option[String],
             createdAtMs = Int64,
             updatedAtMs = Int64
+        })
+    }
+
+    ///
+    /// Lifecycle state of a background job.
+    ///
+    pub enum Status with Eq, Order {
+        case Pending
+        case Running
+        case Completed
+        case Dead
+    }
+
+    ///
+    /// Specification for enqueueing a new background job.
+    ///
+    pub enum Spec {
+        case Spec({
+            queue       = String,
+            kind        = String,
+            payload     = Json,
+            delayMs     = Int64,
+            maxAttempts = Int32,
+            uniqueKey   = Option[String]
         })
     }
 
@@ -41,11 +66,22 @@ pub mod Weft.Job {
             x#updatedAtMs == y#updatedAtMs
     }
 
+    instance ToString[Status] {
+        pub def toString(s: Status): String = match s {
+            case Status.Pending   => "pending"
+            case Status.Running   => "running"
+            case Status.Completed => "completed"
+            case Status.Dead      => "dead"
+        }
+    }
+
+    // --- Job Accessors & Serialization ---
+
     pub def id(j: Job): Int64                 = let Job.Job(r) = j; r#id
     pub def queue(j: Job): String             = let Job.Job(r) = j; r#queue
     pub def kind(j: Job): String              = let Job.Job(r) = j; r#kind
     pub def payload(j: Job): Json             = let Job.Job(r) = j; r#payload
-    pub def status(j: Job): JobStatus         = let Job.Job(r) = j; r#status
+    pub def status(j: Job): Status            = let Job.Job(r) = j; r#status
     pub def attempts(j: Job): Int32           = let Job.Job(r) = j; r#attempts
     pub def maxAttempts(j: Job): Int32        = let Job.Job(r) = j; r#maxAttempts
     pub def runAtMs(j: Job): Int64            = let Job.Job(r) = j; r#runAtMs
@@ -78,5 +114,58 @@ pub mod Weft.Job {
             ("updatedAtMs", Json.int64(updatedAtMs(j))) ::
             Nil
         )
+
+    // --- Status Helpers ---
+
+    pub def parseStatus(s: String): Option[Status] = match String.toLowerCase(String.trim(s)) {
+        case "pending"   => Some(Status.Pending)
+        case "running"   => Some(Status.Running)
+        case "completed" => Some(Status.Completed)
+        case "dead"      => Some(Status.Dead)
+        case _           => None
+    }
+
+    // --- Job Spec Constructors, Builders & Accessors ---
+
+    ///
+    /// Creates a `Job.Spec` on the `"default"` queue with 0ms delay and `maxAttempts = 3`.
+    ///
+    pub def spec(kind: String, payload: Json): Spec =
+        Spec.Spec({
+            queue       = "default",
+            kind        = kind,
+            payload     = payload,
+            delayMs     = 0i64,
+            maxAttempts = 3,
+            uniqueKey   = None
+        })
+
+    pub def withQueue(q: String, s: Spec): Spec =
+        let Spec.Spec(r) = s;
+        Spec.Spec({ queue = q | r })
+
+    pub def withDelayMs(ms: Int64, s: Spec): Spec =
+        let Spec.Spec(r) = s;
+        Spec.Spec({ delayMs = Int64.max(0i64, ms) | r })
+
+    pub def withMaxAttempts(n: Int32, s: Spec): Spec =
+        let Spec.Spec(r) = s;
+        Spec.Spec({ maxAttempts = Int32.max(1, n) | r })
+
+    ///
+    /// Attaches an idempotency/deduplication key. If a `Pending` or `Running` job
+    /// with the same `uniqueKey` already exists, `JobStore.insertJob` returns the
+    /// existing job instead of inserting a duplicate.
+    ///
+    pub def withUniqueKey(key: String, s: Spec): Spec =
+        let Spec.Spec(r) = s;
+        Spec.Spec({ uniqueKey = Some(key) | r })
+
+    pub def specQueue(s: Spec): String             = let Spec.Spec(r) = s; r#queue
+    pub def specKind(s: Spec): String              = let Spec.Spec(r) = s; r#kind
+    pub def specPayload(s: Spec): Json             = let Spec.Spec(r) = s; r#payload
+    pub def specDelayMs(s: Spec): Int64            = let Spec.Spec(r) = s; r#delayMs
+    pub def specMaxAttempts(s: Spec): Int32        = let Spec.Spec(r) = s; r#maxAttempts
+    pub def specUniqueKey(s: Spec): Option[String] = let Spec.Spec(r) = s; r#uniqueKey
 
 }

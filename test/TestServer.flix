@@ -4,14 +4,12 @@ mod TestServer {
     use Time.Clock
     use Weft.App
     use Weft.Auth
+    use Weft.Auth.Principal
     use Weft.Body
-    use Weft.ClientRequest
-    use Weft.ClientResponse
+    use Weft.IntoResponse.WithStatus
     use Weft.Json
     use Weft.Middleware
     use Weft.Multipart
-    use Weft.MultipartForm
-    use Weft.Principal
     use Weft.Req
     use Weft.Res
     use Weft.Response
@@ -21,8 +19,6 @@ mod TestServer {
     use Weft.ServerHandle
     use Weft.Status
     use Weft.TestEffects
-    use Weft.UploadedFile
-    use Weft.WithStatus
 
     import java.lang.Exception
     import java.lang.Runnable
@@ -38,7 +34,7 @@ mod TestServer {
     import java.util.concurrent.atomic.AtomicInteger
 
     def verifyToken(token: String): Option[Principal] = match token {
-        case "secret-token" => Some(Principal.make("u-1", "alice", "writer" :: Nil))
+        case "secret-token" => Some(Auth.makePrincipal("u-1", "alice", "writer" :: Nil))
         case _              => None
     }
 
@@ -60,7 +56,7 @@ mod TestServer {
                     )
                 )
             })
-            |> Router.withMiddleware(Middleware.bearerAuth(verifyToken));
+            |> Router.withMiddleware(Auth.bearer(verifyToken));
 
         let app = Router.empty()
             |> Router.get("/health", () -> Json.obj(
@@ -144,8 +140,8 @@ mod TestServer {
             |> Router.post("/binary", () -> Response.bytes("application/octet-stream", Req.bodyBytes()))
             |> Router.post("/upload", () -> {
                 let form = Req.multipartForm();
-                let f = MultipartForm.requireFile("img", form);
-                Response.bytes(UploadedFile.contentType(f), UploadedFile.data(f))
+                let f = Multipart.requireFile("img", form);
+                Response.bytes(Multipart.fileContentType(f), Multipart.fileData(f))
             })
             |> Router.toApp
             |> Middleware.errorJson;
@@ -179,7 +175,7 @@ mod TestServer {
 
                     // 2. Live multipart/form-data upload returns exact uploaded bytes
                     let boundary = "LiveBoundary123";
-                    let uploaded = UploadedFile.make("img", "tiny.png", "image/png", rawVec);
+                    let uploaded = Multipart.makeUploadedFile("img", "tiny.png", "image/png", rawVec);
                     let mpVec = Multipart.encode(boundary, ("title", "Logo") :: Nil, uploaded :: Nil);
                     let (mpCode, mpBytes): (Int32, Vector[Int8]) = region rc {
                         let mpPub = HttpRequest$BodyPublishers.ofByteArray(Vector.toArray(rc, mpVec));
@@ -207,15 +203,15 @@ mod TestServer {
                     // 4. Weft.HttpClient.runWithJdk talks cleanly to the live server (binary round-trip)
                     let clientOutcome = Weft.HttpClient.runWithJdk(() ->
                         Weft.HttpClient.send(
-                            ClientRequest.post("${baseUrl}/binary")
-                                |> ClientRequest.withHeader("Content-Type", "application/octet-stream")
-                                |> ClientRequest.withBytes(rawVec)
+                            Weft.HttpClient.postReq("${baseUrl}/binary")
+                                |> Weft.HttpClient.withHeader("Content-Type", "application/octet-stream")
+                                |> Weft.HttpClient.withBytes(rawVec)
                         )
                     );
                     match clientOutcome {
                         case Ok(cResp) =>
-                            assertEq(expected = 200, ClientResponse.status(cResp));
-                            assertEq(expected = rawVec, ClientResponse.bodyBytes(cResp))
+                            assertEq(expected = 200, Weft.HttpClient.resStatus(cResp));
+                            assertEq(expected = rawVec, Weft.HttpClient.resBodyBytes(cResp))
                         case Err(e) =>
                             Assert.fail("Weft.HttpClient.runWithJdk failed: ${e}")
                     };

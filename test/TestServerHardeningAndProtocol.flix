@@ -6,7 +6,6 @@ mod TestServerHardeningAndProtocol {
     use Weft.Body
     use Weft.ByteRange
     use Weft.Compression
-    use Weft.CompressionConfig
     use Weft.Json
     use Weft.Middleware
     use Weft.Request
@@ -16,7 +15,6 @@ mod TestServerHardeningAndProtocol {
     use Weft.ServerConfig
     use Weft.ServerHandle
     use Weft.SseEvent
-    use Weft.StaticConfig
     use Weft.StaticFiles
     use Weft.StaticStore
     use Weft.Status
@@ -83,23 +81,23 @@ mod TestServerHardeningAndProtocol {
 
     @Test
     def testByteRangeParsingAndStaticFilesPartialContent(): Unit \ Assert = {
-        assertEq(expected = ByteRange.Satisfiable(0, 3), ByteRange.parse("bytes=0-3", 10));
-        assertEq(expected = ByteRange.Satisfiable(4, 9), ByteRange.parse("bytes=4-", 10));
-        assertEq(expected = ByteRange.Satisfiable(7, 9), ByteRange.parse("bytes=-3", 10));
-        assertEq(expected = ByteRange.Satisfiable(0, 9), ByteRange.parse("bytes=0-999", 10));
-        assertEq(expected = ByteRange.Satisfiable(0, 9), ByteRange.parse("bytes=-50", 10));
-        assertEq(expected = ByteRange.Unsatisfiable, ByteRange.parse("bytes=10-12", 10));
-        assertEq(expected = ByteRange.Unsatisfiable, ByteRange.parse("bytes=-0", 10));
-        assertEq(expected = ByteRange.Ignored, ByteRange.parse("items=0-3", 10));
-        assertEq(expected = ByteRange.Ignored, ByteRange.parse("bytes=0-1, 3-4", 10));
-        assertEq(expected = ByteRange.Ignored, ByteRange.parse("bytes=5-2", 10));
+        assertEq(expected = ByteRange.Satisfiable(0i64, 3i64), ByteRange.parse("bytes=0-3", 10i64));
+        assertEq(expected = ByteRange.Satisfiable(4i64, 9i64), ByteRange.parse("bytes=4-", 10i64));
+        assertEq(expected = ByteRange.Satisfiable(7i64, 9i64), ByteRange.parse("bytes=-3", 10i64));
+        assertEq(expected = ByteRange.Satisfiable(0i64, 9i64), ByteRange.parse("bytes=0-999", 10i64));
+        assertEq(expected = ByteRange.Satisfiable(0i64, 9i64), ByteRange.parse("bytes=-50", 10i64));
+        assertEq(expected = ByteRange.Unsatisfiable, ByteRange.parse("bytes=10-12", 10i64));
+        assertEq(expected = ByteRange.Unsatisfiable, ByteRange.parse("bytes=-0", 10i64));
+        assertEq(expected = ByteRange.Ignored, ByteRange.parse("items=0-3", 10i64));
+        assertEq(expected = ByteRange.Ignored, ByteRange.parse("bytes=0-1, 3-4", 10i64));
+        assertEq(expected = ByteRange.Ignored, ByteRange.parse("bytes=5-2", 10i64));
 
         let files = Map#{"clip.txt" => Body.utf8Bytes("0123456789")};
-        let app = StaticFiles.routes("/media", StaticConfig.default())
+        let app = StaticFiles.routes("/media", StaticFiles.defaultConfig())
             |> Router.toApp
             |> Middleware.errorJson;
 
-        StaticStore.runPure(files, () -> {
+        StaticStore.runPureWith(files, () -> {
             // Full response advertises Accept-Ranges: bytes
             let full = TestClient.get("/media/clip.txt", app);
             assertEq(expected = Status.ok(), Response.status(full));
@@ -144,13 +142,13 @@ mod TestServerHardeningAndProtocol {
         assertEq(expected = Ok(sampleBytes), Compression.inflate(df));
 
         // Negotiation respects q-values and exclusions
-        let cfg = CompressionConfig.default();
+        let cfg = Compression.defaultConfig();
         assertEq(expected = Some("gzip"), Compression.negotiateEncoding(cfg, Some("deflate, gzip")));
         assertEq(expected = Some("deflate"), Compression.negotiateEncoding(cfg, Some("gzip;q=0.2, deflate;q=0.9")));
         assertEq(expected = Some("deflate"), Compression.negotiateEncoding(cfg, Some("gzip;q=0, deflate")));
         assertEq(expected = None, Compression.negotiateEncoding(cfg, Some("br")));
 
-        // Middleware.compress
+        // Compression.middleware
         let app = Router.empty()
             |> Router.get("/big", () ->
                 Response.text(sample) |> Response.withHeader("ETag", "\"v1\"")
@@ -160,7 +158,7 @@ mod TestServerHardeningAndProtocol {
             |> Router.get("/sse", () -> Response.sseEvents(SseEvent.data(sample) :: Nil))
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.compress;
+            |> Compression.middleware;
 
         // 1. Large text response compressed with gzip + weak ETag + Vary
         let gzRes = app(Request.get("/big") |> Request.withHeader("Accept-Encoding", "gzip, deflate"));
@@ -216,7 +214,7 @@ mod TestServerHardeningAndProtocol {
             })
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.compress;
+            |> Compression.middleware;
 
         let ioApp: App[IO] = req -> app(req);
         let cfg = ServerConfig.local(0)

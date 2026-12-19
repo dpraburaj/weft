@@ -3,20 +3,15 @@ mod TestJobs {
     use Assert.assertFalse
     use Assert.assertTrue
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Job
-    use Weft.JobBackend
+    use Weft.Job.Status
     use Weft.JobError
     use Weft.JobQueue
-    use Weft.JobRegistry
-    use Weft.JobSpec
-    use Weft.JobStatus
     use Weft.JobStore
     use Weft.JobWorker
     use Weft.Json
     use Weft.TestEffects
-    use Weft.WorkerConfig
     use Weft.WorkerHandle
     use Time.Clock
 
@@ -33,14 +28,14 @@ mod TestJobs {
         region rc {
             let now = Ref.fresh(rc, 1000i64);
             let processed = Ref.fresh(rc, Nil);
-            let reg = JobRegistry.empty()
-                |> JobRegistry.register("send.email", job -> {
+            let reg = JobWorker.emptyRegistry()
+                |> JobWorker.register("send.email", job -> {
                     let to = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("to", Job.payload(job))));
                     Ref.transform(xs -> to :: xs, processed)
                 });
 
-            let cfgDefault = WorkerConfig.default();
-            let cfgEmails = WorkerConfig.default() |> WorkerConfig.withQueue("emails");
+            let cfgDefault = JobWorker.defaultConfig();
+            let cfgEmails = JobWorker.defaultConfig() |> JobWorker.withQueue("emails");
 
             let (_, logs) = run {
                 // Enqueue at t = 1000ms
@@ -72,7 +67,7 @@ mod TestJobs {
                 let n4 = JobWorker.drain(cfgEmails, reg);
                 assertEq(expected = 1, n4);
 
-                let completed = JobStore.listJobs(None, Some(JobStatus.Completed));
+                let completed = JobStore.listJobs(None, Some(Status.Completed));
                 assertEq(expected = 3, List.length(completed))
             } with JobQueue.runWithStore
               with JobStore.runPure
@@ -90,19 +85,19 @@ mod TestJobs {
     def testPureRetriesExponentialBackoffAndDeadLetter(): Unit \ Assert = {
         region rc {
             let now = Ref.fresh(rc, 10000i64);
-            let reg = JobRegistry.empty()
-                |> JobRegistry.register("flaky.job", job -> {
+            let reg = JobWorker.emptyRegistry()
+                |> JobWorker.register("flaky.job", job -> {
                     JobError.fail("boom on attempt ${Job.attempts(job)}")
                 })
-                |> JobRegistry.register("aborting.job", _ -> {
+                |> JobWorker.register("aborting.job", _ -> {
                     Abort.abort(RichString.fromString("unexpected abort"))
                 });
 
-            let cfg = WorkerConfig.default() |> WorkerConfig.withRetryBackoffMs(1000i64);
+            let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(1000i64);
 
             run {
                 let job = JobQueue.enqueue(
-                    JobSpec.make("flaky.job", Json.obj(Nil)) |> JobSpec.withMaxAttempts(3)
+                    Job.spec("flaky.job", Json.obj(Nil)) |> Job.withMaxAttempts(3)
                 );
 
                 // Attempt 1 at t=10000 -> fails, rescheduled to 10000 + 1000 = 11000
@@ -110,7 +105,7 @@ mod TestJobs {
                 match JobStore.findJob(Job.id(job)) {
                     case None => Assert.fail("Expected job")
                     case Some(j1) =>
-                        assertEq(expected = JobStatus.Pending, Job.status(j1));
+                        assertEq(expected = Status.Pending, Job.status(j1));
                         assertEq(expected = 1, Job.attempts(j1));
                         assertEq(expected = 11000i64, Job.runAtMs(j1));
                         assertEq(expected = Some("boom on attempt 1"), Job.lastError(j1))
@@ -126,7 +121,7 @@ mod TestJobs {
                 match JobStore.findJob(Job.id(job)) {
                     case None => Assert.fail("Expected job")
                     case Some(j2) =>
-                        assertEq(expected = JobStatus.Pending, Job.status(j2));
+                        assertEq(expected = Status.Pending, Job.status(j2));
                         assertEq(expected = 2, Job.attempts(j2));
                         assertEq(expected = 13000i64, Job.runAtMs(j2))
                 };
@@ -137,19 +132,19 @@ mod TestJobs {
                 match JobStore.findJob(Job.id(job)) {
                     case None => Assert.fail("Expected job")
                     case Some(j3) =>
-                        assertEq(expected = JobStatus.Dead, Job.status(j3));
+                        assertEq(expected = Status.Dead, Job.status(j3));
                         assertEq(expected = 3, Job.attempts(j3));
                         assertEq(expected = Some("boom on attempt 3"), Job.lastError(j3))
                 };
 
                 // Abort inside a job handler with maxAttempts=1 -> caught cleanly and marked Dead
                 Ref.put(20000i64, now);
-                let abortJob = JobQueue.enqueue(JobSpec.make("aborting.job", Json.obj(Nil)) |> JobSpec.withMaxAttempts(1));
+                let abortJob = JobQueue.enqueue(Job.spec("aborting.job", Json.obj(Nil)) |> Job.withMaxAttempts(1));
                 let _ = JobWorker.runNext(cfg, reg);
                 match JobStore.findJob(Job.id(abortJob)) {
                     case None => Assert.fail("Expected abortJob")
                     case Some(ja) =>
-                        assertEq(expected = JobStatus.Dead, Job.status(ja));
+                        assertEq(expected = Status.Dead, Job.status(ja));
                         assertTrue(String.contains({substr = "unexpected abort"}, Option.getWithDefault("", Job.lastError(ja))))
                 };
 
@@ -159,7 +154,7 @@ mod TestJobs {
                 match JobStore.findJob(Job.id(unknownJob)) {
                     case None => Assert.fail("Expected unknownJob")
                     case Some(ju) =>
-                        assertEq(expected = JobStatus.Dead, Job.status(ju));
+                        assertEq(expected = Status.Dead, Job.status(ju));
                         assertTrue(String.contains({substr = "No handler registered"}, Option.getWithDefault("", Job.lastError(ju))))
                 }
             } with JobQueue.runWithStore
@@ -170,15 +165,15 @@ mod TestJobs {
     }
 
     ///
-    /// Runs the EXACT same job workflow against BOTH configurable backends:
-    /// `JobBackend.inMemory()` AND `JobBackend.sqlite(db)`.
+    /// Runs the EXACT same job workflow polymorphically over the `JobStore` effect,
+    /// discharged directly against BOTH `JobStore.runInMemory(mem)` AND `JobStore.runWithDb` + `Sqlite.runWith(db)`.
     ///
-    def runSharedBackendScenario(backend: JobBackend): Unit \ {Assert, IO} = {
+    def runSharedBackendScenario(): Unit \ {JobStore, Assert, IO} = {
         region rc {
             let now = Ref.fresh(rc, 1000i64);
             let counter = new AtomicInteger(0);
-            let reg = JobRegistry.empty()
-                |> JobRegistry.register("math.add", job -> {
+            let reg = JobWorker.emptyRegistry()
+                |> JobWorker.register("math.add", job -> {
                     let n = Option.getWithDefault(0, Option.flatMap(Json.asInt, Json.getField("n", Job.payload(job))));
                     if (Job.attempts(job) == 1 and n == 99)
                         JobError.fail("transient failure on first try")
@@ -188,9 +183,9 @@ mod TestJobs {
                     }
                 });
 
-            let cfg = WorkerConfig.default() |> WorkerConfig.withRetryBackoffMs(500i64);
+            let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(500i64);
 
-            let res = run {
+            run {
                 let _ = JobQueue.dispatch("math.add", Json.obj(("n", Json.int(10)) :: Nil));
                 let _ = JobQueue.dispatch("math.add", Json.obj(("n", Json.int(99)) :: Nil));
 
@@ -205,78 +200,73 @@ mod TestJobs {
                 assertEq(expected = 1, d2);
                 assertEq(expected = 109, counter.get());
 
-                let doneJobs = JobStore.listJobs(Some("default"), Some(JobStatus.Completed));
+                let doneJobs = JobStore.listJobs(Some("default"), Some(Status.Completed));
                 assertEq(expected = 2, List.length(doneJobs))
-            } with JobBackend.runQueue(backend)
-              with DbError.runToResult
+            } with JobQueue.runWithStore
               with TestEffects.runManualClock(now)
-              with TestEffects.runSilentLogger;
-
-            match res {
-                case Ok(())           => ()
-                case Err((kind, msg)) => Assert.fail("Backend scenario failed (${kind}): ${msg}")
-            }
+              with TestEffects.runSilentLogger
         }
     }
 
     @Test
     def testConfigurableBackendInMemoryAndSqlite(): Unit \ {Assert, IO} = {
         // 1. Run against InMemory backend
-        runSharedBackendScenario(JobBackend.inMemory());
+        let mem = JobStore.makeInMemory();
+        JobStore.runInMemory(mem, () -> runSharedBackendScenario());
 
         // 2. Run exact same scenario against SQLite backend
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail(e)
             case Ok(db) =>
-                match JobBackend.sqlite(db) {
-                    case Err(e) =>
-                        Sqlite.close(db);
-                        Assert.fail(e)
-                    case Ok(sqliteBackend) =>
-                        runSharedBackendScenario(sqliteBackend);
-                        Sqlite.close(db)
+                let res = DbError.runToResult(() -> Sqlite.runWith(db, () -> {
+                    JobStore.initSchema();
+                    JobStore.runWithDb(() -> runSharedBackendScenario())
+                }));
+                Sqlite.close(db);
+                match res {
+                    case Ok(())           => ()
+                    case Err((kind, msg)) => Assert.fail("SQLite backend scenario failed (${kind}): ${msg}")
                 }
         }
     }
 
     ///
-    /// Live background virtual-thread worker pool test on BOTH `InMemory` and `Sqlite` backends!
+    /// Live background virtual-thread worker pool test on BOTH `JobStore.runInMemory` and `JobStore.runWithDb` + `Sqlite.runWith`!
     ///
-    def runLiveWorkerScenario(backend: JobBackend): Unit \ {Assert, IO} = {
+    def runLiveWorkerScenario(
+        runStore: (Unit -> Bool \ {JobStore, Clock, Logger, IO}) -> Result[String, Bool] \ IO
+    ): Unit \ {Assert, IO} = {
         let doneCount = new AtomicInteger(0);
-        let reg = JobRegistry.empty()
-            |> JobRegistry.register("bg.work", _ -> {
+        let reg = JobWorker.emptyRegistry()
+            |> JobWorker.register("bg.work", _ -> {
                 let _ = doneCount.incrementAndGet();
                 ()
             });
 
-        let cfg = WorkerConfig.default()
-            |> WorkerConfig.withConcurrency(2)
-            |> WorkerConfig.withPollIntervalMs(20i64);
+        let cfg = JobWorker.defaultConfig()
+            |> JobWorker.withConcurrency(2)
+            |> JobWorker.withPollIntervalMs(20i64);
 
         // Enqueue 6 jobs
-        let enqRes = run {
-            List.forEach(i -> {
-                let _ = JobQueue.dispatch("bg.work", Json.obj(("idx", Json.int(i)) :: Nil));
-                ()
-            }, List.range(0, 6))
-        } with JobBackend.runQueue(backend)
-          with DbError.runToResult
-          with Clock.runWithIO;
+        let enqRes = runStore(() -> {
+            let ok = run {
+                List.forEach(i -> {
+                    let _ = JobQueue.dispatch("bg.work", Json.obj(("idx", Json.int(i)) :: Nil));
+                    ()
+                }, List.range(0, 6));
+                true
+            } with JobQueue.runWithStore;
+            checked_ecast(ok)
+        });
         assertTrue(Result.isOk(enqRes));
 
         // Start 2 background virtual-thread workers
-        let handle = JobWorker.startBackground(cfg, () -> {
-            match run {
-                JobWorker.runNext(cfg, reg)
-            } with JobBackend.runStore(backend)
-              with DbError.runToResult
-              with TestEffects.runSilentLogger
-              with Clock.runWithIO {
+        let handle = JobWorker.startBackground(cfg, () ->
+            match runStore(() -> JobWorker.runNext(cfg, reg)) {
                 case Ok(didWork) => didWork
                 case Err(_)      => false
             }
-        });
+        );
 
         // Wait up to 2 seconds for all 6 jobs to finish
         def waitUntil(remainingTries: Int32): Unit \ IO = {
@@ -296,17 +286,38 @@ mod TestJobs {
 
     @Test
     def testLiveBackgroundVirtualThreadWorkers(): Unit \ {Assert, IO} = {
-        runLiveWorkerScenario(JobBackend.inMemory());
+        let mem = JobStore.makeInMemory();
+        runLiveWorkerScenario(f ->
+            Ok(
+                run {
+                    f()
+                } with JobStore.runInMemory(mem)
+                  with TestEffects.runSilentLogger
+                  with Clock.runWithIO
+            )
+        );
 
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail(e)
             case Ok(db) =>
-                match JobBackend.sqlite(db) {
-                    case Err(e) =>
+                let initRes = DbError.runToResult(() -> Sqlite.runWith(db, () -> JobStore.initSchema()));
+                match initRes {
+                    case Err((kind, msg)) =>
                         Sqlite.close(db);
-                        Assert.fail(e)
-                    case Ok(sqliteBackend) =>
-                        runLiveWorkerScenario(sqliteBackend);
+                        Assert.fail("Failed to init JobStore schema (${kind}): ${msg}")
+                    case Ok(()) =>
+                        runLiveWorkerScenario(f ->
+                            match run {
+                                f()
+                            } with JobStore.runWithDb
+                              with Sqlite.runWith(db)
+                              with DbError.runToResult
+                              with TestEffects.runSilentLogger
+                              with Clock.runWithIO {
+                                case Ok(v)            => Ok(v)
+                                case Err((kind, msg)) => Err("${kind}: ${msg}")
+                            }
+                        );
                         Sqlite.close(db)
                 }
         }

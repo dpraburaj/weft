@@ -6,12 +6,12 @@ Each directory below is a standalone Flix project demonstrating a different slic
 
 | Example | Highlights |
 |---|---|
-| [`hello-world`](hello-world/) | Routing (`:param`, query params), JSON decoding/validation, ambient cookies/headers via `Res`, `timingHeader` + `requestLogger`, and 100% pure tests with `TestClient` & `TestEffects`. |
-| [`custom-effects`](custom-effects/) | Defining your own domain algebraic effects (`BookmarkStore`, `Notifier`), Bearer auth & role checks on a protected sub-router, thread-safe live IO handlers, and **zero-IO pure end-to-end HTTP tests**. |
-| [`sqlite-notes`](sqlite-notes/) | Persistent REST API backed by embedded SQLite and typed `Weft.Sql.*` (`Col`/`Table`/`Query`/`Insert`/`Update`), `Migration.runAll`, `Db.transactionHttp` atomic batch rollback on `HttpError`/`DbError`, `Middleware.dbErrorToHttp` (`409 Conflict`), CORS, security headers, RBAC, and `Sqlite.withInMemory` + `TestAssert` tests. |
+| [`hello-world`](hello-world/) | Routing (`:param`, query params), JSON decoding/validation, `IntoResponse.withStatus`, ambient cookies/headers via `Res`, `timingHeader` + `requestLogger`, and 100% pure tests with `TestClient` & `TestEffects`. |
+| [`custom-effects`](custom-effects/) | Defining your own domain algebraic effects (`BookmarkStore`, `Notifier`), Bearer auth (`Auth.bearer`) & role checks on a protected sub-router, thread-safe live IO handlers, and **zero-IO pure end-to-end HTTP tests**. |
+| [`sqlite-notes`](sqlite-notes/) | Persistent REST API backed by embedded SQLite and typed `Weft.Sql.*` (`Col`/`Table`/`Query`/`Insert`/`Update`), `Migration.runAll`, `Db.transactionHttp` atomic batch rollback on `HttpError`/`DbError`, `Middleware.dbErrorToHttp` (`409 Conflict`), `Cors.middleware`, security headers, `Auth.bearer` RBAC, and `DbTest.withMigratedSqlite` / `Sqlite.withInMemory` + `TestAssert` tests. |
 | [`background-jobs`](background-jobs/) | HTTP API dispatching immediate & delayed jobs via `JobQueue`, Java 21 virtual-thread `JobWorker` pool, exponential backoff retries via `JobError`, and deterministic zero-sleep pure worker tests with `JobStore.runPure` & `TestEffects.runManualClock`. |
-| [`html-ssr`](html-ssr/) | Ergonomic server-rendered HTML with the pure `Weft.View` builder (`View.pageWithHead`, `clsIf`, `each`, `whenSome`), form handling, `Middleware.errorHtml`, and pure zero-IO SSR tests. |
-| [`ecommerce`](ecommerce/) | Full **Weft Commerce** platform: Magento CE 2.4.x parity, 19 algebraic-effect domain stores, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable payment drivers, GraphQL, Admin REST API, 84 dual-mode E2E behaviors (`E2E_MODE=pure\|real\|both`), and `/_behaviors` Living Behavior Portal. |
+| [`html-ssr`](html-ssr/) | Ergonomic server-rendered HTML with the pure `Weft.View` builder (`View.pageWithHead` returning `View`, `clsIf`, `each`, `whenSome`), form handling, `Middleware.errorHtml`, and pure zero-IO SSR tests. |
+| [`ecommerce`](ecommerce/) | Full **Weft Electronics** commerce platform (inspired by Magento CE & Shopify): 24 algebraic-effect domain stores across 58 strictly verified SQLite tables (`DbTest.assertSchemaStrict`), Vertical Slices, SSR + HTMX, SQLite WAL, pluggable payment drivers, GraphQL, JWT Admin REST API, 145 dual-mode E2E tests / 135 living behaviors (`E2E_MODE=pure\|real\|both`), and `/_behaviors` Living Behavior Portal. |
 
 ## Running Any Example
 

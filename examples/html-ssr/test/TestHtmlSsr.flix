@@ -46,7 +46,7 @@ mod TestHtmlSsr {
                 let browser = TestSession.make(rc);
 
                 Behavior.action("Submit toggle form for task #1 and follow redirect", () -> {
-                    let rToggle = TestSession.postText("/tasks/1/toggle", "", app, browser);
+                    let rToggle = TestSession.post("/tasks/1/toggle", app, browser);
                     TestAssert.redirectsTo("/", rToggle);
                     let rAfterToggle = TestSession.follow(rToggle, app, browser);
                     TestAssert.ok(rAfterToggle);
@@ -86,7 +86,7 @@ mod TestHtmlSsr {
             Behavior.recordPure("Form Validation", "Visitor", "Toggling a non-existent task returns 404 Not Found", baseApp, app -> region rc {
                 let browser = TestSession.make(rc);
                 Behavior.action("POST /tasks/999/toggle for an unknown task ID", () -> {
-                    let res = TestSession.postText("/tasks/999/toggle", "", app, browser);
+                    let res = TestSession.post("/tasks/999/toggle", app, browser);
                     TestAssert.notFound(res)
                 })
             })

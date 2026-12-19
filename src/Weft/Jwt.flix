@@ -1,16 +1,18 @@
 pub mod Weft.Jwt {
     use Time.Clock
+    use Weft.Auth
+    use Weft.Auth.Principal
     use Weft.Body
     use Weft.Cache
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Crypto
+    use Weft.Handler
     use Weft.HttpClient
+    use Weft.HttpError
     use Weft.Json
     use Weft.Jwt
     use Weft.Jwt.JwtClaims
     use Weft.Jwt.JwtValidation
-    use Weft.Principal
+    use Weft.Req
 
     import java.util.Objects
     import java.lang.Exception
@@ -23,19 +25,11 @@ pub mod Weft.Jwt {
     import java.security.spec.X509EncodedKeySpec
 
     ///
-    /// Parsed RFC 7519 JWT payload claims.
+    /// Parsed RFC 7519 JWT payload claims backed by a single canonical `Json` object
+    /// so `withSubject`/`withClaim`/etc. and accessors can never drift out of sync.
     ///
     pub enum JwtClaims {
-        case JwtClaims({
-            subject      = Option[String],
-            issuer       = Option[String],
-            audience     = Option[String],
-            expiresAtSec = Option[Int64],
-            notBeforeSec = Option[Int64],
-            issuedAtSec  = Option[Int64],
-            jwtId        = Option[String],
-            raw          = Json
-        })
+        case JwtClaims(Json)
     }
 
     ///
@@ -53,63 +47,47 @@ pub mod Weft.Jwt {
     // --- Claims Construction & Inspection ---
 
     pub def claims(): JwtClaims =
-        JwtClaims.JwtClaims({
-            subject      = None,
-            issuer       = None,
-            audience     = None,
-            expiresAtSec = None,
-            notBeforeSec = None,
-            issuedAtSec  = None,
-            jwtId        = None,
-            raw          = Json.obj(Nil)
-        })
+        JwtClaims.JwtClaims(Json.obj(Nil))
 
     pub def withSubject(sub: String, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ subject = Some(sub), raw = setJsonField("sub", Json.str(sub), r#raw) | r })
+        withClaim("sub", Json.str(sub), c)
 
     pub def withIssuer(iss: String, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ issuer = Some(iss), raw = setJsonField("iss", Json.str(iss), r#raw) | r })
+        withClaim("iss", Json.str(iss), c)
 
     pub def withAudience(aud: String, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ audience = Some(aud), raw = setJsonField("aud", Json.str(aud), r#raw) | r })
+        withClaim("aud", Json.str(aud), c)
 
     pub def withExpiresAt(epochSec: Int64, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ expiresAtSec = Some(epochSec), raw = setJsonField("exp", Json.int64(epochSec), r#raw) | r })
+        withClaim("exp", Json.int64(epochSec), c)
 
     pub def withNotBefore(epochSec: Int64, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ notBeforeSec = Some(epochSec), raw = setJsonField("nbf", Json.int64(epochSec), r#raw) | r })
+        withClaim("nbf", Json.int64(epochSec), c)
 
     pub def withIssuedAt(epochSec: Int64, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ issuedAtSec = Some(epochSec), raw = setJsonField("iat", Json.int64(epochSec), r#raw) | r })
+        withClaim("iat", Json.int64(epochSec), c)
 
     pub def withJwtId(jti: String, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ jwtId = Some(jti), raw = setJsonField("jti", Json.str(jti), r#raw) | r })
+        withClaim("jti", Json.str(jti), c)
 
     pub def withClaim(key: String, valJson: Json, c: JwtClaims): JwtClaims =
-        let JwtClaims.JwtClaims(r) = c;
-        JwtClaims.JwtClaims({ raw = setJsonField(key, valJson, r#raw) | r })
+        let JwtClaims.JwtClaims(raw) = c;
+        JwtClaims.JwtClaims(setJsonField(key, valJson, raw))
 
-    pub def subject(c: JwtClaims): Option[String]    = let JwtClaims.JwtClaims(r) = c; r#subject
-    pub def issuer(c: JwtClaims): Option[String]     = let JwtClaims.JwtClaims(r) = c; r#issuer
-    pub def audience(c: JwtClaims): Option[String]   = let JwtClaims.JwtClaims(r) = c; r#audience
-    pub def expiresAt(c: JwtClaims): Option[Int64]   = let JwtClaims.JwtClaims(r) = c; r#expiresAtSec
-    pub def notBefore(c: JwtClaims): Option[Int64]   = let JwtClaims.JwtClaims(r) = c; r#notBeforeSec
-    pub def issuedAt(c: JwtClaims): Option[Int64]    = let JwtClaims.JwtClaims(r) = c; r#issuedAtSec
-    pub def jwtId(c: JwtClaims): Option[String]      = let JwtClaims.JwtClaims(r) = c; r#jwtId
-    pub def rawJson(c: JwtClaims): Json              = let JwtClaims.JwtClaims(r) = c; r#raw
+    pub def subject(c: JwtClaims): Option[String]    = claimString("sub", c)
+    pub def issuer(c: JwtClaims): Option[String]     = claimString("iss", c)
+    pub def audience(c: JwtClaims): Option[String]   = extractAudience(rawJson(c))
+    pub def expiresAt(c: JwtClaims): Option[Int64]   = Option.flatMap(Json.asInt64, Json.getField("exp", rawJson(c)))
+    pub def notBefore(c: JwtClaims): Option[Int64]   = Option.flatMap(Json.asInt64, Json.getField("nbf", rawJson(c)))
+    pub def issuedAt(c: JwtClaims): Option[Int64]    = Option.flatMap(Json.asInt64, Json.getField("iat", rawJson(c)))
+    pub def jwtId(c: JwtClaims): Option[String]      = claimString("jti", c)
+    pub def rawJson(c: JwtClaims): Json              = let JwtClaims.JwtClaims(raw) = c; raw
 
     pub def claimString(key: String, c: JwtClaims): Option[String] =
         Option.flatMap(Json.asString, Json.getField(key, rawJson(c)))
 
     ///
-    /// Converts verified `JwtClaims` into a `Weft.Principal` (reading `sub`, `name`/`email`,
+    /// Converts verified `JwtClaims` into a `Weft.Auth.Principal` (reading `sub`, `name`/`email`,
     /// and optional `roles` string array). Returns `None` if `sub` is absent.
     ///
     pub def toPrincipal(c: JwtClaims): Option[Principal] =
@@ -124,7 +102,7 @@ pub mod Weft.Jwt {
                     case Some(xs) => List.filterMap(Json.asString, xs)
                     case None     => Nil
                 };
-                Some(Principal.make(sub, displayName, roleList))
+                Some(Auth.makePrincipal(sub, displayName, roleList))
         }
 
     // --- Validation Config ---
@@ -328,13 +306,13 @@ pub mod Weft.Jwt {
             match cachedOpt {
                 case Some(j) => parseJwks(j)
                 case None =>
-                    match HttpClient.send(ClientRequest.get(jwksUrl)) {
+                    match HttpClient.send(HttpClient.getReq(jwksUrl)) {
                         case Err(e) => Err("Failed to fetch JWKS from ${jwksUrl}: ${e}")
                         case Ok(resp) =>
-                            if (not ClientResponse.isSuccess(resp))
-                                Err("JWKS endpoint returned HTTP ${ClientResponse.status(resp)}")
+                            if (not HttpClient.resIsSuccess(resp))
+                                Err("JWKS endpoint returned HTTP ${HttpClient.resStatus(resp)}")
                             else
-                                match ClientResponse.parseJson(resp) {
+                                match HttpClient.resParseJson(resp) {
                                     case Err(e) => Err("Invalid JWKS JSON: ${e}")
                                     case Ok(j) =>
                                         Cache.putJson(cacheKey, j, Int64.max(1000i64, cacheTtlMs));
@@ -448,13 +426,9 @@ pub mod Weft.Jwt {
 
     def validateClaims(v: JwtValidation, payload: Json, nowSec: Int64): Result[String, JwtClaims] = {
         let JwtValidation.JwtValidation(cfg) = v;
-        let subOpt = Option.flatMap(Json.asString, Json.getField("sub", payload));
         let issOpt = Option.flatMap(Json.asString, Json.getField("iss", payload));
-        let audOpt = extractAudience(payload);
         let expOpt = Option.flatMap(Json.asInt64, Json.getField("exp", payload));
         let nbfOpt = Option.flatMap(Json.asInt64, Json.getField("nbf", payload));
-        let iatOpt = Option.flatMap(Json.asInt64, Json.getField("iat", payload));
-        let jtiOpt = Option.flatMap(Json.asString, Json.getField("jti", payload));
 
         let expOk = match expOpt {
             case None => not cfg#requireExpiration
@@ -482,16 +456,7 @@ pub mod Weft.Jwt {
         else if (not audOk)
             Err("JWT audience mismatch")
         else
-            Ok(JwtClaims.JwtClaims({
-                subject      = subOpt,
-                issuer       = issOpt,
-                audience     = audOpt,
-                expiresAtSec = expOpt,
-                notBeforeSec = nbfOpt,
-                issuedAtSec  = iatOpt,
-                jwtId        = jtiOpt,
-                raw          = payload
-            }))
+            Ok(JwtClaims.JwtClaims(payload))
     }
 
     def extractAudience(payload: Json): Option[String] =
@@ -516,5 +481,44 @@ pub mod Weft.Jwt {
             case Some(m) => Json.JObject(Map.insert(key, value, m))
             case None    => Json.obj((key, value) :: Nil)
         }
+
+    // --- Route Middleware (for `Router.withMiddleware`) ---
+
+    ///
+    /// Route middleware discharging `Auth` by verifying an HS256 Bearer JWT against `secret`
+    /// and `validation` (using `Clock`), mapping verified claims to a `Principal` via `toPrincipal`.
+    ///
+    pub def hs256Auth(
+        secret: String,
+        validation: JwtValidation,
+        toPrincipal: JwtClaims -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + {Req, HttpError, Clock} + ef2] = () ->
+        Auth.runWithBearer(token ->
+            match verifyHs256(secret, validation, token) {
+                case Ok(claims) => toPrincipal(claims)
+                case Err(_)     => None
+            },
+            h
+        )
+
+    ///
+    /// Route middleware discharging `Auth` by verifying an `RS256` / `EdDSA` Bearer JWT
+    /// against a cached remote JWKS URL (via `HttpClient` + `Cache` + `Clock`).
+    ///
+    pub def jwksAuth(
+        jwksUrl: String,
+        cacheTtlMs: Int64,
+        validation: JwtValidation,
+        toPrincipal: JwtClaims -> Option[Principal] \ ef2,
+        h: Handler[ef1]
+    ): Handler[(ef1 - Auth) + {Req, HttpError, HttpClient, Cache, Clock} + ef2] = () ->
+        Auth.runWithBearer(token ->
+            match verifyWithJwksUrl(jwksUrl, cacheTtlMs, validation, token) {
+                case Ok(claims) => toPrincipal(claims)
+                case Err(_)     => None
+            },
+            h
+        )
 
 }

@@ -7,9 +7,9 @@ pub mod Weft.TestEffects {
     use Weft.Random
     use Weft.RateLimiter
     use Weft.SessionStore
-    use Weft.Span
     use Weft.StaticStore
     use Weft.Tracing
+    use Weft.Tracing.Span
 
     ///
     /// Pure handler for Flix's `Logger` effect that discards all log messages.
@@ -128,7 +128,7 @@ pub mod Weft.TestEffects {
                     SessionStore.runPure(() ->
                         Cache.runPure(() ->
                             RateLimiter.runPure(() ->
-                                StaticStore.runPure(staticAssets, f)
+                                StaticStore.runPureWith(staticAssets, f)
                             )
                         )
                     )

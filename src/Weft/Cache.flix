@@ -1,18 +1,17 @@
 pub mod Weft.Cache {
     use Time.Clock
     use Weft.Cache
+    use Weft.Cache.Memory
     use Weft.Db
     use Weft.DbError
-    use Weft.InMemoryCache
+    use Weft.Internal.SyncCell
     use Weft.Json
     use Weft.Migration
     use Weft.Random
     use Weft.Row
     use Weft.SqlValue
 
-    import java.lang.Exception
     import java.lang.Throwable
-    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Algebraic effect for key-value caching with TTLs, `remember` compute-on-miss,
@@ -31,6 +30,16 @@ pub mod Weft.Cache {
         def pruneExpired(nowMs: Int64): Int32
         def acquireLock(name: String, owner: String, expiresAtMs: Int64, nowMs: Int64): Bool
         def releaseLock(name: String, owner: String): Bool
+    }
+
+    ///
+    /// Thread-safe concurrent in-memory cache and lock store for virtual-thread servers.
+    ///
+    pub enum Memory {
+        case Memory(
+            Int32,
+            SyncCell[(Map[String, (String, Option[Int64])], Map[String, (String, Int64)])]
+        )
     }
 
     // --- Ergonomic String / JSON Helpers ---
@@ -146,24 +155,36 @@ pub mod Weft.Cache {
     def rethrow(ex: Throwable): a =
         unsafe IO { throw ex }
 
+    def withLockResult(
+        name: String,
+        owner: String,
+        ttlMs: Int64,
+        f: Unit -> Result[e, a] \ ef
+    ): Option[Result[e, a]] \ ef + {Cache, Clock} =
+        if (tryLock(name, owner, ttlMs)) {
+            let outcome = try {
+                f()
+            } catch {
+                case ex: Throwable =>
+                    let _ = unlock(name, owner);
+                    rethrow(ex)
+            };
+            let _ = unlock(name, owner);
+            Some(outcome)
+        } else {
+            None
+        }
+
     ///
     /// Runs `f` while holding an atomic lock `name` (with explicit `owner` token) for up to `ttlMs`.
     /// Returns `Some(result)` if the lock was acquired, or `None` if already locked.
     /// Guarantees the lock is released on normal return or JVM `Throwable`.
     ///
     pub def withLockOwner(name: String, owner: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock} =
-        if (tryLock(name, owner, ttlMs)) {
-            try {
-                let res = f();
-                let _ = unlock(name, owner);
-                Some(res)
-            } catch {
-                case ex: Throwable =>
-                    let _ = unlock(name, owner);
-                    rethrow(ex)
-            }
-        } else {
-            None
+        match withLockResult(name, owner, ttlMs, () -> Ok(f())) {
+            case None         => None
+            case Some(Ok(v))  => Some(v)
+            case Some(Err(_)) => unreachable!()
         }
 
     ///
@@ -171,158 +192,43 @@ pub mod Weft.Cache {
     /// (before re-aborting) or throws a JVM `Throwable`.
     ///
     pub def withLockOwnerAbort(name: String, owner: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Abort} =
-        if (tryLock(name, owner, ttlMs)) {
+        match withLockResult(name, owner, ttlMs, () ->
             run {
-                try {
-                    let res = f();
-                    let _ = unlock(name, owner);
-                    Some(res)
-                } catch {
-                    case ex: Throwable =>
-                        let _ = unlock(name, owner);
-                        rethrow(ex)
-                }
+                Ok(f())
             } with handler Abort {
-                def abort(reason, _k) = {
-                    let _ = unlock(name, owner);
-                    Abort.abort(reason)
-                }
+                def abort(reason, _k) = Err(reason)
             }
-        } else {
-            None
+        ) {
+            case None              => None
+            case Some(Ok(v))       => Some(v)
+            case Some(Err(reason)) => Abort.abort(reason)
         }
 
     ///
     /// Runs `f` while holding an atomic lock `name` using a freshly generated `Random` owner token.
     /// Returns `Some(result)` if the lock was acquired, or `None` if another worker holds it.
     ///
-    pub def withLock(name: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Random} = {
-        let owner = Random.tokenBase64Url(16);
-        withLockOwner(name, owner, ttlMs, f)
-    }
+    pub def withLock(name: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Random} =
+        withLockOwner(name, Random.tokenBase64Url(16), ttlMs, f)
 
     ///
     /// Like `withLock`, additionally releasing the lock if `f` aborts via `Abort` or throws a JVM `Throwable`.
     ///
-    pub def withLockAbort(name: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Random, Abort} = {
-        let owner = Random.tokenBase64Url(16);
-        withLockOwnerAbort(name, owner, ttlMs, f)
-    }
+    pub def withLockAbort(name: String, ttlMs: Int64, f: Unit -> a \ ef): Option[a] \ ef + {Cache, Clock, Random, Abort} =
+        withLockOwnerAbort(name, Random.tokenBase64Url(16), ttlMs, f)
 
-    // --- Internal Expiration Helpers ---
+    // --- Shared Pure In-Memory State Machine ---
+
+    type alias CacheEntries = Map[String, (String, Option[Int64])]
+    type alias CacheLocks   = Map[String, (String, Int64)]
+    type alias CacheState   = (CacheEntries, CacheLocks)
 
     def isExpiredOpt(nowMs: Int64, expiresOpt: Option[Int64]): Bool = match expiresOpt {
         case None        => false
         case Some(expMs) => nowMs >= expMs
     }
 
-    // --- 1. Pure Region-Scoped Backend (Zero IO!) ---
-
-    ///
-    /// 100% pure in-memory `Cache` handler backed by a local `region rc`.
-    /// Ideal for zero-IO deterministic tests!
-    ///
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - Cache) =
-        region rc {
-            let entries = Ref.fresh(rc, Map.empty());
-            let locks = Ref.fresh(rc, Map.empty());
-            run {
-                f()
-            } with handler Cache {
-                def getRaw(key, nowMs, k) =
-                    match Map.get(key, Ref.get(entries)) {
-                        case None => k(None)
-                        case Some((v, expOpt)) =>
-                            if (isExpiredOpt(nowMs, expOpt)) {
-                                Ref.transform(m -> Map.remove(key, m), entries);
-                                k(None)
-                            } else {
-                                k(Some(v))
-                            }
-                    }
-                def putRaw(key, value, expOpt, k) = {
-                    Ref.transform(m -> Map.insert(key, (value, expOpt), m), entries);
-                    k()
-                }
-                def forget(key, k) = {
-                    Ref.transform(m -> Map.remove(key, m), entries);
-                    k()
-                }
-                def clear(k) = {
-                    Ref.put(Map.empty(), entries);
-                    Ref.put(Map.empty(), locks);
-                    k()
-                }
-                def pruneExpired(nowMs, k) = {
-                    let curE = Ref.get(entries);
-                    let remE = Map.filter(match (_, expOpt) -> not isExpiredOpt(nowMs, expOpt), curE);
-                    let removedE = Map.size(curE) - Map.size(remE);
-                    Ref.put(remE, entries);
-
-                    let curL = Ref.get(locks);
-                    let remL = Map.filter(match (_, expMs) -> nowMs < expMs, curL);
-                    let removedL = Map.size(curL) - Map.size(remL);
-                    Ref.put(remL, locks);
-                    k(removedE + removedL)
-                }
-                def acquireLock(name, owner, expMs, nowMs, k) = {
-                    let acquired = match Map.get(name, Ref.get(locks)) {
-                        case Some((curOwner, curExp)) if nowMs < curExp and curOwner != owner =>
-                            false
-                        case _ =>
-                            Ref.transform(m -> Map.insert(name, (owner, expMs), m), locks);
-                            true
-                    };
-                    k(acquired)
-                }
-                def releaseLock(name, owner, k) = {
-                    let released = match Map.get(name, Ref.get(locks)) {
-                        case Some((curOwner, _)) if curOwner == owner =>
-                            Ref.transform(m -> Map.remove(name, m), locks);
-                            true
-                        case _ =>
-                            false
-                    };
-                    k(released)
-                }
-            }
-        }
-
-    // --- 2. Thread-Safe Concurrent In-Memory Backend ---
-
-    ///
-    /// Creates a new thread-safe bounded `InMemoryCache` (default capacity: 100,000 entries)
-    /// for virtual-thread servers.
-    ///
-    pub def makeInMemory(): InMemoryCache \ IO =
-        makeInMemoryWithCapacity(100000)
-
-    ///
-    /// Creates a thread-safe `InMemoryCache` bounded to at most `maxEntries` cached keys,
-    /// pruning expired keys and evicting an entry when capacity is reached.
-    ///
-    pub def makeInMemoryWithCapacity(maxEntries: Int32): InMemoryCache \ IO =
-        InMemoryCache.InMemoryCache(
-            new ReentrantLock(),
-            Int32.max(1, maxEntries),
-            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) },
-            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
-        )
-
-    def withMutex(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
-        lock.lock();
-        try {
-            let r = action();
-            lock.unlock();
-            r
-        } catch {
-            case ex: Throwable =>
-                lock.unlock();
-                throw ex
-        }
-    }
-
-    def evictOneCacheEntry(m: Map[String, (String, Option[Int64])]): Map[String, (String, Option[Int64])] = {
+    def evictOneCacheEntry(m: CacheEntries): CacheEntries = {
         // Prefer evicting the earliest-expiring TTL entry; otherwise evict the first key.
         let bestTtl = Map.foldLeftWithKey((acc, k, entry) -> {
             let (_, expOpt) = entry;
@@ -342,100 +248,128 @@ pub mod Weft.Cache {
         }
     }
 
+    def stepGetRaw(key: String, nowMs: Int64, state: CacheState): (Option[String], CacheState) = {
+        let (entries, locks) = state;
+        match Map.get(key, entries) {
+            case None => (None, state)
+            case Some((v, expOpt)) =>
+                if (isExpiredOpt(nowMs, expOpt)) (None, (Map.remove(key, entries), locks))
+                else (Some(v), state)
+        }
+    }
+
+    def stepPutRaw(
+        maxEntriesOpt: Option[Int32],
+        key: String,
+        value: String,
+        expOpt: Option[Int64],
+        state: CacheState
+    ): (Unit, CacheState) = {
+        let (entries, locks) = state;
+        let prepared = match maxEntriesOpt {
+            case Some(maxEntries) if not Map.memberOf(key, entries) and Map.size(entries) >= maxEntries =>
+                evictOneCacheEntry(entries)
+            case _ =>
+                entries
+        };
+        ((), (Map.insert(key, (value, expOpt), prepared), locks))
+    }
+
+    def stepForget(key: String, state: CacheState): (Unit, CacheState) = {
+        let (entries, locks) = state;
+        ((), (Map.remove(key, entries), locks))
+    }
+
+    def stepClear(_state: CacheState): (Unit, CacheState) =
+        ((), (Map.empty(), Map.empty()))
+
+    def stepPruneExpired(nowMs: Int64, state: CacheState): (Int32, CacheState) = {
+        let (entries, locks) = state;
+        let remE = Map.filter(match (_, expOpt) -> not isExpiredOpt(nowMs, expOpt), entries);
+        let remL = Map.filter(match (_, expMs) -> nowMs < expMs, locks);
+        let removed = (Map.size(entries) - Map.size(remE)) + (Map.size(locks) - Map.size(remL));
+        (removed, (remE, remL))
+    }
+
+    def stepAcquireLock(name: String, owner: String, expMs: Int64, nowMs: Int64, state: CacheState): (Bool, CacheState) = {
+        let (entries, locks) = state;
+        match Map.get(name, locks) {
+            case Some((curOwner, curExp)) if nowMs < curExp and curOwner != owner =>
+                (false, state)
+            case _ =>
+                (true, (entries, Map.insert(name, (owner, expMs), locks)))
+        }
+    }
+
+    def stepReleaseLock(name: String, owner: String, state: CacheState): (Bool, CacheState) = {
+        let (entries, locks) = state;
+        match Map.get(name, locks) {
+            case Some((curOwner, _)) if curOwner == owner =>
+                (true, (entries, Map.remove(name, locks)))
+            case _ =>
+                (false, state)
+        }
+    }
+
+    def modifyRef(stateRef: Ref[s, rc], step: s -> (b, s)): b \ {Read[rc], Write[rc]} = {
+        let (res, next) = step(Ref.get(stateRef));
+        Ref.put(next, stateRef);
+        res
+    }
+
+    // --- 1. Pure Region-Scoped Backend (Zero IO!) ---
+
     ///
-    /// Handles `Cache` against a shared thread-safe `InMemoryCache`.
+    /// 100% pure in-memory `Cache` handler backed by a local `region rc`.
+    /// Ideal for zero-IO deterministic tests!
     ///
-    pub def runInMemory(store: InMemoryCache, f: Unit -> a \ ef): a \ (ef - Cache) + IO = {
-        let InMemoryCache.InMemoryCache(lock, maxEntries, entriesRef, locksRef) = store;
+    pub def runPure(f: Unit -> a \ ef): a \ (ef - Cache) =
+        region rc {
+            let stateRef = Ref.fresh(rc, (Map.empty(), Map.empty()));
+            run {
+                f()
+            } with handler Cache {
+                def getRaw(key, nowMs, k)                 = k(modifyRef(stateRef, s -> stepGetRaw(key, nowMs, s)))
+                def putRaw(key, value, expOpt, k)         = k(modifyRef(stateRef, s -> stepPutRaw(None, key, value, expOpt, s)))
+                def forget(key, k)                        = k(modifyRef(stateRef, s -> stepForget(key, s)))
+                def clear(k)                              = k(modifyRef(stateRef, stepClear))
+                def pruneExpired(nowMs, k)                = k(modifyRef(stateRef, s -> stepPruneExpired(nowMs, s)))
+                def acquireLock(name, owner, exp, now, k) = k(modifyRef(stateRef, s -> stepAcquireLock(name, owner, exp, now, s)))
+                def releaseLock(name, owner, k)           = k(modifyRef(stateRef, s -> stepReleaseLock(name, owner, s)))
+            }
+        }
+
+    // --- 2. Thread-Safe Concurrent In-Memory Backend ---
+
+    ///
+    /// Creates a new thread-safe bounded `Cache.Memory` (default capacity: 100,000 entries)
+    /// for virtual-thread servers.
+    ///
+    pub def makeInMemory(): Memory \ IO =
+        makeInMemoryWithCapacity(100000)
+
+    ///
+    /// Creates a thread-safe `Cache.Memory` bounded to at most `maxEntries` cached keys,
+    /// pruning expired keys and evicting an entry when capacity is reached.
+    ///
+    pub def makeInMemoryWithCapacity(maxEntries: Int32): Memory \ IO =
+        Memory.Memory(Int32.max(1, maxEntries), SyncCell.make((Map.empty(), Map.empty())))
+
+    ///
+    /// Handles `Cache` against a shared thread-safe `Cache.Memory`.
+    ///
+    pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - Cache) + IO = {
+        let Memory.Memory(maxEntries, cell) = store;
         run {
             f()
         } with handler Cache {
-            def getRaw(key, nowMs, k) = {
-                let found = withMutex(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        match Map.get(key, Ref.get(entriesRef)) {
-                            case None => None
-                            case Some((v, expOpt)) =>
-                                if (isExpiredOpt(nowMs, expOpt)) {
-                                    Ref.transform(m -> Map.remove(key, m), entriesRef);
-                                    None
-                                } else {
-                                    Some(v)
-                                }
-                        }
-                    }
-                );
-                k(found)
-            }
-            def putRaw(key, value, expOpt, k) = {
-                withMutex(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let cur = Ref.get(entriesRef);
-                    let prepared = if (Map.memberOf(key, cur) or Map.size(cur) < maxEntries)
-                        cur
-                    else
-                        evictOneCacheEntry(cur);
-                    Ref.put(Map.insert(key, (value, expOpt), prepared), entriesRef)
-                });
-                k()
-            }
-            def forget(key, k) = {
-                withMutex(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        Ref.transform(m -> Map.remove(key, m), entriesRef)
-                    }
-                );
-                k()
-            }
-            def clear(k) = {
-                withMutex(lock, () -> unsafe Write[Global] as IO {
-                    Ref.put(Map.empty(), entriesRef);
-                    Ref.put(Map.empty(), locksRef)
-                });
-                k()
-            }
-            def pruneExpired(nowMs, k) = {
-                let removed = withMutex(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let curE = Ref.get(entriesRef);
-                    let remE = Map.filter(match (_, expOpt) -> not isExpiredOpt(nowMs, expOpt), curE);
-                    let removedE = Map.size(curE) - Map.size(remE);
-                    Ref.put(remE, entriesRef);
-
-                    let curL = Ref.get(locksRef);
-                    let remL = Map.filter(match (_, expMs) -> nowMs < expMs, curL);
-                    let removedL = Map.size(curL) - Map.size(remL);
-                    Ref.put(remL, locksRef);
-                    removedE + removedL
-                });
-                k(removed)
-            }
-            def acquireLock(name, owner, expMs, nowMs, k) = {
-                let acquired = withMutex(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        match Map.get(name, Ref.get(locksRef)) {
-                            case Some((curOwner, curExp)) if nowMs < curExp and curOwner != owner =>
-                                false
-                            case _ =>
-                                Ref.transform(m -> Map.insert(name, (owner, expMs), m), locksRef);
-                                true
-                        }
-                    }
-                );
-                k(acquired)
-            }
-            def releaseLock(name, owner, k) = {
-                let released = withMutex(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        match Map.get(name, Ref.get(locksRef)) {
-                            case Some((curOwner, _)) if curOwner == owner =>
-                                Ref.transform(m -> Map.remove(name, m), locksRef);
-                                true
-                            case _ =>
-                                false
-                        }
-                    }
-                );
-                k(released)
-            }
+            def getRaw(key, nowMs, k)                 = k(SyncCell.modify(cell, s -> stepGetRaw(key, nowMs, s)))
+            def putRaw(key, value, expOpt, k)         = k(SyncCell.modify(cell, s -> stepPutRaw(Some(maxEntries), key, value, expOpt, s)))
+            def forget(key, k)                        = k(SyncCell.modify(cell, s -> stepForget(key, s)))
+            def clear(k)                              = k(SyncCell.modify(cell, stepClear))
+            def pruneExpired(nowMs, k)                = k(SyncCell.modify(cell, s -> stepPruneExpired(nowMs, s)))
+            def acquireLock(name, owner, exp, now, k) = k(SyncCell.modify(cell, s -> stepAcquireLock(name, owner, exp, now, s)))
+            def releaseLock(name, owner, k)           = k(SyncCell.modify(cell, s -> stepReleaseLock(name, owner, s)))
         }
     }
 

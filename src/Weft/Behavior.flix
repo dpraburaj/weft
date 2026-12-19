@@ -11,7 +11,7 @@ pub mod Weft.Behavior {
     import java.lang.Exception
     import java.lang.{Object => JObject}
     import java.lang.System
-    import java.lang.Thread
+    import java.lang.Throwable
     import java.nio.charset.StandardCharsets
     import java.nio.file.Files
     import java.nio.file.Paths
@@ -148,17 +148,12 @@ pub mod Weft.Behavior {
     }
 
     // =========================================================================
-    // Thread-Scoped Active Recording Context (Steps + Stages + Auto-Assertions)
+    // Scoped Behavior Recording via Pure `Assert` Interception (Zero Global State!)
     // =========================================================================
 
-    def threadRecKey(): String \ IO =
-        "weft.behavior.rec.${Thread.currentThread().threadId()}"
-
-    def activeStateIO(): Option[RecordingState] \ IO = {
-        let raw = System.getProperties().get(unchecked_cast(threadRecKey() as JObject));
-        if (Objects.isNull(raw)) None
-        else Some(unchecked_cast(raw as RecordingState))
-    }
+    def notePrefix(): String = "__weft_behavior_note__:"
+    def stagePushPrefix(): String = "__weft_behavior_stage_push__:"
+    def stagePopMarker(): String = "__weft_behavior_stage_pop__"
 
     def currentStageIO(stageStack: ArrayList[String]): String \ IO = {
         let sz = stageStack.size();
@@ -175,55 +170,54 @@ pub mod Weft.Behavior {
         out
     }
 
+    def recordNoteIO(stepsList: ArrayList[JObject], pending: ArrayList[String], msg: String): Unit \ IO = {
+        let sz = stepsList.size();
+        if (sz <= 0) {
+            let _ = pending.add(msg);
+            ()
+        } else {
+            let last: BehaviorStep = unchecked_cast(stepsList.get(sz - 1) as BehaviorStep);
+            if (List.memberOf(msg, last#assertions)) ()
+            else {
+                let updated: BehaviorStep = { assertions = List.append(last#assertions, msg :: Nil) | last };
+                let _ = stepsList.set(sz - 1, unchecked_cast(updated as JObject));
+                ()
+            }
+        }
+    }
+
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
+
     ///
     /// Groups the HTTP requests and assertions executed inside `body` under a single
     /// plain-English Product Manager story step (e.g. `Behavior.action("Admin drops stock to 0", () -> ...)`).
     ///
-    pub def action(description: String, body: Unit -> a \ ef): a \ ef + IO = {
-        let pushed = match activeStateIO() {
-            case None => false
-            case Some(RecordingState.RecordingState(_, stageStack, _)) =>
-                let _ = stageStack.add(String.trim(description));
-                true
-        };
-        let res = body();
-        if (pushed) {
-            match activeStateIO() {
-                case None => ()
-                case Some(RecordingState.RecordingState(_, stageStack, _)) =>
-                    let sz = stageStack.size();
-                    if (sz > 0) { let _ = stageStack.remove(sz - 1); () } else ()
-            }
-        } else ();
-        res
+    /// 100% pure (`ef + Assert`, zero `IO` or global thread state): silently passes in plain
+    /// `@Test` runs and is lexically intercepted when running inside `Behavior.withRecording`.
+    ///
+    pub def action(description: String, body: Unit -> a \ ef): a \ ef + Assert = {
+        let trimmed = String.trim(description);
+        Assert.assert(true, RichString.fromString("${stagePushPrefix()}${trimmed}"));
+        try {
+            let res = body();
+            Assert.assert(true, RichString.fromString(stagePopMarker()));
+            res
+        } catch {
+            case ex: Throwable =>
+                Assert.assert(true, RichString.fromString(stagePopMarker()));
+                rethrow(ex)
+        }
     }
 
     ///
     /// Records a passing human-readable assertion on the most recent HTTP step when a behavior
-    /// recording is active on the current thread. Called automatically by `Weft.TestAssert` and `Behavior.verify`.
+    /// recording is active. Called automatically by `Weft.TestAssert` and `Behavior.verify`.
     ///
     pub def noteAssertion(description: String): Unit \ Assert = {
         let msg = String.trim(description);
         if (String.isEmpty(msg)) ()
-        else unchecked_cast((() -> {
-            match activeStateIO() {
-                case None => ()
-                case Some(RecordingState.RecordingState(stepsList, _, pending)) =>
-                    let sz = stepsList.size();
-                    if (sz <= 0) {
-                        let _ = pending.add(msg);
-                        ()
-                    } else {
-                        let last: BehaviorStep = unchecked_cast(stepsList.get(sz - 1) as BehaviorStep);
-                        if (List.memberOf(msg, last#assertions)) ()
-                        else {
-                            let updated: BehaviorStep = { assertions = List.append(last#assertions, msg :: Nil) | last };
-                            let _ = stepsList.set(sz - 1, unchecked_cast(updated as JObject));
-                            ()
-                        }
-                    }
-            }
-        })() as _ \ Assert)
+        else Assert.assert(true, RichString.fromString("${notePrefix()}${msg}"))
     }
 
     ///
@@ -276,34 +270,49 @@ pub mod Weft.Behavior {
     }
 
     ///
-    /// Activates thread-scoped behavior recording (HTTP steps, `Behavior.action` story stages,
+    /// Activates lexically scoped behavior recording (HTTP steps, `Behavior.action` story stages,
     /// and automatic `Weft.TestAssert` / `Behavior.verify` assertions) for the duration of `f`.
+    /// Zero global JVM state — completely safe under failure, exceptions, and parallel test threads.
     ///
     pub def withRecording(
         stepsList: ArrayList[JObject],
         inner: App[ef1],
         f: App[ef1 + IO] -> a \ ef2
-    ): a \ ef2 + IO = {
-        let state = RecordingState.RecordingState(stepsList, new ArrayList(), new ArrayList());
-        let keyObj = unchecked_cast(threadRecKey() as JObject);
-        let _ = System.getProperties().put(keyObj, unchecked_cast(state as JObject));
-        let res = f(wrapRecordingWithState(state, inner));
-        let _ = System.getProperties().remove(keyObj);
-        res
-    }
-
-    ///
-    /// Wraps any `App[ef]` so every HTTP request/response (including query string, request body,
-    /// redirect location, content type, and truncated response body) is transparently captured.
-    ///
-    /// Prefer `withRecording` when you also want automatic `TestAssert` assertion capture and
-    /// `Behavior.action` narrative step grouping.
-    ///
-    pub def wrapRecording(stepsList: ArrayList[JObject], inner: App[ef]): App[ef + IO] =
-        req -> {
-            let state = RecordingState.RecordingState(stepsList, new ArrayList(), new ArrayList());
-            wrapRecordingWithState(state, inner)(req)
+    ): a \ ef2 + {IO, Assert} = {
+        let stageStack: ArrayList[String] = new ArrayList();
+        let pending: ArrayList[String] = new ArrayList();
+        let state = RecordingState.RecordingState(stepsList, stageStack, pending);
+        let notePfx = notePrefix();
+        let pushPfx = stagePushPrefix();
+        let popMark = stagePopMarker();
+        let notePfxLen = String.length(notePfx);
+        let pushPfxLen = String.length(pushPfx);
+        run {
+            f(wrapRecordingWithState(state, inner))
+        } with handler Assert {
+            def assert(cond, msg, k) =
+                if (cond) {
+                    let s = RichString.toString(msg);
+                    if (String.startsWith({prefix = notePfx}, s)) {
+                        recordNoteIO(stepsList, pending, String.drop(notePfxLen, s));
+                        k()
+                    } else if (String.startsWith({prefix = pushPfx}, s)) {
+                        let _ = stageStack.add(String.drop(pushPfxLen, s));
+                        k()
+                    } else if (s == popMark) {
+                        let sz = stageStack.size();
+                        if (sz > 0) { let _ = stageStack.remove(sz - 1); () } else ();
+                        k()
+                    } else {
+                        Assert.assert(true, msg);
+                        k()
+                    }
+                } else {
+                    Assert.assert(false, msg);
+                    k()
+                }
         }
+    }
 
     ///
     /// Extracts all recorded `BehaviorStep`s in chronological order from `stepsList`.
@@ -329,7 +338,7 @@ pub mod Weft.Behavior {
         title: String,
         app: App[ef1],
         scenario: App[ef1 + IO] -> Unit \ ef2
-    ): Unit \ ef2 + IO =
+    ): Unit \ ef2 + {IO, Assert} =
         recordInDir(defaultDir(), false, area, persona, title, app, scenario)
 
     ///
@@ -342,11 +351,12 @@ pub mod Weft.Behavior {
         title: String,
         app: App[ef1],
         scenario: App[ef1 + IO] -> Unit \ ef2
-    ): Unit \ ef2 + IO =
+    ): Unit \ ef2 + {IO, Assert} =
         recordInDir(defaultDir(), true, area, persona, title, app, scenario)
 
     ///
     /// Executes an E2E behavior test against `app` and writes the verified record into `dir`.
+    /// Uses a recursive barrier to prevent Flix from inlining into callers (JVM 64KB method limit).
     ///
     pub def recordInDir(
         dir: String,
@@ -356,7 +366,7 @@ pub mod Weft.Behavior {
         title: String,
         app: App[ef1],
         scenario: App[ef1 + IO] -> Unit \ ef2
-    ): Unit \ ef2 + IO =
+    ): Unit \ ef2 + {IO, Assert} =
         if (System.nanoTime() == 0i64)
             recordInDir(dir, isPure, area, persona, title, app, scenario)
         else {

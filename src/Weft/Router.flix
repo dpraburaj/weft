@@ -1,6 +1,6 @@
 pub mod Weft.Router {
     use Weft.App
-    use Weft.ContractRouter
+    use Weft.Codec.SchemaMeta
     use Weft.Endpoint
     use Weft.Endpoint.EndpointMeta
     use Weft.Handler
@@ -55,7 +55,7 @@ pub mod Weft.Router {
     ///
     /// Registers a route for a specific HTTP `method` and `pattern`.
     /// The handler may return any type implementing `IntoResponse` (`Response`, `Json`,
-    /// `String`, `(Status, Json)`, `(Status, String)`, `Unit`).
+    /// `String`, `View`, `WithStatus[a]`, `Unit`).
     ///
     /// The resulting router's effect set is `ef1 + ef2`.
     ///
@@ -138,17 +138,31 @@ pub mod Weft.Router {
     /// Effects of both routers are combined (`ef1 + ef2`).
     ///
     pub def merge(other: Router[ef2], base: Router[ef1]): Router[ef1 + ef2] =
-        let Router.Router(rs1) = base;
-        let Router.Router(rs2) = other;
-        let w1 = List.map(widenRoute, rs1);
-        let w2 = List.map(widenRoute, rs2);
-        Router.Router(List.append(w1, w2))
+        let Router.Router(revBase) = base;
+        let Router.Router(revOther) = other;
+        let wBase = List.map(widenRoute, revBase);
+        let wOther = List.map(widenRoute, revOther);
+        Router.Router(List.append(wOther, wBase))
 
     ///
-    /// Merges a `ContractRouter` directly into `base`, preserving all its `EndpointMeta` contracts.
+    /// Widens a router's effect row (`Router[ef1] -> Router[ef1 + ef2]`), useful before
+    /// passing heterogeneous sub-routers into homogeneous `Router.concat`.
     ///
-    pub def mergeContract(cr: ContractRouter[ef2], base: Router[ef1]): Router[ef1 + ef2] =
-        merge(ContractRouter.router(cr), base)
+    pub def widen(router: Router[ef1]): Router[ef1 + ef2] =
+        let Router.Router(rs) = router;
+        Router.Router(List.map(widenRoute, rs))
+
+    ///
+    /// Concatenates a list of homogeneous routers (`List[Router[ef]] -> Router[ef]`) in order
+    /// without stacking nested effect-widening closures or boolean unification constraints.
+    ///
+    pub def concat(routers: List[Router[ef]]): Router[ef] = {
+        let revCombined = List.foldLeft((acc, router) -> {
+            let Router.Router(revRs) = router;
+            List.append(revRs, acc)
+        }, Nil, routers);
+        Router.Router(revCombined)
+    }
 
     ///
     /// Prefixes every route (and its `EndpointMeta`) in `sub` with `prefix` (e.g. `"/api/v1"`).
@@ -195,7 +209,7 @@ pub mod Weft.Router {
     /// (useful for debugging or startup banners).
     ///
     pub def describe(router: Router[ef]): List[(String, String)] =
-        let Router.Router(rs) = router;
+        let Router.Router(revRs) = router;
         List.map(r -> {
             let Route.Route(m, pat, _, _, _) = r;
             let label = match m {
@@ -203,7 +217,7 @@ pub mod Weft.Router {
                 case None       => "*"
             };
             (label, pat)
-        }, rs)
+        }, List.reverse(revRs))
 
     ///
     /// Extracts all `EndpointMeta` contracts registered on `router` (including routes implemented
@@ -211,12 +225,18 @@ pub mod Weft.Router {
     /// routes, with all `Router.prefix` and `Router.scope` prefixes automatically applied).
     ///
     pub def endpoints(router: Router[ef]): List[EndpointMeta] = {
-        let Router.Router(rs) = router;
+        let Router.Router(revRs) = router;
         List.filterMap(r -> {
             let Route.Route(_, _, _, metaOpt, _) = r;
             metaOpt
-        }, rs)
+        }, List.reverse(revRs))
     }
+
+    ///
+    /// Collects all distinct named `SchemaMeta` contracts referenced by routes on `router`.
+    ///
+    pub def schemas(router: Router[ef]): List[SchemaMeta] =
+        Endpoint.collectSchemas(endpoints(router))
 
     ///
     /// Derives an OpenAPI 3.1 specification directly from `router`.
@@ -305,8 +325,8 @@ pub mod Weft.Router {
     ///   renders 404 responses consistently with all other errors.
     ///
     pub def toApp(router: Router[ef]): App[(ef - Req - Res) + HttpError] = {
-        let Router.Router(routes) = router;
-        let compiledTrie = buildTrie(routes);
+        let Router.Router(revRoutes) = router;
+        let compiledTrie = buildTrie(List.reverse(revRoutes));
         req -> {
             let reqMethod = Request.method(req);
             let reqSegs = Url.splitPath(Request.path(req));
@@ -355,7 +375,7 @@ pub mod Weft.Router {
         let segs = compilePattern(normalized);
         let newRoute: Route[ef1 + ef2] = Route.Route(m, normalized, segs, metaOpt, () -> checked_ecast(h()));
         let widened = List.map(widenRoute, existing);
-        Router.Router(List.append(widened, newRoute :: Nil))
+        Router.Router(newRoute :: widened)
 
     def widenRoute(r: Route[ef1]): Route[ef1 + ef2] =
         let Route.Route(m, pat, segs, metaOpt, h) = r;

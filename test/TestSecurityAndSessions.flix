@@ -3,33 +3,27 @@ mod TestSecurityAndSessions {
     use Assert.assertFalse
     use Assert.assertTrue
     use Weft.Auth
+    use Weft.Auth.Principal
     use Weft.Body
     use Weft.Cookie
     use Weft.Crypto
     use Weft.Csrf
-    use Weft.CsrfConfig
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
-    use Weft.HtmlDoc
     use Weft.Json
     use Weft.Middleware
-    use Weft.MultipartForm
+    use Weft.Multipart
     use Weft.OptionalAuth
-    use Weft.Principal
     use Weft.Random
     use Weft.Req
     use Weft.Request
     use Weft.Response
     use Weft.Router
     use Weft.Session
-    use Weft.SessionConfig
-    use Weft.SessionData
     use Weft.SessionStore
     use Weft.Status
     use Weft.TestClient
     use Weft.TestEffects
-    use Weft.UploadedFile
     use Weft.View
 
     def extractSessionCookieValue(res: Response): Option[String] =
@@ -45,8 +39,8 @@ mod TestSecurityAndSessions {
         })
 
     def loadUser(uid: String): Option[Principal] = match uid {
-        case "u-1" => Some(Principal.make("u-1", "Ada", "customer" :: "admin" :: Nil))
-        case "u-2" => Some(Principal.make("u-2", "Grace", "customer" :: Nil))
+        case "u-1" => Some(Auth.makePrincipal("u-1", "Ada", "customer" :: "admin" :: Nil))
+        case "u-2" => Some(Auth.makePrincipal("u-2", "Grace", "customer" :: Nil))
         case _     => None
     }
 
@@ -122,7 +116,7 @@ mod TestSecurityAndSessions {
 
     @Test
     def testSessionLifecycleGuestCartLoginRotationFlashAndLogout(): Unit \ Assert = {
-        let cfg = SessionConfig.default("super-secret-session-key") |> SessionConfig.withTtlSeconds(3600);
+        let cfg = Session.config("super-secret-session-key") |> Session.withTtlSeconds(3600);
 
         let app = Router.empty()
             |> Router.get("/browse", () ->
@@ -155,7 +149,7 @@ mod TestSecurityAndSessions {
             })
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.session(cfg);
+            |> Session.middleware(cfg);
 
         region rc {
             let nowMs = Ref.fresh(rc, 1000000i64);
@@ -227,7 +221,7 @@ mod TestSecurityAndSessions {
 
     @Test
     def testSessionStoreInMemoryAndSqlitePersistence(): Unit \ {Assert, IO} = {
-        let s1 = SessionData.make(
+        let s1 = Session.makeData(
             "sid-1",
             Map#{"cart_id" => "c-10"},
             Map#{"info" => "saved"},
@@ -235,7 +229,7 @@ mod TestSecurityAndSessions {
             1000i64,
             1000i64
         );
-        let s1Updated = SessionData.make(
+        let s1Updated = Session.makeData(
             "sid-1",
             Map#{"cart_id" => "c-10", "coupon" => "SAVE10"},
             Map.empty(),
@@ -243,7 +237,7 @@ mod TestSecurityAndSessions {
             1000i64,
             2000i64
         );
-        let sExpired = SessionData.make("sid-old", Map.empty(), Map.empty(), 1500i64, 500i64, 500i64);
+        let sExpired = Session.makeData("sid-old", Map.empty(), Map.empty(), 1500i64, 500i64, 500i64);
 
         // 1. Concurrent InMemory backend
         let mem = SessionStore.makeInMemory();
@@ -261,7 +255,7 @@ mod TestSecurityAndSessions {
         });
 
         // 2. Persistent SQLite backend via Db effect
-        let sqlRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let sqlRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             SessionStore.initSchema();
             SessionStore.runWithDb(() -> {
                 SessionStore.saveSession(s1);
@@ -282,7 +276,7 @@ mod TestSecurityAndSessions {
 
     @Test
     def testOptionalAuthAndSessionAuthMiddleware(): Unit \ Assert = {
-        let cfg = SessionConfig.default("auth-secret");
+        let cfg = Session.config("auth-secret");
 
         let storefront = Router.empty()
             |> Router.get("/home", () -> {
@@ -292,15 +286,15 @@ mod TestSecurityAndSessions {
                 };
                 greeting
             })
-            |> Router.withMiddleware(Middleware.optionalSessionAuth(loadUser));
+            |> Router.withMiddleware(OptionalAuth.session(loadUser));
 
         let apiAccount = Router.empty()
             |> Router.get("/api/me", () -> "user:${Auth.userId()}:${Auth.userName()}")
-            |> Router.withMiddleware(Middleware.sessionAuth(loadUser));
+            |> Router.withMiddleware(Auth.session(loadUser));
 
         let ssrCheckout = Router.empty()
             |> Router.get("/checkout", () -> "checkout:${Auth.userName()}")
-            |> Router.withMiddleware(Middleware.sessionAuthOrRedirect("/login", loadUser));
+            |> Router.withMiddleware(Auth.sessionOrRedirect("/login", loadUser));
 
         let app = Router.empty()
             |> Router.post("/login", () -> { Auth.loginSession("u-1"); "ok" })
@@ -309,7 +303,7 @@ mod TestSecurityAndSessions {
             |> Router.merge(ssrCheckout)
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.session(cfg);
+            |> Session.middleware(cfg);
 
         run {
             // Guest requests
@@ -345,8 +339,8 @@ mod TestSecurityAndSessions {
 
     @Test
     def testCsrfProtectionFormHeaderMultipartAndHtmlHelpers(): Unit \ Assert = {
-        let sessionCfg = SessionConfig.default("csrf-session-secret");
-        let csrfCfg = CsrfConfig.default();
+        let sessionCfg = Session.config("csrf-session-secret");
+        let csrfCfg = Csrf.defaultConfig();
 
         let webRoutes = Router.empty()
             |> Router.get("/form", () -> {
@@ -365,10 +359,10 @@ mod TestSecurityAndSessions {
             |> Router.post("/form", () -> "submitted")
             |> Router.post("/upload", () -> {
                 let form = Req.multipartForm();
-                let f = MultipartForm.requireFile("photo", form);
-                "uploaded:${UploadedFile.fileName(f)}:${UploadedFile.size(f)}"
+                let f = Multipart.requireFile("photo", form);
+                "uploaded:${Multipart.fileName(f)}:${Multipart.fileSize(f)}"
             })
-            |> Router.withMiddleware(Middleware.csrf(csrfCfg));
+            |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
 
         // Webhook route intentionally mounted OUTSIDE CSRF middleware!
         let webhookRoutes = Router.empty()
@@ -385,7 +379,7 @@ mod TestSecurityAndSessions {
             |> Router.merge(webhookRoutes)
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.session(sessionCfg);
+            |> Session.middleware(sessionCfg);
 
         run {
             // 1. GET /form generates CSRF token in session and renders hidden input + meta tag
@@ -447,8 +441,8 @@ mod TestSecurityAndSessions {
 
             // 6. Multipart upload with `_csrf` field + binary file -> 200 OK
             let boundary = "CsrfUploadBoundary";
-            let img = UploadedFile.make("photo", "shoe.png", "image/png", Vector#{-119i8, 80i8, 78i8, 71i8});
-            let mpBody = Weft.Multipart.encode(boundary, ("_csrf", csrfTok) :: Nil, img :: Nil);
+            let img = Multipart.makeUploadedFile("photo", "shoe.png", "image/png", Vector#{-119i8, 80i8, 78i8, 71i8});
+            let mpBody = Multipart.encode(boundary, ("_csrf", csrfTok) :: Nil, img :: Nil);
             let rUploadOk = TestClient.send(
                 Request.post("/upload")
                     |> Request.withCookie("weft_session", sidCookie)

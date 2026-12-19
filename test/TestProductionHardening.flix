@@ -5,34 +5,29 @@ mod TestProductionHardening {
     use Time.Clock
     use Weft.Cache
     use Weft.Cookie
-    use Weft.CorsConfig
+    use Weft.Cors
     use Weft.Db
     use Weft.Db.ConnectionPool
-    use Weft.Db.PoolConfig
-    use Weft.Db.PoolStats
     use Weft.Db.Postgres
-    use Weft.Db.PostgresConfig
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Headers
     use Weft.HttpClient
     use Weft.Job
-    use Weft.JobSpec
     use Weft.JobStore
     use Weft.Json
     use Weft.Middleware
     use Weft.Migration
     use Weft.Multipart
     use Weft.Random
-    use Weft.RateLimitConfig
     use Weft.RateLimiter
     use Weft.Req
     use Weft.Request
     use Weft.Response
     use Weft.Router
     use Weft.ServerConfig
-    use Weft.SessionData
+    use Weft.Session
+    use Weft.Sql.Dialect
     use Weft.SessionStore
     use Weft.SqlValue
     use Weft.Status
@@ -107,7 +102,7 @@ mod TestProductionHardening {
             |> Router.get("/api", () -> "ok")
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.throttle(RateLimitConfig.make(1, 60000i64));
+            |> RateLimiter.middleware(RateLimiter.config(1, 60000i64));
 
         // Direct throttle ignores forged X-Forwarded-For and keys on remoteAddr
         run {
@@ -131,7 +126,7 @@ mod TestProductionHardening {
             |> Router.get("/api", () -> "ok")
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.throttleTrustedProxy("10.0.0.1" :: Nil, RateLimitConfig.make(1, 60000i64));
+            |> RateLimiter.middlewareTrustedProxy("10.0.0.1" :: Nil, RateLimiter.config(1, 60000i64));
 
         run {
             // From trusted proxy 10.0.0.1: two different XFF clients get separate buckets
@@ -173,14 +168,14 @@ mod TestProductionHardening {
 
     @Test
     def testCorsAllowlistSecurityHeadersWithAndRequestId(): Unit \ Assert = {
-        let strictCors = CorsConfig.origins("https://app.example.com" :: "https://admin.example.com" :: Nil)
-            |> CorsConfig.withCredentials(true);
+        let strictCors = Cors.origins("https://app.example.com" :: "https://admin.example.com" :: Nil)
+            |> Cors.withCredentials(true);
 
         let app = Router.empty()
             |> Router.get("/whoami", () -> Option.getWithDefault("none", Req.header("X-Request-Id")))
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.cors(strictCors)
+            |> Cors.middleware(strictCors)
             |> Middleware.securityHeadersWith(Some(31536000), Some("default-src 'self'"))
             |> Middleware.requestId;
 
@@ -217,12 +212,12 @@ mod TestProductionHardening {
         } with Random.runDeterministic(7i64);
 
         // Wildcard CORS never combines "*" with Access-Control-Allow-Credentials: true
-        let badWildcard = CorsConfig.permissive() |> CorsConfig.withCredentials(true);
+        let badWildcard = Cors.permissive() |> Cors.withCredentials(true);
         let wildApp = Router.empty()
             |> Router.get("/ping", () -> "ok")
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.cors(badWildcard);
+            |> Cors.middleware(badWildcard);
         let rWild = wildApp(Request.get("/ping") |> Request.withHeader("Origin", "https://any.example"));
         assertEq(expected = Some("*"), Response.header("Access-Control-Allow-Origin", rWild));
         assertEq(expected = None, Response.header("Access-Control-Allow-Credentials", rWild))
@@ -234,7 +229,7 @@ mod TestProductionHardening {
         let dbFile = new JFile(dir, "weft-hardening-${System.nanoTime()}.db");
         let dbPath = dbFile.getAbsolutePath();
 
-        match Sqlite.open(SqliteConfig.file(dbPath)) {
+        match Sqlite.open(Sqlite.fileConfig(dbPath)) {
             case Err(msg) => Assert.fail("Failed to open SQLite DB: ${msg}")
             case Ok(db) =>
                 let initRes = DbError.runToResult(() -> Sqlite.runWith(db, () -> {
@@ -291,16 +286,16 @@ mod TestProductionHardening {
                     JobStore.runWithDb(() -> {
                         List.forEach(i -> {
                             let _ = JobStore.insertJob(
-                                JobSpec.make("task", Json.obj(("i", Json.int(i)) :: Nil))
-                                    |> JobSpec.withUniqueKey("u-${i}"),
+                                Job.spec("task", Json.obj(("i", Json.int(i)) :: Nil))
+                                    |> Job.withUniqueKey("u-${i}"),
                                 1000i64
                             );
                             ()
                         }, List.range(0, 12));
                         // Duplicate uniqueKey while pending returns existing job without inserting duplicate
                         let dup = JobStore.insertJob(
-                            JobSpec.make("task", Json.obj(("i", Json.int(0)) :: Nil))
-                                |> JobSpec.withUniqueKey("u-0"),
+                            Job.spec("task", Json.obj(("i", Json.int(0)) :: Nil))
+                                |> Job.withUniqueKey("u-0"),
                             1000i64
                         );
                         assertEq(expected = 1i64, Job.id(dup))
@@ -351,13 +346,13 @@ mod TestProductionHardening {
                         let d2 = RateLimiter.hit("k", 2, 5000i64, 1500i64);
                         let d3 = RateLimiter.hit("k", 2, 5000i64, 2000i64);
                         let d4 = RateLimiter.hit("k", 2, 5000i64, 7000i64);
-                        assertTrue(Weft.RateLimitDecision.isAllowed(d1));
-                        assertEq(expected = 1, Weft.RateLimitDecision.remaining(d1));
-                        assertTrue(Weft.RateLimitDecision.isAllowed(d2));
-                        assertEq(expected = 0, Weft.RateLimitDecision.remaining(d2));
-                        assertTrue(Weft.RateLimitDecision.isBlocked(d3));
-                        assertTrue(Weft.RateLimitDecision.isAllowed(d4));
-                        assertEq(expected = 1, Weft.RateLimitDecision.remaining(d4))
+                        assertTrue(RateLimiter.isAllowed(d1));
+                        assertEq(expected = 1, RateLimiter.decisionRemaining(d1));
+                        assertTrue(RateLimiter.isAllowed(d2));
+                        assertEq(expected = 0, RateLimiter.decisionRemaining(d2));
+                        assertTrue(RateLimiter.isBlocked(d3));
+                        assertTrue(RateLimiter.isAllowed(d4));
+                        assertEq(expected = 1, RateLimiter.decisionRemaining(d4))
                     })
                 ));
                 assertTrue(Result.isOk(rlRes));
@@ -380,21 +375,21 @@ mod TestProductionHardening {
             let driver = new JDBC();
             Ok(driver.connect(jdbcUrl, new Properties()))
         };
-        let cfg = PoolConfig.make(2)
-            |> PoolConfig.withMinIdle(1)
-            |> PoolConfig.withValidationTimeoutSec(0)
-            |> PoolConfig.withMaxLifetimeMs(30i64);
+        let cfg = ConnectionPool.config(2)
+            |> ConnectionPool.withMinIdle(1)
+            |> ConnectionPool.withValidationTimeoutSec(0)
+            |> ConnectionPool.withMaxLifetimeMs(30i64);
 
         match ConnectionPool.open(cfg, factory) {
             case Err(msg) => Assert.fail("Pool open failed: ${msg}")
             case Ok(pool) =>
-                assertEq(expected = 1i64, PoolStats.totalCreated(ConnectionPool.stats(pool)));
+                assertEq(expected = 1i64, ConnectionPool.totalCreated(ConnectionPool.stats(pool)));
                 Thread.sleep(50i64);
                 match ConnectionPool.borrow(pool) {
                     case Err((_, e)) => Assert.fail("Borrow failed: ${e}")
                     case Ok(conn) =>
                         // Aged prewarmed connection was evicted and replaced -> totalCreated == 2
-                        assertEq(expected = 2i64, PoolStats.totalCreated(ConnectionPool.stats(pool)));
+                        assertEq(expected = 2i64, ConnectionPool.totalCreated(ConnectionPool.stats(pool)));
                         ConnectionPool.release(pool, conn)
                 };
                 ConnectionPool.close(pool);
@@ -417,9 +412,9 @@ mod TestProductionHardening {
 
         let sessStore = SessionStore.makeInMemoryWithCapacity(2);
         SessionStore.runInMemory(sessStore, () -> {
-            SessionStore.saveSession(SessionData.make("s1", Map.empty(), Map.empty(), 2000i64, 1000i64, 1000i64));
-            SessionStore.saveSession(SessionData.make("s2", Map.empty(), Map.empty(), 5000i64, 1000i64, 1000i64));
-            SessionStore.saveSession(SessionData.make("s3", Map.empty(), Map.empty(), 9000i64, 1000i64, 1000i64));
+            SessionStore.saveSession(Session.makeData("s1", Map.empty(), Map.empty(), 2000i64, 1000i64, 1000i64));
+            SessionStore.saveSession(Session.makeData("s2", Map.empty(), Map.empty(), 5000i64, 1000i64, 1000i64));
+            SessionStore.saveSession(Session.makeData("s3", Map.empty(), Map.empty(), 9000i64, 1000i64, 1000i64));
             assertEq(expected = None, SessionStore.loadSession("s1", 1500i64));
             assertTrue(Option.nonEmpty(SessionStore.loadSession("s2", 1500i64)));
             assertTrue(Option.nonEmpty(SessionStore.loadSession("s3", 1500i64)))
@@ -431,7 +426,7 @@ mod TestProductionHardening {
             let _ = RateLimiter.hit("k2", 5, 5000i64, 1000i64);
             let _ = RateLimiter.hit("k3", 5, 9000i64, 1000i64);
             // k1 had earliest reset -> evicted so peeking shows full allowance again
-            assertEq(expected = 5, Weft.RateLimitDecision.remaining(RateLimiter.peek("k1", 5, 1000i64, 1500i64)))
+            assertEq(expected = 5, RateLimiter.decisionRemaining(RateLimiter.peek("k1", 5, 1000i64, 1500i64)))
         });
 
         // 3. ServerConfig protocol-hardening defaults & reusable JdkHttpClient lifecycle
@@ -452,7 +447,7 @@ mod TestProductionHardening {
             // Skipped locally unless WEFT_TEST_POSTGRES_URL is provided (enabled in GitHub Actions CI)
             ()
         } else {
-            match PostgresConfig.fromDatabaseUrl(envUrl) {
+            match Postgres.fromDatabaseUrl(envUrl) {
                 case Err(e) => Assert.fail("Invalid WEFT_TEST_POSTGRES_URL: ${e}")
                 case Ok(pgCfg) =>
                     match Postgres.open(pgCfg) {
@@ -460,9 +455,9 @@ mod TestProductionHardening {
                         case Ok(pg) =>
                             assertEq(expected = Ok(()), Postgres.ping(pg));
                             let res = DbError.runToResult(() -> Postgres.runWith(pg, () -> {
-                                let _ = Migration.runAllPostgres(
+                                let _ = Migration.runAll(
                                     List.append(
-                                        List.append(JobStore.migrationsPostgres(), Cache.migrations()),
+                                        List.append(JobStore.migrationsFor(Dialect.Postgres), Cache.migrations()),
                                         List.append(RateLimiter.migrations(), SessionStore.migrations())
                                     )
                                 );
@@ -474,14 +469,14 @@ mod TestProductionHardening {
                                 RateLimiter.runWithDb(() -> {
                                     let d1 = RateLimiter.hit("pg-rl-key", 1, 60000i64, 1000i64);
                                     let d2 = RateLimiter.hit("pg-rl-key", 1, 60000i64, 2000i64);
-                                    assertTrue(Weft.RateLimitDecision.isAllowed(d1));
-                                    assertTrue(Weft.RateLimitDecision.isBlocked(d2));
+                                    assertTrue(RateLimiter.isAllowed(d1));
+                                    assertTrue(RateLimiter.isBlocked(d2));
                                     RateLimiter.reset("pg-rl-key")
                                 });
-                                JobStore.runWithPostgresDb(() -> {
+                                JobStore.runWithDb(() -> {
                                     let j = JobStore.insertJob(
-                                        JobSpec.make("pg.skip.locked", Json.obj(("ok", Json.bool(true)) :: Nil))
-                                            |> JobSpec.withQueue("pg-ci"),
+                                        Job.spec("pg.skip.locked", Json.obj(("ok", Json.bool(true)) :: Nil))
+                                            |> Job.withQueue("pg-ci"),
                                         1000i64
                                     );
                                     let claimed = JobStore.claimNext("pg-ci", 2000i64);

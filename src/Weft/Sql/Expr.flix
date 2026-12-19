@@ -2,6 +2,8 @@ pub mod Weft.Sql.Expr {
     use Weft.Sql.Dialect
     use Weft.Sql.Dialect.SqlType
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.NullsOrder
+    use Weft.Sql.Expr.SortDir
     use Weft.Sql.Query
     use Weft.SqlValue
     use Weft.ToSql
@@ -18,6 +20,44 @@ pub mod Weft.Sql.Expr {
     pub enum Expr with Eq {
         case Expr(String, List[SqlValue])
     }
+
+    ///
+    /// SQL `ORDER BY` direction.
+    ///
+    pub enum SortDir with Eq {
+        case Asc
+        case Desc
+    }
+
+    instance ToString[SortDir] {
+        pub def toString(d: SortDir): String = match d {
+            case SortDir.Asc  => "ASC"
+            case SortDir.Desc => "DESC"
+        }
+    }
+
+    pub def asc(): SortDir                  = SortDir.Asc
+    pub def desc(): SortDir                 = SortDir.Desc
+    pub def sortDirToSql(d: SortDir): String = "${d}"
+
+    ///
+    /// SQL `ORDER BY ... NULLS FIRST | NULLS LAST` modifier (supported by SQLite 3.30+ and PostgreSQL).
+    ///
+    pub enum NullsOrder with Eq {
+        case NullsFirst
+        case NullsLast
+    }
+
+    instance ToString[NullsOrder] {
+        pub def toString(n: NullsOrder): String = match n {
+            case NullsOrder.NullsFirst => "NULLS FIRST"
+            case NullsOrder.NullsLast  => "NULLS LAST"
+        }
+    }
+
+    pub def nullsFirst(): NullsOrder                  = NullsOrder.NullsFirst
+    pub def nullsLast(): NullsOrder                   = NullsOrder.NullsLast
+    pub def nullsOrderToSql(n: NullsOrder): String    = "${n}"
 
     ///
     /// Returns the rendered `(sqlFragment, orderedBindParams)` pair.
@@ -230,31 +270,19 @@ pub mod Weft.Sql.Expr {
         likeEscape(colName, "%${escapeLike(substr)}%", "\\")
 
     ///
-    /// Case-insensitive safe escaped prefix match.
+    /// Case-insensitive safe escaped prefix/suffix/substring matches.
     ///
+    def ilikeEscape(colName: String, pattern: String): Expr =
+        Expr.Expr("LOWER(${colName}) LIKE LOWER(?) ESCAPE ?", SqlValue.text(pattern) :: SqlValue.text("\\") :: Nil)
+
     pub def istartsWith(colName: String, prefix: String): Expr =
-        Expr.Expr(
-            "LOWER(${colName}) LIKE LOWER(?) ESCAPE ?",
-            SqlValue.text("${escapeLike(prefix)}%") :: SqlValue.text("\\") :: Nil
-        )
+        ilikeEscape(colName, "${escapeLike(prefix)}%")
 
-    ///
-    /// Case-insensitive safe escaped suffix match.
-    ///
     pub def iendsWith(colName: String, suffix: String): Expr =
-        Expr.Expr(
-            "LOWER(${colName}) LIKE LOWER(?) ESCAPE ?",
-            SqlValue.text("%${escapeLike(suffix)}") :: SqlValue.text("\\") :: Nil
-        )
+        ilikeEscape(colName, "%${escapeLike(suffix)}")
 
-    ///
-    /// Case-insensitive safe escaped substring match.
-    ///
     pub def icontains(colName: String, substr: String): Expr =
-        Expr.Expr(
-            "LOWER(${colName}) LIKE LOWER(?) ESCAPE ?",
-            SqlValue.text("%${escapeLike(substr)}%") :: SqlValue.text("\\") :: Nil
-        )
+        ilikeEscape(colName, "%${escapeLike(substr)}%")
 
     // --- Ranges & Membership (`BETWEEN`, `IN`, Tuple `IN`) ---
 
@@ -319,33 +347,21 @@ pub mod Weft.Sql.Expr {
             Expr.Expr("${ts} NOT IN (${placeholders})", List.append(tp, List.map(ToSql.toSql, vals)))
         }
 
-    ///
-    /// SQL row-value tuple `IN` predicate (SQLAlchemy's `tuple_(a, b).in_([...])`):
-    /// `(c1, c2) IN ((?, ?), (?, ?))` (supported by SQLite 3.15+ and PostgreSQL).
-    /// Returns `1 = 0` safely when `rows` or `cols` is empty.
-    ///
-    pub def tupleIn(cols: List[String], rows: List[List[SqlValue]]): Expr =
+    def tupleMembership(emptySql: String, kw: String, cols: List[String], rows: List[List[SqlValue]]): Expr =
         if (List.isEmpty(cols) or List.isEmpty(rows))
-            Expr.Expr("1 = 0", Nil)
+            Expr.Expr(emptySql, Nil)
         else {
             let lhs = "(" + String.intercalate(", ", cols) + ")";
             let rowPh = "(" + (List.repeat(List.length(cols), "?") |> String.intercalate(", ")) + ")";
             let rhs = List.repeat(List.length(rows), rowPh) |> String.intercalate(", ");
-            Expr.Expr("${lhs} IN (${rhs})", List.flatten(rows))
+            Expr.Expr("${lhs} ${kw} (${rhs})", List.flatten(rows))
         }
 
-    ///
-    /// SQL row-value tuple `NOT IN` predicate. Returns `1 = 1` safely when `rows` or `cols` is empty.
-    ///
+    pub def tupleIn(cols: List[String], rows: List[List[SqlValue]]): Expr =
+        tupleMembership("1 = 0", "IN", cols, rows)
+
     pub def tupleNotIn(cols: List[String], rows: List[List[SqlValue]]): Expr =
-        if (List.isEmpty(cols) or List.isEmpty(rows))
-            Expr.Expr("1 = 1", Nil)
-        else {
-            let lhs = "(" + String.intercalate(", ", cols) + ")";
-            let rowPh = "(" + (List.repeat(List.length(cols), "?") |> String.intercalate(", ")) + ")";
-            let rhs = List.repeat(List.length(rows), rowPh) |> String.intercalate(", ");
-            Expr.Expr("${lhs} NOT IN (${rhs})", List.flatten(rows))
-        }
+        tupleMembership("1 = 1", "NOT IN", cols, rows)
 
     // --- NULL Checks ---
 
@@ -496,40 +512,45 @@ pub mod Weft.Sql.Expr {
     }
 
     ///
-    /// Conjunction (`AND`) of all expressions in `es` (`1 = 1` if empty).
+    /// Joins a list of `Expr`s in a single pass, returning `(joinedSql, flatParams)`.
     ///
-    pub def allOf(es: List[Expr]): Expr = match es {
-        case Nil       => Expr.Expr("1 = 1", Nil)
-        case e :: Nil  => e
-        case many      =>
-            let sql = many |> List.map(e -> {
-                let Expr.Expr(s, _) = e;
-                "(${s})"
-            }) |> String.intercalate(" AND ");
-            let params = many |> List.flatMap(e -> {
-                let Expr.Expr(_, ps) = e;
-                ps
-            });
+    pub def join(sep: String, exprs: List[Expr]): (String, List[SqlValue]) = {
+        let (revSqls, revParamChunks) = List.foldLeft((acc, e) -> {
+            let (ss, ps) = acc;
+            let Expr.Expr(s, p) = e;
+            (s :: ss, p :: ps)
+        }, (Nil, Nil), exprs);
+        (String.intercalate(sep, List.reverse(revSqls)), List.flatten(List.reverse(revParamChunks)))
+    }
+
+    ///
+    /// Renders an optional SQL clause (`" <keyword> <e1><sep><e2>..."`), returning `("", Nil)` if empty.
+    ///
+    pub def renderClause(keyword: String, sep: String, exprs: List[Expr]): (String, List[SqlValue]) =
+        if (List.isEmpty(exprs)) ("", Nil)
+        else {
+            let (s, ps) = join(sep, exprs);
+            (" ${keyword} ${s}", ps)
+        }
+
+    def combineWith(emptySql: String, op: String, es: List[Expr]): Expr = match es {
+        case Nil      => Expr.Expr(emptySql, Nil)
+        case e :: Nil => e
+        case many     =>
+            let wrapped = List.map(e -> { let Expr.Expr(s, p) = e; Expr.Expr("(${s})", p) }, many);
+            let (sql, params) = join(" ${op} ", wrapped);
             Expr.Expr(sql, params)
     }
 
     ///
+    /// Conjunction (`AND`) of all expressions in `es` (`1 = 1` if empty).
+    ///
+    pub def allOf(es: List[Expr]): Expr = combineWith("1 = 1", "AND", es)
+
+    ///
     /// Disjunction (`OR`) of all expressions in `es` (`1 = 0` if empty).
     ///
-    pub def anyOf(es: List[Expr]): Expr = match es {
-        case Nil       => Expr.Expr("1 = 0", Nil)
-        case e :: Nil  => e
-        case many      =>
-            let sql = many |> List.map(e -> {
-                let Expr.Expr(s, _) = e;
-                "(${s})"
-            }) |> String.intercalate(" OR ");
-            let params = many |> List.flatMap(e -> {
-                let Expr.Expr(_, ps) = e;
-                ps
-            });
-            Expr.Expr(sql, params)
-    }
+    pub def anyOf(es: List[Expr]): Expr = combineWith("1 = 0", "OR", es)
 
     ///
     /// Conjunction of all `Some(expr)` elements in `opts` (`1 = 1` if none are present).

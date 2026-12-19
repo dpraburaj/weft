@@ -11,7 +11,7 @@ pub mod Features.StoreViews.StorefrontExtrasFeature {
     use Shared.PricingEngine
     use Shared.PricingEngine.StoreView
     use weft::Weft.App
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.Method
     use weft::Weft.OptionalAuth
@@ -126,7 +126,7 @@ pub mod Features.StoreViews.StorefrontExtrasFeature {
         }
     }
 
-    pub def comparePage(): HtmlDoc \ {OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, CartStore, StoreViewStore, ProductExtrasStore, PricingRuleStore} = {
+    pub def comparePage(): View \ {OptionalAuth, Session, Random, CatalogStore, StoreSettingsStore, CartStore, StoreViewStore, ProductExtrasStore, PricingRuleStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let sv = activeStoreView();
         let effSettings = applyStoreViewSettings(settings, sv);

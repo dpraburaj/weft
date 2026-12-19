@@ -37,12 +37,12 @@ pub mod Weft.Crypto {
         hexEncode(sha256(Body.utf8Bytes(s)))
 
     ///
-    /// Computes the HMAC-SHA256 authentication tag over raw bytes `message` using `secret`.
+    /// Computes the HMAC-SHA256 authentication tag over raw bytes `msg` using raw byte key `key`.
     ///
-    pub def hmacSha256(secret: String, message: Vector[Int8]): Vector[Int8] =
+    pub def hmacSha256Bytes(key: Vector[Int8], msg: Vector[Int8]): Vector[Int8] =
         region rc {
-            let keyArr = Vector.toArray(rc, Body.utf8Bytes(secret));
-            let msgArr = Vector.toArray(rc, message);
+            let keyArr = Vector.toArray(rc, key);
+            let msgArr = Vector.toArray(rc, msg);
             unsafe { Read[Global], IO } {
                 let mac = Mac.getInstance("HmacSHA256");
                 let keySpec = new SecretKeySpec(keyArr, "HmacSHA256");
@@ -51,6 +51,12 @@ pub mod Weft.Crypto {
                 Array.toVector(out)
             }
         }
+
+    ///
+    /// Computes the HMAC-SHA256 authentication tag over raw bytes `message` using `secret`.
+    ///
+    pub def hmacSha256(secret: String, message: Vector[Int8]): Vector[Int8] =
+        hmacSha256Bytes(Body.utf8Bytes(secret), message)
 
     ///
     /// Computes the lowercase hex-encoded HMAC-SHA256 of UTF-8 string `message`.

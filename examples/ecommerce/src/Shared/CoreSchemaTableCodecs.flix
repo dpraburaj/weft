@@ -1,269 +1,262 @@
 pub mod Shared.CoreSchemaTableCodecs {
-    use weft::Weft.Sql.TableCodec
-    use weft::Weft.Sql.TableCodec.TableMeta
+    use weft::Weft.Sql.Schema
+    use weft::Weft.Sql.Schema.{ColumnDef, TableDef}
 
-    // Remaining 15 core SQLite TableCodecs so ALL 58 live SQLite tables are strictly verified.
+    // Declarative Schema.TableDef definitions for the 15 core SQLite tables
+    // verified alongside typed TableCodecs via `DbTest.assertSchemaStrict`.
 
-    pub def allMetas(): List[TableMeta] =
+    def id(name: String): ColumnDef       = Schema.idCol(name)
+    def text(name: String): ColumnDef     = Schema.textCol(name) |> Schema.notNull
+    def textOpt(name: String): ColumnDef  = Schema.textCol(name)
+    def int(name: String): ColumnDef      = Schema.intCol(name) |> Schema.notNull
+    def int64(name: String): ColumnDef    = Schema.bigIntCol(name) |> Schema.notNull
+    def int64Opt(name: String): ColumnDef = Schema.bigIntCol(name)
+
+    pub def allTableDefs(): List[TableDef] =
         List.flatten(
-            catalogAndInventoryMetas() ::
-            cartAndOrderMetas() ::
-            draftAndOpsMetas() ::
+            catalogAndInventoryTableDefs() ::
+            cartAndOrderTableDefs() ::
+            draftAndOpsTableDefs() ::
             Nil
         )
 
-    def catalogAndInventoryMetas(): List[TableMeta] = {
-        let productsCodec: TableCodec[Unit] =
-            TableCodec.make("products", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.textField("sku", _ -> "")
-                |> TableCodec.textField("slug", _ -> "")
-                |> TableCodec.textField("name", _ -> "")
-                |> TableCodec.textField("category", _ -> "")
-                |> TableCodec.textField("vendor", _ -> "")
-                |> TableCodec.textField("status", _ -> "")
-                |> TableCodec.textField("tags", _ -> "")
-                |> TableCodec.textField("description", _ -> "")
-                |> TableCodec.textField("meta_title", _ -> "")
-                |> TableCodec.textField("meta_description", _ -> "")
-                |> TableCodec.int64Field("price_cents", _ -> 0i64)
-                |> TableCodec.nullableInt64Field("compare_at_price_cents", _ -> None)
-                |> TableCodec.intField("stock", _ -> 0)
-                |> TableCodec.nullableTextField("image_mime", _ -> None)
-                |> TableCodec.nullableTextField("image_key", _ -> None)
-                |> TableCodec.textField("product_type", _ -> "")
-                |> TableCodec.textField("tax_class", _ -> "")
-                |> TableCodec.intField("allow_backorders", _ -> 0)
-                |> TableCodec.intField("min_sale_qty", _ -> 1)
-                |> TableCodec.intField("max_sale_qty", _ -> 99)
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.textField("updated_at", _ -> "")
-                |> TableCodec.finish;
+    def catalogAndInventoryTableDefs(): List[TableDef] = {
+        let productsTable =
+            Schema.createTable("products")
+                |> Schema.column(id("id"))
+                |> Schema.column(text("sku"))
+                |> Schema.column(text("slug"))
+                |> Schema.column(text("name"))
+                |> Schema.column(text("category"))
+                |> Schema.column(text("vendor"))
+                |> Schema.column(text("status"))
+                |> Schema.column(text("tags"))
+                |> Schema.column(text("description"))
+                |> Schema.column(text("meta_title"))
+                |> Schema.column(text("meta_description"))
+                |> Schema.column(int64("price_cents"))
+                |> Schema.column(int64Opt("compare_at_price_cents"))
+                |> Schema.column(int("stock"))
+                |> Schema.column(textOpt("image_mime"))
+                |> Schema.column(textOpt("image_key"))
+                |> Schema.column(text("product_type"))
+                |> Schema.column(text("tax_class"))
+                |> Schema.column(int("allow_backorders"))
+                |> Schema.column(int("min_sale_qty"))
+                |> Schema.column(int("max_sale_qty"))
+                |> Schema.column(text("created_at"))
+                |> Schema.column(text("updated_at"));
 
-        let collProductsCodec: TableCodec[Unit] =
-            TableCodec.make("collection_products", _ -> _ -> ())
-                |> TableCodec.int64Field("collection_id", _ -> 0i64)
-                |> TableCodec.int64Field("product_id", _ -> 0i64)
-                |> TableCodec.finish;
+        let collProductsTable =
+            Schema.createTable("collection_products")
+                |> Schema.column(int64("collection_id"))
+                |> Schema.column(int64("product_id"));
 
-        let reviewsCodec: TableCodec[Unit] =
-            TableCodec.make("product_reviews", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("product_id", _ -> 0i64)
-                |> TableCodec.nullableInt64Field("user_id", _ -> None)
-                |> TableCodec.textField("author_name", _ -> "")
-                |> TableCodec.intField("rating", _ -> 5)
-                |> TableCodec.textField("title", _ -> "")
-                |> TableCodec.textField("body", _ -> "")
-                |> TableCodec.intField("verified_buyer", _ -> 0)
-                |> TableCodec.textField("status", _ -> "")
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+        let reviewsTable =
+            Schema.createTable("product_reviews")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("product_id"))
+                |> Schema.column(int64Opt("user_id"))
+                |> Schema.column(text("author_name"))
+                |> Schema.column(int("rating"))
+                |> Schema.column(text("title"))
+                |> Schema.column(text("body"))
+                |> Schema.column(int("verified_buyer"))
+                |> Schema.column(text("status"))
+                |> Schema.column(text("created_at"));
 
-        let wishlistCodec: TableCodec[Unit] =
-            TableCodec.make("wishlist_items", _ -> _ -> _ -> ())
-                |> TableCodec.int64Field("user_id", _ -> 0i64)
-                |> TableCodec.int64Field("product_id", _ -> 0i64)
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+        let wishlistTable =
+            Schema.createTable("wishlist_items")
+                |> Schema.column(int64("user_id"))
+                |> Schema.column(int64("product_id"))
+                |> Schema.column(text("created_at"));
 
-        let invLocCodec: TableCodec[Unit] =
-            TableCodec.make("inventory_locations", _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.textField("name", _ -> "")
-                |> TableCodec.textField("city", _ -> "")
-                |> TableCodec.textField("country", _ -> "")
-                |> TableCodec.intField("is_default", _ -> 0)
-                |> TableCodec.finish;
+        let invLocTable =
+            Schema.createTable("inventory_locations")
+                |> Schema.column(id("id"))
+                |> Schema.column(text("name"))
+                |> Schema.column(text("city"))
+                |> Schema.column(text("country"))
+                |> Schema.column(int("is_default"));
 
-        let invAdjCodec: TableCodec[Unit] =
-            TableCodec.make("inventory_adjustments", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("variant_id", _ -> 0i64)
-                |> TableCodec.textField("location_name", _ -> "")
-                |> TableCodec.intField("delta", _ -> 0)
-                |> TableCodec.intField("new_qty", _ -> 0)
-                |> TableCodec.textField("reason", _ -> "")
-                |> TableCodec.textField("note", _ -> "")
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+        let invAdjTable =
+            Schema.createTable("inventory_adjustments")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("variant_id"))
+                |> Schema.column(text("location_name"))
+                |> Schema.column(int("delta"))
+                |> Schema.column(int("new_qty"))
+                |> Schema.column(text("reason"))
+                |> Schema.column(text("note"))
+                |> Schema.column(text("created_at"));
 
-        TableCodec.meta(productsCodec) ::
-        TableCodec.meta(collProductsCodec) ::
-        TableCodec.meta(reviewsCodec) ::
-        TableCodec.meta(wishlistCodec) ::
-        TableCodec.meta(invLocCodec) ::
-        TableCodec.meta(invAdjCodec) ::
+        productsTable ::
+        collProductsTable ::
+        reviewsTable ::
+        wishlistTable ::
+        invLocTable ::
+        invAdjTable ::
         Nil
     }
 
-    def cartAndOrderMetas(): List[TableMeta] = {
-        let addressesCodec: TableCodec[Unit] =
-            TableCodec.make("customer_addresses", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("user_id", _ -> 0i64)
-                |> TableCodec.textField("label", _ -> "")
-                |> TableCodec.textField("shipping_name", _ -> "")
-                |> TableCodec.textField("address", _ -> "")
-                |> TableCodec.textField("city", _ -> "")
-                |> TableCodec.textField("region", _ -> "")
-                |> TableCodec.textField("postal_code", _ -> "")
-                |> TableCodec.textField("country", _ -> "")
-                |> TableCodec.intField("is_default", _ -> 0)
-                |> TableCodec.finish;
+    def cartAndOrderTableDefs(): List[TableDef] = {
+        let addressesTable =
+            Schema.createTable("customer_addresses")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("user_id"))
+                |> Schema.column(text("label"))
+                |> Schema.column(text("shipping_name"))
+                |> Schema.column(text("address"))
+                |> Schema.column(text("city"))
+                |> Schema.column(text("region"))
+                |> Schema.column(text("postal_code"))
+                |> Schema.column(text("country"))
+                |> Schema.column(int("is_default"));
 
-        let cartItemsCodec: TableCodec[Unit] =
-            TableCodec.make("cart_items", _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.textField("owner_key", _ -> "")
-                |> TableCodec.int64Field("variant_id", _ -> 0i64)
-                |> TableCodec.int64Field("product_id", _ -> 0i64)
-                |> TableCodec.intField("quantity", _ -> 1)
-                |> TableCodec.textField("updated_at", _ -> "")
-                |> TableCodec.finish;
+        let cartItemsTable =
+            Schema.createTable("cart_items")
+                |> Schema.column(text("owner_key"))
+                |> Schema.column(int64("variant_id"))
+                |> Schema.column(int64("product_id"))
+                |> Schema.column(int("quantity"))
+                |> Schema.column(text("updated_at"));
 
-        let ordersCodec: TableCodec[Unit] =
-            TableCodec.make("orders", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.textField("order_number", _ -> "")
-                |> TableCodec.nullableInt64Field("user_id", _ -> None)
-                |> TableCodec.textField("customer_email", _ -> "")
-                |> TableCodec.textField("access_token", _ -> "")
-                |> TableCodec.nullableTextField("idempotency_key", _ -> None)
-                |> TableCodec.textField("payment_method", _ -> "")
-                |> TableCodec.textField("currency_code", _ -> "")
-                |> TableCodec.int64Field("exchange_rate_bps", _ -> 10000i64)
-                |> TableCodec.textField("shipping_name", _ -> "")
-                |> TableCodec.textField("address", _ -> "")
-                |> TableCodec.textField("city", _ -> "")
-                |> TableCodec.textField("region", _ -> "")
-                |> TableCodec.textField("postal_code", _ -> "")
-                |> TableCodec.textField("country", _ -> "")
-                |> TableCodec.textField("billing_name", _ -> "")
-                |> TableCodec.textField("billing_address", _ -> "")
-                |> TableCodec.textField("billing_city", _ -> "")
-                |> TableCodec.textField("billing_region", _ -> "")
-                |> TableCodec.textField("billing_postal_code", _ -> "")
-                |> TableCodec.textField("billing_country", _ -> "")
-                |> TableCodec.textField("shipping_method", _ -> "")
-                |> TableCodec.nullableTextField("promo_code", _ -> None)
-                |> TableCodec.nullableTextField("gift_card_code", _ -> None)
-                |> TableCodec.int64Field("subtotal_cents", _ -> 0i64)
-                |> TableCodec.int64Field("discount_cents", _ -> 0i64)
-                |> TableCodec.int64Field("shipping_cents", _ -> 0i64)
-                |> TableCodec.int64Field("tax_cents", _ -> 0i64)
-                |> TableCodec.int64Field("gift_card_cents", _ -> 0i64)
-                |> TableCodec.int64Field("total_cents", _ -> 0i64)
-                |> TableCodec.int64Field("refunded_cents", _ -> 0i64)
-                |> TableCodec.textField("status", _ -> "")
-                |> TableCodec.textField("financial_status", _ -> "")
-                |> TableCodec.textField("fulfillment_status", _ -> "")
-                |> TableCodec.textField("customer_note", _ -> "")
-                |> TableCodec.textField("internal_note", _ -> "")
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+        let ordersTable =
+            Schema.createTable("orders")
+                |> Schema.column(id("id"))
+                |> Schema.column(text("order_number"))
+                |> Schema.column(int64Opt("user_id"))
+                |> Schema.column(text("customer_email"))
+                |> Schema.column(text("access_token"))
+                |> Schema.column(textOpt("idempotency_key"))
+                |> Schema.column(text("payment_method"))
+                |> Schema.column(text("currency_code"))
+                |> Schema.column(int64("exchange_rate_bps"))
+                |> Schema.column(text("shipping_name"))
+                |> Schema.column(text("address"))
+                |> Schema.column(text("city"))
+                |> Schema.column(text("region"))
+                |> Schema.column(text("postal_code"))
+                |> Schema.column(text("country"))
+                |> Schema.column(text("billing_name"))
+                |> Schema.column(text("billing_address"))
+                |> Schema.column(text("billing_city"))
+                |> Schema.column(text("billing_region"))
+                |> Schema.column(text("billing_postal_code"))
+                |> Schema.column(text("billing_country"))
+                |> Schema.column(text("shipping_method"))
+                |> Schema.column(textOpt("promo_code"))
+                |> Schema.column(textOpt("gift_card_code"))
+                |> Schema.column(int64("subtotal_cents"))
+                |> Schema.column(int64("discount_cents"))
+                |> Schema.column(int64("shipping_cents"))
+                |> Schema.column(int64("tax_cents"))
+                |> Schema.column(int64("gift_card_cents"))
+                |> Schema.column(int64("total_cents"))
+                |> Schema.column(int64("refunded_cents"))
+                |> Schema.column(text("status"))
+                |> Schema.column(text("financial_status"))
+                |> Schema.column(text("fulfillment_status"))
+                |> Schema.column(text("customer_note"))
+                |> Schema.column(text("internal_note"))
+                |> Schema.column(text("created_at"));
 
-        let orderItemsCodec: TableCodec[Unit] =
-            TableCodec.make("order_items", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("order_id", _ -> 0i64)
-                |> TableCodec.int64Field("product_id", _ -> 0i64)
-                |> TableCodec.int64Field("variant_id", _ -> 0i64)
-                |> TableCodec.textField("variant_title", _ -> "")
-                |> TableCodec.textField("sku", _ -> "")
-                |> TableCodec.textField("product_name", _ -> "")
-                |> TableCodec.int64Field("unit_cents", _ -> 0i64)
-                |> TableCodec.intField("quantity", _ -> 1)
-                |> TableCodec.intField("fulfilled_quantity", _ -> 0)
-                |> TableCodec.intField("refunded_quantity", _ -> 0)
-                |> TableCodec.int64Field("line_total_cents", _ -> 0i64)
-                |> TableCodec.textField("modifiers_summary", _ -> "")
-                |> TableCodec.int64Field("modifier_delta_cents", _ -> 0i64)
-                |> TableCodec.finish;
+        let orderItemsTable =
+            Schema.createTable("order_items")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("order_id"))
+                |> Schema.column(int64("product_id"))
+                |> Schema.column(int64("variant_id"))
+                |> Schema.column(text("variant_title"))
+                |> Schema.column(text("sku"))
+                |> Schema.column(text("product_name"))
+                |> Schema.column(int64("unit_cents"))
+                |> Schema.column(int("quantity"))
+                |> Schema.column(int("fulfilled_quantity"))
+                |> Schema.column(int("refunded_quantity"))
+                |> Schema.column(int64("line_total_cents"))
+                |> Schema.column(text("modifiers_summary"))
+                |> Schema.column(int64("modifier_delta_cents"));
 
-        let orderEventsCodec: TableCodec[Unit] =
-            TableCodec.make("order_events", _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("order_id", _ -> 0i64)
-                |> TableCodec.textField("event_type", _ -> "")
-                |> TableCodec.textField("message", _ -> "")
-                |> TableCodec.textField("actor", _ -> "")
-                |> TableCodec.intField("visible_to_customer", _ -> 0)
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+        let orderEventsTable =
+            Schema.createTable("order_events")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("order_id"))
+                |> Schema.column(text("event_type"))
+                |> Schema.column(text("message"))
+                |> Schema.column(text("actor"))
+                |> Schema.column(int("visible_to_customer"))
+                |> Schema.column(text("created_at"));
 
-        TableCodec.meta(addressesCodec) ::
-        TableCodec.meta(cartItemsCodec) ::
-        TableCodec.meta(ordersCodec) ::
-        TableCodec.meta(orderItemsCodec) ::
-        TableCodec.meta(orderEventsCodec) ::
+        addressesTable ::
+        cartItemsTable ::
+        ordersTable ::
+        orderItemsTable ::
+        orderEventsTable ::
         Nil
     }
 
-    def draftAndOpsMetas(): List[TableMeta] = {
-        let draftOrdersCodec: TableCodec[Unit] =
-            TableCodec.make("draft_orders", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.textField("draft_number", _ -> "")
-                |> TableCodec.textField("customer_email", _ -> "")
-                |> TableCodec.textField("customer_name", _ -> "")
-                |> TableCodec.textField("status", _ -> "")
-                |> TableCodec.textField("note", _ -> "")
-                |> TableCodec.int64Field("subtotal_cents", _ -> 0i64)
-                |> TableCodec.int64Field("shipping_cents", _ -> 0i64)
-                |> TableCodec.int64Field("total_cents", _ -> 0i64)
-                |> TableCodec.nullableInt64Field("converted_order_id", _ -> None)
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+    def draftAndOpsTableDefs(): List[TableDef] = {
+        let draftOrdersTable =
+            Schema.createTable("draft_orders")
+                |> Schema.column(id("id"))
+                |> Schema.column(text("draft_number"))
+                |> Schema.column(text("customer_email"))
+                |> Schema.column(text("customer_name"))
+                |> Schema.column(text("status"))
+                |> Schema.column(text("note"))
+                |> Schema.column(int64("subtotal_cents"))
+                |> Schema.column(int64("shipping_cents"))
+                |> Schema.column(int64("total_cents"))
+                |> Schema.column(int64Opt("converted_order_id"))
+                |> Schema.column(text("created_at"));
 
-        let draftOrderItemsCodec: TableCodec[Unit] =
-            TableCodec.make("draft_order_items", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("draft_order_id", _ -> 0i64)
-                |> TableCodec.int64Field("product_id", _ -> 0i64)
-                |> TableCodec.int64Field("variant_id", _ -> 0i64)
-                |> TableCodec.textField("sku", _ -> "")
-                |> TableCodec.textField("title", _ -> "")
-                |> TableCodec.int64Field("unit_cents", _ -> 0i64)
-                |> TableCodec.intField("quantity", _ -> 1)
-                |> TableCodec.int64Field("line_total_cents", _ -> 0i64)
-                |> TableCodec.finish;
+        let draftOrderItemsTable =
+            Schema.createTable("draft_order_items")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("draft_order_id"))
+                |> Schema.column(int64("product_id"))
+                |> Schema.column(int64("variant_id"))
+                |> Schema.column(text("sku"))
+                |> Schema.column(text("title"))
+                |> Schema.column(int64("unit_cents"))
+                |> Schema.column(int("quantity"))
+                |> Schema.column(int64("line_total_cents"));
 
-        let settingsCodec: TableCodec[Unit] =
-            TableCodec.make("store_settings", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 1i64)
-                |> TableCodec.textField("store_name", _ -> "")
-                |> TableCodec.textField("tagline", _ -> "")
-                |> TableCodec.textField("announcement_text", _ -> "")
-                |> TableCodec.int64Field("free_ship_threshold_cents", _ -> 0i64)
-                |> TableCodec.textField("support_email", _ -> "")
-                |> TableCodec.textField("store_address", _ -> "")
-                |> TableCodec.textField("currency_code", _ -> "")
-                |> TableCodec.textField("currency_symbol", _ -> "")
-                |> TableCodec.textField("hero_kicker", _ -> "")
-                |> TableCodec.textField("hero_title", _ -> "")
-                |> TableCodec.textField("hero_subtitle", _ -> "")
-                |> TableCodec.textField("accent_color", _ -> "")
-                |> TableCodec.textField("payment_mode", _ -> "")
-                |> TableCodec.intField("guest_checkout_enabled", _ -> 1)
-                |> TableCodec.finish;
+        let settingsTable =
+            Schema.createTable("store_settings")
+                |> Schema.column(id("id"))
+                |> Schema.column(text("store_name"))
+                |> Schema.column(text("tagline"))
+                |> Schema.column(text("announcement_text"))
+                |> Schema.column(int64("free_ship_threshold_cents"))
+                |> Schema.column(text("support_email"))
+                |> Schema.column(text("store_address"))
+                |> Schema.column(text("currency_code"))
+                |> Schema.column(text("currency_symbol"))
+                |> Schema.column(text("hero_kicker"))
+                |> Schema.column(text("hero_title"))
+                |> Schema.column(text("hero_subtitle"))
+                |> Schema.column(text("accent_color"))
+                |> Schema.column(text("payment_mode"))
+                |> Schema.column(int("guest_checkout_enabled"));
 
-        let whDeliveriesCodec: TableCodec[Unit] =
-            TableCodec.make("webhook_deliveries", _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> _ -> ())
-                |> TableCodec.id64("id", _ -> 0i64)
-                |> TableCodec.int64Field("subscription_id", _ -> 0i64)
-                |> TableCodec.textField("topic", _ -> "")
-                |> TableCodec.textField("target_url", _ -> "")
-                |> TableCodec.intField("status_code", _ -> 0)
-                |> TableCodec.intField("success", _ -> 0)
-                |> TableCodec.int64Field("duration_ms", _ -> 0i64)
-                |> TableCodec.textField("payload_preview", _ -> "")
-                |> TableCodec.textField("created_at", _ -> "")
-                |> TableCodec.finish;
+        let whDeliveriesTable =
+            Schema.createTable("webhook_deliveries")
+                |> Schema.column(id("id"))
+                |> Schema.column(int64("subscription_id"))
+                |> Schema.column(text("topic"))
+                |> Schema.column(text("target_url"))
+                |> Schema.column(int("status_code"))
+                |> Schema.column(int("success"))
+                |> Schema.column(int64("duration_ms"))
+                |> Schema.column(text("payload_preview"))
+                |> Schema.column(text("created_at"));
 
-        TableCodec.meta(draftOrdersCodec) ::
-        TableCodec.meta(draftOrderItemsCodec) ::
-        TableCodec.meta(settingsCodec) ::
-        TableCodec.meta(whDeliveriesCodec) ::
+        draftOrdersTable ::
+        draftOrderItemsTable ::
+        settingsTable ::
+        whDeliveriesTable ::
         Nil
     }
 }

@@ -10,15 +10,15 @@ pub mod Features.Catalog.CatalogStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.Page
+    use weft::Weft.Page.KeysetPage
     use weft::Weft.PubSub
     use weft::Weft.Row
     use weft::Weft.Sql.Col
     use weft::Weft.Sql.Delete
     use weft::Weft.Sql.Expr
+    use weft::Weft.Sql.Expr.SortDir
     use weft::Weft.Sql.Insert
-    use weft::Weft.Sql.KeysetPage
     use weft::Weft.Sql.Query
-    use weft::Weft.Sql.SortDir
     use weft::Weft.Sql.Table
     use weft::Weft.Sql.Update
     use weft::Weft.SqlValue

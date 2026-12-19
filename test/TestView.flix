@@ -3,17 +3,15 @@ mod TestView {
     use Assert.assertTrue
     use Weft.Auth
     use Weft.Csrf
-    use Weft.CsrfConfig
-    use Weft.HtmlDoc
+    use Weft.IntoResponse.WithStatus
     use Weft.Middleware
-    use Weft.Principal
     use Weft.Req
     use Weft.Request
     use Weft.Response
     use Weft.Router
     use Weft.Status
     use Weft.TestClient
-    use Weft.ValidationErrors
+    use Weft.ValidationError
     use Weft.View
     use Weft.View.{
         a, action, attr, boolAttr, br, button, checked, cls, clsIf, data,
@@ -21,7 +19,6 @@ mod TestView {
         img, input, li, link, main_, method, name, pText, raw, required,
         span, spanText, stylesheet, text, type_, ul, when, whenSome
     }
-    use Weft.WithStatus
 
     @Test
     def testPureViewEscapingClassMergingAndVoidElements(): Unit \ Assert = {
@@ -49,7 +46,7 @@ mod TestView {
 
         assertEq(
             expected = "<form class=\"card card-active padded\" action=\"/submit\" method=\"post\" data-msg=\"a &quot;quoted&quot; &amp; &lt;tag&gt;\"><input type=\"checkbox\" name=\"agree\" checked required><br><hr><p>&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt; &amp; &quot;friends&quot;</p><!-- trusted --><button type=\"submit\" disabled>Save</button></form>",
-            View.renderString(v)
+            View.render(v)
         )
     }
 
@@ -85,7 +82,7 @@ mod TestView {
 
         assertEq(
             expected = "<main><div class=\"alert\">Saved!</div><h1>Items</h1><ul><li data-item=\"Alpha\"><a href=\"/items/Alpha\">Alpha</a></li><li data-item=\"Beta\"><a href=\"/items/Beta\">Beta</a></li></ul><button class=\"btn btn-lg\" data-kind=\"primary\" hx-get=\"/more\" hx-target=\"#list\" hx-swap=\"beforeend\">Load more</button></main>",
-            View.renderString(v)
+            View.render(v)
         )
     }
 
@@ -101,45 +98,45 @@ mod TestView {
         );
         assertEq(
             expected = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>My &lt;App&gt;</title><link rel=\"stylesheet\" href=\"/app.css\"></head><body><h1>Hello</h1><img src=\"/logo.png\" alt=\"Weft Logo\"></body></html>",
-            HtmlDoc.toHtmlString(doc)
+            View.render(doc)
         );
 
-        let errs = ValidationErrors.empty() |> ValidationErrors.add("email", "Invalid email");
+        let errs = ValidationError.empty() |> ValidationError.add("email", "Invalid email");
         assertEq(
             expected = "<p class=\"field-error\" role=\"alert\">Invalid email</p>",
-            View.renderString(ValidationErrors.fieldError("email", errs))
+            View.render(ValidationError.fieldError("email", errs))
         );
-        assertEq(expected = "", View.renderString(ValidationErrors.fieldError("name", errs)));
+        assertEq(expected = "", View.render(ValidationError.fieldError("name", errs)));
         assertEq(
             expected = "<p class=\"field-error\" role=\"alert\">Invalid email</p>",
-            View.renderString(ValidationErrors.fieldErrorView("email", errs))
+            View.render(ValidationError.fieldErrorView("email", errs))
         );
 
         // Pure CSRF token helpers & escapeHtml
         assertEq(
             expected = "<input type=\"hidden\" name=\"_csrf\" value=\"tok&lt;1&gt;\">",
-            View.renderString(Csrf.hiddenInputForToken("tok<1>"))
+            View.render(Csrf.hiddenInputForToken("tok<1>"))
         );
         assertEq(
             expected = "<meta name=\"csrf-token\" content=\"tok&quot;2&quot;\">",
-            View.renderString(Csrf.metaTagForToken("tok\"2\""))
+            View.render(Csrf.metaTagForToken("tok\"2\""))
         );
-        let customCsrf = CsrfConfig.default() |> CsrfConfig.withFieldName("_token");
+        let customCsrf = Csrf.defaultConfig() |> Csrf.withFieldName("_token");
         assertEq(
             expected = "<input type=\"hidden\" name=\"_token\" value=\"abc\">",
-            View.renderString(Csrf.hiddenInputForTokenWith(customCsrf, "abc"))
+            View.render(Csrf.hiddenInputForTokenWith(customCsrf, "abc"))
         );
         assertEq(expected = "a &amp; &lt;b&gt; &quot;c&quot; &#39;d&#39;", View.escapeHtml("a & <b> \"c\" 'd'"));
         assertEq(expected = "plain text", View.escapeHtml("plain text"));
 
-        // Direct `IntoResponse[View]`, `WithStatus[HtmlDoc]`, `View.page`, and `Middleware.errorHtml`
+        // Direct `IntoResponse[View]`, `WithStatus[View]`, `View.page`, and `Middleware.errorHtml`
         def userBadge(userName: String): View =
             span(Vector#{
                 cls("user-badge"),
                 text("Signed in as ${userName}")
             });
 
-        let verify = tok -> if (tok == "tok") Some(Principal.make("1", "Ada <Lovelace>", Nil)) else None;
+        let verify = tok -> if (tok == "tok") Some(Auth.makePrincipal("1", "Ada <Lovelace>", Nil)) else None;
 
         let protectedRoutes = Router.empty()
             |> Router.get("/profile/:tab", () -> {
@@ -149,11 +146,11 @@ mod TestView {
                     pText("Tab: ${tab}")
                 }))
             })
-            |> Router.withMiddleware(Middleware.bearerAuth(verify));
+            |> Router.withMiddleware(Auth.bearer(verify));
 
         let app = Router.empty()
             |> Router.get("/hello", () -> div(Vector#{ cls("hi"), spanText("Pure View!") }))
-            |> Router.get("/created", () -> WithStatus.WithStatus(Status.created(), View.render(spanText("created"))))
+            |> Router.get("/created", () -> WithStatus.WithStatus(Status.created(), spanText("created")))
             |> Router.merge(protectedRoutes)
             |> Router.toApp
             |> Middleware.errorHtml;

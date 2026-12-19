@@ -1,8 +1,8 @@
 pub mod Weft.Sql.Window {
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.NullsOrder
+    use Weft.Sql.Expr.SortDir
     use Weft.Sql.Func
-    use Weft.Sql.NullsOrder
-    use Weft.Sql.SortDir
     use Weft.Sql.Window.FrameBound
     use Weft.Sql.Window.FrameUnit
     use Weft.Sql.Window.WindowSpec
@@ -127,27 +127,25 @@ pub mod Weft.Sql.Window {
             case Some(name) => name :: Nil
             case None       => Nil
         };
-        let orderedParts = List.reverse(r#partitions);
-        let (partList, partParams) = if (List.isEmpty(orderedParts)) {
-            (Nil, Nil)
-        } else {
-            let pSql = orderedParts |> List.map(e -> fst(Expr.toSql(e))) |> String.intercalate(", ");
-            let pParams = List.flatMap(e -> snd(Expr.toSql(e)), orderedParts);
-            ("PARTITION BY ${pSql}" :: Nil, pParams)
+        let (partList, partParams) = match List.reverse(r#partitions) {
+            case Nil => (Nil, Nil)
+            case ps  =>
+                let (pSql, pParams) = Expr.join(", ", ps);
+                ("PARTITION BY ${pSql}" :: Nil, pParams)
         };
-        let orderedOrders = List.reverse(r#orderBys);
-        let (ordList, ordParams) = if (List.isEmpty(orderedOrders)) {
-            (Nil, Nil)
-        } else {
-            let oSql = orderedOrders |> List.map(match (e, dir, nullsOpt) -> {
-                let (es, _) = Expr.toSql(e);
-                match nullsOpt {
-                    case Some(n) => "${es} ${dir} ${n}"
-                    case None    => "${es} ${dir}"
-                }
-            }) |> String.intercalate(", ");
-            let oParams = List.flatMap(match (e, _, _) -> snd(Expr.toSql(e)), orderedOrders);
-            ("ORDER BY ${oSql}" :: Nil, oParams)
+        let (ordList, ordParams) = match List.reverse(r#orderBys) {
+            case Nil => (Nil, Nil)
+            case os  =>
+                let ordExprs = List.map(match (e, dir, nullsOpt) -> {
+                    let (es, ep) = Expr.toSql(e);
+                    let rendered = match nullsOpt {
+                        case Some(n) => "${es} ${dir} ${n}"
+                        case None    => "${es} ${dir}"
+                    };
+                    Expr.raw(rendered, ep)
+                }, os);
+                let (oSql, oParams) = Expr.join(", ", ordExprs);
+                ("ORDER BY ${oSql}" :: Nil, oParams)
         };
         let frameList = match r#frame {
             case Some((unit, startB, endB)) => "${unit} BETWEEN ${startB} AND ${endB}" :: Nil

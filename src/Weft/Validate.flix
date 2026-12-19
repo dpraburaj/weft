@@ -3,7 +3,7 @@ pub mod Weft.Validate {
     use Weft.Json
     use Weft.Validate
     use Weft.ValidationError
-    use Weft.ValidationErrors
+    use Weft.ValidationError.ValidationErrors
 
     ///
     /// Algebraic effect for accumulating multi-field validation errors without
@@ -33,12 +33,12 @@ pub mod Weft.Validate {
     ///
     pub def collect(f: Unit -> a \ ef): (a, ValidationErrors) \ (ef - Validate) =
         region rc {
-            let errsRef = Ref.fresh(rc, ValidationErrors.empty());
+            let errsRef = Ref.fresh(rc, ValidationError.empty());
             let value = run {
                 f()
             } with handler Validate {
                 def addError(field, msg, k) = {
-                    Ref.transform(e -> ValidationErrors.add(field, msg, e), errsRef);
+                    Ref.transform(e -> ValidationError.add(field, msg, e), errsRef);
                     k()
                 }
             };
@@ -50,7 +50,7 @@ pub mod Weft.Validate {
     ///
     pub def toResult(f: Unit -> a \ ef): Result[ValidationErrors, a] \ (ef - Validate) = {
         let (v, errs) = collect(f);
-        if (ValidationErrors.isEmpty(errs)) Ok(v) else Err(errs)
+        if (ValidationError.isEmpty(errs)) Ok(v) else Err(errs)
     }
 
     ///
@@ -69,7 +69,7 @@ pub mod Weft.Validate {
     pub def orHttpError(f: Unit -> a \ ef): a \ (ef - Validate) + HttpError =
         match toResult(f) {
             case Ok(v)     => v
-            case Err(errs) => HttpError.unprocessable(ValidationErrors.summary(errs))
+            case Err(errs) => HttpError.unprocessable(ValidationError.summary(errs))
         }
 
     // --- Generic Assertion ---

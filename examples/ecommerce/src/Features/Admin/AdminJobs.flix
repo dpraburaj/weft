@@ -1,7 +1,8 @@
 pub mod Features.Admin.AdminJobs {
     use weft::Weft.Job
     use weft::Weft.JobError
-    use weft::Weft.JobRegistry
+    use weft::Weft.JobWorker
+    use weft::Weft.JobWorker.{Registry => JobRegistry}
     use weft::Weft.Json
     use weft::Weft.Mailer
     use weft::Weft.MailError
@@ -10,7 +11,7 @@ pub mod Features.Admin.AdminJobs {
     /// Registers the Admin slice's background job handlers (`order.status_email`).
     ///
     pub def register(reg: JobRegistry[ef]): JobRegistry[ef + {Mailer, JobError}] =
-        reg |> JobRegistry.register("order.status_email", handleOrderStatusUpdate)
+        reg |> JobWorker.register("order.status_email", handleOrderStatusUpdate)
 
     def handleOrderStatusUpdate(job: Job): Unit \ {Mailer, JobError} = {
         let p = Job.payload(job);

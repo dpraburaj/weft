@@ -1,6 +1,6 @@
 pub mod Shared.TableCodecs {
+    use weft::Weft.Sql.Schema.TableDef
     use weft::Weft.Sql.TableCodec
-    use weft::Weft.Sql.TableCodec.TableMeta
 
     // =========================================================================
     // Single-Definition TableCodecs for Live SQLite Schema Drift Verification
@@ -192,18 +192,18 @@ pub mod Shared.TableCodecs {
         updatedAt = String
     }
 
-    pub def allTableMetas(): List[TableMeta] =
+    pub def allTableDefs(): List[TableDef] =
         List.flatten(
-            coreTableMetas() ::
-            catalogTableMetas() ::
-            commerceTableMetas() ::
-            Shared.CoreSchemaTableCodecs.allMetas() ::
-            Shared.CommerceTableCodecs.allMetas() ::
-            Shared.StorefrontTableCodecs.allMetas() ::
+            coreTableDefs() ::
+            catalogTableDefs() ::
+            commerceTableDefs() ::
+            Shared.CoreSchemaTableCodecs.allTableDefs() ::
+            Shared.CommerceTableCodecs.allTableDefs() ::
+            Shared.StorefrontTableCodecs.allTableDefs() ::
             Nil
         )
 
-    pub def coreTableMetas(): List[TableMeta] = {
+    pub def coreTableDefs(): List[TableDef] = {
         let categoriesCodec: TableCodec[CategoryRow] =
             TableCodec.make("categories", id -> slug -> name -> desc -> pos -> pid -> {
                 id = id, slug = slug, name = name, description = desc, position = pos, parentId = pid
@@ -288,16 +288,16 @@ pub mod Shared.TableCodecs {
                 |> TableCodec.textField("created_at", r -> r#createdAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(categoriesCodec) ::
-        TableCodec.meta(shippingCodec) ::
-        TableCodec.meta(taxCodec) ::
-        TableCodec.meta(payTxCodec) ::
-        TableCodec.meta(returnsCodec) ::
-        TableCodec.meta(resetsCodec) ::
+        TableCodec.toTableDef(categoriesCodec) ::
+        TableCodec.toTableDef(shippingCodec) ::
+        TableCodec.toTableDef(taxCodec) ::
+        TableCodec.toTableDef(payTxCodec) ::
+        TableCodec.toTableDef(returnsCodec) ::
+        TableCodec.toTableDef(resetsCodec) ::
         Nil
     }
 
-    pub def catalogTableMetas(): List[TableMeta] = {
+    pub def catalogTableDefs(): List[TableDef] = {
         let prodImgsCodec: TableCodec[ProductImageRow] =
             TableCodec.make("product_images", id -> pid -> key -> mime -> alt -> pos -> {
                 id = id, productId = pid, imageKey = key, mime = mime, altText = alt, position = pos
@@ -383,15 +383,15 @@ pub mod Shared.TableCodecs {
                 |> TableCodec.intField("position", v -> v#position)
                 |> TableCodec.finish;
 
-        TableCodec.meta(prodImgsCodec) ::
-        TableCodec.meta(auditCodec) ::
-        TableCodec.meta(promoCodec) ::
-        TableCodec.meta(usersCodec) ::
-        TableCodec.meta(variantsCodec) ::
+        TableCodec.toTableDef(prodImgsCodec) ::
+        TableCodec.toTableDef(auditCodec) ::
+        TableCodec.toTableDef(promoCodec) ::
+        TableCodec.toTableDef(usersCodec) ::
+        TableCodec.toTableDef(variantsCodec) ::
         Nil
     }
 
-    pub def commerceTableMetas(): List[TableMeta] = {
+    pub def commerceTableDefs(): List[TableDef] = {
         let collectionsCodec: TableCodec[CollectionRow] =
             TableCodec.make("collections", id -> handle -> title -> desc -> ctype -> rf -> rv -> {
                 id = id, handle = handle, title = title, description = desc,
@@ -472,12 +472,12 @@ pub mod Shared.TableCodecs {
                 |> TableCodec.textField("updated_at", p -> p#updatedAt)
                 |> TableCodec.finish;
 
-        TableCodec.meta(collectionsCodec) ::
-        TableCodec.meta(giftCardsCodec) ::
-        TableCodec.meta(fulfillmentsCodec) ::
-        TableCodec.meta(refundsCodec) ::
-        TableCodec.meta(webhooksCodec) ::
-        TableCodec.meta(pagesCodec) ::
+        TableCodec.toTableDef(collectionsCodec) ::
+        TableCodec.toTableDef(giftCardsCodec) ::
+        TableCodec.toTableDef(fulfillmentsCodec) ::
+        TableCodec.toTableDef(refundsCodec) ::
+        TableCodec.toTableDef(webhooksCodec) ::
+        TableCodec.toTableDef(pagesCodec) ::
         Nil
     }
 

@@ -6,12 +6,10 @@ mod TestP1ProductionOps {
     use Time.Clock
     use Weft.App
     use Weft.Body
-    use Weft.ClientRequest
-    use Weft.Db.PoolStats
+    use Weft.Db.ConnectionPool
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.Health
-    use Weft.HealthReport
+    use Weft.HttpClient
     use Weft.HttpError
     use Weft.Json
     use Weft.Metrics
@@ -25,8 +23,6 @@ mod TestP1ProductionOps {
     use Weft.Server
     use Weft.ServerConfig
     use Weft.ServerHandle
-    use Weft.Span
-    use Weft.StaticConfig
     use Weft.StaticFiles
     use Weft.Status
     use Weft.Storage
@@ -34,7 +30,6 @@ mod TestP1ProductionOps {
     use Weft.StreamWriter
     use Weft.TestClient
     use Weft.TestEffects
-    use Weft.TraceContext
     use Weft.Tracing
 
     import java.io.ByteArrayInputStream
@@ -69,7 +64,7 @@ mod TestP1ProductionOps {
             |> Middleware.requestLoggerJsonWith((req, _res) ->
                 ("agent", Json.str(Option.getWithDefault("none", Request.header("User-Agent", req)))) :: Nil
             )
-            |> Middleware.tracing
+            |> Tracing.middleware
             |> Middleware.requestId;
 
         let inboundTp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -140,7 +135,7 @@ mod TestP1ProductionOps {
             |> Router.merge(Metrics.routes("/metrics"))
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.metrics;
+            |> Metrics.middleware;
 
         run {
             let _ = TestClient.get("/ok", app);
@@ -148,7 +143,7 @@ mod TestP1ProductionOps {
             let _ = TestClient.get("/missing", app);
 
             // Record DB pool stats gauge
-            Metrics.recordPoolStats("primary", PoolStats.make(16, 3, 5, 10i64, false));
+            Metrics.recordPoolStats("primary", ConnectionPool.makeStats(16, 3, 5, 10i64, false));
 
             // Scrape Prometheus /metrics endpoint
             let scrape = TestClient.get("/metrics", app);
@@ -208,32 +203,32 @@ mod TestP1ProductionOps {
     def testW3cTraceContextAndNestedDistributedSpans(): Unit \ Assert = {
         // Valid & invalid W3C traceparent parsing
         let validTp = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
-        match TraceContext.parseTraceparent(validTp) {
+        match Tracing.parseTraceparent(validTp) {
             case None => Assert.fail("Expected valid traceparent")
             case Some(ctx) =>
-                assertEq(expected = "0af7651916cd43dd8448eb211c80319c", TraceContext.traceId(ctx));
-                assertEq(expected = "b7ad6b7169203331", TraceContext.spanId(ctx));
-                assertTrue(TraceContext.isSampled(ctx));
-                assertEq(expected = validTp, TraceContext.toTraceparent(ctx))
+                assertEq(expected = "0af7651916cd43dd8448eb211c80319c", Tracing.traceId(ctx));
+                assertEq(expected = "b7ad6b7169203331", Tracing.spanId(ctx));
+                assertTrue(Tracing.isSampled(ctx));
+                assertEq(expected = validTp, Tracing.toTraceparent(ctx))
         };
-        assertEq(expected = None, TraceContext.parseTraceparent("ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"));
-        assertEq(expected = None, TraceContext.parseTraceparent("00-00000000000000000000000000000000-b7ad6b7169203331-01"));
-        assertEq(expected = None, TraceContext.parseTraceparent("00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01"));
-        assertEq(expected = None, TraceContext.parseTraceparent("garbage"));
+        assertEq(expected = None, Tracing.parseTraceparent("ff-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"));
+        assertEq(expected = None, Tracing.parseTraceparent("00-00000000000000000000000000000000-b7ad6b7169203331-01"));
+        assertEq(expected = None, Tracing.parseTraceparent("00-0af7651916cd43dd8448eb211c80319c-0000000000000000-01"));
+        assertEq(expected = None, Tracing.parseTraceparent("garbage"));
 
-        // Nested child span inside Middleware.tracing shares traceId and links parentSpanId
+        // Nested child span inside Tracing.middleware shares traceId and links parentSpanId
         let app = Router.empty()
             |> Router.get("/checkout", () -> {
                 let outboundTp = Tracing.inSpan("stripe.charge", "client", ("provider", "stripe") :: Nil, () -> {
-                    let outboundReq = ClientRequest.get("https://api.stripe.com/v1/charges")
+                    let outboundReq = HttpClient.getReq("https://api.stripe.com/v1/charges")
                         |> Tracing.injectClientRequest;
-                    Option.getWithDefault("", Weft.Headers.get("traceparent", ClientRequest.headers(outboundReq)))
+                    Option.getWithDefault("", Weft.Headers.get("traceparent", HttpClient.reqHeaders(outboundReq)))
                 });
                 outboundTp
             })
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.tracing;
+            |> Tracing.middleware;
 
         let (res, spans) = run {
             app(Request.get("/checkout") |> Request.withHeader("traceparent", validTp))
@@ -249,17 +244,17 @@ mod TestP1ProductionOps {
         // Child span recorded first, then server span
         match spans {
             case child :: server :: Nil =>
-                assertEq(expected = "stripe.charge", Span.name(child));
-                assertEq(expected = "client", Span.kind(child));
-                assertEq(expected = "0af7651916cd43dd8448eb211c80319c", Span.traceId(child));
-                assertEq(expected = Some(Span.spanId(server)), Span.parentSpanId(child));
+                assertEq(expected = "stripe.charge", Tracing.spanName(child));
+                assertEq(expected = "client", Tracing.spanKind(child));
+                assertEq(expected = "0af7651916cd43dd8448eb211c80319c", Tracing.spanTraceId(child));
+                assertEq(expected = Some(Tracing.spanSpanId(server)), Tracing.spanParentSpanId(child));
 
-                assertEq(expected = "HTTP GET /checkout", Span.name(server));
-                assertEq(expected = "server", Span.kind(server));
-                assertEq(expected = "0af7651916cd43dd8448eb211c80319c", Span.traceId(server));
-                assertEq(expected = Some("b7ad6b7169203331"), Span.parentSpanId(server));
-                assertTrue(Span.statusOk(server));
-                assertTrue(Result.isOk(Json.parse(Json.encode(Span.toJson(server)))))
+                assertEq(expected = "HTTP GET /checkout", Tracing.spanName(server));
+                assertEq(expected = "server", Tracing.spanKind(server));
+                assertEq(expected = "0af7651916cd43dd8448eb211c80319c", Tracing.spanTraceId(server));
+                assertEq(expected = Some("b7ad6b7169203331"), Tracing.spanParentSpanId(server));
+                assertTrue(Tracing.spanStatusOk(server));
+                assertTrue(Result.isOk(Json.parse(Json.encode(Tracing.spanToJson(server)))))
             case _ =>
                 Assert.fail("Expected 2 recorded spans (child + server)")
         }
@@ -271,7 +266,7 @@ mod TestP1ProductionOps {
 
     @Test
     def testHealthLivenessReadinessAndShutdownDrain(): Unit \ {Assert, IO} = {
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(e) => Assert.fail("Failed to open SQLite: ${e}")
             case Ok(db) =>
                 let drainState = Health.makeDrainState();
@@ -331,9 +326,13 @@ mod TestP1ProductionOps {
         let payload = Body.utf8Bytes("hello-streaming-world");
         let (collected, chunksSeen) = region rc {
             let count = Ref.fresh(rc, 0);
-            let total = RequestStream.runFromBytes(payload, () ->
-                RequestStream.forEachChunk(5, _chunk -> Ref.transform(n -> n + 1, count))
-            );
+            let total = run {
+                RequestStream.runFromBytes(payload, () ->
+                    RequestStream.forEachChunk(5, _chunk -> Ref.transform(n -> n + 1, count))
+                )
+            } with handler HttpError {
+                def raise(_, msg, _k) = { Assert.fail("Unexpected HttpError: ${msg}"); 0i64 }
+            };
             (total, Ref.get(count))
         };
         assertEq(expected = 21i64, collected);
@@ -393,7 +392,7 @@ mod TestP1ProductionOps {
                 let written = RequestStream.copyToLocalFile(rootDir, name, 256i64 * 1024i64);
                 Json.obj(("written", Json.int64(written)) :: Nil)
             })
-            |> Router.merge(StaticFiles.routesFromDir("/files", rootDir, StaticConfig.default()));
+            |> Router.merge(StaticFiles.routesFromDir("/files", rootDir, StaticFiles.defaultConfig()));
 
         let routed: App[{HttpError, RequestStream, StorageError, IO}] = Router.toApp(router);
         let withStorageErr: App[{HttpError, RequestStream, IO}] = Middleware.storageErrorToHttp(routed);

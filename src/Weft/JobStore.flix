@@ -1,33 +1,90 @@
 pub mod Weft.JobStore {
     use Weft.Db
     use Weft.DbError
-    use Weft.DbErrorKind
-    use Weft.InMemoryJobStore
+    use Weft.DbError.Kind
+    use Weft.Internal.SyncCell
     use Weft.Job
-    use Weft.JobSpec
-    use Weft.JobStatus
+    use Weft.Job.Spec
+    use Weft.Job.Status
     use Weft.JobStore
+    use Weft.JobStore.Memory
     use Weft.Json
     use Weft.Migration
     use Weft.Row
+    use Weft.Sql.Dialect
     use Weft.SqlValue
-
-    import java.lang.Throwable
-    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Pluggable job storage backend effect (`JobStore.runPure`, `JobStore.runInMemory`,
     /// or `JobStore.runWithDb` + `Sqlite.runWith`).
     ///
     pub eff JobStore {
-        def insertJob(spec: JobSpec, nowMs: Int64): Job
+        def insertJob(spec: Spec, nowMs: Int64): Job
         def claimNext(queue: String, nowMs: Int64): Option[Job]
         def markCompleted(id: Int64, nowMs: Int64): Unit
         def markRetry(id: Int64, nextRunAtMs: Int64, error: String, nowMs: Int64): Unit
         def markDead(id: Int64, error: String, nowMs: Int64): Unit
         def reclaimStale(staleBeforeMs: Int64, nowMs: Int64): Int32
         def findJob(id: Int64): Option[Job]
-        def listJobs(queue: Option[String], status: Option[JobStatus]): List[Job]
+        def listJobs(queue: Option[String], status: Option[Status]): List[Job]
+    }
+
+    ///
+    /// Thread-safe in-memory job store handle for `JobBackend.InMemory`.
+    ///
+    pub enum Memory {
+        case Memory(SyncCell[(Int64, Map[Int64, Job])])
+    }
+
+    // --- Shared Pure In-Memory State Machine ---
+
+    type alias JobMapState = (Int64, Map[Int64, Job])
+
+    def stepInsertJob(spec: Spec, nowMs: Int64, state: JobMapState): (Job, JobMapState) = {
+        let (nextId, jobs) = state;
+        match findActiveByUniqueKey(Job.specUniqueKey(spec), Map.valuesOf(jobs)) {
+            case Some(existing) => (existing, state)
+            case None =>
+                let job = buildNewJob(nextId, spec, nowMs);
+                (job, (nextId + 1i64, Map.insert(nextId, job, jobs)))
+        }
+    }
+
+    def stepClaimNext(queue: String, nowMs: Int64, state: JobMapState): (Option[Job], JobMapState) = {
+        let (nextId, jobs) = state;
+        match pickNextDue(queue, nowMs, Map.valuesOf(jobs)) {
+            case None => (None, state)
+            case Some(j) =>
+                let claimed = transitionRunning(j, nowMs);
+                (Some(claimed), (nextId, Map.insert(Job.id(claimed), claimed, jobs)))
+        }
+    }
+
+    def stepUpdateJob(id: Int64, f: Job -> Job, state: JobMapState): (Unit, JobMapState) = {
+        let (nextId, jobs) = state;
+        ((), (nextId, updateJobInMap(id, f, jobs)))
+    }
+
+    def stepReclaimStale(staleBeforeMs: Int64, nowMs: Int64, state: JobMapState): (Int32, JobMapState) = {
+        let (nextId, jobs) = state;
+        let (nextMap, count) = reclaimStaleInMap(staleBeforeMs, nowMs, jobs);
+        (count, (nextId, nextMap))
+    }
+
+    def stepFindJob(id: Int64, state: JobMapState): Option[Job] = {
+        let (_, jobs) = state;
+        Map.get(id, jobs)
+    }
+
+    def stepListJobs(qOpt: Option[String], stOpt: Option[Status], state: JobMapState): List[Job] = {
+        let (_, jobs) = state;
+        filterAndSortJobs(qOpt, stOpt, Map.valuesOf(jobs))
+    }
+
+    def modifyRef(stateRef: Ref[s, rc], step: s -> (b, s)): b \ {Read[rc], Write[rc]} = {
+        let (res, next) = step(Ref.get(stateRef));
+        Ref.put(next, stateRef);
+        res
     }
 
     // --- 1. Pure Region-Scoped Backend (Zero IO!) ---
@@ -38,56 +95,18 @@ pub mod Weft.JobStore {
     ///
     pub def runPure(f: Unit -> a \ ef): a \ (ef - JobStore) =
         region rc {
-            let nextId = Ref.fresh(rc, 1i64);
-            let jobs = Ref.fresh(rc, Map.empty());
+            let stateRef = Ref.fresh(rc, (1i64, Map.empty()));
             run {
                 f()
             } with handler JobStore {
-                def insertJob(spec, nowMs, k) = {
-                    let current = Ref.get(jobs);
-                    match findActiveByUniqueKey(JobSpec.uniqueKey(spec), Map.valuesOf(current)) {
-                        case Some(existing) =>
-                            k(existing)
-                        case None =>
-                            let id = Ref.get(nextId);
-                            Ref.put(id + 1i64, nextId);
-                            let job = buildNewJob(id, spec, nowMs);
-                            Ref.put(Map.insert(id, job, current), jobs);
-                            k(job)
-                    }
-                }
-                def claimNext(queue, nowMs, k) = {
-                    let m = Ref.get(jobs);
-                    match pickNextDue(queue, nowMs, Map.valuesOf(m)) {
-                        case None => k(None)
-                        case Some(j) =>
-                            let claimed = transitionRunning(j, nowMs);
-                            Ref.put(Map.insert(Job.id(claimed), claimed, m), jobs);
-                            k(Some(claimed))
-                    }
-                }
-                def markCompleted(id, nowMs, k) = {
-                    Ref.transform(m -> updateJobInMap(id, j -> transitionCompleted(j, nowMs), m), jobs);
-                    k()
-                }
-                def markRetry(id, nextRunAtMs, err, nowMs, k) = {
-                    Ref.transform(m -> updateJobInMap(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), m), jobs);
-                    k()
-                }
-                def markDead(id, err, nowMs, k) = {
-                    Ref.transform(m -> updateJobInMap(id, j -> transitionDead(j, err, nowMs), m), jobs);
-                    k()
-                }
-                def reclaimStale(staleBeforeMs, nowMs, k) = {
-                    let (nextMap, count) = reclaimStaleInMap(staleBeforeMs, nowMs, Ref.get(jobs));
-                    Ref.put(nextMap, jobs);
-                    k(count)
-                }
-                def findJob(id, k) =
-                    k(Map.get(id, Ref.get(jobs)))
-                def listJobs(qOpt, stOpt, k) =
-                    let filtered = filterAndSortJobs(qOpt, stOpt, Map.valuesOf(Ref.get(jobs)));
-                    k(filtered)
+                def insertJob(spec, nowMs, k)                 = k(modifyRef(stateRef, s -> stepInsertJob(spec, nowMs, s)))
+                def claimNext(queue, nowMs, k)                = k(modifyRef(stateRef, s -> stepClaimNext(queue, nowMs, s)))
+                def markCompleted(id, nowMs, k)               = k(modifyRef(stateRef, s -> stepUpdateJob(id, j -> transitionCompleted(j, nowMs), s)))
+                def markRetry(id, nextRunAtMs, err, nowMs, k) = k(modifyRef(stateRef, s -> stepUpdateJob(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), s)))
+                def markDead(id, err, nowMs, k)               = k(modifyRef(stateRef, s -> stepUpdateJob(id, j -> transitionDead(j, err, nowMs), s)))
+                def reclaimStale(staleBeforeMs, nowMs, k)     = k(modifyRef(stateRef, s -> stepReclaimStale(staleBeforeMs, nowMs, s)))
+                def findJob(id, k)                            = k(stepFindJob(id, Ref.get(stateRef)))
+                def listJobs(qOpt, stOpt, k)                  = k(stepListJobs(qOpt, stOpt, Ref.get(stateRef)))
             }
         }
 
@@ -96,103 +115,27 @@ pub mod Weft.JobStore {
     ///
     /// Creates a new thread-safe in-memory job store for concurrent virtual-thread servers & workers.
     ///
-    pub def makeInMemory(): InMemoryJobStore \ IO =
-        InMemoryJobStore.InMemoryJobStore(
-            new ReentrantLock(),
-            unsafe Write[Global] as IO { Ref.fresh(Global, 1i64) },
-            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
-        )
-
-    def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
-        lock.lock();
-        try {
-            let r = action();
-            lock.unlock();
-            r
-        } catch {
-            case ex: Throwable =>
-                lock.unlock();
-                throw ex
-        }
-    }
+    pub def makeInMemory(): Memory \ IO =
+        Memory.Memory(SyncCell.make((1i64, Map.empty())))
 
     ///
-    /// Handles `JobStore` against a shared thread-safe `InMemoryJobStore`.
+    /// Handles `JobStore` against a shared thread-safe `JobStore.Memory`.
     ///
-    pub def runInMemory(store: InMemoryJobStore, f: Unit -> a \ ef): a \ (ef - JobStore) + IO =
-        let InMemoryJobStore.InMemoryJobStore(lock, nextId, jobs) = store;
+    pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - JobStore) + IO = {
+        let Memory.Memory(cell) = store;
         run {
             f()
         } with handler JobStore {
-            def insertJob(spec, nowMs, k) = {
-                let job = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let current = Ref.get(jobs);
-                    match findActiveByUniqueKey(JobSpec.uniqueKey(spec), Map.valuesOf(current)) {
-                        case Some(existing) => existing
-                        case None =>
-                            let id = Ref.get(nextId);
-                            Ref.put(id + 1i64, nextId);
-                            let j = buildNewJob(id, spec, nowMs);
-                            Ref.put(Map.insert(id, j, current), jobs);
-                            j
-                    }
-                });
-                k(job)
-            }
-            def claimNext(queue, nowMs, k) = {
-                let claimedOpt = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let m = Ref.get(jobs);
-                    match pickNextDue(queue, nowMs, Map.valuesOf(m)) {
-                        case None => None
-                        case Some(j) =>
-                            let claimed = transitionRunning(j, nowMs);
-                            Ref.put(Map.insert(Job.id(claimed), claimed, m), jobs);
-                            Some(claimed)
-                    }
-                });
-                k(claimedOpt)
-            }
-            def markCompleted(id, nowMs, k) = {
-                withLock(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        Ref.transform(m -> updateJobInMap(id, j -> transitionCompleted(j, nowMs), m), jobs)
-                    }
-                );
-                k()
-            }
-            def markRetry(id, nextRunAtMs, err, nowMs, k) = {
-                withLock(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        Ref.transform(m -> updateJobInMap(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), m), jobs)
-                    }
-                );
-                k()
-            }
-            def markDead(id, err, nowMs, k) = {
-                withLock(lock, () ->
-                    unsafe { Read[Global], Write[Global] } as IO {
-                        Ref.transform(m -> updateJobInMap(id, j -> transitionDead(j, err, nowMs), m), jobs)
-                    }
-                );
-                k()
-            }
-            def reclaimStale(staleBeforeMs, nowMs, k) = {
-                let count = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
-                    let (nextMap, n) = reclaimStaleInMap(staleBeforeMs, nowMs, Ref.get(jobs));
-                    Ref.put(nextMap, jobs);
-                    n
-                });
-                k(count)
-            }
-            def findJob(id, k) = {
-                let opt = withLock(lock, () -> unsafe Read[Global] as IO { Map.get(id, Ref.get(jobs)) });
-                k(opt)
-            }
-            def listJobs(qOpt, stOpt, k) = {
-                let list = withLock(lock, () -> unsafe Read[Global] as IO { filterAndSortJobs(qOpt, stOpt, Map.valuesOf(Ref.get(jobs))) });
-                k(list)
-            }
+            def insertJob(spec, nowMs, k)                 = k(SyncCell.modify(cell, s -> stepInsertJob(spec, nowMs, s)))
+            def claimNext(queue, nowMs, k)                = k(SyncCell.modify(cell, s -> stepClaimNext(queue, nowMs, s)))
+            def markCompleted(id, nowMs, k)               = k(SyncCell.modify(cell, s -> stepUpdateJob(id, j -> transitionCompleted(j, nowMs), s)))
+            def markRetry(id, nextRunAtMs, err, nowMs, k) = k(SyncCell.modify(cell, s -> stepUpdateJob(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), s)))
+            def markDead(id, err, nowMs, k)               = k(SyncCell.modify(cell, s -> stepUpdateJob(id, j -> transitionDead(j, err, nowMs), s)))
+            def reclaimStale(staleBeforeMs, nowMs, k)     = k(SyncCell.modify(cell, s -> stepReclaimStale(staleBeforeMs, nowMs, s)))
+            def findJob(id, k)                            = k(SyncCell.read(cell, s -> stepFindJob(id, s)))
+            def listJobs(qOpt, stOpt, k)                  = k(SyncCell.read(cell, s -> stepListJobs(qOpt, stOpt, s)))
         }
+    }
 
     // --- 3. Driver-Agnostic SQL Backend (Works with SQLite & Future DBs!) ---
 
@@ -203,105 +146,67 @@ pub mod Weft.JobStore {
         "SELECT ${jobColumns()} FROM _weft_jobs"
 
     ///
-    /// Schema migrations creating the `_weft_jobs` table, due-job index, and `unique_key` index.
-    /// Run via `Migration.runAll(JobStore.migrations())` (or `JobStore.initSchema()`).
+    /// Dialect-aware schema migrations creating `_weft_jobs`, due-job index, and `unique_key` index.
+    ///
+    pub def migrationsFor(dialect: Dialect): List[Migration] = {
+        let isPg = dialect == Dialect.Postgres;
+        let idCol = if (isPg) "BIGSERIAL PRIMARY KEY" else "INTEGER PRIMARY KEY AUTOINCREMENT";
+        let int64Col = if (isPg) "BIGINT" else "INTEGER";
+        let addColClause = if (isPg) "ADD COLUMN IF NOT EXISTS unique_key TEXT" else "ADD COLUMN unique_key TEXT";
+        Migration.make(
+            1001,
+            "create_weft_jobs_table",
+            "CREATE TABLE IF NOT EXISTS _weft_jobs (" +
+            "id ${idCol}, " +
+            "queue TEXT NOT NULL, " +
+            "kind TEXT NOT NULL, " +
+            "payload TEXT NOT NULL, " +
+            "status TEXT NOT NULL, " +
+            "attempts INTEGER NOT NULL DEFAULT 0, " +
+            "max_attempts INTEGER NOT NULL DEFAULT 3, " +
+            "run_at_ms ${int64Col} NOT NULL, " +
+            "last_error TEXT, " +
+            "created_at_ms ${int64Col} NOT NULL, " +
+            "updated_at_ms ${int64Col} NOT NULL);" +
+            "CREATE INDEX IF NOT EXISTS idx_weft_jobs_due ON _weft_jobs (queue, status, run_at_ms, id)"
+        ) ::
+        Migration.make(
+            1003,
+            "add_weft_jobs_unique_key",
+            "ALTER TABLE _weft_jobs ${addColClause};" +
+            "CREATE INDEX IF NOT EXISTS idx_weft_jobs_unique_key ON _weft_jobs (unique_key, status)"
+        ) ::
+        Migration.make(
+            1007,
+            "add_weft_jobs_unique_active_index",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_weft_jobs_unique_active ON _weft_jobs (unique_key) WHERE unique_key IS NOT NULL AND status IN ('pending', 'running')"
+        ) ::
+        Nil
+    }
+
+    ///
+    /// Default SQLite schema migrations creating `_weft_jobs` (`migrationsFor(Dialect.Sqlite)`).
     ///
     pub def migrations(): List[Migration] =
-        Migration.make(
-            1001,
-            "create_weft_jobs_table",
-            "CREATE TABLE IF NOT EXISTS _weft_jobs (" +
-            "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
-            "queue TEXT NOT NULL, " +
-            "kind TEXT NOT NULL, " +
-            "payload TEXT NOT NULL, " +
-            "status TEXT NOT NULL, " +
-            "attempts INTEGER NOT NULL DEFAULT 0, " +
-            "max_attempts INTEGER NOT NULL DEFAULT 3, " +
-            "run_at_ms INTEGER NOT NULL, " +
-            "last_error TEXT, " +
-            "created_at_ms INTEGER NOT NULL, " +
-            "updated_at_ms INTEGER NOT NULL);" +
-            "CREATE INDEX IF NOT EXISTS idx_weft_jobs_due ON _weft_jobs (queue, status, run_at_ms, id)"
-        ) ::
-        Migration.make(
-            1003,
-            "add_weft_jobs_unique_key",
-            "ALTER TABLE _weft_jobs ADD COLUMN unique_key TEXT;" +
-            "CREATE INDEX IF NOT EXISTS idx_weft_jobs_unique_key ON _weft_jobs (unique_key, status)"
-        ) ::
-        Migration.make(
-            1007,
-            "add_weft_jobs_unique_active_index",
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_weft_jobs_unique_active ON _weft_jobs (unique_key) WHERE unique_key IS NOT NULL AND status IN ('pending', 'running')"
-        ) ::
-        Nil
+        migrationsFor(Dialect.Sqlite)
 
     ///
-    /// Applies the `_weft_jobs` schema migrations idempotently (SQLite dialect).
+    /// Applies the `_weft_jobs` schema migrations idempotently for the active `Db.dialect()`.
     ///
     pub def initSchema(): Unit \ {Db, DbError} = {
-        let _ = Migration.runAll(migrations());
+        let _ = Migration.runAll(migrationsFor(Db.dialect()));
         ()
     }
 
     ///
-    /// PostgreSQL-compatible schema migrations creating `_weft_jobs` (`BIGSERIAL`, `BIGINT`).
+    /// Handles `JobStore` using the active `Db` effect:
+    /// - On `Dialect.Postgres`: single-statement atomic `FOR UPDATE SKIP LOCKED ... RETURNING *`.
+    /// - On `Dialect.Sqlite` / generic SQL: atomic compare-and-swap claim inside `Db.transaction`.
     ///
-    pub def migrationsPostgres(): List[Migration] =
-        Migration.make(
-            1001,
-            "create_weft_jobs_table",
-            "CREATE TABLE IF NOT EXISTS _weft_jobs (" +
-            "id BIGSERIAL PRIMARY KEY, " +
-            "queue TEXT NOT NULL, " +
-            "kind TEXT NOT NULL, " +
-            "payload TEXT NOT NULL, " +
-            "status TEXT NOT NULL, " +
-            "attempts INTEGER NOT NULL DEFAULT 0, " +
-            "max_attempts INTEGER NOT NULL DEFAULT 3, " +
-            "run_at_ms BIGINT NOT NULL, " +
-            "last_error TEXT, " +
-            "created_at_ms BIGINT NOT NULL, " +
-            "updated_at_ms BIGINT NOT NULL);" +
-            "CREATE INDEX IF NOT EXISTS idx_weft_jobs_due ON _weft_jobs (queue, status, run_at_ms, id)"
-        ) ::
-        Migration.make(
-            1003,
-            "add_weft_jobs_unique_key",
-            "ALTER TABLE _weft_jobs ADD COLUMN IF NOT EXISTS unique_key TEXT;" +
-            "CREATE INDEX IF NOT EXISTS idx_weft_jobs_unique_key ON _weft_jobs (unique_key, status)"
-        ) ::
-        Migration.make(
-            1007,
-            "add_weft_jobs_unique_active_index",
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_weft_jobs_unique_active ON _weft_jobs (unique_key) WHERE unique_key IS NOT NULL AND status IN ('pending', 'running')"
-        ) ::
-        Nil
-
-    ///
-    /// Applies the PostgreSQL `_weft_jobs` schema migrations idempotently.
-    ///
-    pub def initSchemaPostgres(): Unit \ {Db, DbError} = {
-        let _ = Migration.runAll(migrationsPostgres());
-        ()
+    pub def runWithDb(f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} = {
+        let useSkipLocked = Db.dialect() == Dialect.Postgres;
+        runWithDbClaiming(useSkipLocked, f)
     }
-
-    ///
-    /// Handles `JobStore` using the driver-agnostic `Db` effect (SQLite & generic SQL).
-    /// `claimNext` and `reclaimStale` execute atomically inside `Db.transaction` (using
-    /// savepoints when nested inside an outer transaction).
-    ///
-    pub def runWithDb(f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} =
-        runWithDbClaiming(false, f)
-
-    ///
-    /// Handles `JobStore` against PostgreSQL using single-statement atomic
-    /// `UPDATE ... WHERE id = (SELECT id ... FOR UPDATE SKIP LOCKED) RETURNING *`
-    /// claiming for lock-free horizontal concurrency across multiple worker nodes.
-    ///
-    pub def runWithPostgresDb(f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} =
-        runWithDbClaiming(true, f)
 
     def runWithDbClaiming(useSkipLocked: Bool, f: Unit -> a \ ef): a \ (ef - JobStore) + {Db, DbError} =
         run {
@@ -315,23 +220,23 @@ pub mod Weft.JobStore {
                             SqlValue.text(uKey) :: Nil,
                             decodeJobRow
                         );
-                    let existingOpt = Option.flatMap(findActive, JobSpec.uniqueKey(spec));
+                    let existingOpt = Option.flatMap(findActive, Job.specUniqueKey(spec));
                     match existingOpt {
                         case Some(existing) => existing
                         case None =>
-                            let runAt = nowMs + JobSpec.delayMs(spec);
-                            let payloadStr = Json.encode(JobSpec.payload(spec));
+                            let runAt = nowMs + Job.specDelayMs(spec);
+                            let payloadStr = Json.encode(Job.specPayload(spec));
                             let insertAttempt = DbError.runToResult(() ->
                                 Db.transaction(() ->
                                     Db.insertAndGetId(
                                         "INSERT INTO _weft_jobs (queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, created_at_ms, updated_at_ms) " +
                                         "VALUES (?, ?, ?, 'pending', 0, ?, ?, NULL, ?, ?, ?)",
-                                        SqlValue.text(JobSpec.queue(spec)) ::
-                                        SqlValue.text(JobSpec.kind(spec)) ::
+                                        SqlValue.text(Job.specQueue(spec)) ::
+                                        SqlValue.text(Job.specKind(spec)) ::
                                         SqlValue.text(payloadStr) ::
-                                        SqlValue.int(JobSpec.maxAttempts(spec)) ::
+                                        SqlValue.int(Job.specMaxAttempts(spec)) ::
                                         SqlValue.int64(runAt) ::
-                                        SqlValue.optionalText(JobSpec.uniqueKey(spec)) ::
+                                        SqlValue.optionalText(Job.specUniqueKey(spec)) ::
                                         SqlValue.int64(nowMs) ::
                                         SqlValue.int64(nowMs) ::
                                         Nil
@@ -341,10 +246,10 @@ pub mod Weft.JobStore {
                             match insertAttempt {
                                 case Ok(id) =>
                                     buildNewJob(id, spec, nowMs)
-                                case Err((DbErrorKind.ConstraintViolation, msg)) =>
-                                    match Option.flatMap(findActive, JobSpec.uniqueKey(spec)) {
+                                case Err((Kind.ConstraintViolation, msg)) =>
+                                    match Option.flatMap(findActive, Job.specUniqueKey(spec)) {
                                         case Some(winner) => winner
-                                        case None         => DbError.raise(DbErrorKind.ConstraintViolation, msg)
+                                        case None         => DbError.raise(Kind.ConstraintViolation, msg)
                                     }
                                 case Err((kind, msg)) =>
                                     DbError.raise(kind, msg)
@@ -357,7 +262,7 @@ pub mod Weft.JobStore {
             def claimNext(queue, nowMs, k) =
                 if (useSkipLocked) {
                     // Single-roundtrip contention-free PostgreSQL claim using FOR UPDATE SKIP LOCKED
-                    let claimedOpt = Db.queryOneMap(
+                    let claimedOpt = Db.writeQueryOneMap(
                         "UPDATE _weft_jobs " +
                         "SET status = 'running', attempts = attempts + 1, updated_at_ms = ? " +
                         "WHERE id = (" +
@@ -469,37 +374,37 @@ pub mod Weft.JobStore {
 
     // --- Shared Pure State Transitions & Row Decoder ---
 
-    def buildNewJob(id: Int64, spec: JobSpec, nowMs: Int64): Job =
+    def buildNewJob(id: Int64, spec: Spec, nowMs: Int64): Job =
         Job.Job({
             id          = id,
-            queue       = JobSpec.queue(spec),
-            kind        = JobSpec.kind(spec),
-            payload     = JobSpec.payload(spec),
-            status      = JobStatus.Pending,
+            queue       = Job.specQueue(spec),
+            kind        = Job.specKind(spec),
+            payload     = Job.specPayload(spec),
+            status      = Status.Pending,
             attempts    = 0,
-            maxAttempts = JobSpec.maxAttempts(spec),
-            runAtMs     = nowMs + JobSpec.delayMs(spec),
+            maxAttempts = Job.specMaxAttempts(spec),
+            runAtMs     = nowMs + Job.specDelayMs(spec),
             lastError   = None,
-            uniqueKey   = JobSpec.uniqueKey(spec),
+            uniqueKey   = Job.specUniqueKey(spec),
             createdAtMs = nowMs,
             updatedAtMs = nowMs
         })
 
     def transitionRunning(j: Job, nowMs: Int64): Job =
         let Job.Job(r) = j;
-        Job.Job({ status = JobStatus.Running, attempts = r#attempts + 1, updatedAtMs = nowMs | r })
+        Job.Job({ status = Status.Running, attempts = r#attempts + 1, updatedAtMs = nowMs | r })
 
     def transitionCompleted(j: Job, nowMs: Int64): Job =
         let Job.Job(r) = j;
-        Job.Job({ status = JobStatus.Completed, updatedAtMs = nowMs | r })
+        Job.Job({ status = Status.Completed, updatedAtMs = nowMs | r })
 
     def transitionRetry(j: Job, nextRunAtMs: Int64, err: String, nowMs: Int64): Job =
         let Job.Job(r) = j;
-        Job.Job({ status = JobStatus.Pending, runAtMs = nextRunAtMs, lastError = Some(err), updatedAtMs = nowMs | r })
+        Job.Job({ status = Status.Pending, runAtMs = nextRunAtMs, lastError = Some(err), updatedAtMs = nowMs | r })
 
     def transitionDead(j: Job, err: String, nowMs: Int64): Job =
         let Job.Job(r) = j;
-        Job.Job({ status = JobStatus.Dead, lastError = Some(err), updatedAtMs = nowMs | r })
+        Job.Job({ status = Status.Dead, lastError = Some(err), updatedAtMs = nowMs | r })
 
     def findActiveByUniqueKey(keyOpt: Option[String], jobs: List[Job]): Option[Job] =
         match keyOpt {
@@ -508,7 +413,7 @@ pub mod Weft.JobStore {
                 jobs
                     |> List.filter(j ->
                         Job.uniqueKey(j) == Some(uKey) and
-                        (Job.status(j) == JobStatus.Pending or Job.status(j) == JobStatus.Running)
+                        (Job.status(j) == Status.Pending or Job.status(j) == Status.Running)
                     )
                     |> List.sortBy(Job.id)
                     |> List.head
@@ -517,7 +422,7 @@ pub mod Weft.JobStore {
     def reclaimStaleInMap(staleBeforeMs: Int64, nowMs: Int64, m: Map[Int64, Job]): (Map[Int64, Job], Int32) =
         Map.foldLeftWithKey((acc, id, j) -> {
             let (curMap, count) = acc;
-            if (Job.status(j) == JobStatus.Running and Job.updatedAtMs(j) <= staleBeforeMs) {
+            if (Job.status(j) == Status.Running and Job.updatedAtMs(j) <= staleBeforeMs) {
                 let nextJob = if (Job.attempts(j) < Job.maxAttempts(j))
                     transitionRetry(j, nowMs, "Reclaimed stale running job", nowMs)
                 else
@@ -536,11 +441,11 @@ pub mod Weft.JobStore {
 
     def pickNextDue(queue: String, nowMs: Int64, jobs: List[Job]): Option[Job] =
         jobs
-            |> List.filter(j -> Job.queue(j) == queue and Job.status(j) == JobStatus.Pending and Job.runAtMs(j) <= nowMs)
+            |> List.filter(j -> Job.queue(j) == queue and Job.status(j) == Status.Pending and Job.runAtMs(j) <= nowMs)
             |> List.sortBy(j -> (Job.runAtMs(j), Job.id(j)))
             |> List.head
 
-    def filterAndSortJobs(qOpt: Option[String], stOpt: Option[JobStatus], jobs: List[Job]): List[Job] =
+    def filterAndSortJobs(qOpt: Option[String], stOpt: Option[Status], jobs: List[Job]): List[Job] =
         jobs
             |> List.filter(j -> match qOpt {
                 case Some(q) => Job.queue(j) == q
@@ -556,12 +461,12 @@ pub mod Weft.JobStore {
         let payloadRaw = Row.requireString("payload", row);
         let payloadJson = match Json.parse(payloadRaw) {
             case Ok(j)    => j
-            case Err(msg) => DbError.raise(DbErrorKind.ColumnDecodeError, "Invalid job payload JSON: ${msg}")
+            case Err(msg) => DbError.raise(Kind.ColumnDecodeError, "Invalid job payload JSON: ${msg}")
         };
         let statusRaw = Row.requireString("status", row);
-        let statusVal = match Weft.JobStatus.parse(statusRaw) {
+        let statusVal = match Job.parseStatus(statusRaw) {
             case Some(st) => st
-            case None     => DbError.raise(DbErrorKind.ColumnDecodeError, "Unknown job status '${statusRaw}'")
+            case None     => DbError.raise(Kind.ColumnDecodeError, "Unknown job status '${statusRaw}'")
         };
         Job.Job({
             id          = Row.requireInt64("id", row),

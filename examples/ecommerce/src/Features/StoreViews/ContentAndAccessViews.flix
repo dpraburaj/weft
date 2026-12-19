@@ -2,8 +2,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
     use Shared.Domain.{BlogArticle, BlogComment, Metafield, Product, SellingPlan, StorefrontAccess, StorePolicy, StoreSettings, SubscriptionContract}
     use Shared.Layout
     use Shared.Money
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.View
     use weft::Weft.View.{a, action, attr, button, cls, div, form, h1, h2, h3, href, input, label, li, method, name, option, p, placeholder, select_, span, strong, table, tbody, td, text, textarea, th, thead, tr, type_, ul, value, when}
 
@@ -17,7 +16,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
         cartCount: Int32,
         articles: List[BlogArticle],
         flashOk: Option[String]
-    ): HtmlDoc = {
+    ): View = {
         let body = div(Vector#{
             cls("container page-section"),
             div(Vector#{
@@ -54,7 +53,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
         comments: List[BlogComment],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc = {
+    ): View = {
         let body = div(Vector#{
             cls("container page-section"),
             p(Vector#{ a(Vector#{ href("/blog"), text("← Back to Journal") }) }),
@@ -102,7 +101,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
         cartCount: Int32,
         policy: StorePolicy,
         allPolicies: List[StorePolicy]
-    ): HtmlDoc = {
+    ): View = {
         let body = div(Vector#{
             cls("container page-section"),
             div(Vector#{
@@ -128,7 +127,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
         access: StorefrontAccess,
         csrfTok: String,
         errOpt: Option[String]
-    ): HtmlDoc = {
+    ): View = {
         let body = div(Vector#{
             cls("container page-section"),
             div(Vector#{
@@ -164,7 +163,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
         creditBalanceCents: Int64,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc = {
+    ): View = {
         let planName = (spid: Int64) ->
             plans |> List.find(pl -> pl#id == spid) |> Option.map(pl -> pl#name) |> Option.getWithDefault("Plan #${spid}");
         let body = div(Vector#{
@@ -283,7 +282,7 @@ pub mod Features.StoreViews.ContentAndAccessViews {
         cartCount: Int32,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc = {
+    ): View = {
         let body = div(Vector#{
             cls("container page-section"),
             div(Vector#{

@@ -5,6 +5,7 @@ pub mod Features.Catalog.InventoryStore {
     }
     use weft::Weft.Db
     use weft::Weft.DbError
+    use weft::Weft.DbError.Kind
     use weft::Weft.PubSub
     use weft::Weft.Row
     use weft::Weft.Sql.Delete
@@ -162,20 +163,49 @@ pub mod Features.Catalog.InventoryStore {
         "stock" :: "committed" :: "track_inventory" :: "weight_grams" :: "position" :: Nil
 
     def decodeVariant(r: Row): ProductVariant \ DbError = {
-        id                  = Row.requireInt64("id", r),
-        productId           = Row.requireInt64("product_id", r),
-        title               = Row.requireString("title", r),
-        sku                 = Row.requireString("sku", r),
-        option1             = Row.requireString("option1", r),
-        option2             = Row.requireString("option2", r),
-        priceCents          = Row.requireInt64("price_cents", r),
-        compareAtPriceCents = Row.optionalInt64("compare_at_price_cents", r),
-        costCents           = Row.requireInt64("cost_cents", r),
-        stock               = Row.requireInt("stock", r),
-        committed           = Row.requireInt("committed", r),
-        trackInventory      = Row.requireInt("track_inventory", r) != 0,
-        weightGrams         = Row.requireInt("weight_grams", r),
-        position            = Row.requireInt("position", r)
+        let res = region rc {
+            let errRef = Ref.fresh(rc, None);
+            let reqS = col -> match Row.getString(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected String in column '${col}'"), errRef); "" }
+            };
+            let reqI = col -> match Row.getInt(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected Int32 in column '${col}'"), errRef); 0 }
+            };
+            let reqI64 = col -> match Row.getInt64(col, r) {
+                case Some(v) => v
+                case None    => { Ref.put(Some("Expected Int64 in column '${col}'"), errRef); 0i64 }
+            };
+            let optI64 = col -> if (Row.isNull(col, r)) None else match Row.getInt64(col, r) {
+                case Some(v) => Some(v)
+                case None    => { Ref.put(Some("Expected nullable Int64 in column '${col}'"), errRef); None }
+            };
+            let v = {
+                id                  = reqI64("id"),
+                productId           = reqI64("product_id"),
+                title               = reqS("title"),
+                sku                 = reqS("sku"),
+                option1             = reqS("option1"),
+                option2             = reqS("option2"),
+                priceCents          = reqI64("price_cents"),
+                compareAtPriceCents = optI64("compare_at_price_cents"),
+                costCents           = reqI64("cost_cents"),
+                stock               = reqI("stock"),
+                committed           = reqI("committed"),
+                trackInventory      = reqI("track_inventory") != 0,
+                weightGrams         = reqI("weight_grams"),
+                position            = reqI("position")
+            };
+            match Ref.get(errRef) {
+                case Some(msg) => Err(msg)
+                case None      => Ok(v)
+            }
+        };
+        match res {
+            case Ok(v)    => v
+            case Err(msg) => DbError.raise(Kind.ColumnDecodeError, msg)
+        }
     }
 
     def dbListVariants(pid: Int64): List[ProductVariant] \ {Db, DbError} =

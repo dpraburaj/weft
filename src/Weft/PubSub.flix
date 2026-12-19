@@ -1,6 +1,6 @@
 pub mod Weft.PubSub {
-    use Weft.InMemoryPubSub
     use Weft.PubSub
+    use Weft.PubSub.Memory
 
     import java.util.Objects
     import java.lang.Exception
@@ -21,13 +21,23 @@ pub mod Weft.PubSub {
         def subscriberCount(topic: String): Int32
     }
 
+    ///
+    /// Thread-safe concurrent topic Pub/Sub broker for virtual-thread WebSocket/SSE servers.
+    ///
+    pub enum Memory {
+        case Memory(
+            ConcurrentHashMap[String, ConcurrentHashMap[String, String -> Unit \ IO]],
+            AtomicLong
+        )
+    }
+
     // --- 1. Pure Recording Handler (Zero IO!) ---
 
     ///
     /// 100% pure region-scoped `PubSub` handler capturing every `(topic, message)` published
     /// in order. Ideal for zero-IO tests!
     ///
-    pub def runPureRecording(f: Unit -> a \ ef): (a, List[(String, String)]) \ (ef - PubSub) =
+    pub def runRecording(f: Unit -> a \ ef): (a, List[(String, String)]) \ (ef - PubSub) =
         region rc {
             let logRef = Ref.fresh(rc, Nil);
             let res = run {
@@ -43,35 +53,47 @@ pub mod Weft.PubSub {
         }
 
     pub def runPure(f: Unit -> a \ ef): a \ (ef - PubSub) =
-        let (res, _) = runPureRecording(f);
+        let (res, _) = runRecording(f);
         res
 
     // --- 2. Thread-Safe Concurrent In-Memory Broker ---
 
     ///
-    /// Creates a thread-safe concurrent in-memory `InMemoryPubSub` topic broker.
+    /// Creates a thread-safe concurrent in-memory `PubSub.Memory` topic broker.
     ///
-    pub def makeInMemory(): InMemoryPubSub \ IO =
-        InMemoryPubSub.InMemoryPubSub(new ConcurrentHashMap(), new AtomicLong(0i64))
+    pub def makeInMemory(): Memory \ IO =
+        Memory.Memory(new ConcurrentHashMap(), new AtomicLong(0i64))
+
+    type alias SubMap   = ConcurrentHashMap[String, String -> Unit \ IO]
+    type alias TopicMap = ConcurrentHashMap[String, SubMap]
+
+    def topicsOf(broker: Memory): TopicMap = {
+        let Memory.Memory(topics, _) = broker;
+        topics
+    }
+
+    def getOrCreateTopic(topics: TopicMap, topic: String): SubMap \ IO = {
+        let existing = topics.get(topic);
+        if (not Objects.isNull(existing))
+            existing
+        else {
+            let fresh = new ConcurrentHashMap();
+            let prev = topics.putIfAbsent(topic, fresh);
+            if (Objects.isNull(prev)) fresh else prev
+        }
+    }
 
     ///
     /// Subscribes `listener` to `topic`, returning a unique subscription ID to pass to `unsubscribe`.
     ///
     pub def subscribe(
-        broker: InMemoryPubSub,
+        broker: Memory,
         topic: String,
         listener: String -> Unit \ IO
     ): String \ IO = {
-        let InMemoryPubSub.InMemoryPubSub(topics, nextId) = broker;
+        let Memory.Memory(topics, nextId) = broker;
         let subId = "sub-${nextId.incrementAndGet()}";
-        let existing = topics.get(topic);
-        let subs = if (not Objects.isNull(existing)) {
-            existing
-        } else {
-            let fresh = new ConcurrentHashMap();
-            let prev = topics.putIfAbsent(topic, fresh);
-            if (Objects.isNull(prev)) fresh else prev
-        };
+        let subs = getOrCreateTopic(topics, topic);
         let _ = subs.put(subId, listener);
         subId
     }
@@ -80,8 +102,8 @@ pub mod Weft.PubSub {
     /// Removes subscription `subId` from `topic`, garbage-collecting empty topic maps
     /// so dynamic per-entity topics do not leak heap memory.
     ///
-    pub def unsubscribe(broker: InMemoryPubSub, topic: String, subId: String): Unit \ IO = {
-        let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
+    pub def unsubscribe(broker: Memory, topic: String, subId: String): Unit \ IO = {
+        let topics = topicsOf(broker);
         let subs = topics.get(topic);
         if (not Objects.isNull(subs)) {
             let _ = subs.remove(subId);
@@ -89,9 +111,7 @@ pub mod Weft.PubSub {
                 let removed = topics.remove(topic, subs);
                 if (removed and not subs.isEmpty()) {
                     let prev = topics.putIfAbsent(topic, subs);
-                    if (not Objects.isNull(prev)) {
-                        prev.putAll(subs)
-                    } else ()
+                    if (not Objects.isNull(prev)) prev.putAll(subs) else ()
                 } else ()
             } else ()
         } else ()
@@ -102,9 +122,8 @@ pub mod Weft.PubSub {
     /// exceptions per subscriber so one broken socket never blocks remaining subscribers.
     /// Returns the number of subscribers notified.
     ///
-    pub def publishTo(broker: InMemoryPubSub, topic: String, message: String): Int32 \ IO = {
-        let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
-        let subs = topics.get(topic);
+    pub def publishTo(broker: Memory, topic: String, message: String): Int32 \ IO = {
+        let subs = topicsOf(broker).get(topic);
         if (Objects.isNull(subs))
             0
         else {
@@ -129,24 +148,21 @@ pub mod Weft.PubSub {
     ///
     /// Returns the number of active subscribers on `topic`.
     ///
-    pub def countSubscribers(broker: InMemoryPubSub, topic: String): Int32 \ IO = {
-        let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
-        let subs = topics.get(topic);
+    pub def countSubscribers(broker: Memory, topic: String): Int32 \ IO = {
+        let subs = topicsOf(broker).get(topic);
         if (Objects.isNull(subs)) 0 else subs.size()
     }
 
     ///
     /// Returns the number of currently tracked topics in `broker`.
     ///
-    pub def topicCount(broker: InMemoryPubSub): Int32 \ IO = {
-        let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
-        topics.size()
-    }
+    pub def topicCount(broker: Memory): Int32 \ IO =
+        topicsOf(broker).size()
 
     ///
-    /// Handles the `PubSub` effect against a shared `InMemoryPubSub` broker.
+    /// Handles the `PubSub` effect against a shared `PubSub.Memory` broker.
     ///
-    pub def runInMemory(broker: InMemoryPubSub, f: Unit -> a \ ef): a \ (ef - PubSub) + IO =
+    pub def runInMemory(broker: Memory, f: Unit -> a \ ef): a \ (ef - PubSub) + IO =
         run {
             f()
         } with handler PubSub {

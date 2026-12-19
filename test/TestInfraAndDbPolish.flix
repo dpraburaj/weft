@@ -3,19 +3,14 @@ mod TestInfraAndDbPolish {
     use Assert.assertFalse
     use Assert.assertTrue
     use Weft.Body
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Env
     use Weft.HttpClient
     use Weft.HttpError
     use Weft.Job
     use Weft.JobQueue
-    use Weft.JobSpec
-    use Weft.JobStatus
     use Weft.JobStore
     use Weft.JobWorker
     use Weft.Json
@@ -23,34 +18,34 @@ mod TestInfraAndDbPolish {
     use Weft.Migration
     use Weft.Page
     use Weft.Row
-    use Weft.SqlBuilder
+    use Weft.Sql.Query
     use Weft.SqlValue
     use Weft.Status
     use Weft.TestEffects
     use Weft.Validate
-    use Weft.ValidationErrors
+    use Weft.ValidationError
 
     @Test
     def testHttpClientPureMockRecordingAndBadGateway(): Unit \ Assert = {
         let responder = req -> {
-            if (ClientRequest.url(req) == "https://api.stripe.test/v1/charges") {
-                Ok(ClientResponse.json(200, Json.obj(("id", Json.str("ch_123")) :: ("paid", Json.bool(true)) :: Nil)))
+            if (HttpClient.reqUrl(req) == "https://api.stripe.test/v1/charges") {
+                Ok(HttpClient.jsonResponse(200, Json.obj(("id", Json.str("ch_123")) :: ("paid", Json.bool(true)) :: Nil)))
             } else {
                 Err("connection refused")
             }
         };
 
         let (chargeId, sentReqs) = HttpClient.runRecording(responder, () -> {
-            let req = ClientRequest.postJson(
+            let req = HttpClient.postJsonReq(
                     "https://api.stripe.test/v1/charges",
                     Json.obj(("amount", Json.int(4999)) :: Nil)
                 )
-                |> ClientRequest.withBearer("sk_test_123")
-                |> ClientRequest.withTimeoutMs(5000i64);
+                |> HttpClient.withBearer("sk_test_123")
+                |> HttpClient.withTimeoutMs(5000i64);
             match HttpClient.send(req) {
                 case Ok(res) =>
-                    assertTrue(ClientResponse.isSuccess(res));
-                    match ClientResponse.parseJson(res) {
+                    assertTrue(HttpClient.resIsSuccess(res));
+                    match HttpClient.resParseJson(res) {
                         case Ok(j)  => Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("id", j)))
                         case Err(_) => ""
                     }
@@ -63,15 +58,15 @@ mod TestInfraAndDbPolish {
         match List.head(sentReqs) {
             case None => Assert.fail("Expected recorded request")
             case Some(r) =>
-                assertEq(expected = Method.Post, ClientRequest.method(r));
-                assertEq(expected = Some("Bearer sk_test_123"), ClientRequest.header("Authorization", r));
-                assertEq(expected = Some("application/json"), ClientRequest.header("Content-Type", r))
+                assertEq(expected = Method.Post, HttpClient.reqMethod(r));
+                assertEq(expected = Some("Bearer sk_test_123"), HttpClient.reqHeader("Authorization", r));
+                assertEq(expected = Some("application/json"), HttpClient.reqHeader("Content-Type", r))
         };
 
         // sendOrBadGateway maps transport errors to 502 Bad Gateway
         let errRes = HttpError.runAsJson(() ->
             HttpClient.runMock(responder, () -> {
-                let _ = HttpClient.sendOrBadGateway(ClientRequest.get("https://down.test/ping"));
+                let _ = HttpClient.sendOrBadGateway(HttpClient.getReq("https://down.test/ping"));
                 Weft.Response.ok("never")
             })
         );
@@ -104,10 +99,10 @@ mod TestInfraAndDbPolish {
         match badCfg {
             case Ok(_) => Assert.fail("Expected missing/invalid env validation errors")
             case Err(errs) =>
-                assertEq(expected = 3, ValidationErrors.count(errs));
-                assertTrue(ValidationErrors.hasField("PORT", errs));
-                assertTrue(ValidationErrors.hasField("SESSION_SECRET", errs));
-                assertTrue(ValidationErrors.hasField("DATABASE_URL", errs))
+                assertEq(expected = 3, ValidationError.count(errs));
+                assertTrue(ValidationError.hasField("PORT", errs));
+                assertTrue(ValidationError.hasField("SESSION_SECRET", errs));
+                assertTrue(ValidationError.hasField("DATABASE_URL", errs))
         };
 
         // Valid config with defaults
@@ -139,7 +134,7 @@ mod TestInfraAndDbPolish {
         let stmts = Migration.splitStatements(migSql);
         assertEq(expected = 4, List.length(stmts));
 
-        let dbRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let dbRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             let applied = Migration.runAll(Migration.make(1, "products_and_trigger", migSql) :: Nil);
             assertEq(expected = 1 :: Nil, applied);
 
@@ -180,29 +175,14 @@ mod TestInfraAndDbPolish {
             let allSkus = Db.queryMap("SELECT sku FROM products ORDER BY sku ASC", Nil, Row.requireString("sku"));
             assertEq(expected = "SKU-1" :: "SKU-2" :: "SKU-4" :: Nil, allSkus);
 
-            // 3. Dynamic SqlBuilder + IN clause + Page pagination
-            let (inSql, inParams) = SqlBuilder.empty()
-                |> SqlBuilder.appendIn("category", SqlValue.text("coffee") :: SqlValue.text("tea") :: Nil)
-                |> SqlBuilder.build;
-
-            let preds =
-                (inSql, inParams) ::
-                ("price_cents >= ?", SqlValue.int(1500) :: Nil) ::
-                Nil;
-
-            let (countSql, countParams) = SqlBuilder.fromSql("SELECT COUNT(*) AS cnt FROM products")
-                |> SqlBuilder.appendWhere(preds)
-                |> SqlBuilder.build;
-            let total = Db.queryOneMap(countSql, countParams, Row.requireInt64("cnt"))
-                |> Option.getWithDefault(0i64);
-
-            let (pageSql, pageParams) = SqlBuilder.fromSql("SELECT sku FROM products")
-                |> SqlBuilder.appendWhere(preds)
-                |> SqlBuilder.append(" ORDER BY price_cents ASC")
-                |> SqlBuilder.appendLimitOffset(2, Page.offset(1, 2))
-                |> SqlBuilder.build;
-            let pageItems = Db.queryMap(pageSql, pageParams, Row.requireString("sku"));
-            let page = Page.make(pageItems, 1, 2, total);
+            // 3. Dynamic Weft.Sql.Query + IN clause + Page pagination
+            let baseQ = Query.table("products")
+                |> Query.whereIn("category", "coffee" :: "tea" :: Nil)
+                |> Query.whereGte("price_cents", 1500);
+            let page = baseQ
+                |> Query.columns("sku" :: Nil)
+                |> Query.orderByAsc("price_cents")
+                |> Query.paginateWith(1, 2, Row.requireString("sku"));
 
             assertEq(expected = 3i64, Page.totalItems(page));
             assertEq(expected = 2, Page.totalPages(page));
@@ -241,21 +221,21 @@ mod TestInfraAndDbPolish {
                 Ref.put(7000i64, nowMs);
                 assertEq(expected = 1, JobWorker.reclaimStale(5000i64));
                 match JobStore.findJob(Job.id(j1)) {
-                    case Some(j) => assertEq(expected = JobStatus.Pending, Job.status(j))
+                    case Some(j) => assertEq(expected = Weft.Job.Status.Pending, Job.status(j))
                     case None    => Assert.fail("Expected reclaimed job")
                 };
 
                 // Exhaust max attempts (single-attempt job that crashes -> reclaimed straight to Dead)
                 let oneShot = JobQueue.enqueue(
-                    JobSpec.make("charge", Json.nullValue())
-                        |> JobSpec.withMaxAttempts(1)
-                        |> JobSpec.withQueue("billing")
+                    Job.spec("charge", Json.nullValue())
+                        |> Job.withMaxAttempts(1)
+                        |> Job.withQueue("billing")
                 );
                 let _ = JobStore.claimNext("billing", 7000i64);
                 Ref.put(20000i64, nowMs);
                 assertEq(expected = 1, JobWorker.reclaimStale(5000i64));
                 match JobStore.findJob(Job.id(oneShot)) {
-                    case Some(j) => assertEq(expected = JobStatus.Dead, Job.status(j))
+                    case Some(j) => assertEq(expected = Weft.Job.Status.Dead, Job.status(j))
                     case None    => Assert.fail("Expected dead reclaimed job")
                 }
             } with JobQueue.runWithStore
@@ -264,7 +244,7 @@ mod TestInfraAndDbPolish {
         };
 
         // 2. SQLite Transactional Outbox: order + job commit or roll back atomically!
-        let sqlRes = DbError.runToResult(() -> Sqlite.withDb(SqliteConfig.inMemory(), () -> {
+        let sqlRes = DbError.runToResult(() -> Sqlite.withDb(Sqlite.inMemoryConfig(), () -> {
             let _ = Db.executeSql("CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, total_cents INTEGER NOT NULL)");
             JobStore.initSchema();
 

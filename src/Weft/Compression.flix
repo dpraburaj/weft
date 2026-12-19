@@ -1,5 +1,11 @@
 pub mod Weft.Compression {
-    use Weft.CompressionConfig
+    use Weft.App
+    use Weft.Body
+    use Weft.Compression.Config
+    use Weft.Method
+    use Weft.Request
+    use Weft.Response
+    use Weft.Status
 
     import java.util.Objects
     import java.io.ByteArrayInputStream
@@ -10,6 +16,53 @@ pub mod Weft.Compression {
     import java.util.zip.GZIPInputStream
     import java.util.zip.GZIPOutputStream
     import java.util.zip.InflaterInputStream
+
+    ///
+    /// Configuration for `Middleware.compress` / `Middleware.compressWith` and `Compression.middlewareWith`.
+    ///
+    pub enum Config {
+        case Config({
+            minBytes      = Int32,
+            enableGzip    = Bool,
+            enableDeflate = Bool
+        })
+    }
+
+    instance Eq[Config] {
+        pub def eq(a: Config, b: Config): Bool =
+            let Config.Config(x) = a;
+            let Config.Config(y) = b;
+            x#minBytes == y#minBytes and
+            x#enableGzip == y#enableGzip and
+            x#enableDeflate == y#enableDeflate
+    }
+
+    ///
+    /// Default compression configuration: compress eligible responses >= 256 bytes using
+    /// `gzip` (preferred) or `deflate`.
+    ///
+    pub def defaultConfig(): Config =
+        Config.Config({
+            minBytes      = 256,
+            enableGzip    = true,
+            enableDeflate = true
+        })
+
+    pub def minBytes(cfg: Config): Int32     = let Config.Config(r) = cfg; r#minBytes
+    pub def enableGzip(cfg: Config): Bool    = let Config.Config(r) = cfg; r#enableGzip
+    pub def enableDeflate(cfg: Config): Bool = let Config.Config(r) = cfg; r#enableDeflate
+
+    pub def withMinBytes(n: Int32, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ minBytes = Int32.max(0, n) | r })
+
+    pub def withGzip(flag: Bool, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ enableGzip = flag | r })
+
+    pub def withDeflate(flag: Bool, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ enableDeflate = flag | r })
 
     ///
     /// Compresses `data` using GZIP (`Content-Encoding: gzip`).
@@ -113,13 +166,13 @@ pub mod Weft.Compression {
     /// Negotiates the best supported encoding (`"gzip"` or `"deflate"`) from an HTTP
     /// `Accept-Encoding` header according to RFC 9110 q-values.
     ///
-    pub def negotiateEncoding(cfg: CompressionConfig, acceptEncoding: Option[String]): Option[String] =
+    pub def negotiateEncoding(cfg: Config, acceptEncoding: Option[String]): Option[String] =
         match acceptEncoding {
             case None => None
             case Some(raw) =>
                 let parsed = parseAcceptEncoding(raw);
-                let gzipQ = if (CompressionConfig.enableGzip(cfg)) encodingQuality("gzip", parsed) else 0.0f64;
-                let deflateQ = if (CompressionConfig.enableDeflate(cfg)) encodingQuality("deflate", parsed) else 0.0f64;
+                let gzipQ = if (enableGzip(cfg)) encodingQuality("gzip", parsed) else 0.0f64;
+                let deflateQ = if (enableDeflate(cfg)) encodingQuality("deflate", parsed) else 0.0f64;
                 if (gzipQ <= 0.0f64 and deflateQ <= 0.0f64)
                     None
                 else if (gzipQ >= deflateQ)
@@ -166,6 +219,60 @@ pub mod Weft.Compression {
             t
         else
             "W/${t}"
+    }
+
+    ///
+    /// Compresses eligible responses (`>= 256` bytes, compressible `Content-Type`,
+    /// non-streaming) using `gzip` or `deflate` based on the request's `Accept-Encoding` header.
+    ///
+    pub def middleware(app: App[ef]): App[ef] =
+        middlewareWith(defaultConfig(), app)
+
+    ///
+    /// Like `middleware`, using a custom `Compression.Config`.
+    ///
+    /// - Preserves/appends `Vary: Accept-Encoding`.
+    /// - Skips `HEAD`, `204`, `304`, streaming responses (`Body.Stream`), already-encoded
+    ///   responses, non-compressible media types (PNG/JPEG/ZIP/SSE), and bodies smaller
+    ///   than `Compression.minBytes(cfg)`.
+    /// - Weakens strong `ETag` headers (`"..."` -> `W/"..."`) per RFC 9110 when transforming the body.
+    ///
+    pub def middlewareWith(cfg: Config, app: App[ef]): App[ef] = req -> {
+        let res = app(req);
+        let code = Status.code(Response.status(res));
+        let skipStatus = Request.method(req) == Method.Head or code == 204 or code == 304;
+        let alreadyEncoded = Option.nonEmpty(Response.header("Content-Encoding", res));
+        if (skipStatus or alreadyEncoded or Response.isStream(res))
+            res
+        else if (not isCompressibleContentType(Response.header("Content-Type", res)))
+            res
+        else {
+            let minB = minBytes(cfg);
+            if (not Body.meetsMinBytes(minB, Response.bodyValue(res)))
+                res
+            else {
+                match negotiateEncoding(cfg, Request.header("Accept-Encoding", req)) {
+                    case None =>
+                        Response.appendVary("Accept-Encoding", res)
+                    case Some(enc) =>
+                        let rawBytes = Response.bodyBytes(res);
+                        let rawLen = Vector.length(rawBytes);
+                        let compressed = if (enc == "gzip") gzip(rawBytes) else deflate(rawBytes);
+                        if (Vector.length(compressed) >= rawLen)
+                            Response.appendVary("Accept-Encoding", res)
+                        else {
+                            let r1 = res
+                                |> Response.withBytes(compressed)
+                                |> Response.withHeader("Content-Encoding", enc)
+                                |> Response.appendVary("Accept-Encoding");
+                            match Response.header("ETag", r1) {
+                                case Some(et) => Response.withHeader("ETag", weakenEtag(et), r1)
+                                case None     => r1
+                            }
+                        }
+                }
+            }
+        }
     }
 
     // --- Internal Accept-Encoding Parser ---

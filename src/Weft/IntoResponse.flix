@@ -1,7 +1,8 @@
 pub mod Weft.IntoResponse {
     use Weft.IntoResponse
+    use Weft.IntoResponse.WithStatus
     use Weft.Response
-    use Weft.WithStatus
+    use Weft.Status
 
     ///
     /// Trait for values that can be converted directly into an HTTP `Response`.
@@ -9,6 +10,20 @@ pub mod Weft.IntoResponse {
     pub trait IntoResponse[a] {
         pub def intoResponse(x: a): Response
     }
+
+    ///
+    /// Wrapper pairing an HTTP `Status` with any `IntoResponse` payload.
+    /// E.g., `IntoResponse.withStatus(Status.created(), todoJson)`.
+    ///
+    pub enum WithStatus[a] {
+        case WithStatus(Status, a)
+    }
+
+    ///
+    /// Pairs an HTTP `Status` with any `IntoResponse` payload.
+    ///
+    pub def withStatus(st: Status, payload: a): WithStatus[a] =
+        WithStatus.WithStatus(st, payload)
 
     instance IntoResponse[Response] {
         pub def intoResponse(r: Response): Response = r

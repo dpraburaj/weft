@@ -3,10 +3,8 @@ pub mod Weft.BehaviorUi {
     use Weft.Behavior
     use Weft.Behavior.{BehaviorRecord, BehaviorStep}
     use Weft.BehaviorUi
-    use Weft.ContractRouter
     use Weft.Endpoint
     use Weft.Endpoint.EndpointMeta
-    use Weft.HtmlDoc
     use Weft.Json
     use Weft.Method
     use Weft.OpenApi
@@ -26,14 +24,15 @@ pub mod Weft.BehaviorUi {
     ///
     pub enum BehaviorUi {
         case BehaviorUi({
-            title        = String,
-            version      = String,
-            subtitle     = String,
-            basePath     = String,
-            docsPath     = String,
-            behaviorsDir = String,
-            endpoints    = List[EndpointMeta],
-            navLinks     = List[(String, String)]
+            title         = String,
+            version       = String,
+            subtitle      = String,
+            basePath      = String,
+            docsPath      = String,
+            behaviorsDir  = String,
+            endpoints     = List[EndpointMeta],
+            navLinks      = List[(String, String)],
+            stepHumanizer = (String, String) -> Option[String]
         })
     }
 
@@ -50,14 +49,15 @@ pub mod Weft.BehaviorUi {
 
     pub def make(title: String, version: String): BehaviorUi =
         BehaviorUi.BehaviorUi({
-            title        = title,
-            version      = version,
-            subtitle     = "Every behavior, step, and assertion below is automatically proven by the live E2E test suite.",
-            basePath     = "/_behaviors",
-            docsPath     = "/_docs",
-            behaviorsDir = Behavior.defaultDir(),
-            endpoints    = Nil,
-            navLinks     = Nil
+            title         = title,
+            version       = version,
+            subtitle      = "Every behavior, step, and assertion below is automatically proven by the live E2E test suite.",
+            basePath      = "/_behaviors",
+            docsPath      = "/_docs",
+            behaviorsDir  = Behavior.defaultDir(),
+            endpoints     = Nil,
+            navLinks      = Nil,
+            stepHumanizer = (_, _) -> None
         })
 
     pub def withSubtitle(subtitle: String, ui: BehaviorUi): BehaviorUi = {
@@ -88,12 +88,18 @@ pub mod Weft.BehaviorUi {
     pub def withRouter(router: Router[ef], ui: BehaviorUi): BehaviorUi =
         withEndpoints(Router.endpoints(router), ui)
 
-    pub def withContractRouter(cr: ContractRouter[ef], ui: BehaviorUi): BehaviorUi =
-        withEndpoints(ContractRouter.endpoints(cr), ui)
-
     pub def withNavLink(labelText: String, hrefUrl: String, ui: BehaviorUi): BehaviorUi = {
         let BehaviorUi.BehaviorUi(r) = ui;
         BehaviorUi.BehaviorUi({ navLinks = List.append(r#navLinks, (labelText, hrefUrl) :: Nil) | r })
+    }
+
+    ///
+    /// Supplies an optional application-specific fallback labeler `(method, pathOnly) -> Option[String]`
+    /// for HTTP steps that were not wrapped inside an explicit `Behavior.action(...)`.
+    ///
+    pub def withStepHumanizer(humanizer: (String, String) -> Option[String], ui: BehaviorUi): BehaviorUi = {
+        let BehaviorUi.BehaviorUi(r) = ui;
+        BehaviorUi.BehaviorUi({ stepHumanizer = humanizer | r })
     }
 
     // =========================================================================
@@ -117,7 +123,7 @@ pub mod Weft.BehaviorUi {
                 let areaFilter = Map.get("area", qp) |> Option.getWithDefault("") |> String.trim;
                 let personaFilter = Map.get("persona", qp) |> Option.getWithDefault("") |> String.trim;
                 let searchFilter = Map.get("q", qp) |> Option.getWithDefault("") |> String.trim;
-                HtmlDoc.toResponse(renderPage(ui, records, areaFilter, personaFilter, searchFilter))
+                View.toResponse(renderPage(ui, records, areaFilter, personaFilter, searchFilter))
                     |> Response.withHeader("Cache-Control", "no-cache")
             } else if (m == Method.Get and p == "${base}/report.json") {
                 let records = Behavior.loadAll(r#behaviorsDir);
@@ -132,7 +138,7 @@ pub mod Weft.BehaviorUi {
                 Response.jsonString(oaJsonStr)
                     |> Response.withHeader("Cache-Control", "no-cache")
             } else if (m == Method.Get and p == "${docs}/swagger") {
-                HtmlDoc.toResponse(swaggerDoc)
+                View.toResponse(swaggerDoc)
             } else {
                 inner(req)
             }
@@ -149,7 +155,7 @@ pub mod Weft.BehaviorUi {
         areaFilter: String,
         personaFilter: String,
         searchFilter: String
-    ): HtmlDoc = {
+    ): View = {
         let BehaviorUi.BehaviorUi(r) = ui;
         let areas = Behavior.distinctStrings(List.map(rec -> rec#area, allRecords));
         let personas = Behavior.distinctStrings(List.map(rec -> rec#persona, allRecords));
@@ -168,7 +174,7 @@ pub mod Weft.BehaviorUi {
                         View.cls("beh-main"),
                         renderPageHeading(ui, areaFilter, personaFilter, searchFilter, List.length(filtered)),
                         renderSummaryStrip(allRecords, areas, personas),
-                        renderBodyContent(r#basePath, allRecords, filtered, filteredAreas)
+                        renderBodyContent(r#basePath, r#stepHumanizer, allRecords, filtered, filteredAreas)
                     })
                 })
             })
@@ -367,6 +373,7 @@ pub mod Weft.BehaviorUi {
 
     def renderBodyContent(
         basePath: String,
+        humanizer: (String, String) -> Option[String],
         allRecords: List[BehaviorRecord],
         filtered: List[BehaviorRecord],
         filteredAreas: List[String]
@@ -388,11 +395,15 @@ pub mod Weft.BehaviorUi {
             View.div(Vector#{
                 View.each(filteredAreas, area -> {
                     let items = List.filter(rec -> rec#area == area, filtered);
-                    renderAreaSection(area, items)
+                    renderAreaSection(humanizer, area, items)
                 })
             })
 
-    def renderAreaSection(area: String, items: List[BehaviorRecord]): View =
+    def renderAreaSection(
+        humanizer: (String, String) -> Option[String],
+        area: String,
+        items: List[BehaviorRecord]
+    ): View =
         View.section(Vector#{
             View.cls("area-section"),
             View.div(Vector#{
@@ -402,7 +413,7 @@ pub mod Weft.BehaviorUi {
             }),
             View.div(Vector#{
                 View.cls("card-list"),
-                View.each(items, renderBehaviorCard)
+                View.each(items, renderBehaviorCard(humanizer))
             })
         })
 
@@ -410,12 +421,12 @@ pub mod Weft.BehaviorUi {
     // Behavior Card: PM Story + Assertions + Expandable QA/Eng HTTP Trace
     // =========================================================================
 
-    def renderBehaviorCard(r: BehaviorRecord): View = {
+    def renderBehaviorCard(humanizer: (String, String) -> Option[String], r: BehaviorRecord): View = {
         let passing = Behavior.isPassing(r);
         let stepCount = List.length(r#steps);
         let assertionCount = countAssertions(r#steps);
         let hasNamedStages = List.exists(st -> not String.isEmpty(st#stage), r#steps);
-        let storyGroups = if (hasNamedStages) groupByStage(r#steps) else Nil;
+        let storyGroups = if (hasNamedStages) groupByStage(humanizer, r#steps) else Nil;
         let journeyLabel =
             if (hasNamedStages) {
                 let nStages = List.length(storyGroups);
@@ -449,8 +460,8 @@ pub mod Weft.BehaviorUi {
             View.when(stepCount > 0, View.details(Vector#{
                 View.cls("journey"),
                 View.summary(Vector#{ View.text(journeyLabel) }),
-                if (hasNamedStages) renderStoryGroups(storyGroups)
-                else renderStepsList(r#steps)
+                if (hasNamedStages) renderStoryGroups(humanizer, storyGroups)
+                else renderStepsList(humanizer, r#steps)
             }))
         })
     }
@@ -465,15 +476,15 @@ pub mod Weft.BehaviorUi {
 
     // --- Mode A: Grouped Plain-English PM Story Steps ---
 
-    def renderStoryGroups(groups: List[StoryGroup]): View = {
+    def renderStoryGroups(humanizer: (String, String) -> Option[String], groups: List[StoryGroup]): View = {
         let indexed = List.zipWithIndex(groups);
         View.div(Vector#{
             View.cls("story-list"),
-            View.each(indexed, match (idx, g) -> renderStoryGroup(idx + 1, g))
+            View.each(indexed, match (idx, g) -> renderStoryGroup(humanizer, idx + 1, g))
         })
     }
 
-    def renderStoryGroup(num: Int32, g: StoryGroup): View = {
+    def renderStoryGroup(humanizer: (String, String) -> Option[String], num: Int32, g: StoryGroup): View = {
         let reqCount = List.length(g#steps);
         let reqWord = if (reqCount == 1) "request" else "requests";
         let displayChecks = prioritizeAssertions(g#assertions);
@@ -491,7 +502,7 @@ pub mod Weft.BehaviorUi {
                 View.ul(Vector#{
                     View.cls("action-list"),
                     View.each(g#steps, st -> {
-                        let desc = humanizeHttpStep(st#method, st#path);
+                        let desc = humanizeHttpStep(humanizer, st#method, st#path);
                         let inputs = formatActionInputs(st#method, st#path, st#reqBody);
                         View.li(Vector#{
                             View.cls("action-item"),
@@ -537,14 +548,14 @@ pub mod Weft.BehaviorUi {
             View.details(Vector#{
                 View.cls("trace-details"),
                 View.summary(Vector#{ View.text("Technical HTTP Trace (${reqCount} ${reqWord})") }),
-                renderStepsList(g#steps)
+                renderStepsList(humanizer, g#steps)
             })
         })
     }
 
     // --- Mode B: Auto-Labeled Steps + Verified Assertions + Payload Inspector ---
 
-    def renderStepsList(steps: List[BehaviorStep]): View = {
+    def renderStepsList(humanizer: (String, String) -> Option[String], steps: List[BehaviorStep]): View = {
         let indexed = List.zipWithIndex(steps);
         View.div(Vector#{
             View.cls("steps-wrap"),
@@ -556,17 +567,17 @@ pub mod Weft.BehaviorUi {
                 View.span(Vector#{ View.cls("col-status"), View.text("Status") }),
                 View.span(Vector#{ View.cls("col-ms"), View.text("Time") })
             }),
-            View.each(indexed, match (idx, st) -> renderStepItem(idx + 1, st))
+            View.each(indexed, match (idx, st) -> renderStepItem(humanizer, idx + 1, st))
         })
     }
 
-    def renderStepItem(stepNum: Int32, st: BehaviorStep): View = {
+    def renderStepItem(humanizer: (String, String) -> Option[String], stepNum: Int32, st: BehaviorStep): View = {
         let hasPayload =
             not String.isEmpty(st#reqBody) or
             not String.isEmpty(st#resLocation) or
             not String.isEmpty(st#resBody);
         let hasAssertions = not List.isEmpty(st#assertions);
-        let humanLabel = humanizeHttpStep(st#method, st#path);
+        let humanLabel = humanizeHttpStep(humanizer, st#method, st#path);
         let inputs = formatActionInputs(st#method, st#path, st#reqBody);
         View.div(Vector#{
             View.cls("step-item"),
@@ -659,9 +670,12 @@ pub mod Weft.BehaviorUi {
         if (List.isEmpty(rich)) dedup else rich
     }
 
-    def groupByStage(steps: List[BehaviorStep]): List[StoryGroup] = {
+    def groupByStage(
+        humanizer: (String, String) -> Option[String],
+        steps: List[BehaviorStep]
+    ): List[StoryGroup] = {
         def pushStep(acc: List[StoryGroup], st: BehaviorStep): List[StoryGroup] = {
-            let lbl = if (String.isEmpty(st#stage)) humanizeHttpStep(st#method, st#path) else st#stage;
+            let lbl = if (String.isEmpty(st#stage)) humanizeHttpStep(humanizer, st#method, st#path) else st#stage;
             match acc {
                 case cur :: rest if not String.isEmpty(st#stage) and cur#label == lbl =>
                     let merged: StoryGroup = {
@@ -684,66 +698,41 @@ pub mod Weft.BehaviorUi {
         List.foldLeft(pushStep, Nil, steps) |> List.reverse
     }
 
-    def humanizeHttpStep(method: String, fullPath: String): String = {
+    def humanizeHttpStep(
+        humanizer: (String, String) -> Option[String],
+        method: String,
+        fullPath: String
+    ): String = {
         let pathOnly = match String.indexOf({substr = "?"}, fullPath) {
             case Some(i) => String.sliceLeft({end = i}, fullPath)
             case None    => fullPath
         };
         let m = String.toUpperCase(method);
-        if (pathOnly == "/" and m == "GET") "Open storefront home"
-        else if (pathOnly == "/login" and m == "GET") "Open sign-in page"
-        else if (pathOnly == "/login" and m == "POST") "Sign in"
-        else if (pathOnly == "/login/2fa" and m == "GET") "Open 2FA challenge"
-        else if (pathOnly == "/login/2fa" and m == "POST") "Verify 2FA code"
-        else if (pathOnly == "/logout" and m == "POST") "Sign out"
-        else if (pathOnly == "/setup" and m == "GET") "Open setup wizard"
-        else if (pathOnly == "/setup" and m == "POST") "Complete store setup"
-        else if (pathOnly == "/register" and m == "GET") "Open registration page"
-        else if (pathOnly == "/register" and m == "POST") "Create customer account"
-        else if (pathOnly == "/cart" and m == "GET") "View shopping cart"
-        else if (pathOnly == "/cart/items" and m == "POST") "Add item to cart"
-        else if (pathOnly == "/cart/grouped" and m == "POST") "Add grouped items to cart"
-        else if (pathOnly == "/cart/promo" and m == "POST") "Apply promo code"
-        else if (pathOnly == "/cart/gift-card" and m == "POST") "Apply gift card"
-        else if (pathOnly == "/cart/note" and m == "POST") "Save order note"
-        else if (pathOnly == "/checkout" and m == "GET") "Open checkout"
-        else if (pathOnly == "/checkout" and m == "POST") "Submit checkout order"
-        else if (pathOnly == "/checkout/summary" and m == "GET") "Recalculate checkout totals"
-        else if (pathOnly == "/track" and m == "GET") "Open order tracking"
-        else if (pathOnly == "/track" and m == "POST") "Look up order"
-        else if (pathOnly == "/graphql" and m == "POST") "Execute GraphQL operation"
-        else if (pathOnly == "/wishlist" and m == "GET") "View wishlist"
-        else if (pathOnly == "/wishlist/toggle" and m == "POST") "Toggle wishlist item"
-        else if (pathOnly == "/store/switch" and m == "POST") "Switch store view / currency"
-        else if (String.startsWith({prefix = "/products/"}, pathOnly) and m == "GET" and not String.contains({substr = "/"}, String.drop(10, pathOnly))) {
-            let slug = String.drop(10, pathOnly) |> String.replace({src = "-"}, {dst = " "});
-            "Open product \"${slug}\""
-        } else if (String.startsWith({prefix = "/collections/"}, pathOnly) and m == "GET") {
-            let slug = String.drop(13, pathOnly) |> String.replace({src = "-"}, {dst = " "});
-            "Browse collection \"${slug}\""
-        } else if (String.startsWith({prefix = "/orders/"}, pathOnly) and String.endsWith({suffix = "/invoice"}, pathOnly) and m == "GET") {
-            "View printable invoice"
-        } else if (String.startsWith({prefix = "/orders/"}, pathOnly) and m == "GET" and not String.contains({substr = "/"}, String.drop(8, pathOnly))) {
-            "View order receipt"
-        } else if (String.startsWith({prefix = "/orders/t/"}, pathOnly) and m == "GET" and not String.contains({substr = "/"}, String.drop(10, pathOnly))) {
-            "View guest order receipt"
-        } else if (String.startsWith({prefix = "/webhooks/payments/"}, pathOnly) and m == "POST") {
-            let prov = String.drop(19, pathOnly);
-            "Deliver ${prov} payment webhook"
-        } else {
-            let segs = String.splitOn({substr = "/"}, pathOnly)
-                |> List.filter(s -> not String.isEmpty(s))
-                |> List.map(s -> String.replace({src = "-"}, {dst = " "}, s) |> String.replace({src = "_"}, {dst = " "}));
-            let target = String.intercalate(" ", segs);
-            let verb = match m {
-                case "GET"    => "Open"
-                case "POST"   => "Submit"
-                case "PUT"    => "Update"
-                case "PATCH"  => "Update"
-                case "DELETE" => "Delete"
-                case _        => m
-            };
-            if (String.isEmpty(target)) "${verb} root" else "${verb} ${target}"
+        match humanizer(m, pathOnly) {
+            case Some(custom) if not String.isEmpty(String.trim(custom)) => custom
+            case _ =>
+                if (pathOnly == "/" and m == "GET") "Open home page"
+                else if (pathOnly == "/health" and m == "GET") "Check health endpoint"
+                else if (pathOnly == "/login" and m == "GET") "Open sign-in page"
+                else if (pathOnly == "/login" and m == "POST") "Sign in"
+                else if (pathOnly == "/logout" and m == "POST") "Sign out"
+                else if (pathOnly == "/register" and m == "GET") "Open registration page"
+                else if (pathOnly == "/register" and m == "POST") "Register account"
+                else {
+                    let segs = String.splitOn({substr = "/"}, pathOnly)
+                        |> List.filter(s -> not String.isEmpty(s))
+                        |> List.map(s -> String.replace({src = "-"}, {dst = " "}, s) |> String.replace({src = "_"}, {dst = " "}));
+                    let target = String.intercalate(" ", segs);
+                    let verb = match m {
+                        case "GET"    => "Open"
+                        case "POST"   => "Submit"
+                        case "PUT"    => "Update"
+                        case "PATCH"  => "Update"
+                        case "DELETE" => "Delete"
+                        case _        => m
+                    };
+                    if (String.isEmpty(target)) "${verb} root" else "${verb} ${target}"
+                }
         }
     }
 
@@ -901,7 +890,7 @@ pub mod Weft.BehaviorUi {
         case "API Client" => "p-api"
         case "Customer"   => "p-customer"
         case "Guest"      => "p-guest"
-        case _            => "p-shopper"
+        case _            => "p-default"
     }
 
     def methodClass(m: String): String = match m {
@@ -965,7 +954,7 @@ pub mod Weft.BehaviorUi {
         ".card-title{margin:0;font-size:14px;font-weight:600;color:var(--ink)}" +
         ".test-id{font-family:var(--mono);font-size:11px;color:var(--muted);background:#f4f4f5;padding:1px 6px;border-radius:4px}" +
         ".persona-badge{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px}" +
-        ".p-shopper{background:#e0f2fe;color:#075985}.p-customer{background:#ede9fe;color:#5b21b6}.p-guest{background:#fef3c7;color:#92400e}.p-admin{background:#fce7f3;color:#9d174d}.p-api{background:#e0e7ff;color:#3730a3}" +
+        ".p-default{background:#e0f2fe;color:#075985}.p-customer{background:#ede9fe;color:#5b21b6}.p-guest{background:#fef3c7;color:#92400e}.p-admin{background:#fce7f3;color:#9d174d}.p-api{background:#e0e7ff;color:#3730a3}" +
         ".badges{display:flex;flex-wrap:wrap;gap:6px}.badge{font-family:var(--mono);font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}" +
         ".badge-pass{background:var(--pass-bg);color:var(--pass-fg)}.badge-fail{background:var(--fail-bg);color:var(--fail-fg)}.badge-muted{background:#f4f4f5;color:var(--muted)}" +
         ".check-icon{color:#16a34a;font-weight:700;flex-shrink:0}" +

@@ -36,29 +36,28 @@ mod LiveServer {
     use weft::Weft.BehaviorUi
     use weft::Weft.Cache
     use weft::Weft.Db
-    use weft::Weft.Db.PoolStats
+    use weft::Weft.Db.ConnectionPool
     use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.SqliteDb
+    use weft::Weft.Db.Sqlite.{Db => SqliteDb}
     use weft::Weft.DbError
     use weft::Weft.Health
     use weft::Weft.Health.DrainState
-    use weft::Weft.HealthReport
     use weft::Weft.HttpClient
     use weft::Weft.HttpClient.JdkHttpClient
     use weft::Weft.HttpError
-    use weft::Weft.InMemoryMetrics
-    use weft::Weft.InMemoryPubSub
     use weft::Weft.JobError
     use weft::Weft.JobQueue
-    use weft::Weft.JobRegistry
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
+    use weft::Weft.JobWorker.{Config => WorkerConfig, Registry => JobRegistry}
     use weft::Weft.Json
     use weft::Weft.Layer
     use weft::Weft.Mailer
     use weft::Weft.Metrics
+    use weft::Weft.Metrics.{Memory => InMemoryMetrics}
     use weft::Weft.Method
     use weft::Weft.PubSub
+    use weft::Weft.PubSub.{Memory => InMemoryPubSub}
     use weft::Weft.Random
     use weft::Weft.RateLimiter
     use weft::Weft.Request
@@ -72,7 +71,6 @@ mod LiveServer {
     use weft::Weft.Storage
     use weft::Weft.StorageError
     use weft::Weft.Tracing
-    use weft::Weft.WorkerConfig
 
     ///
     /// Composition boundary binding all domain stores, pluggable `PaymentGateway` drivers
@@ -103,7 +101,7 @@ mod LiveServer {
         f: Unit -> a \ ef
     ): a \ (ef - Storage) + {Clock, IO} =
         match cfg#storageBackend {
-            case StorageBackend.LocalDir(dir) => Storage.runLocalDir(dir, f)
+            case StorageBackend.LocalDir(dir) => Storage.runWithDir(dir, f)
             case StorageBackend.S3(s3Cfg) =>
                 HttpClient.runWithJdkClient(jdkHttpClient, () -> S3Storage.runWithS3(s3Cfg, f))
         }
@@ -117,7 +115,6 @@ mod LiveServer {
             |> Layer.provide(TransferAndMetaStore.runWithDb)
             |> Layer.provide(SubscriptionStore.runWithDb)
             |> Layer.provide(ContentAndAccessStore.runWithDb)
-            |> Layer.seal
 
     pub def wireCatalogDomain(
         app: App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}]
@@ -129,7 +126,6 @@ mod LiveServer {
             |> Layer.provide(ReviewStore.runWithDb)
             |> Layer.provide(ShippingTaxStore.runWithDb)
             |> Layer.provide(StoreSettingsStore.runWithDb)
-            |> Layer.seal
 
     pub def wireCommerceDomain(
         app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
@@ -141,7 +137,6 @@ mod LiveServer {
             |> Layer.provide(SalesDocStore.runWithDb)
             |> Layer.provide(AdminSecurityStore.runWithDb)
             |> Layer.provide(ModifierStore.runWithDb)
-            |> Layer.seal
 
     pub def wireCartAndUser(
         app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
@@ -149,12 +144,11 @@ mod LiveServer {
         app
             |> Layer.provide(CartStore.runWithDb)
             |> Layer.provide(UserStore.runWithDb)
-            |> Layer.seal
 
     pub def wireOrderStoreOnly(
         app: App[{OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue}]
     ): App[{ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-        (req -> OrderStore.runWithDb(() -> app(req))) |> Layer.seal
+        app |> Layer.provide(OrderStore.runWithDb)
 
     pub def wirePostOrderStores(
         app: App[{ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}]
@@ -164,7 +158,6 @@ mod LiveServer {
             |> Layer.provide(DraftOrderStore.runWithDb)
             |> Layer.provide(AnalyticsStore.runWithDb)
             |> Layer.provide(WebhookStore.runWithDb)
-            |> Layer.seal
 
     def wireLiveInfra(
         cfg: StoreConfig,
@@ -174,23 +167,21 @@ mod LiveServer {
         app: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}]
     ): App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] = {
         let withPay: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, IO}] =
-            (app |> Layer.provide(runConfiguredPayment(cfg, jdkHttpClient))) |> Layer.seal;
+            app |> Layer.provide(runConfiguredPayment(cfg, jdkHttpClient));
         let withStor: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, StorageError, PubSub, JobQueue, IO}] =
-            (withPay |> Layer.provide(runConfiguredStorage(cfg, jdkHttpClient))) |> Layer.seal;
+            withPay |> Layer.provide(runConfiguredStorage(cfg, jdkHttpClient));
         let withDbInfra: App[{Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, HttpError, PubSub, IO}] =
             withStor
                 |> Layer.provide(SessionStore.runWithDb)
                 |> Layer.provide(JobQueue.runWithDb)
                 |> Layer.provide(Cache.runWithDb)
                 |> Layer.provide(RateLimiter.runWithDb)
-                |> Layer.provide(StorageError.runToHttpError)
-                |> Layer.seal;
+                |> Layer.provide(StorageError.runToHttpError);
         withDbInfra
             |> Layer.provide(PubSub.runInMemory(pubsubBroker))
             |> Layer.provide(Metrics.runInMemory(metricsStore))
             |> Layer.provide(Tracing.runLogging)
-            |> Layer.provide(StaticStore.runFromDir(cfg#publicDir))
-            |> Layer.seal
+            |> Layer.provide(StaticStore.runWithDir(cfg#publicDir))
     }
 
     pub def wireSqliteAndIo(
@@ -204,12 +195,44 @@ mod LiveServer {
             |> Layer.provide(Random.runWithSecureRandom)
             |> Layer.provide(Clock.runWithIO)
             |> Layer.provide(Logger.runWithIO)
-            |> Layer.seal
+
+    def humanizeStorefrontStep(method: String, pathOnly: String): Option[String] = {
+        let m = String.toUpperCase(method);
+        if (pathOnly == "/" and m == "GET") Some("Open storefront home page")
+        else if (pathOnly == "/login" and m == "GET") Some("Open customer sign-in page")
+        else if (pathOnly == "/login" and m == "POST") Some("Sign in to account")
+        else if (pathOnly == "/register" and m == "GET") Some("Open customer registration page")
+        else if (pathOnly == "/register" and m == "POST") Some("Create customer account")
+        else if (pathOnly == "/logout" and m == "POST") Some("Sign out of storefront")
+        else if (pathOnly == "/setup" and m == "GET") Some("Open first-run setup wizard")
+        else if (pathOnly == "/setup" and m == "POST") Some("Complete store setup wizard")
+        else if (String.startsWith({prefix = "/products"}, pathOnly))
+            Some(if (m == "GET") "Browse product page (${pathOnly})" else "Submit product action (${pathOnly})")
+        else if (pathOnly == "/cart" and m == "GET") Some("View shopping cart")
+        else if (String.startsWith({prefix = "/cart"}, pathOnly))
+            Some(if (m == "GET") "Open cart (${pathOnly})" else "Update shopping cart (${pathOnly})")
+        else if (String.startsWith({prefix = "/checkout"}, pathOnly))
+            Some(if (m == "GET") "Open checkout page" else "Place order at checkout")
+        else if (String.startsWith({prefix = "/orders"}, pathOnly))
+            Some(if (m == "GET") "View order (${pathOnly})" else "Update order (${pathOnly})")
+        else if (String.startsWith({prefix = "/wishlist"}, pathOnly))
+            Some(if (m == "GET") "View wishlist" else "Update wishlist (${pathOnly})")
+        else if (pathOnly == "/admin" and m == "GET") Some("Open merchant admin dashboard")
+        else if (String.startsWith({prefix = "/admin"}, pathOnly))
+            Some(if (m == "GET") "Open admin page (${pathOnly})" else "Submit admin change (${pathOnly})")
+        else if (pathOnly == "/api/auth/token" and m == "POST") Some("Mint Admin API JWT token")
+        else if (pathOnly == "/api/graphql" and m == "POST") Some("Run storefront GraphQL query")
+        else if (String.startsWith({prefix = "/api"}, pathOnly))
+            Some("Call ${m} ${pathOnly}")
+        else
+            None
+    }
 
     pub def behaviorPortalUi(): BehaviorUi =
         BehaviorUi.make("Weft Electronics", "1.0.0")
             |> BehaviorUi.withSubtitle("Every behavior below is derived directly from live dual-mode E2E tests (Pure In-Memory + Real SQLite WAL).")
-            |> BehaviorUi.withEndpoints(AdminApiFeature.adminEndpointMetas())
+            |> BehaviorUi.withRouter(AdminApiFeature.routes("docs-schema-only"))
+            |> BehaviorUi.withStepHumanizer(humanizeStorefrontStep)
             |> BehaviorUi.withNavLink("Storefront", "/")
             |> BehaviorUi.withNavLink("Admin", "/admin")
 
@@ -298,16 +321,16 @@ mod LiveServer {
 
     pub def readyzResponse(drainState: DrainState, checks: Health[IO]): Response \ IO =
         if (Health.isDraining(drainState)) {
-            HealthReport.make(false, true, Nil) |> HealthReport.toResponse
+            Health.makeReport(false, true, Nil) |> Health.reportToResponse
         } else {
             let report = Clock.runWithIO(() -> Health.evaluate(checks));
-            HealthReport.toResponse(report)
+            Health.reportToResponse(report)
         }
 
     pub def healthResponse(db: SqliteDb): Response \ IO = {
         let pingRes = Sqlite.ping(db);
         let poolJson = match Sqlite.readerPoolStats(db) {
-            case Some(st) => PoolStats.toJson(st)
+            case Some(st) => ConnectionPool.statsToJson(st)
             case None     => Json.nullValue()
         };
         match pingRes {
@@ -342,9 +365,8 @@ def main(): Unit \ IO = {
     use Time.Clock;
     use weft::Weft.Cache;
     use weft::Weft.Crypto;
-    use weft::Weft.Db.PoolStats;
+    use weft::Weft.Db.ConnectionPool;
     use weft::Weft.Db.Sqlite;
-    use weft::Weft.Db.SqliteConfig;
     use weft::Weft.DbError;
     use weft::Weft.Env;
     use weft::Weft.Health;
@@ -364,7 +386,6 @@ def main(): Unit \ IO = {
     use weft::Weft.ServerConfig;
     use weft::Weft.SessionStore;
     use weft::Weft.Tracing;
-    use weft::Weft.WorkerConfig;
     use weft::Weft.WorkerHandle;
 
     let cfg = Env.runWithSystem(() -> Config.loadFromEnv());
@@ -372,8 +393,8 @@ def main(): Unit \ IO = {
         case Err(msg) =>
             println("Configuration error: ${msg}")
         case Ok(()) =>
-            let sqliteCfg = SqliteConfig.file(cfg#dbPath)
-                |> SqliteConfig.withReadPoolSize(cfg#dbReadPoolSize);
+            let sqliteCfg = Sqlite.fileConfig(cfg#dbPath)
+                |> Sqlite.withReadPoolSize(cfg#dbReadPoolSize);
             match Sqlite.open(sqliteCfg) {
                 case Err(msg) =>
                     println("Failed to open SQLite database '${cfg#dbPath}': ${msg}")
@@ -396,7 +417,7 @@ def main(): Unit \ IO = {
                             let jdkHttpClient = HttpClient.makeJdk();
 
                             let jobReg = ShopApp.jobRegistry(cfg#baseUrl);
-                            let workerCfg = WorkerConfig.default() |> WorkerConfig.withConcurrency(2);
+                            let workerCfg = JobWorker.defaultConfig() |> JobWorker.withConcurrency(2);
                             let workerHandle = JobWorker.startBackground(workerCfg, () ->
                                 LiveServer.runWorkerStep(cfg, db, jdkHttpClient, workerCfg, jobReg)
                             );
@@ -414,7 +435,7 @@ def main(): Unit \ IO = {
                                 |> ServerConfig.withShutdownGraceSeconds(5);
 
                             let poolDesc = match Sqlite.readerPoolStats(db) {
-                                case Some(st) => "${PoolStats.maxConnections(st)} WAL reader connections"
+                                case Some(st) => "${ConnectionPool.statsMaxConnections(st)} WAL reader connections"
                                 case None     => "single connection"
                             };
                             let storageDesc = match cfg#storageBackend {

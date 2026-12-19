@@ -1,5 +1,4 @@
 pub mod Weft.OpenApi {
-    use Weft.HtmlDoc
     use Weft.Json
     use Weft.OpenApi
     use Weft.OpenApi.Operation
@@ -94,6 +93,10 @@ pub mod Weft.OpenApi {
     pub def headerParam(name: String, schema: Schema, required: Bool, desc: String): Param =
         Param.Param({ name = name, location = "header", required = required, description = desc, schema = schema })
 
+    pub def paramName(p: Param): String =
+        let Param.Param(r) = p;
+        r#name
+
     // --- Operation Builders ---
 
     pub def operation(summary: String): Operation =
@@ -168,30 +171,6 @@ pub mod Weft.OpenApi {
             schemas         = Map.empty(),
             paths           = Map.empty()
         })
-
-    ///
-    /// Automatically scaffolds an OpenAPI 3.1 spec from all routes registered on `router`
-    /// (converting `:param` segments into OpenAPI `{param}` templates and auto-adding path parameters).
-    /// Enrich individual endpoints further with `OpenApi.withOperation`.
-    ///
-    pub def fromRouter(title: String, version: String, router: Router[ef]): OpenApi = {
-        let described = Router.describe(router);
-        List.foldLeft((spec, entry) -> {
-            let (methodLabel, pattern) = entry;
-            if (methodLabel == "*")
-                spec
-            else {
-                let paramNames = extractPatternParams(pattern);
-                let baseOp = operation("${methodLabel} ${pattern}");
-                let opWithParams = List.foldLeft(
-                    (o, pName) -> withParam(pathParam(pName, stringSchema(), "Path parameter ${pName}"), o),
-                    baseOp,
-                    paramNames
-                );
-                withOperation(methodLabel, pattern, opWithParams, spec)
-            }
-        }, make(title, version), described)
-    }
 
     pub def withDescription(desc: String, spec: OpenApi): OpenApi =
         let OpenApi.OpenApi(r) = spec;
@@ -286,7 +265,7 @@ pub mod Weft.OpenApi {
     ///
     /// Renders an interactive Swagger UI HTML document pointing at `specUrl`.
     ///
-    pub def swaggerUiHtml(title: String, specUrl: String): HtmlDoc =
+    pub def swaggerUiHtml(title: String, specUrl: String): View =
         View.pageWithHead(
             "${title} — API Docs",
             View.frag(Vector#{
@@ -314,7 +293,7 @@ pub mod Weft.OpenApi {
                 Response.jsonString(specJsonStr)
                     |> Response.withHeader("Cache-Control", "no-cache")
             )
-            |> Router.get(docsPath, () -> HtmlDoc.toResponse(docsHtml))
+            |> Router.get(docsPath, () -> View.toResponse(docsHtml))
     }
 
     // --- Schema Serialization ---
@@ -425,17 +404,5 @@ pub mod Weft.OpenApi {
         let joined = String.intercalate("/", mapped);
         if (String.startsWith({prefix = "/"}, joined)) joined else "/${joined}"
     }
-
-    def extractPatternParams(weftPattern: String): List[String] =
-        String.splitOn({substr = "/"}, weftPattern)
-            |> List.filterMap(seg ->
-                if (String.startsWith({prefix = ":"}, seg))
-                    Some(String.sliceRight({start = 1}, seg))
-                else if (String.startsWith({prefix = "*"}, seg)) {
-                    let n = String.sliceRight({start = 1}, seg);
-                    if (String.isEmpty(n)) None else Some(n)
-                } else
-                    None
-            )
 
 }

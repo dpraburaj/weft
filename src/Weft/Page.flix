@@ -1,6 +1,7 @@
 pub mod Weft.Page {
     use Weft.Json
     use Weft.Page
+    use Weft.Page.KeysetPage
 
     ///
     /// Immutable paginated result container for list/catalog endpoints.
@@ -14,6 +15,68 @@ pub mod Weft.Page {
             totalPages = Int32
         })
     }
+
+    ///
+    /// Cursor / keyset pagination slice providing O(1) deep pagination without `OFFSET` decay.
+    ///
+    pub enum KeysetPage[a] {
+        case KeysetPage({
+            items      = List[a],
+            perPage    = Int32,
+            hasMore    = Bool,
+            nextCursor = Option[String]
+        })
+    }
+
+    // --- Keyset / Cursor Pagination ---
+
+    pub def keyset(
+        items: List[a],
+        perPage: Int32,
+        hasMore: Bool,
+        nextCursor: Option[String]
+    ): KeysetPage[a] =
+        KeysetPage.KeysetPage({
+            items      = items,
+            perPage    = Int32.max(1, perPage),
+            hasMore    = hasMore,
+            nextCursor = nextCursor
+        })
+
+    pub def keysetItems(p: KeysetPage[a]): List[a]            = let KeysetPage.KeysetPage(r) = p; r#items
+    pub def keysetPerPage(p: KeysetPage[a]): Int32            = let KeysetPage.KeysetPage(r) = p; r#perPage
+    pub def keysetHasMore(p: KeysetPage[a]): Bool             = let KeysetPage.KeysetPage(r) = p; r#hasMore
+    pub def keysetNextCursor(p: KeysetPage[a]): Option[String] = let KeysetPage.KeysetPage(r) = p; r#nextCursor
+    pub def keysetIsEmpty(p: KeysetPage[a]): Bool             = List.isEmpty(keysetItems(p))
+    pub def keysetCount(p: KeysetPage[a]): Int32              = List.length(keysetItems(p))
+
+    pub def keysetMap(f: a -> b \ ef, p: KeysetPage[a]): KeysetPage[b] \ ef = {
+        let KeysetPage.KeysetPage(r) = p;
+        KeysetPage.KeysetPage({
+            items      = List.map(f, r#items),
+            perPage    = r#perPage,
+            hasMore    = r#hasMore,
+            nextCursor = r#nextCursor
+        })
+    }
+
+    pub def keysetToJson(encodeItem: a -> Json \ ef, p: KeysetPage[a]): Json \ ef = {
+        let KeysetPage.KeysetPage(r) = p;
+        let encoded = List.map(encodeItem, r#items);
+        let cursorJson = match r#nextCursor {
+            case Some(c) => Json.str(c)
+            case None    => Json.nullValue()
+        };
+        Json.obj(
+            ("items",      Json.arr(encoded)) ::
+            ("perPage",    Json.int(r#perPage)) ::
+            ("hasMore",    Json.bool(r#hasMore)) ::
+            ("nextCursor", cursorJson) ::
+            Nil
+        )
+    }
+
+    // --- Offset Pagination ---
 
     ///
     /// Normalizes a 1-based page number to at least `1`.

@@ -11,19 +11,17 @@ pub mod Features.Admin.AdminCatalogHandlers {
     use Shared.Money
     use weft::Weft.Auth
     use weft::Weft.Cache
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.Htmx
     use weft::Weft.HttpError
-    use weft::Weft.MultipartForm
+    use weft::Weft.Multipart
     use weft::Weft.Random
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
     use weft::Weft.Session
-    use weft::Weft.UploadedFile
     use weft::Weft.Validate
-    use weft::Weft.ValidationErrors
-
+    use weft::Weft.ValidationError
     pub def routes(): Router[{Req, HttpError, Auth, Session, Random, Cache, CatalogStore, InventoryStore, CollectionStore, ReviewStore, StoreSettingsStore, OrderStore}] =
         Router.empty()
             |> Router.get("/products", productsPage)
@@ -60,7 +58,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
     // Products, Multi-Image Gallery, Variants & CSV Import/Export
     // =========================================================================
 
-    pub def productsPage(): HtmlDoc \ {Req, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+    pub def productsPage(): View \ {Req, Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let cats = CatalogStore.listCategories();
@@ -139,7 +137,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         }
     }
 
-    pub def newProductPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+    pub def newProductPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let cats = CatalogStore.listCategories();
@@ -147,7 +145,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         AdminCatalogViews.newProductPage(settings, Some(Auth.current()), prods, cats, orders, Session.takeFlash("ok"), Session.takeFlash("err"))
     }
 
-    pub def editProductPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore} = {
+    pub def editProductPage(): View \ {Req, HttpError, Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore} = {
         let pid = Req.requireInt64Param("id");
         let prod = CatalogStore.findById(pid) |> HttpError.orNotFound("Product #${pid} not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -162,27 +160,27 @@ pub mod Features.Admin.AdminCatalogHandlers {
     pub def createProduct(): Response \ {Req, HttpError, Auth, Session, Cache, CatalogStore, StoreSettingsStore} = {
         let mp = Req.multipartForm();
         let res = Validate.toResult(() -> {
-            let sku = Validate.requireNonEmpty("sku", MultipartForm.field("sku", mp)) |> String.toUpperCase;
-            let name = Validate.requireNonEmpty("name", MultipartForm.field("name", mp)) |> Validate.minLength("name", 2);
-            let cat = Validate.requireNonEmpty("category", MultipartForm.field("category", mp));
-            let desc = Validate.requireNonEmpty("description", MultipartForm.field("description", mp));
-            let price = Validate.requireInt64("price_cents", MultipartForm.field("price_cents", mp)) |> Validate.positiveInt64("price_cents");
-            let stock = Validate.requireInt("stock", MultipartForm.field("stock", mp)) |> Validate.minInt("stock", 0);
+            let sku = Validate.requireNonEmpty("sku", Multipart.field("sku", mp)) |> String.toUpperCase;
+            let name = Validate.requireNonEmpty("name", Multipart.field("name", mp)) |> Validate.minLength("name", 2);
+            let cat = Validate.requireNonEmpty("category", Multipart.field("category", mp));
+            let desc = Validate.requireNonEmpty("description", Multipart.field("description", mp));
+            let price = Validate.requireInt64("price_cents", Multipart.field("price_cents", mp)) |> Validate.positiveInt64("price_cents");
+            let stock = Validate.requireInt("stock", Multipart.field("stock", mp)) |> Validate.minInt("stock", 0);
             (sku, name, cat, desc, price, stock)
         });
         match res {
             case Err(errs) =>
-                Session.putFlash("err", "Product validation failed: ${ValidationErrors.summary(errs)}");
+                Session.putFlash("err", "Product validation failed: ${ValidationError.summary(errs)}");
                 Response.seeOther("/admin/products/new")
             case Ok((sku, name, cat, desc, price, stock)) =>
                 let settings = StoreSettingsStore.getStoreSettings();
-                let vendor = MultipartForm.field("vendor", mp) |> Option.getWithDefault(settings#storeName) |> String.trim;
-                let tags = MultipartForm.field("tags", mp) |> Option.getWithDefault("") |> String.trim;
-                let metaTitle = MultipartForm.field("meta_title", mp) |> Option.getWithDefault(name) |> String.trim;
-                let metaDesc = MultipartForm.field("meta_description", mp) |> Option.getWithDefault(desc) |> String.trim;
-                let imgOpt: Option[ProductImage] = MultipartForm.file("image", mp)
-                    |> Option.filter(f -> UploadedFile.size(f) > 0)
-                    |> Option.map(f -> { mime = UploadedFile.contentType(f), data = UploadedFile.data(f) });
+                let vendor = Multipart.field("vendor", mp) |> Option.getWithDefault(settings#storeName) |> String.trim;
+                let tags = Multipart.field("tags", mp) |> Option.getWithDefault("") |> String.trim;
+                let metaTitle = Multipart.field("meta_title", mp) |> Option.getWithDefault(name) |> String.trim;
+                let metaDesc = Multipart.field("meta_description", mp) |> Option.getWithDefault(desc) |> String.trim;
+                let imgOpt: Option[ProductImage] = Multipart.file("image", mp)
+                    |> Option.filter(f -> Multipart.fileSize(f) > 0)
+                    |> Option.map(f -> { mime = Multipart.fileContentType(f), data = Multipart.fileData(f) });
                 let spec: NewProduct = {
                     sku = sku, slug = Money.slugify(name), name = name, category = cat,
                     vendor = vendor, status = "active", tags = tags, description = desc,
@@ -256,13 +254,13 @@ pub mod Features.Admin.AdminCatalogHandlers {
         let pid = Req.requireInt64Param("id");
         let _ = CatalogStore.findById(pid) |> HttpError.orNotFound("Product #${pid} not found");
         let mp = Req.multipartForm();
-        let alt = MultipartForm.field("alt_text", mp) |> Option.getWithDefault("") |> String.trim;
-        match MultipartForm.file("image", mp) |> Option.filter(f -> UploadedFile.size(f) > 0) {
+        let alt = Multipart.field("alt_text", mp) |> Option.getWithDefault("") |> String.trim;
+        match Multipart.file("image", mp) |> Option.filter(f -> Multipart.fileSize(f) > 0) {
             case None =>
                 Session.putFlash("err", "Please choose an image file to upload.");
                 Response.seeOther("/admin/products/${pid}/edit")
             case Some(f) =>
-                let _ = CatalogStore.addProductImage(pid, UploadedFile.contentType(f), UploadedFile.data(f), alt);
+                let _ = CatalogStore.addProductImage(pid, Multipart.fileContentType(f), Multipart.fileData(f), alt);
                 Cache.clear();
                 Session.putFlash("ok", "Uploaded gallery photo.");
                 Response.seeOther("/admin/products/${pid}/edit")
@@ -337,7 +335,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
     // Categories, Multi-Location Inventory, Collections & Review Moderation
     // =========================================================================
 
-    pub def categoriesPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
+    pub def categoriesPage(): View \ {Auth, Session, Random, CatalogStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -365,7 +363,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         Response.seeOther("/admin/categories")
     }
 
-    pub def inventoryPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore} = {
+    pub def inventoryPage(): View \ {Auth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -403,7 +401,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         }
     }
 
-    pub def collectionsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, OrderStore} = {
+    pub def collectionsPage(): View \ {Auth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();
@@ -427,7 +425,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         Response.seeOther("/admin/collections")
     }
 
-    pub def collectionEditPage(): HtmlDoc \ {Req, HttpError, Auth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, OrderStore} = {
+    pub def collectionEditPage(): View \ {Req, HttpError, Auth, Session, Random, CatalogStore, CollectionStore, StoreSettingsStore, OrderStore} = {
         let cid = Req.requireInt64Param("id");
         let col = CollectionStore.findCollectionById(cid) |> HttpError.orNotFound("Collection #${cid} not found");
         let settings = StoreSettingsStore.getStoreSettings();
@@ -464,7 +462,7 @@ pub mod Features.Admin.AdminCatalogHandlers {
         Response.seeOther("/admin/collections/${cid}")
     }
 
-    pub def reviewsPage(): HtmlDoc \ {Auth, Session, Random, CatalogStore, ReviewStore, StoreSettingsStore, OrderStore} = {
+    pub def reviewsPage(): View \ {Auth, Session, Random, CatalogStore, ReviewStore, StoreSettingsStore, OrderStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let prods = CatalogStore.listAllProducts();
         let orders = OrderStore.listAllOrders();

@@ -2,18 +2,20 @@ mod NotesApp {
     use Time.Clock
     use weft::Weft.App
     use weft::Weft.Auth
+    use weft::Weft.Auth.Principal
     use weft::Weft.Codec
-    use weft::Weft.CorsConfig
+    use weft::Weft.Cors
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.Endpoint
     use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.Migration
     use weft::Weft.OpenApi
-    use weft::Weft.Principal
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
@@ -24,7 +26,6 @@ mod NotesApp {
     use weft::Weft.Sql.Table
     use weft::Weft.Sql.Update
     use weft::Weft.Status
-    use weft::Weft.WithStatus
 
     ///
     /// Versioned, idempotent SQLite schema migrations.
@@ -50,8 +51,8 @@ mod NotesApp {
         Nil
 
     pub def verifyToken(token: String): Option[Principal] = match token {
-        case "admin-token"  => Some(Principal.make("u-1", "alice", "admin" :: "writer" :: Nil))
-        case "writer-token" => Some(Principal.make("u-2", "bob", "writer" :: Nil))
+        case "admin-token"  => Some(Auth.makePrincipal("u-1", "alice", "admin" :: "writer" :: Nil))
+        case "writer-token" => Some(Auth.makePrincipal("u-2", "bob", "writer" :: Nil))
         case _              => None
     }
 
@@ -117,7 +118,7 @@ mod NotesApp {
             |> Insert.insertAndGetId;
         let created = Table.findBy(tbl, colId(), id)
             |> HttpError.orNotFound("Created note missing");
-        WithStatus.WithStatus(Status.created(), created)
+        IntoResponse.withStatus(Status.created(), created)
     }
 
     ///
@@ -148,7 +149,7 @@ mod NotesApp {
                 Json.int64(id)
             }, items)
         );
-        WithStatus.WithStatus(
+        IntoResponse.withStatus(
             Status.created(),
             Json.obj(("insertedIds", Json.arr(insertedIds)) :: Nil)
         )
@@ -237,7 +238,7 @@ mod NotesApp {
             |> Router.post("/notes/batch", batchCreateNotes)
             |> Router.patch("/notes/:id/archive", archiveNote)
             |> Router.delete("/notes/:id", deleteNote)
-            |> Router.withMiddleware(Middleware.bearerAuth(verifyToken));
+            |> Router.withMiddleware(Auth.bearer(verifyToken));
 
         let publicApi = Router.empty()
             |> Router.get("/notes", listNotes)
@@ -250,7 +251,7 @@ mod NotesApp {
             |> Router.toApp
             |> Middleware.dbErrorToHttp
             |> Middleware.errorJson
-            |> Middleware.cors(CorsConfig.permissive())
+            |> Cors.middleware(Cors.permissive())
             |> Middleware.securityHeaders
             |> Middleware.timingHeader
             |> Middleware.requestLogger
@@ -263,14 +264,12 @@ def main(): Unit \ IO = {
     use weft::Weft.App;
     use weft::Weft.BehaviorUi;
     use weft::Weft.Db.Sqlite;
-    use weft::Weft.Db.SqliteConfig;
     use weft::Weft.DbError;
-    use weft::Weft.HttpError;
     use weft::Weft.Migration;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
 
-    match Sqlite.open(SqliteConfig.file("notes.db")) {
+    match Sqlite.open(Sqlite.fileConfig("notes.db")) {
         case Err(msg) =>
             println("Failed to open SQLite database: ${msg}")
         case Ok(db) =>
@@ -290,8 +289,6 @@ def main(): Unit \ IO = {
                         run {
                             app(req)
                         } with Sqlite.runWith(db)
-                          with DbError.runToHttpError
-                          with HttpError.runAsJson
                           with Logger.runWithIO
                           with Clock.runWithIO;
                     let portal = BehaviorUi.make("SQLite Notes API", "1.0.0")

@@ -6,14 +6,12 @@ mod TestBodyFormsAndMultipart {
     use Weft.Json
     use Weft.Middleware
     use Weft.Multipart
-    use Weft.MultipartForm
     use Weft.Req
     use Weft.Request
     use Weft.Response
     use Weft.Router
     use Weft.Status
     use Weft.TestClient
-    use Weft.UploadedFile
     use Weft.Url
 
     def samplePngBytes(): Vector[Int8] =
@@ -114,24 +112,24 @@ mod TestBodyFormsAndMultipart {
     @Test
     def testMultipartRoundTripWithBinaryFilesAndRepeatedFields(): Unit \ Assert = {
         let png = samplePngBytes();
-        let file1 = UploadedFile.make("photos", "hero.png", "image/png", png);
-        let file2 = UploadedFile.make("photos", "notes.txt", "text/plain", Body.utf8Bytes("Line 1\r\nLine 2"));
+        let file1 = Multipart.makeUploadedFile("photos", "hero.png", "image/png", png);
+        let file2 = Multipart.makeUploadedFile("photos", "notes.txt", "text/plain", Body.utf8Bytes("Line 1\r\nLine 2"));
 
         let app = Router.empty()
             |> Router.post("/admin/products", () -> {
                 let form = Req.multipartForm();
-                let title = MultipartForm.requireNonEmptyField("title", form);
-                let tags = MultipartForm.fieldAll("tag", form);
-                let photos = MultipartForm.files("photos", form);
-                let primary = MultipartForm.requireFile("photos", form);
-                let totalFileBytes = List.foldLeft((acc, f) -> acc + UploadedFile.size(f), 0, photos);
+                let title = Multipart.requireNonEmptyField("title", form);
+                let tags = Multipart.fieldAll("tag", form);
+                let photos = Multipart.files("photos", form);
+                let primary = Multipart.requireFile("photos", form);
+                let totalFileBytes = List.foldLeft((acc, f) -> acc + Multipart.fileSize(f), 0, photos);
                 Json.obj(
                     ("title", Json.str(title)) ::
                     ("tags", Json.arr(List.map(Json.str, tags))) ::
                     ("photoCount", Json.int(List.length(photos))) ::
-                    ("primaryName", Json.str(UploadedFile.fileName(primary))) ::
-                    ("primaryType", Json.str(UploadedFile.contentType(primary))) ::
-                    ("primaryMatches", Json.bool(UploadedFile.data(primary) == png)) ::
+                    ("primaryName", Json.str(Multipart.fileName(primary))) ::
+                    ("primaryType", Json.str(Multipart.fileContentType(primary))) ::
+                    ("primaryMatches", Json.bool(Multipart.fileData(primary) == png)) ::
                     ("totalFileBytes", Json.int(totalFileBytes)) ::
                     Nil
                 )
@@ -171,7 +169,7 @@ mod TestBodyFormsAndMultipart {
             "--b1\nContent-Disposition: form-data; name=\"sku\"\n\nSKU-42\n--b1--\n"
         );
         match Multipart.parse("b1", lfBody) {
-            case Ok(form) => assertEq(expected = Some("SKU-42"), MultipartForm.field("sku", form))
+            case Ok(form) => assertEq(expected = Some("SKU-42"), Multipart.field("sku", form))
             case Err(msg) => Assert.fail("Expected valid LF multipart parse, got: ${msg}")
         };
 

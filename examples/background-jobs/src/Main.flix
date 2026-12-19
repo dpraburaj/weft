@@ -5,20 +5,21 @@ mod OrderJobsApp {
     use weft::Weft.Endpoint
     use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Job
+    use weft::Weft.Job.{Status => JobStatus}
     use weft::Weft.JobError
     use weft::Weft.JobQueue
-    use weft::Weft.JobRegistry
-    use weft::Weft.JobSpec
-    use weft::Weft.JobStatus
     use weft::Weft.JobStore
+    use weft::Weft.JobWorker
+    use weft::Weft.JobWorker.Registry
     use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
     use weft::Weft.Req
     use weft::Weft.Router
     use weft::Weft.Status
-    use weft::Weft.WithStatus
 
     ///
     /// Domain effect representing outbound email delivery (handled via logging in dev,
@@ -46,7 +47,7 @@ mod OrderJobsApp {
         );
         let confirmJob = JobQueue.dispatch("order.confirm", payload);
         let followupJob = JobQueue.dispatchIn(5000i64, "order.followup", payload);
-        WithStatus.WithStatus(
+        IntoResponse.withStatus(
             Status.accepted(),
             Json.obj(
                 ("orderId", Json.str(orderId)) ::
@@ -70,9 +71,9 @@ mod OrderJobsApp {
             Nil
         );
         let job = JobQueue.enqueue(
-            JobSpec.make("order.webhook", payload) |> JobSpec.withMaxAttempts(3)
+            Job.spec("order.webhook", payload) |> Job.withMaxAttempts(3)
         );
-        WithStatus.WithStatus(Status.accepted(), Job.toJson(job))
+        IntoResponse.withStatus(Status.accepted(), Job.toJson(job))
     }
 
     ///
@@ -140,23 +141,23 @@ mod OrderJobsApp {
             |> Middleware.requestLogger
 
     ///
-    /// Builds the effect-polymorphic job registry (`JobRegistry[{Mailer, JobError, Logger}]`).
+    /// Builds the effect-polymorphic job registry (`JobWorker.Registry[{Mailer, JobError, Logger}]`).
     ///
-    pub def buildRegistry(): JobRegistry[{Mailer, JobError, Logger}] =
-        JobRegistry.empty()
-            |> JobRegistry.register("order.confirm", job -> {
+    pub def buildRegistry(): Registry[{Mailer, JobError, Logger}] =
+        JobWorker.emptyRegistry()
+            |> JobWorker.register("order.confirm", job -> {
                 let p = Job.payload(job);
                 let orderId = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("orderId", p)));
                 let email = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("email", p)));
                 Mailer.sendEmail(email, "Order ${orderId} confirmed")
             })
-            |> JobRegistry.register("order.followup", job -> {
+            |> JobWorker.register("order.followup", job -> {
                 let p = Job.payload(job);
                 let orderId = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("orderId", p)));
                 let email = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("email", p)));
                 Mailer.sendEmail(email, "How was order ${orderId}?")
             })
-            |> JobRegistry.register("order.webhook", job -> {
+            |> JobWorker.register("order.webhook", job -> {
                 let p = Job.payload(job);
                 let orderId = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("orderId", p)));
                 let failFirst = Option.getWithDefault(true, Option.flatMap(Json.asBool, Json.getField("failFirst", p)));
@@ -173,26 +174,24 @@ def main(): Unit \ IO = {
     use Time.Clock;
     use weft::Weft.App;
     use weft::Weft.BehaviorUi;
-    use weft::Weft.DbError;
-    use weft::Weft.HttpError;
-    use weft::Weft.JobBackend;
+    use weft::Weft.JobQueue;
+    use weft::Weft.JobStore;
     use weft::Weft.JobWorker;
     use weft::Weft.Server;
     use weft::Weft.ServerConfig;
-    use weft::Weft.WorkerConfig;
     use weft::Weft.WorkerHandle;
 
-    let backend = JobBackend.inMemory();
+    let jobStore = JobStore.makeInMemory();
     let app = OrderJobsApp.buildApp();
     let registry = OrderJobsApp.buildRegistry();
 
-    let workerCfg = WorkerConfig.default()
-        |> WorkerConfig.withConcurrency(2)
-        |> WorkerConfig.withPollIntervalMs(250i64)
-        |> WorkerConfig.withRetryBackoffMs(1000i64);
+    let workerCfg = JobWorker.defaultConfig()
+        |> JobWorker.withConcurrency(2)
+        |> JobWorker.withPollIntervalMs(250i64)
+        |> JobWorker.withRetryBackoffMs(1000i64);
 
-    let workerHandle = JobWorker.startBackground(workerCfg, () -> {
-        let stepRes = run {
+    let workerHandle = JobWorker.startBackground(workerCfg, () ->
+        run {
             JobWorker.runNext(workerCfg, registry)
         } with handler Mailer {
               def sendEmail(to, subject, k) = {
@@ -200,22 +199,16 @@ def main(): Unit \ IO = {
                   k()
               }
           }
-          with JobBackend.runStore(backend)
-          with DbError.runToResult
+          with JobStore.runInMemory(jobStore)
           with Logger.runWithIO
-          with Clock.runWithIO;
-        match stepRes {
-            case Ok(didWork) => didWork
-            case Err(_)      => false
-        }
-    });
+          with Clock.runWithIO
+    );
 
     let baseIoApp: App[IO] = req ->
         run {
             app(req)
-        } with JobBackend.runQueue(backend)
-          with DbError.runToHttpError
-          with HttpError.runAsJson
+        } with JobQueue.runWithStore
+          with JobStore.runInMemory(jobStore)
           with Logger.runWithIO
           with Clock.runWithIO;
     let portal = BehaviorUi.make("Order Jobs API", "1.0.0")

@@ -3,7 +3,6 @@ mod TestNotes {
     use weft::Weft.Behavior
     use weft::Weft.Db.Sqlite
     use weft::Weft.DbError
-    use weft::Weft.HttpError
     use weft::Weft.Json
     use weft::Weft.Migration
     use weft::Weft.TestAssert
@@ -22,8 +21,6 @@ mod TestNotes {
                 run {
                     app(req)
                 } with Sqlite.runWith(db)
-                  with DbError.runToHttpError
-                  with HttpError.runAsJson
                   with TestEffects.runSilentLogger
                   with TestEffects.runFixedClock(1000i64);
 

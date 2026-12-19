@@ -1,0 +1,268 @@
+pub mod Weft.ContractFuzz {
+    use Weft.App
+    use Weft.Codec
+    use Weft.ContractFuzz.FuzzConfig
+    use Weft.ContractFuzz.FuzzSummary
+    use Weft.Endpoint
+    use Weft.Endpoint.AuthSpec
+    use Weft.Endpoint.EndpointMeta
+    use Weft.Json
+    use Weft.Request
+    use Weft.Response
+    use Weft.Router
+    use Weft.Status
+    use Weft.ValidationError
+
+    ///
+    /// Configuration for generative & boundary contract fuzzing (`ContractFuzz.fuzz` /
+    /// `ContractFuzz.assertContracts`).
+    ///
+    pub enum FuzzConfig {
+        case FuzzConfig({
+            seed               = Int64,
+            samplesPerEndpoint = Int32,
+            authHeaders        = List[(String, String)],
+            pathParams         = List[(String, String)],
+            checkAuthGuards    = Bool
+        })
+    }
+
+    ///
+    /// Summary of generative & boundary contract checks executed across a `Router` or
+    /// `List[EndpointMeta]`.
+    ///
+    pub enum FuzzSummary {
+        case FuzzSummary({
+            endpointsChecked = Int32,
+            authChecks       = Int32,
+            negativeChecks   = Int32,
+            validSamples     = Int32,
+            totalRequests    = Int32,
+            failures         = List[String]
+        })
+    }
+
+    // --- FuzzConfig Builders ---
+
+    pub def defaultConfig(): FuzzConfig =
+        FuzzConfig.FuzzConfig({
+            seed               = 42i64,
+            samplesPerEndpoint = 10,
+            authHeaders        = Nil,
+            pathParams         = Nil,
+            checkAuthGuards    = true
+        })
+
+    pub def withSeed(seed: Int64, cfg: FuzzConfig): FuzzConfig = {
+        let FuzzConfig.FuzzConfig(r) = cfg;
+        FuzzConfig.FuzzConfig({ seed = seed | r })
+    }
+
+    pub def withSamples(count: Int32, cfg: FuzzConfig): FuzzConfig = {
+        let FuzzConfig.FuzzConfig(r) = cfg;
+        FuzzConfig.FuzzConfig({ samplesPerEndpoint = Int32.max(1, count) | r })
+    }
+
+    pub def withBearer(token: String, cfg: FuzzConfig): FuzzConfig =
+        withHeader("Authorization", "Bearer ${token}", cfg)
+
+    pub def withHeader(name: String, value: String, cfg: FuzzConfig): FuzzConfig = {
+        let FuzzConfig.FuzzConfig(r) = cfg;
+        FuzzConfig.FuzzConfig({ authHeaders = List.append(r#authHeaders, (name, value) :: Nil) | r })
+    }
+
+    pub def withPathParam(name: String, value: String, cfg: FuzzConfig): FuzzConfig = {
+        let FuzzConfig.FuzzConfig(r) = cfg;
+        FuzzConfig.FuzzConfig({ pathParams = List.append(r#pathParams, (name, value) :: Nil) | r })
+    }
+
+    pub def withAuthGuardChecks(enabled: Bool, cfg: FuzzConfig): FuzzConfig = {
+        let FuzzConfig.FuzzConfig(r) = cfg;
+        FuzzConfig.FuzzConfig({ checkAuthGuards = enabled | r })
+    }
+
+    // --- Generative & Boundary Contract Fuzzing ---
+
+    ///
+    /// Executes automated boundary & generative contract fuzzing across every `EndpointMeta`
+    /// in `eps` using `sendReq` (e.g. `req -> app(req)` or `req -> TestSession.send(req, app, sess)`):
+    /// 1. **Auth guard check**: non-public endpoints reject anonymous requests (`401`/`403`/`302`/`303`).
+    /// 2. **Negative boundary check**: malformed & Codec-derived invalid payloads return `400` or `422`.
+    /// 3. **Generative property check**: `samplesPerEndpoint` random valid payloads never return `5xx`,
+    ///    and every success-status response validates against the declared output `Codec` / media contract.
+    ///
+    pub def fuzzEndpointsWith(
+        cfg: FuzzConfig,
+        sendReq: Request -> Response \ ef,
+        eps: List[EndpointMeta]
+    ): FuzzSummary \ ef = region rc {
+        let FuzzConfig.FuzzConfig(c) = cfg;
+        let authCount = Ref.fresh(rc, 0);
+        let negCount = Ref.fresh(rc, 0);
+        let validCount = Ref.fresh(rc, 0);
+        let failures = Ref.fresh(rc, Nil);
+
+        let attachAuth = req ->
+            List.foldLeft((acc, pair) -> {
+                let (hn, hv) = pair;
+                Request.withHeader(hn, hv, acc)
+            }, req, c#authHeaders);
+
+        List.forEach(match (epIdx, em) -> {
+            let epKey = Endpoint.metaKey(em);
+            let epSeed = Codec.mixSeed(c#seed, Int32.toInt64(epIdx + 1));
+
+            // 1. Auth boundary check on protected endpoints
+            if (c#checkAuthGuards and Endpoint.metaAuth(em) != AuthSpec.Public) {
+                let anonReq = Endpoint.sampleMetaRequest(epSeed, c#pathParams, em);
+                let anonRes = sendReq(anonReq);
+                let code = Response.statusCode(anonRes);
+                Ref.transform(n -> n + 1, authCount);
+                if (code == 401 or code == 403 or code == 302 or code == 303)
+                    ()
+                else
+                    Ref.transform(xs ->
+                        "${epKey} [auth-guard]: expected 401/403/302/303 for unauthenticated request, got HTTP ${code}" :: xs,
+                        failures
+                    )
+            } else ();
+
+            // 2. Negative / malformed boundary payloads
+            List.forEach(match (badLabel, badReq) -> {
+                let authedBad = attachAuth(badReq);
+                let res = sendReq(authedBad);
+                let code = Response.statusCode(res);
+                Ref.transform(n -> n + 1, negCount);
+                if (code == 400 or code == 422)
+                    ()
+                else
+                    Ref.transform(xs ->
+                        "${epKey} [negative: ${badLabel}]: expected HTTP 400 or 422, got HTTP ${code}" :: xs,
+                        failures
+                    )
+            }, Endpoint.invalidMetaRequests(c#pathParams, em));
+
+            // 3. Generative valid payloads: no 5xx + output contract round-trip on declared success status
+            let expectedSuccessCode = Status.code(Endpoint.metaResponseStatus(em));
+            List.forEach(sampleIdx -> {
+                let sSeed = Codec.mixSeed(epSeed, Int32.toInt64(sampleIdx + 100));
+                let validReq = attachAuth(Endpoint.sampleMetaRequest(sSeed, c#pathParams, em));
+                let res = sendReq(validReq);
+                let code = Response.statusCode(res);
+                Ref.transform(n -> n + 1, validCount);
+                if (code >= 500)
+                    Ref.transform(xs ->
+                        "${epKey} [sample #${sampleIdx + 1}]: returned server error HTTP ${code}. Body: ${Response.body(res)}" :: xs,
+                        failures
+                    )
+                else if (code == expectedSuccessCode)
+                    match Endpoint.verifyMetaResponse(em, res) {
+                        case Ok(())   => ()
+                        case Err(err) =>
+                            Ref.transform(xs ->
+                                "${epKey} [sample #${sampleIdx + 1} output contract]: ${err}" :: xs,
+                                failures
+                            )
+                    }
+                else ()
+            }, List.range(0, c#samplesPerEndpoint))
+        }, List.zipWithIndex(eps));
+
+        let aCnt = Ref.get(authCount);
+        let nCnt = Ref.get(negCount);
+        let vCnt = Ref.get(validCount);
+        FuzzSummary.FuzzSummary({
+            endpointsChecked = List.length(eps),
+            authChecks       = aCnt,
+            negativeChecks   = nCnt,
+            validSamples     = vCnt,
+            totalRequests    = aCnt + nCnt + vCnt,
+            failures         = List.reverse(Ref.get(failures))
+        })
+    }
+
+    pub def fuzzWith(
+        cfg: FuzzConfig,
+        sendReq: Request -> Response \ ef,
+        router: Router[efR]
+    ): FuzzSummary \ ef =
+        fuzzEndpointsWith(cfg, sendReq, Router.endpoints(router))
+
+    pub def fuzz(cfg: FuzzConfig, app: App[ef], router: Router[efR]): FuzzSummary \ ef =
+        fuzzWith(cfg, app, router)
+
+    ///
+    /// Runs generative & boundary contract fuzzing against `app` for every endpoint on `router`
+    /// and fails `Assert` if any auth guard, negative boundary, 5xx, or response output codec
+    /// violation is detected.
+    ///
+    pub def assertContracts(cfg: FuzzConfig, app: App[ef], router: Router[efR]): FuzzSummary \ ef + Assert = {
+        let summary = fuzz(cfg, app, router);
+        let FuzzSummary.FuzzSummary(s) = summary;
+        if (List.isEmpty(s#failures))
+            summary
+        else {
+            let details = String.intercalate("\n  - ", s#failures);
+            Assert.fail("ContractFuzz detected ${List.length(s#failures)} violation(s) across ${s#totalRequests} requests:\n  - ${details}");
+            summary
+        }
+    }
+
+    ///
+    /// Property-tests `codec` across `count` generated samples and all synthesized invalid examples:
+    /// 1. `Codec.example(codec)` decodes without validation errors.
+    /// 2. Every generated sample round-trips cleanly (`Codec.decode(codec, Codec.encode(codec, x))` is `Ok`).
+    /// 3. Every `Codec.invalidExamples(codec)` payload is rejected (`Err`).
+    ///
+    pub def assertCodecLawful(seed: Int64, count: Int32, codec: Codec[a]): Unit \ Assert = {
+        let label = Option.getWithDefault("Anonymous", Codec.name(codec));
+        match Codec.decode(codec, Codec.example(codec)) {
+            case Ok(_)     => ()
+            case Err(errs) => Assert.fail("Codec '${label}' example failed validation: ${ValidationError.summary(errs)}")
+        };
+        List.forEach(match (idx, v) -> {
+            let encoded = Codec.encode(codec, v);
+            match Codec.decode(codec, encoded) {
+                case Ok(_)     => ()
+                case Err(errs) =>
+                    Assert.fail("Codec '${label}' generated sample #${idx} (${Json.encode(encoded)}) failed round-trip decode: ${ValidationError.summary(errs)}")
+            }
+        }, List.zipWithIndex(Codec.samples(seed, Int32.max(1, count), codec)));
+        List.forEach(match (badLabel, badJson) -> {
+            match Codec.decode(codec, badJson) {
+                case Err(_) => ()
+                case Ok(_)  =>
+                    Assert.fail("Codec '${label}' unexpectedly accepted invalid example [${badLabel}]: ${Json.encode(badJson)}")
+            }
+        }, Codec.invalidExamples(codec))
+    }
+
+    ///
+    /// Verifies that every synthesized invalid payload for `ep` is rejected with HTTP 400 or 422.
+    ///
+    pub def assertInvalidPayloadsRejected(
+        ep: Endpoint[inp, out],
+        pathParams: List[(String, String)],
+        transformReq: Request -> Request \ ef2,
+        app: App[ef1]
+    ): Unit \ ef1 + ef2 + Assert = {
+        let m = Endpoint.meta(ep);
+        let results = Endpoint.testInvalidPayloads(ep, pathParams, transformReq, app);
+        List.forEach(match (label, res) -> {
+            let code = Response.statusCode(res);
+            if (code == 400 or code == 422) ()
+            else Assert.fail("Contract violation on ${Endpoint.metaKey(m)} for invalid payload [${label}]: expected HTTP 400 or 422, got ${code}. Body: ${Response.body(res)}")
+        }, results)
+    }
+
+    // --- FuzzSummary Accessors ---
+
+    pub def passed(s: FuzzSummary): Bool          = let FuzzSummary.FuzzSummary(r) = s; List.isEmpty(r#failures)
+    pub def endpointsChecked(s: FuzzSummary): Int32 = let FuzzSummary.FuzzSummary(r) = s; r#endpointsChecked
+    pub def authChecks(s: FuzzSummary): Int32     = let FuzzSummary.FuzzSummary(r) = s; r#authChecks
+    pub def negativeChecks(s: FuzzSummary): Int32 = let FuzzSummary.FuzzSummary(r) = s; r#negativeChecks
+    pub def validSamples(s: FuzzSummary): Int32   = let FuzzSummary.FuzzSummary(r) = s; r#validSamples
+    pub def totalRequests(s: FuzzSummary): Int32  = let FuzzSummary.FuzzSummary(r) = s; r#totalRequests
+    pub def failures(s: FuzzSummary): List[String] = let FuzzSummary.FuzzSummary(r) = s; r#failures
+
+}

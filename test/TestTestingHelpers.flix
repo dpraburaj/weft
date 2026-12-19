@@ -3,7 +3,6 @@ mod TestTestingHelpers {
     use Assert.assertTrue
     use Time.Clock
     use Weft.Csrf
-    use Weft.CsrfConfig
     use Weft.Db
     use Weft.Db.Sqlite
     use Weft.DbError
@@ -14,7 +13,7 @@ mod TestTestingHelpers {
     use Weft.Response
     use Weft.Router
     use Weft.Row
-    use Weft.SessionConfig
+    use Weft.Session
     use Weft.SessionStore
     use Weft.Status
     use Weft.TestAssert
@@ -111,7 +110,7 @@ mod TestTestingHelpers {
 
     @Test
     def testTestSessionLastUrlQueryRemoteAddrWithoutHeaderAndReset(): Unit \ Assert = {
-        let sessionCfg = SessionConfig.default("session-extra-secret");
+        let sessionCfg = Session.config("session-extra-secret");
         let app = Router.empty()
             |> Router.get("/search", () -> {
                 let q = Option.getWithDefault("", Req.queryParam("q"));
@@ -125,7 +124,7 @@ mod TestTestingHelpers {
             |> Router.get("/csrf-page", () -> View.pageWithHead("C", Csrf.metaTag(), View.pText("hi")))
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.session(sessionCfg);
+            |> Session.middleware(sessionCfg);
 
         TestEffects.runStandard(1700000000000i64, 7i64, () ->
             run {

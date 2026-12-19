@@ -3,13 +3,13 @@ mod TestHttpAndJson {
     use Assert.assertFalse
     use Assert.assertTrue
     use Weft.Cookie
+    use Weft.Cookie.SameSite
     use Weft.Headers
     use Weft.HttpError
     use Weft.Json
     use Weft.Method
     use Weft.Request
     use Weft.Response
-    use Weft.SameSite
     use Weft.Status
     use Weft.Url
 

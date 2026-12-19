@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.25.0</span>
+        <span class="brand-version">v0.26.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a class="active" href="rationale.html">Rationale</a>
@@ -58,8 +58,8 @@
         </p>
         <ul>
           <li><strong>Your E2E tests are the spec.</strong> Instead of writing a separate specification DSL, normal HTTP tests emit plain-English steps, verified assertions, HTTP traces, Markdown exports, and a browsable page at <code>/_behaviors</code>.</li>
-          <li><strong>Your endpoint definitions are the API docs.</strong> One typed <code>Endpoint</code> declaration drives routing, validation, reverse URLs, and OpenAPI 3.1 / Swagger UI at <code>/_docs/swagger</code>.</li>
-          <li><strong>Your table codecs check the live database.</strong> One <code>TableCodec</code> drives typed queries and inserts, and <code>TableCodec.assertAllSqliteStrict</code> verifies every column, type, nullability rule, and newly migrated table against the real SQLite schema.</li>
+          <li><strong>Your endpoint definitions are the API docs.</strong> One typed <code>Endpoint</code> declaration drives routing (<code>Router.implement</code>), validation, reverse URLs, boundary fuzzing (<code>ContractFuzz</code>), and OpenAPI 3.1 / Swagger UI (<code>Router.toOpenApi</code>) at <code>/_docs/swagger</code>.</li>
+          <li><strong>Your table codecs check the live database.</strong> One <code>TableCodec</code> drives typed queries and inserts, and <code>Schema.verifyAllStrict</code> (or <code>DbTest.assertSchemaStrict</code>) verifies every column, type, nullability rule, and newly migrated table against the real SQLite or PostgreSQL schema via <code>Db.dialect()</code>.</li>
         </ul>
         <p>
           We actually built a separate spec layer earlier in Weft's life, realized E2E tests already proved the same thing more honestly, and deleted it. If an abstraction stops pulling its weight, it gets removed.
@@ -118,7 +118,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.25.0 · Apache 2.0</div>
+      <div>Weft v0.26.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="getting-started.html">Getting Started</a>

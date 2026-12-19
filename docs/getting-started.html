@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Getting Started | Weft</title>
-  <meta name="description" content="Install Weft v0.25.0, build your first Flix web app, wire databases and views, and write dual-mode E2E tests.">
+  <meta name="description" content="Install Weft v0.26.0, build your first Flix web app, wire databases and views, and write dual-mode E2E tests.">
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="stylesheet" href="styles.css">
   <script src="site.js" defer></script>
@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.25.0</span>
+        <span class="brand-version">v0.26.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -62,7 +62,7 @@ repository = "github:you/my-app"
 flix       = "0.82.2"
 
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.25.0", mount = "weft", security = "unrestricted" }</code></pre>
+"github:dpraburaj/weft" = { version = "0.26.0", mount = "weft", security = "unrestricted" }</code></pre>
         </div>
         <p>If you prefer starting from a generated layout, the bundled <code>bin/weft</code> CLI scaffolds vertical-slice, hexagonal, or minimal apps and comes with a live-reload dev loop:</p>
         <div class="code-card">
@@ -114,12 +114,12 @@ def main(): Unit \ IO = {
 }</code></pre>
         </div>
 
-        <h2 id="layers">Wiring larger apps with <code>Layer.seal</code></h2>
-        <p>Once your app grows past a dozen domain effects, split your wiring into small helper functions of 4 to 6 <code>Layer.provide</code> calls with explicit <code>App[...]</code> types, and end each stage with <code>Layer.seal</code>. That keeps Flix's effect unifier snappy and avoids the JVM 64KB bytecode method limit:</p>
+        <h2 id="layers">Wiring larger apps with <code>Layer.provide</code></h2>
+        <p>Once your app grows past a dozen domain effects, split your wiring into small helper functions of 4 to 6 <code>Layer.provide</code> calls with explicit <code>App[...]</code> types. <code>Layer.provide</code> and <code>Layer.provideThunk</code> auto-seal each step automatically, keeping Flix's effect unifier snappy and avoiding the JVM 64KB bytecode method limit without manual <code>Layer.seal</code> calls:</p>
         <div class="code-card">
           <div class="code-bar"><span>src/Main.flix</span></div>
           <pre><code class="language-flix">pub def wireSqliteAndIo(
-    db: SqliteDb,
+    db: Sqlite.Db,
     app: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}]
 ): App[IO] =
     app
@@ -128,12 +128,11 @@ def main(): Unit \ IO = {
         |> Layer.provide(HttpError.runAsHtml)
         |> Layer.provide(Random.runWithSecureRandom)
         |> Layer.provide(Clock.runWithIO)
-        |> Layer.provide(Logger.runWithIO)
-        |> Layer.seal</code></pre>
+        |> Layer.provide(Logger.runWithIO)</code></pre>
         </div>
 
         <h2 id="database">Database &amp; <code>TableCodec</code></h2>
-        <p><code>Weft.Db</code> runs over SQLite (WAL with a concurrent read pool) or PostgreSQL (pooled JDBC). Define each table once with <code>TableCodec</code> to power typed reads, inserts, and live schema checks:</p>
+        <p><code>Weft.Db</code> runs over SQLite (WAL with a concurrent read pool) or PostgreSQL (pooled JDBC), with <code>Db.dialect()</code> handling dialect differences automatically across migrations, job stores, and schema checks. Define each table once with <code>TableCodec</code> to power typed reads, inserts, and live schema checks:</p>
         <div class="code-card">
           <div class="code-bar"><span>src/Notes/NoteStore.flix</span></div>
           <pre><code class="language-flix">let noteCodec: TableCodec[Note] =
@@ -148,8 +147,8 @@ let id = Db.transactionHttp(() ->
         |> Insert.insertAndGetId
 );
 
-// Checks every declared column AND fails if any migrated non-_weft_* SQLite table lacks a codec
-TableCodec.assertAllSqliteStrict(TableCodec.meta(noteCodec) :: Nil)</code></pre>
+// Checks every declared column AND fails if any migrated non-_weft_* SQLite or Postgres table lacks a codec
+DbTest.assertSchemaStrict(TableCodec.toTableDef(noteCodec) :: Nil)</code></pre>
         </div>
 
         <h2 id="views">Server-rendered views &amp; HTMX</h2>
@@ -211,7 +210,7 @@ pub def testLoginAndDashboard(): Unit \ {IO, Assert} =
         <div class="code-card">
           <div class="code-bar"><span>src/Main.flix</span></div>
           <pre><code class="language-flix">let portal = BehaviorUi.make("My App", "1.0.0")
-    |> BehaviorUi.withEndpoints(MyApp.endpointSpecs())
+    |> BehaviorUi.withRouter(appRouter)
     |> BehaviorUi.withNavLink("App", "/");
 
 let ioApp = BehaviorUi.serve(portal, baseIoApp);</code></pre>
@@ -234,7 +233,7 @@ E2E_MODE=real flix test               # real SQLite/Postgres run only</code></pr
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.25.0 · Apache 2.0</div>
+      <div>Weft v0.26.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="rationale.html">Rationale</a>

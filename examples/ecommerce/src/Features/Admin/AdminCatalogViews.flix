@@ -6,8 +6,7 @@ mod Features.Admin.AdminCatalogViews {
     }
     use Shared.Money
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -33,7 +32,7 @@ mod Features.Admin.AdminCatalogViews {
         stockFilter: Option[String],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let filtered1 = match catFilter {
@@ -154,7 +153,7 @@ mod Features.Admin.AdminCatalogViews {
         orders: List[Order],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = div(Vector#{
             cls("admin-card"),
@@ -207,7 +206,7 @@ mod Features.Admin.AdminCatalogViews {
         gallery: List[ProductImageMeta],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let cmpStr = Option.map(c -> "${c}", prod#compareAtPriceCents) |> Option.getWithDefault("");
         let bodyView = frag(Vector#{
@@ -378,7 +377,7 @@ mod Features.Admin.AdminCatalogViews {
         categories: List[Category],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Categories"), p(Vector#{ cls("muted"), text("Define your own storefront product taxonomy (no hardcoded categories).") }) }) }),
@@ -450,7 +449,7 @@ mod Features.Admin.AdminCatalogViews {
         collections: List[Collection],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Collections"), p(Vector#{ cls("muted"), text("Automated smart collections and manually curated product groups.") }) }) }),
@@ -518,7 +517,7 @@ mod Features.Admin.AdminCatalogViews {
         members: List[Product],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{
@@ -602,7 +601,7 @@ mod Features.Admin.AdminCatalogViews {
         adjustments: List[InventoryAdjustment],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Inventory & Warehouses"), p(Vector#{ cls("muted"), text("Adjust stock across locations with a full immutable audit trail.") }) }) }),
@@ -705,7 +704,7 @@ mod Features.Admin.AdminCatalogViews {
         reviews: List[ProductReview],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{ cls("admin-page-head"), div(Vector#{ h1Text("Product Reviews Moderation"), p(Vector#{ cls("muted"), text("Publish, hide, or delete customer reviews.") }) }) }),

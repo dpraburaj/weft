@@ -5,11 +5,10 @@ mod Features.Auth.AuthViews {
     use Shared.Money
     use weft::Weft.Csrf
     use weft::Weft.FormView
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
-    use weft::Weft.ValidationErrors
+    use weft::Weft.ValidationError.ValidationErrors
     use weft::Weft.View
     use weft::Weft.View.{
         a, action, attr, button, cls, codeText, div, each, for_, form, frag,
@@ -20,7 +19,7 @@ mod Features.Auth.AuthViews {
     pub def setupWizardPage(
         fv: FormView[SetupWizardInput],
         errOpt: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let currencyOpts = List.map(match (code, _, lbl) -> (code, lbl), Money.currencies());
         let bodyView = div(Vector#{
@@ -58,7 +57,7 @@ mod Features.Auth.AuthViews {
         errOpt: Option[String],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         Shared.Layout.renderShellWithSettings(settings, "Sign In", csrfTok, userOpt, cartCount, flashOk, flashErr, renderLoginBody(settings, csrfTok, emailVal, errOpt))
     }
@@ -68,7 +67,7 @@ mod Features.Auth.AuthViews {
         userOpt: Option[Principal],
         cartCount: Int32,
         errOpt: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = div(Vector#{
             cls("panel"),
@@ -98,7 +97,7 @@ mod Features.Auth.AuthViews {
         nameVal: String,
         emailVal: String,
         errs: ValidationErrors
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         Shared.Layout.renderShellWithSettings(settings, "Create Account", csrfTok, userOpt, cartCount, None, None, renderRegisterBody(csrfTok, nameVal, emailVal, errs))
     }
@@ -109,7 +108,7 @@ mod Features.Auth.AuthViews {
         cartCount: Int32,
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = div(Vector#{
             cls("panel"),
@@ -138,7 +137,7 @@ mod Features.Auth.AuthViews {
         cartCount: Int32,
         token: String,
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = div(Vector#{
             cls("panel"),
@@ -165,7 +164,7 @@ mod Features.Auth.AuthViews {
         cartCount: Int32,
         products: List[Product],
         flashOk: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{
@@ -233,7 +232,7 @@ mod Features.Auth.AuthViews {
         addressForm: FormView[AddressFormInput],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{
@@ -390,7 +389,7 @@ mod Features.Auth.AuthViews {
         downloads: List[CustomerDownload],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let bodyView = frag(Vector#{
             div(Vector#{

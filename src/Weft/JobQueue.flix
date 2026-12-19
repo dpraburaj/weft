@@ -1,44 +1,44 @@
 pub mod Weft.JobQueue {
+    use Time.Clock
     use Weft.Db
     use Weft.DbError
     use Weft.Job
+    use Weft.Job.Spec
     use Weft.JobQueue
-    use Weft.JobSpec
     use Weft.JobStore
     use Weft.Json
-    use Time.Clock
 
     ///
     /// Lightweight producer effect for enqueueing background jobs.
     ///
     pub eff JobQueue {
-        def enqueue(spec: JobSpec): Job
+        def enqueue(spec: Spec): Job
     }
 
     ///
     /// Enqueues a job on the `"default"` queue for immediate execution.
     ///
     pub def dispatch(kind: String, payload: Json): Job \ JobQueue =
-        JobQueue.enqueue(JobSpec.make(kind, payload))
+        JobQueue.enqueue(Job.spec(kind, payload))
 
     ///
     /// Enqueues a job on the `"default"` queue delayed by `delayMs` milliseconds.
     ///
     pub def dispatchIn(delayMs: Int64, kind: String, payload: Json): Job \ JobQueue =
-        JobQueue.enqueue(JobSpec.make(kind, payload) |> JobSpec.withDelayMs(delayMs))
+        JobQueue.enqueue(Job.spec(kind, payload) |> Job.withDelayMs(delayMs))
 
     ///
     /// Enqueues a job on a named `queue` for immediate execution.
     ///
     pub def dispatchOn(queue: String, kind: String, payload: Json): Job \ JobQueue =
-        JobQueue.enqueue(JobSpec.make(kind, payload) |> JobSpec.withQueue(queue))
+        JobQueue.enqueue(Job.spec(kind, payload) |> Job.withQueue(queue))
 
     ///
     /// Enqueues an idempotent job keyed by `uniqueKey` on the `"default"` queue.
     /// If a `Pending` or `Running` job with the same `uniqueKey` already exists, returns it.
     ///
     pub def dispatchUnique(uniqueKey: String, kind: String, payload: Json): Job \ JobQueue =
-        JobQueue.enqueue(JobSpec.make(kind, payload) |> JobSpec.withUniqueKey(uniqueKey))
+        JobQueue.enqueue(Job.spec(kind, payload) |> Job.withUniqueKey(uniqueKey))
 
     ///
     /// Handles `JobQueue` by persisting into `JobStore` stamped with `Clock.now()`.

@@ -10,6 +10,7 @@ pub mod Weft.BehaviorRunner {
     import java.lang.Runnable
     import java.lang.System
     import java.lang.Thread
+    import java.lang.Throwable
     import java.util.ArrayList
     import java.util.concurrent.ArrayBlockingQueue
 
@@ -102,37 +103,58 @@ pub mod Weft.BehaviorRunner {
         let resQ = new ArrayBlockingQueue(1);
         let task = new Runnable {
             def $run(_this: Runnable): Unit \ IO = {
-                let serve: App[ef] -> Unit \ ef + IO = pureApp -> {
-                    def loop(): Unit \ ef + IO = {
-                        let raw = reqQ.take();
-                        let reqOpt: Option[Request] = unchecked_cast(raw as Option[Request]);
-                        match reqOpt {
-                            case None => ()
-                            case Some(req) =>
-                                let resp = pureApp(req);
-                                resQ.put(unchecked_cast(resp as JObject));
-                                loop()
-                        }
+                try {
+                    let serve: App[ef] -> Unit \ ef + IO = pureApp -> {
+                        def loop(): Unit \ ef + IO = {
+                            let raw = reqQ.take();
+                            let reqOpt: Option[Request] = unchecked_cast(raw as Option[Request]);
+                            match reqOpt {
+                                case None => ()
+                                case Some(req) =>
+                                    let out: Result[Throwable, Response] = try {
+                                        Ok(pureApp(req))
+                                    } catch {
+                                        case ex: Throwable => Err(ex)
+                                    };
+                                    resQ.put(unchecked_cast(out as JObject));
+                                    loop()
+                            }
+                        };
+                        loop()
                     };
-                    loop()
-                };
-                let _ = runPureEnv(serve);
-                ()
+                    let _ = runPureEnv(serve);
+                    ()
+                } catch {
+                    case ex: Throwable =>
+                        let errOut: Result[Throwable, Response] = Err(ex);
+                        let _ = resQ.offer(unchecked_cast(errOut as JObject));
+                        ()
+                }
             }
         };
         let worker = Thread.ofVirtual().name("weft-e2e-pure").start(task);
         let app: App[IO] = req -> {
             reqQ.put(unchecked_cast(Some(req) as JObject));
-            unchecked_cast(resQ.take() as Response)
+            let res: Result[Throwable, Response] = unchecked_cast(resQ.take() as Result[Throwable, Response]);
+            match res {
+                case Ok(resp) => resp
+                case Err(ex)  => throw ex
+            }
         };
         let ctx: RunContext = { backend = Backend.Pure, nowMs = pureNowMs };
-        let res = captureAssert(() -> scenario(ctx, app));
+        let res = try {
+            Ok(captureAssert(() -> scenario(ctx, app)))
+        } catch {
+            case ex: Throwable => Err(ex)
+        };
         let stop: Option[Request] = None;
-        reqQ.put(unchecked_cast(stop as JObject));
+        let _ = reqQ.offer(unchecked_cast(stop as JObject));
         worker.join(1000i64);
+        if (worker.isAlive()) worker.interrupt() else ();
         match res {
-            case Ok(())   => ()
-            case Err(msg) => Assert.assert(false, msg)
+            case Err(ex)            => throw ex
+            case Ok(Ok(()))         => ()
+            case Ok(Err(msg))       => Assert.assert(false, msg)
         }
     }
 
@@ -168,14 +190,14 @@ pub mod Weft.BehaviorRunner {
             let DualRunner.DualRunner(r) = runner;
             let runP = Behavior.shouldRunPure();
             let runR = Behavior.shouldRunReal();
-            let stepsList: ArrayList[JObject] = new ArrayList();
+            let pureSteps: ArrayList[JObject] = new ArrayList();
+            let realSteps: ArrayList[JObject] = new ArrayList();
 
             let (pureOk, pureMs, pureErrOpt) = if (runP) {
                 let t0 = System.currentTimeMillis();
                 let outcome = captureAssert(() ->
                     r#runPure((ctx, app) ->
-                        if (runR) scenario(ctx, app)
-                        else Behavior.withRecording(stepsList, app, recordedApp -> scenario(ctx, recordedApp))
+                        Behavior.withRecording(pureSteps, app, recordedApp -> scenario(ctx, recordedApp))
                     )
                 );
                 let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
@@ -185,11 +207,12 @@ pub mod Weft.BehaviorRunner {
                 }
             } else (false, 0i64, None);
 
-            let (realOk, realMs, realErrOpt) = if (runR and Option.isEmpty(pureErrOpt)) {
+            let didRunReal = runR and Option.isEmpty(pureErrOpt);
+            let (realOk, realMs, realErrOpt) = if (didRunReal) {
                 let t0 = System.currentTimeMillis();
                 let outcome = captureAssert(() ->
                     r#runReal((ctx, app) ->
-                        Behavior.withRecording(stepsList, app, recordedApp -> scenario(ctx, recordedApp))
+                        Behavior.withRecording(realSteps, app, recordedApp -> scenario(ctx, recordedApp))
                     )
                 );
                 let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
@@ -199,6 +222,7 @@ pub mod Weft.BehaviorRunner {
                 }
             } else (false, 0i64, None);
 
+            let chosenSteps = if (didRunReal) realSteps else pureSteps;
             let rec: BehaviorRecord = {
                 id          = Behavior.slugify("${area}-${title}"),
                 area        = area,
@@ -207,10 +231,10 @@ pub mod Weft.BehaviorRunner {
                 pureRan     = runP,
                 purePassed  = pureOk,
                 pureMs      = pureMs,
-                realRan     = runR and Option.isEmpty(pureErrOpt),
+                realRan     = didRunReal,
                 realPassed  = realOk,
                 realMs      = realMs,
-                steps       = Behavior.collectSteps(stepsList),
+                steps       = Behavior.collectSteps(chosenSteps),
                 updatedAtMs = System.currentTimeMillis()
             };
             Behavior.writeBehavior(r#dir, rec);

@@ -3,11 +3,11 @@ pub mod Weft.Sql.Col {
     use Weft.Row
     use Weft.Sql.Col
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.NullsOrder
+    use Weft.Sql.Expr.SortDir
     use Weft.Sql.Func
     use Weft.Sql.Insert
-    use Weft.Sql.NullsOrder
     use Weft.Sql.Query
-    use Weft.Sql.SortDir
     use Weft.Sql.Update
     use Weft.SqlValue
 
@@ -136,58 +136,48 @@ pub mod Weft.Sql.Col {
     // --- Typed Arithmetic ---
 
     pub def add(col: Col[t], v: t): Expr =
-        Expr.add(expr(col), Expr.raw("?", write(col, v) :: Nil))
+        Expr.add(expr(col), Expr.lit(write(col, v)))
 
     pub def sub(col: Col[t], v: t): Expr =
-        Expr.sub(expr(col), Expr.raw("?", write(col, v) :: Nil))
+        Expr.sub(expr(col), Expr.lit(write(col, v)))
 
     pub def mul(col: Col[t], v: t): Expr =
-        Expr.mul(expr(col), Expr.raw("?", write(col, v) :: Nil))
+        Expr.mul(expr(col), Expr.lit(write(col, v)))
 
     pub def div(col: Col[t], v: t): Expr =
-        Expr.div(expr(col), Expr.raw("?", write(col, v) :: Nil))
+        Expr.div(expr(col), Expr.lit(write(col, v)))
 
     // --- Compile-Time Type-Checked Predicates (`Expr`) ---
 
     pub def eq(col: Col[t], v: t): Expr =
-        Expr.raw("${sqlRef(col)} = ?", write(col, v) :: Nil)
+        Expr.eq(sqlRef(col), write(col, v))
 
     pub def neq(col: Col[t], v: t): Expr =
-        Expr.raw("${sqlRef(col)} <> ?", write(col, v) :: Nil)
+        Expr.neq(sqlRef(col), write(col, v))
 
     pub def lt(col: Col[t], v: t): Expr =
-        Expr.raw("${sqlRef(col)} < ?", write(col, v) :: Nil)
+        Expr.lt(sqlRef(col), write(col, v))
 
     pub def lte(col: Col[t], v: t): Expr =
-        Expr.raw("${sqlRef(col)} <= ?", write(col, v) :: Nil)
+        Expr.lte(sqlRef(col), write(col, v))
 
     pub def gt(col: Col[t], v: t): Expr =
-        Expr.raw("${sqlRef(col)} > ?", write(col, v) :: Nil)
+        Expr.gt(sqlRef(col), write(col, v))
 
     pub def gte(col: Col[t], v: t): Expr =
-        Expr.raw("${sqlRef(col)} >= ?", write(col, v) :: Nil)
+        Expr.gte(sqlRef(col), write(col, v))
 
     pub def between(col: Col[t], low: t, high: t): Expr =
-        Expr.raw("${sqlRef(col)} BETWEEN ? AND ?", write(col, low) :: write(col, high) :: Nil)
+        Expr.between(sqlRef(col), write(col, low), write(col, high))
 
     pub def notBetween(col: Col[t], low: t, high: t): Expr =
-        Expr.raw("${sqlRef(col)} NOT BETWEEN ? AND ?", write(col, low) :: write(col, high) :: Nil)
+        Expr.notBetween(sqlRef(col), write(col, low), write(col, high))
 
     pub def isIn(col: Col[t], vals: List[t]): Expr =
-        if (List.isEmpty(vals))
-            Expr.raw("1 = 0", Nil)
-        else {
-            let placeholders = List.repeat(List.length(vals), "?") |> String.intercalate(", ");
-            Expr.raw("${sqlRef(col)} IN (${placeholders})", List.map(write(col), vals))
-        }
+        Expr.isIn(sqlRef(col), List.map(write(col), vals))
 
     pub def notIn(col: Col[t], vals: List[t]): Expr =
-        if (List.isEmpty(vals))
-            Expr.raw("1 = 1", Nil)
-        else {
-            let placeholders = List.repeat(List.length(vals), "?") |> String.intercalate(", ");
-            Expr.raw("${sqlRef(col)} NOT IN (${placeholders})", List.map(write(col), vals))
-        }
+        Expr.notIn(sqlRef(col), List.map(write(col), vals))
 
     pub def inSubquery(col: Col[t], subq: Query): Expr =
         Expr.inSubquery(sqlRef(col), subq)
@@ -259,7 +249,7 @@ pub mod Weft.Sql.Col {
         Update.set(name(col), write(col, v), u)
 
     pub def setUpdateExpr(col: Col[t], e: Expr, u: Update): Update =
-        Update.setValExpr(name(col), e, u)
+        Update.setExpr(name(col), e, u)
 
     pub def orderBy(col: Col[t], dir: SortDir, q: Query): Query =
         Query.orderBy(sqlRef(col), dir, q)

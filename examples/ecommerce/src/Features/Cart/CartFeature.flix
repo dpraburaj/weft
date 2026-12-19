@@ -11,7 +11,7 @@ pub mod Features.Cart.CartFeature {
     use Features.Pricing.PricingRuleStore
     use Shared.ModifierEngine
     use Shared.Money
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.Htmx
     use weft::Weft.HttpError
     use weft::Weft.Metrics
@@ -43,7 +43,7 @@ pub mod Features.Cart.CartFeature {
 
     // --- Handlers ---
 
-    pub def viewCart(): HtmlDoc \ {OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
+    pub def viewCart(): View \ {OptionalAuth, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, ShippingTaxStore, CartStore, PricingRuleStore, ProductExtrasStore, ModifierStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let baseShipRates = ShippingTaxStore.listShippingRates(true);
         let taxRules = ShippingTaxStore.listTaxRules(true);

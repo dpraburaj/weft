@@ -6,8 +6,7 @@ mod Features.Admin.AdminViews {
     }
     use Shared.Money
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
-    use weft::Weft.Principal
+    use weft::Weft.Auth.Principal
     use weft::Weft.Random
     use weft::Weft.Session
     use weft::Weft.View
@@ -37,7 +36,7 @@ mod Features.Admin.AdminViews {
         drafts: List[DraftOrder],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let revenue = List.foldLeft((acc, o) -> acc + (if (o#financialStatus != "voided") o#totalCents - o#refundedCents else 0i64), 0i64, orders);
@@ -134,7 +133,7 @@ mod Features.Admin.AdminViews {
         statusFilter: Option[String],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let pendingCount = countPendingOrders(allOrders);
         let lowStockCount = countLowStock(products);
@@ -262,7 +261,7 @@ mod Features.Admin.AdminViews {
         events: List[OrderEvent],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = Money.currencySymbolFor(order#currencyCode);
         let remainingRefundable = Int64.max(0i64, order#totalCents - order#refundedCents);
@@ -540,7 +539,7 @@ mod Features.Admin.AdminViews {
         returns: List[ReturnRequest],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{
@@ -624,7 +623,7 @@ mod Features.Admin.AdminViews {
         variants: List[(Product, ProductVariant)],
         flashOk: Option[String],
         flashErr: Option[String]
-    ): HtmlDoc \ {Session, Random} = {
+    ): View \ {Session, Random} = {
         let csrfTok = Csrf.token();
         let sym = settings#currencySymbol;
         let bodyView = frag(Vector#{

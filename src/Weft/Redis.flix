@@ -1,46 +1,28 @@
 pub mod Weft.Redis {
-    use Weft.Body
     use Weft.Cache
-    use Weft.Json
     use Weft.PubSub
-    use Weft.RateLimitDecision
     use Weft.RateLimiter
-    use Weft.Redis
+    use Weft.Redis.Adapters
+    use Weft.Redis.Protocol
     use Weft.Redis.RedisClient
     use Weft.Redis.RedisConfig
     use Weft.Redis.RespValue
-    use Weft.SessionData
     use Weft.SessionStore
     use Weft.Url
 
-    import java.util.Objects
     import java.io.BufferedInputStream
-    import java.io.ByteArrayOutputStream
-    import java.io.InputStream
     import java.io.OutputStream
     import java.lang.Exception
     import java.lang.InterruptedException
-    import java.lang.System
     import java.net.InetSocketAddress
     import java.net.Socket
     import java.net.URI
+    import java.util.Objects
     import java.util.concurrent.LinkedBlockingDeque
     import java.util.concurrent.Semaphore
     import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
     import javax.net.ssl.SSLSocketFactory
-
-    ///
-    /// RESP2 protocol value used by `Weft.Redis`.
-    ///
-    pub enum RespValue with Eq {
-        case SimpleString(String)
-        case Error(String)
-        case Integer(Int64)
-        case BulkString(String)
-        case Null
-        case Array(List[RespValue])
-    }
 
     ///
     /// Configuration for connecting to Redis / Valkey / KeyDB / Dragonfly.
@@ -180,92 +162,19 @@ pub mod Weft.Redis {
             | r
         })
 
-    // --- RESP2 Wire Protocol Codec (Pure & Testable) ---
+    // --- RESP2 Wire Protocol Codec (delegated to `Weft.Redis.Protocol`) ---
 
     ///
     /// Encodes a Redis command argument list into a UTF-8 byte-accurate RESP2 array frame.
     ///
-    pub def encodeCommand(args: List[String]): Vector[Int8] = region rc {
-        let chunks = Ref.fresh(rc, Body.utf8Bytes("*${List.length(args)}\r\n") :: Nil);
-        List.forEach(arg -> {
-            let argBytes = Body.utf8Bytes(arg);
-            let hdr = Body.utf8Bytes("$${Vector.length(argBytes)}\r\n");
-            let crlf = Body.utf8Bytes("\r\n");
-            Ref.transform(xs -> crlf :: argBytes :: hdr :: xs, chunks)
-        }, args);
-        let ordered = List.reverse(Ref.get(chunks));
-        let total = List.foldLeft((acc, v) -> acc + Vector.length(v), 0, ordered);
-        let arr = Array.repeat(rc, total, 0i8);
-        def copyAll(off: Int32, xs: List[Vector[Int8]]): Unit \ Write[rc] = match xs {
-            case Nil => ()
-            case v :: rest =>
-                let len = Vector.length(v);
-                def copyVec(i: Int32): Unit \ Write[rc] =
-                    if (i >= len) ()
-                    else {
-                        Array.put(Vector.get(i, v), off + i, arr);
-                        copyVec(i + 1)
-                    };
-                copyVec(0);
-                copyAll(off + len, rest)
-        };
-        copyAll(0, ordered);
-        Array.toVector(arr)
-    }
+    pub def encodeCommand(args: List[String]): Vector[Int8] =
+        Protocol.encodeCommand(args)
 
     ///
     /// Reads and decodes one RESP2 value from `inStream`.
     ///
     pub def readResp(inStream: BufferedInputStream): Result[String, RespValue] \ IO =
-        match readLineCrlf(inStream) {
-            case Err(e) => Err(e)
-            case Ok(line) =>
-                if (String.isEmpty(line))
-                    Err("Empty RESP frame")
-                else {
-                    let prefix = String.charAt(0, line);
-                    let rest = String.sliceRight({start = 1}, line);
-                    if (prefix == '+')
-                        Ok(RespValue.SimpleString(rest))
-                    else if (prefix == '-')
-                        Ok(RespValue.Error(rest))
-                    else if (prefix == ':')
-                        match Int64.fromString(rest) {
-                            case Some(n) => Ok(RespValue.Integer(n))
-                            case None    => Err("Invalid RESP integer: '${rest}'")
-                        }
-                    else if (prefix == '$')
-                        match Int32.fromString(rest) {
-                            case None => Err("Invalid RESP bulk length: '${rest}'")
-                            case Some(len) if len < 0 => Ok(RespValue.Null)
-                            case Some(len) =>
-                                match readExactBytes(inStream, len) {
-                                    case Err(e) => Err(e)
-                                    case Ok(payload) =>
-                                        // Consume trailing \r\n
-                                        let _ = readExactBytes(inStream, 2);
-                                        Ok(RespValue.BulkString(Body.utf8String(payload)))
-                                }
-                        }
-                    else if (prefix == '*')
-                        match Int32.fromString(rest) {
-                            case None => Err("Invalid RESP array length: '${rest}'")
-                            case Some(count) if count < 0 => Ok(RespValue.Null)
-                            case Some(count) =>
-                                def loop(rem: Int32, acc: List[RespValue]): Result[String, RespValue] \ IO =
-                                    if (rem <= 0)
-                                        Ok(RespValue.Array(List.reverse(acc)))
-                                    else
-                                        match readResp(inStream) {
-                                            case Err(e) => Err(e)
-                                            case Ok(v)  => loop(rem - 1, v :: acc)
-                                        };
-                                loop(count, Nil)
-                        }
-                    else
-                        Err("Unexpected RESP prefix '${prefix}'")
-                }
-        }
+        Protocol.readResp(inStream)
 
     // --- Connection Lifecycle & Command Execution ---
 
@@ -380,6 +289,13 @@ pub mod Weft.Redis {
             case Err(e)                 => Err(e)
         }
 
+    pub def setPxAt(client: RedisClient, key: String, value: String, expiresAtMs: Int64): Result[String, Unit] \ IO =
+        match command(client, "SET" :: key :: value :: "PXAT" :: "${Int64.max(1i64, expiresAtMs)}" :: Nil) {
+            case Ok(RespValue.Error(e)) => Err(e)
+            case Ok(_)                  => Ok(())
+            case Err(e)                 => Err(e)
+        }
+
     pub def setNxPx(client: RedisClient, key: String, value: String, ttlMs: Int64): Result[String, Bool] \ IO =
         match command(client, "SET" :: key :: value :: "PX" :: "${Int64.max(1i64, ttlMs)}" :: "NX" :: Nil) {
             case Ok(RespValue.SimpleString("OK")) => Ok(true)
@@ -430,7 +346,7 @@ pub mod Weft.Redis {
             case Err(e)                   => Err(e)
         }
 
-    // --- Drop-In Weft Effect Handlers ---
+    // --- Drop-In Weft Effect Handlers (delegated to `Weft.Redis.Adapters`) ---
 
     ///
     /// Discharges `Weft.Cache` against Redis/Valkey with native TTL expiration and atomic
@@ -440,76 +356,8 @@ pub mod Weft.Redis {
         client: RedisClient,
         keyPrefix: String,
         f: Unit -> a \ ef
-    ): a \ (ef - Cache) + IO = {
-        let pfx = if (String.isEmpty(keyPrefix)) "weft" else keyPrefix;
-        let dataKey = k -> "${pfx}:c:${k}";
-        let lockKey = k -> "${pfx}:lock:${k}";
-        let unlockScript =
-            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
-        run {
-            f()
-        } with handler Cache {
-            def getRaw(key, _nowMs, k) =
-                match get(client, dataKey(key)) {
-                    case Ok(vOpt) => k(vOpt)
-                    case Err(_)   => k(None)
-                }
-            def putRaw(key, value, expOpt, k) = {
-                let _ = match expOpt {
-                    case None => set(client, dataKey(key), value)
-                    case Some(expMs) =>
-                        let ttl = Int64.max(1i64, expMs - System.currentTimeMillis());
-                        setPx(client, dataKey(key), value, ttl)
-                };
-                k()
-            }
-            def forget(key, k) = {
-                let _ = del(client, dataKey(key));
-                k()
-            }
-            def clear(k) = {
-                // Scoped safe no-op (never issues global FLUSHDB unexpectedly)
-                k()
-            }
-            def pruneExpired(_nowMs, k) =
-                // Redis evicts TTL-expired keys automatically
-                k(0)
-            def acquireLock(name, owner, expMs, nowMs, k) = {
-                let ttl = Int64.max(1i64, expMs - nowMs);
-                let lk = lockKey(name);
-                let acquired = match setNxPx(client, lk, owner, ttl) {
-                    case Ok(true) => true
-                    case Ok(false) =>
-                        // Allow lock owner to renew its own active lease
-                        match get(client, lk) {
-                            case Ok(Some(curOwner)) if curOwner == owner =>
-                                let _ = setPx(client, lk, owner, ttl);
-                                true
-                            case _ => false
-                        }
-                    case Err(_) => false
-                };
-                k(acquired)
-            }
-            def releaseLock(name, owner, k) = {
-                let lk = lockKey(name);
-                let released = match command(client, "EVAL" :: unlockScript :: "1" :: lk :: owner :: Nil) {
-                    case Ok(RespValue.Integer(n)) => n > 0i64
-                    case _ =>
-                        // Fallback if server disables EVAL
-                        match get(client, lk) {
-                            case Ok(Some(cur)) if cur == owner =>
-                                match del(client, lk) {
-                                    case Ok(n) => n > 0i64
-                                    case Err(_) => false
-                                }
-                            case _ => false
-                        }
-                };
-                k(released)
-            }
-        }
-    }
+    ): a \ (ef - Cache) + IO =
+        Adapters.runCache(client, keyPrefix, f)
 
     ///
     /// Discharges `Weft.SessionStore` against Redis/Valkey with native TTL expiration.
@@ -518,37 +366,8 @@ pub mod Weft.Redis {
         client: RedisClient,
         keyPrefix: String,
         f: Unit -> a \ ef
-    ): a \ (ef - SessionStore) + IO = {
-        let pfx = if (String.isEmpty(keyPrefix)) "weft" else keyPrefix;
-        let sessKey = sid -> "${pfx}:sess:${sid}";
-        run {
-            f()
-        } with handler SessionStore {
-            def loadSession(id, nowMs, k) = {
-                let found = match get(client, sessKey(id)) {
-                    case Ok(Some(rawJson)) =>
-                        match decodeSessionEnvelope(id, rawJson) {
-                            case Some(s) if not SessionData.isExpired(nowMs, s) => Some(s)
-                            case _ => None
-                        }
-                    case _ => None
-                };
-                k(found)
-            }
-            def saveSession(session, k) = {
-                let ttlMs = Int64.max(1000i64, SessionData.expiresAtMs(session) - SessionData.updatedAtMs(session));
-                let encoded = encodeSessionEnvelope(session);
-                let _ = setPx(client, sessKey(SessionData.id(session)), encoded, ttlMs);
-                k()
-            }
-            def deleteSession(id, k) = {
-                let _ = del(client, sessKey(id));
-                k()
-            }
-            def pruneExpired(_nowMs, k) =
-                k(0)
-        }
-    }
+    ): a \ (ef - SessionStore) + IO =
+        Adapters.runSessionStore(client, keyPrefix, f)
 
     ///
     /// Discharges `Weft.RateLimiter` against Redis/Valkey using atomic `INCR` + `PEXPIRE`
@@ -558,113 +377,16 @@ pub mod Weft.Redis {
         client: RedisClient,
         keyPrefix: String,
         f: Unit -> a \ ef
-    ): a \ (ef - RateLimiter) + IO = {
-        let pfx = if (String.isEmpty(keyPrefix)) "weft" else keyPrefix;
-        let rlKey = k -> "${pfx}:rl:${k}";
-        run {
-            f()
-        } with handler RateLimiter {
-            def hit(key, maxReqs, windowMs, nowMs, k) = {
-                let safeMax = Int32.max(1, maxReqs);
-                let safeWin = Int64.max(1i64, windowMs);
-                let rk = rlKey(key);
-                let decision = match incr(client, rk) {
-                    case Err(_) =>
-                        // Fail open on transient Redis outage rather than taking down traffic
-                        RateLimitDecision.make(true, safeMax, safeMax - 1, nowMs + safeWin, 0i64)
-                    case Ok(hits64) =>
-                        let ttlRem = if (hits64 == 1i64) {
-                            let _ = pexpire(client, rk, safeWin);
-                            safeWin
-                        } else {
-                            match pttl(client, rk) {
-                                case Ok(ms) if ms > 0i64 => ms
-                                case _ =>
-                                    let _ = pexpire(client, rk, safeWin);
-                                    safeWin
-                            }
-                        };
-                        let resetAt = nowMs + ttlRem;
-                        let hits = Int64.clampToInt32(min = 0, max = 2147483647, hits64);
-                        if (hits <= safeMax)
-                            RateLimitDecision.make(true, safeMax, safeMax - hits, resetAt, 0i64)
-                        else
-                            RateLimitDecision.make(false, safeMax, 0, resetAt, ttlRem)
-                };
-                k(decision)
-            }
-            def peek(key, maxReqs, windowMs, nowMs, k) = {
-                let safeMax = Int32.max(1, maxReqs);
-                let safeWin = Int64.max(1i64, windowMs);
-                let rk = rlKey(key);
-                let decision = match get(client, rk) {
-                    case Ok(Some(raw)) =>
-                        let hits = Option.getWithDefault(0, Int32.fromString(raw));
-                        let ttlRem = match pttl(client, rk) {
-                            case Ok(ms) if ms > 0i64 => ms
-                            case _                   => safeWin
-                        };
-                        let rem = Int32.max(0, safeMax - hits);
-                        let allowed = rem > 0;
-                        RateLimitDecision.make(allowed, safeMax, rem, nowMs + ttlRem, if (allowed) 0i64 else ttlRem)
-                    case _ =>
-                        RateLimitDecision.make(true, safeMax, safeMax, nowMs + safeWin, 0i64)
-                };
-                k(decision)
-            }
-            def reset(key, k) = {
-                let _ = del(client, rlKey(key));
-                k()
-            }
-            def pruneExpired(_nowMs, k) =
-                k(0)
-        }
-    }
+    ): a \ (ef - RateLimiter) + IO =
+        Adapters.runRateLimiter(client, keyPrefix, f)
 
     ///
     /// Discharges `Weft.PubSub` by publishing messages to Redis/Valkey channels via `PUBLISH`.
     ///
     pub def runPubSub(client: RedisClient, f: Unit -> a \ ef): a \ (ef - PubSub) + IO =
-        run {
-            f()
-        } with handler PubSub {
-            def publish(topic, message, k) =
-                match publish(client, topic, message) {
-                    case Ok(n)  => k(n)
-                    case Err(_) => k(0)
-                }
-            def subscriberCount(_topic, k) = k(0)
-        }
+        Adapters.runPubSub(client, f)
 
-    // --- Internal Socket, Pool & Session Envelope Helpers ---
-
-    def encodeSessionEnvelope(s: SessionData): String =
-        Json.encode(Json.obj(
-            ("payload",       Json.str(SessionData.encodePayload(s))) ::
-            ("expires_at_ms", Json.int64(SessionData.expiresAtMs(s))) ::
-            ("created_at_ms", Json.int64(SessionData.createdAtMs(s))) ::
-            ("updated_at_ms", Json.int64(SessionData.updatedAtMs(s))) ::
-            Nil
-        ))
-
-    def decodeSessionEnvelope(id: String, raw: String): Option[SessionData] =
-        match Json.parse(raw) {
-            case Err(_) => None
-            case Ok(j) =>
-                match (
-                    Option.flatMap(Json.asString, Json.getField("payload", j)),
-                    Option.flatMap(Json.asInt64, Json.getField("expires_at_ms", j)),
-                    Option.flatMap(Json.asInt64, Json.getField("created_at_ms", j)),
-                    Option.flatMap(Json.asInt64, Json.getField("updated_at_ms", j))
-                ) {
-                    case (Some(payloadStr), Some(exp), Some(created), Some(updated)) =>
-                        match SessionData.decodePayload(payloadStr) {
-                            case Ok((vals, fls)) => Some(SessionData.make(id, vals, fls, exp, created, updated))
-                            case Err(_)          => None
-                        }
-                    case _ => None
-                }
-        }
+    // --- Internal Socket & Pool Helpers ---
 
     def pollOrOpenConn(cfg: RedisConfig, idle: LinkedBlockingDeque[RedisConn]): Result[String, RedisConn] \ IO = {
         let entry = idle.pollFirst();
@@ -741,12 +463,9 @@ pub mod Weft.Redis {
     def execOnConn(conn: RedisConn, args: List[String]): Result[String, RespValue] \ IO = {
         let RedisConn.RedisConn(_, bin, out) = conn;
         try {
-            let encoded = encodeCommand(args);
-            region rc {
-                out.write(Vector.toArray(rc, encoded))
-            };
+            Protocol.writeCommand(out, args);
             out.flush();
-            readResp(bin)
+            Protocol.readResp(bin)
         } catch {
             case ex: Exception =>
                 let raw = ex.getMessage();
@@ -758,50 +477,5 @@ pub mod Weft.Redis {
         let RedisConn.RedisConn(sock, _, _) = conn;
         try { sock.close() } catch { case _: Exception => () }
     }
-
-    def readLineCrlf(inStream: BufferedInputStream): Result[String, String] \ IO = {
-        let baos = new ByteArrayOutputStream();
-        def loop(): Result[String, String] \ IO = {
-            let b = inStream.read();
-            if (b < 0)
-                Err("Unexpected EOF reading RESP line")
-            else if (b == 13) {
-                let next = inStream.read();
-                if (next == 10) {
-                    let bytes = baos.toByteArray();
-                    Ok(Body.utf8String(unsafe Read[Global] as IO { Array.toVector(bytes) }))
-                }
-                else if (next < 0)
-                    Err("Unexpected EOF after CR in RESP line")
-                else {
-                    baos.write(13);
-                    baos.write(next);
-                    loop()
-                }
-            } else {
-                baos.write(b);
-                loop()
-            }
-        };
-        loop()
-    }
-
-    def readExactBytes(inStream: BufferedInputStream, count: Int32): Result[String, Vector[Int8]] \ IO =
-        if (count <= 0)
-            Ok(Vector.empty())
-        else region rc {
-            let buf: Array[Int8, rc] = Array.repeat(rc, count, 0i8);
-            def loop(off) =
-                if (off >= count)
-                    Ok(Array.toVector(buf))
-                else {
-                    let n = inStream.read(buf, off, count - off);
-                    if (n < 0)
-                        Err("Unexpected EOF reading RESP bulk payload")
-                    else
-                        loop(off + n)
-                };
-            loop(0)
-        }
 
 }

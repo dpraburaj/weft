@@ -3,22 +3,15 @@ pub mod Weft.Scheduler {
     use Weft.Cache
     use Weft.JobQueue
     use Weft.Json
+    use Weft.Random
     use Weft.Schedule
-    use Weft.ScheduledTask
+    use Weft.Schedule.Task
     use Weft.Scheduler
     use Weft.ScheduleStore
+    use Weft.Server
     use Weft.WorkerHandle
 
-    import java.util.Objects
     import java.lang.Exception
-    import java.lang.InterruptedException
-    import java.lang.Runnable
-    import java.lang.Thread
-    import java.lang.Throwable
-    import java.util.concurrent.CountDownLatch
-    import java.util.concurrent.TimeUnit
-    import java.util.concurrent.atomic.AtomicBoolean
-    import java.util.logging.{Logger => JulLogger}
 
     ///
     /// An immutable, effect-polymorphic recurring task scheduler (inspired by Laravel's
@@ -30,7 +23,7 @@ pub mod Weft.Scheduler {
     /// Java 21 virtual thread via `Scheduler.startBackground`.
     ///
     pub enum Scheduler[ef: Eff] {
-        case Scheduler(List[ScheduledTask[ef]])
+        case Scheduler(List[Task[ef]])
     }
 
     ///
@@ -50,15 +43,16 @@ pub mod Weft.Scheduler {
     ): Scheduler[ef1 + ef2] = {
         let Scheduler.Scheduler(existing) = s;
         let widened = List.map(widenTask, existing);
-        let newTask: ScheduledTask[ef1 + ef2] =
-            ScheduledTask.make(name, sched, () -> checked_ecast(action()));
+        let newTask: Task[ef1 + ef2] =
+            Schedule.task(name, sched, () -> checked_ecast(action()));
         Scheduler.Scheduler(List.append(widened, newTask :: Nil))
     }
 
     ///
     /// Registers a recurring task guarded by an atomic `Cache` lock (`lockTtlMs`) so
     /// concurrent scheduler ticks or nodes never execute the same task simultaneously
-    /// (like Laravel's `->withoutOverlapping()`).
+    /// (like Laravel's `->withoutOverlapping()`). Uses a unique `Random` owner token per
+    /// tick so two nodes ticking in the same millisecond never collide on lock ownership.
     ///
     pub def taskWithoutOverlapping(
         name: String,
@@ -66,10 +60,10 @@ pub mod Weft.Scheduler {
         lockTtlMs: Int64,
         action: Unit -> Unit \ ef1,
         s: Scheduler[ef2]
-    ): Scheduler[ef1 + ef2 + {Cache, Clock, Abort}] = {
+    ): Scheduler[ef1 + ef2 + {Cache, Clock, Random, Abort}] = {
         let lockKey = "_weft_sched_lock:${name}";
-        let guarded: Unit -> Unit \ ef1 + {Cache, Clock, Abort} = () -> {
-            let owner = "sched:${name}:${Clock.now()}";
+        let guarded: Unit -> Unit \ ef1 + {Cache, Clock, Random, Abort} = () -> {
+            let owner = "sched:${name}:${Random.tokenBase64Url(12)}";
             let _ = Cache.withLockOwnerAbort(lockKey, owner, lockTtlMs, () -> action());
             ()
         };
@@ -113,7 +107,7 @@ pub mod Weft.Scheduler {
     ///
     pub def describe(s: Scheduler[ef]): List[(String, String)] = {
         let Scheduler.Scheduler(tasks) = s;
-        List.map(t -> (ScheduledTask.name(t), "${ScheduledTask.schedule(t)}"), tasks)
+        List.map(t -> (Schedule.taskName(t), "${Schedule.taskSchedule(t)}"), tasks)
     }
 
     ///
@@ -129,21 +123,19 @@ pub mod Weft.Scheduler {
         let Scheduler.Scheduler(tasks) = s;
         let nowMs = Clock.now();
         List.foldLeft((ranAcc, t) -> {
-            let tName = ScheduledTask.name(t);
+            let tName = Schedule.taskName(t);
             let lastRun = ScheduleStore.getLastRun(tName);
-            if (Schedule.isDue(ScheduledTask.schedule(t), lastRun, nowMs)) {
+            if (Schedule.isDue(Schedule.taskSchedule(t), lastRun, nowMs)) {
                 ScheduleStore.recordRun(tName, nowMs);
                 let res = try {
-                    match Abort.runWithResult(() -> (ScheduledTask.action(t))()) {
+                    match Abort.runWithResult(() -> (Schedule.taskAction(t))()) {
                         case Ok(())      => Ok(())
                         case Err(reason) => Err("aborted: ${RichString.toString(reason)}")
                     }
                 } catch {
                     case ex: Exception =>
                         let msg = unsafe IO {
-                            let raw = ex.getMessage();
-                            let cls = ex.getClass().getSimpleName();
-                            "threw ${cls}: ${if (Objects.isNull(raw)) "no message" else raw}"
+                            "threw ${Server.formatThrowable(checked_cast(ex))}"
                         };
                         Err(msg)
                 };
@@ -165,54 +157,25 @@ pub mod Weft.Scheduler {
     /// every `pollIntervalMs` milliseconds until `WorkerHandle.stop` / `stopGracefully` is called.
     ///
     pub def startBackground(pollIntervalMs: Int64, runTick: Unit -> List[String] \ IO): WorkerHandle \ IO = {
-        let running = new AtomicBoolean(true);
-        let stopSignal = new CountDownLatch(1);
         let safePoll = Int64.max(10i64, pollIntervalMs);
-        let taskRunnable = new Runnable {
-            def $run(_this: Runnable): Unit \ IO =
-                schedulerLoop(running, stopSignal, safePoll, runTick)
-        };
-        let thread = Thread.ofVirtual().name("weft-scheduler").start(taskRunnable);
-        WorkerHandle.WorkerHandle(running, stopSignal, thread :: Nil)
+        WorkerHandle.spawnLoop(
+            "weft-scheduler",
+            1,
+            safePoll,
+            Int64.max(50i64, safePoll),
+            "weft.scheduler",
+            () -> {
+                let _ = runTick();
+                false
+            }
+        )
     }
 
-    def schedulerLoop(running: AtomicBoolean, stopSignal: CountDownLatch, pollMs: Int64, runTick: Unit -> List[String] \ IO): Unit \ IO = {
-        if (running.get()) {
-            let _ = try {
-                runTick()
-            } catch {
-                case ex: Exception =>
-                    let raw = ex.getMessage();
-                    let cls = ex.getClass().getSimpleName();
-                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
-                    JulLogger.getLogger("weft.scheduler").warning("Scheduler tick error: ${msg}");
-                    Nil
-                case ex: Throwable =>
-                    let raw = ex.getMessage();
-                    let cls = ex.getClass().getName();
-                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
-                    JulLogger.getLogger("weft.scheduler").severe("Scheduler fatal error: ${msg}");
-                    throw ex
-            };
-            if (running.get()) {
-                try {
-                    let _ = stopSignal.await(pollMs, TimeUnit.MILLISECONDS);
-                    ()
-                } catch {
-                    case _: InterruptedException => ()
-                }
-            } else ();
-            schedulerLoop(running, stopSignal, pollMs, runTick)
-        } else {
-            ()
-        }
-    }
-
-    def widenTask(t: ScheduledTask[ef1]): ScheduledTask[ef1 + ef2] =
-        ScheduledTask.make(
-            ScheduledTask.name(t),
-            ScheduledTask.schedule(t),
-            () -> checked_ecast((ScheduledTask.action(t))())
+    def widenTask(t: Task[ef1]): Task[ef1 + ef2] =
+        Schedule.task(
+            Schedule.taskName(t),
+            Schedule.taskSchedule(t),
+            () -> checked_ecast((Schedule.taskAction(t))())
         )
 
 }

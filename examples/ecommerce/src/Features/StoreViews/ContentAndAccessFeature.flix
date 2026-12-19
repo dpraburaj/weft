@@ -18,7 +18,7 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
     use weft::Weft.Auth
     use weft::Weft.Crypto
     use weft::Weft.Csrf
-    use weft::Weft.HtmlDoc
+    use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
     use weft::Weft.Json
@@ -114,13 +114,13 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
 
     // --- Blog & Policies ---
 
-    def blogIndex(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore, ContentAndAccessStore} = {
+    def blogIndex(): View \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore, ContentAndAccessStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let arts = ContentAndAccessStore.listBlogArticles(false);
         ContentAndAccessViews.blogIndexPage(settings, Csrf.token(), OptionalAuth.current(), CartContext.currentCount(), arts, Session.takeFlash("ok"))
     }
 
-    def blogDetail(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore, ContentAndAccessStore} = {
+    def blogDetail(): View \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore, ContentAndAccessStore} = {
         let slug = Req.requireParam("slug");
         let art = ContentAndAccessStore.findBlogArticleBySlug(slug, false) |> HttpError.orNotFound("Article '${slug}' not found");
         let comments = ContentAndAccessStore.listBlogComments(art#id, false);
@@ -145,7 +145,7 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
         }
     }
 
-    def policyDetail(): HtmlDoc \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore, ContentAndAccessStore} = {
+    def policyDetail(): View \ {Req, HttpError, OptionalAuth, Session, Random, StoreSettingsStore, CartStore, ContentAndAccessStore} = {
         let kind = Req.requireParam("kind");
         let pol = ContentAndAccessStore.findPolicy(kind) |> HttpError.orNotFound("Policy '${kind}' not found");
         let all = ContentAndAccessStore.listPolicies();
@@ -155,7 +155,7 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
 
     // --- Password Gate ---
 
-    def passwordPage(): HtmlDoc \ {Session, Random, StoreSettingsStore, ContentAndAccessStore} = {
+    def passwordPage(): View \ {Session, Random, StoreSettingsStore, ContentAndAccessStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         let acc = ContentAndAccessStore.getStorefrontAccess();
         let csrfTok = Csrf.token();
@@ -263,7 +263,7 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
 
     // --- Customer Subscriptions Self-Service ---
 
-    def customerSubscriptionsPage(): HtmlDoc \ {Auth, Session, Random, StoreSettingsStore, CartStore, StoreCreditAndSegmentStore, SubscriptionStore} = {
+    def customerSubscriptionsPage(): View \ {Auth, Session, Random, StoreSettingsStore, CartStore, StoreCreditAndSegmentStore, SubscriptionStore} = {
         let uid = Int64.fromString(Auth.userId()) |> Option.getWithDefault(0i64);
         let settings = StoreSettingsStore.getStoreSettings();
         let subs = SubscriptionStore.listSubscriptionsForUser(uid);
@@ -301,7 +301,7 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
 
     // --- Contact Us Form ---
 
-    def contactPage(): HtmlDoc \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
+    def contactPage(): View \ {OptionalAuth, Session, Random, StoreSettingsStore, CartStore} = {
         let settings = StoreSettingsStore.getStoreSettings();
         ContentAndAccessViews.contactPage(settings, Csrf.token(), OptionalAuth.current(), CartContext.currentCount(), Session.takeFlash("ok"), Session.takeFlash("err"))
     }

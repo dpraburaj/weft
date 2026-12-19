@@ -6,11 +6,9 @@ mod TestFrameworkUpgrades {
     use Weft.Codec
     use Weft.Db
     use Weft.Db.Sqlite
-    use Weft.Db.SqliteConfig
     use Weft.DbError
     use Weft.Endpoint
     use Weft.FormView
-    use Weft.HtmlDoc
     use Weft.Htmx
     use Weft.HttpError
     use Weft.Json
@@ -30,7 +28,7 @@ mod TestFrameworkUpgrades {
     use Weft.TestClient
     use Weft.TestSession
     use Weft.Url
-    use Weft.ValidationErrors
+    use Weft.ValidationError
     use Weft.View
 
     // --- 14 distinct algebraic effects to stress-test `Layer.provide` past Flix's 11-var unification ceiling ---
@@ -66,7 +64,7 @@ mod TestFrameworkUpgrades {
     def runE14(f: Unit -> a \ ef): a \ (ef - E14) = run { f() } with handler E14 { def v14(k) = k(14) }
 
     // =========================================================================
-    // 1. Effect-Layer Wiring (`Weft.Layer` & `Middleware.provide`)
+    // 1. Effect-Layer Wiring (`Weft.Layer`)
     // =========================================================================
 
     @Test
@@ -89,8 +87,8 @@ mod TestFrameworkUpgrades {
             |> Layer.provide(runE10)
             |> Layer.provide(runE11)
             |> Layer.provide(runE12)
-            |> Middleware.provide(runE13)
-            |> Middleware.provide(runE14);
+            |> Layer.provide(runE13)
+            |> Layer.provide(runE14);
 
         let res = TestClient.get("/sum", pureApp);
         assertEq(expected = Status.ok(), Response.status(res));
@@ -100,12 +98,21 @@ mod TestFrameworkUpgrades {
     @Test
     def testComposableLayerValuesAndProvideThunk(): Unit \ Assert = {
         let app: App[{E01, E02, E03}] = _req -> Response.text("${E01.v01() + E02.v02() + E03.v03()}");
-        let bundle = Layer.make(runE01)
-            |> Layer.andThen(runE02)
-            |> Layer.compose(Layer.make(runE03));
-        let pureApp: App[{}] = Layer.apply(bundle, app);
+        let pureApp: App[{}] = app
+            |> Layer.provide(runE01)
+            |> Layer.provide(runE02)
+            |> Layer.provide(runE03);
         let res = TestClient.get("/", pureApp);
         assertEq(expected = "6", Response.body(res));
+
+        let routedApp: App[{}] = Router.empty()
+            |> Router.get("/sum", () -> Response.text("${E01.v01() + E02.v02()}"))
+            |> Router.withMiddleware(Layer.provideHandler(runE01))
+            |> Router.withMiddleware(Layer.provideHandler(runE02))
+            |> Router.toApp
+            |> Middleware.errorJson;
+        let routedRes = TestClient.get("/sum", routedApp);
+        assertEq(expected = "3", Response.body(routedRes));
 
         let thunkVal = (() -> E01.v01() + E02.v02())
             |> Layer.provideThunk(runE01)
@@ -176,7 +183,7 @@ mod TestFrameworkUpgrades {
             updatedAtMs = 1700000000000i64
         };
         let ui = BehaviorUi.make("Unified Router", "1.0.0") |> BehaviorUi.withRouter(router);
-        let uiHtml = HtmlDoc.toHtmlString(BehaviorUi.renderPage(ui, sampleRec :: Nil, "", "", ""));
+        let uiHtml = View.render(BehaviorUi.renderPage(ui, sampleRec :: Nil, "", "", ""));
         assertTrue(String.contains({substr = "Fetches existing item"}, uiHtml));
         assertTrue(String.contains({substr = "/_docs/swagger"}, uiHtml))
     }
@@ -314,7 +321,7 @@ mod TestFrameworkUpgrades {
         let tc = productsCodec();
         let tbl = TableCodec.toTable(tc);
 
-        match Sqlite.open(SqliteConfig.inMemory()) {
+        match Sqlite.open(Sqlite.inMemoryConfig()) {
             case Err(msg) => Assert.fail("SQLite open failed: ${msg}")
             case Ok(db) =>
                 let res = run {
@@ -326,8 +333,8 @@ mod TestFrameworkUpgrades {
                         subtitle = Some("Floral & citrus")
                     }) |> Insert.insertAndGetId;
                     let rows = Table.all(tbl);
-                    let validCheck = TableCodec.verifySqlite(tc);
-                    let driftCheck = TableCodec.verifySqlite(driftedProductsCodec());
+                    let validCheck = TableCodec.verify(tc);
+                    let driftCheck = TableCodec.verify(driftedProductsCodec());
                     (newId, rows, validCheck, driftCheck)
                 } with Sqlite.runWith(db)
                   with DbError.runToResult;
@@ -413,7 +420,7 @@ mod TestFrameworkUpgrades {
         assertEq(expected = Some("cart:updated"), Response.header("HX-Trigger", hxPostRes));
         assertTrue(String.contains({substr = "hx-post=\"/cart/add\""}, Response.body(hxPostRes)));
 
-        let csrfBodyHtml = View.renderString(View.body(Vector#{ Htmx.csrfHeadersAttr("tok_123") }));
+        let csrfBodyHtml = View.render(View.body(Vector#{ Htmx.csrfHeadersAttr("tok_123") }));
         assertTrue(String.contains({substr = "hx-headers="}, csrfBodyHtml));
         assertTrue(String.contains({substr = "X-CSRF-Token"}, csrfBodyHtml))
     }
@@ -450,14 +457,14 @@ mod TestFrameworkUpgrades {
         };
 
         let errs = match Codec.decodeFormMap(codec, badSubmission) {
-            case Ok(_)  => ValidationErrors.empty()
+            case Ok(_)  => ValidationError.empty()
             case Err(e) => e
         };
-        assertFalse(ValidationErrors.isEmpty(errs));
+        assertFalse(ValidationError.isEmpty(errs));
 
         let fv = FormView.fromMap(codec, badSubmission, errs)
             |> FormView.withCsrf("csrf_secret_99");
-        let html = View.renderString(View.form(Vector#{
+        let html = View.render(View.form(Vector#{
             FormView.errorSummary(fv),
             FormView.autoFields(fv)
         }));
@@ -482,9 +489,9 @@ mod TestFrameworkUpgrades {
         let editFv = FormView.fromValue(
             codec,
             { email = "ada@weft.dev", age = 32, plan = "enterprise", agreeTos = true },
-            ValidationErrors.empty()
+            ValidationError.empty()
         );
-        let editHtml = View.renderString(FormView.autoFields(editFv));
+        let editHtml = View.render(FormView.autoFields(editFv));
         assertTrue(String.contains({substr = "value=\"ada@weft.dev\""}, editHtml));
         assertTrue(String.contains({substr = "<option value=\"enterprise\" selected>enterprise</option>"}, editHtml));
         assertFalse(String.contains({substr = "aria-invalid"}, editHtml))

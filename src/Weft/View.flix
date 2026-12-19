@@ -1,7 +1,7 @@
 pub mod Weft.View {
-    use Weft.HtmlDoc
     use Weft.IntoResponse
     use Weft.Response
+    use Weft.Status
     use Weft.View
 
     ///
@@ -36,69 +36,64 @@ pub mod Weft.View {
         case ListFrag(List[View])
     }
 
+    instance ToString[View] {
+        pub def toString(v: View): String =
+            Weft.View.render(v)
+    }
+
     instance IntoResponse[View] {
         pub def intoResponse(v: View): Response =
-            Response.html(Weft.View.renderString(v))
+            Response.html(Weft.View.render(v))
     }
 
     // --- Rendering Entry Points ---
 
     ///
-    /// Renders a `View` tree into an `HtmlDoc` (`IntoResponse`) in a single pure pass.
-    ///
-    pub def toHtmlDoc(v: View): HtmlDoc =
-        HtmlDoc.HtmlDoc(renderString(v))
-
-    ///
-    /// Alias for `toHtmlDoc`.
-    ///
-    pub def render(v: View): HtmlDoc =
-        toHtmlDoc(v)
-
-    ///
     /// Renders a `View` tree directly into an HTML `String` using a single `StringBuilder`
     /// with zero algebraic effects and zero intermediate element strings.
     ///
-    pub def renderString(v: View): String = region rc {
+    pub def render(v: View): String = region rc {
         let sb = StringBuilder.empty(rc);
         renderNode(v, sb);
         StringBuilder.toString(sb)
     }
 
     ///
-    /// Renders a complete HTML5 document with a leading `<!DOCTYPE html>`.
+    /// Renders `v` into a `200 OK` `text/html; charset=utf-8` `Response`.
     ///
-    pub def document(v: View): HtmlDoc =
-        HtmlDoc.HtmlDoc(region rc {
-            let sb = StringBuilder.empty(rc);
-            StringBuilder.appendString("<!DOCTYPE html>", sb);
-            renderNode(v, sb);
-            StringBuilder.toString(sb)
-        })
+    pub def toResponse(v: View): Response =
+        Response.html(render(v))
 
     ///
-    /// Renders a complete HTML5 page with UTF-8 charset, responsive viewport, and `<title>`.
+    /// Renders `v` into a `text/html; charset=utf-8` `Response` with a custom `Status`.
     ///
-    pub def page(pageTitle: String, bodyContent: View): HtmlDoc =
+    pub def toResponseWithStatus(st: Status, v: View): Response =
+        Response.html(render(v)) |> Response.withStatus(st)
+
+    ///
+    /// Wraps `v` in a complete HTML5 document with a leading `<!DOCTYPE html>`.
+    ///
+    pub def document(v: View): View =
+        View.Frag(Vector#{ doctype(), v })
+
+    ///
+    /// Builds a complete HTML5 page with UTF-8 charset, responsive viewport, and `<title>`.
+    ///
+    pub def page(pageTitle: String, bodyContent: View): View =
         pageWithHead(pageTitle, View.Empty, bodyContent)
 
     ///
-    /// Renders a complete HTML5 page with custom `<head>` nodes (stylesheets, scripts, meta tags).
+    /// Builds a complete HTML5 page with custom `<head>` nodes (stylesheets, scripts, meta tags).
     ///
-    pub def pageWithHead(pageTitle: String, extraHead: View, bodyContent: View): HtmlDoc =
-        HtmlDoc.HtmlDoc(region rc {
-            let sb = StringBuilder.empty(rc);
-            StringBuilder.appendString(
-                "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>",
-                sb
-            );
-            appendEscaped(pageTitle, sb);
-            StringBuilder.appendString("</title>", sb);
-            renderNode(extraHead, sb);
-            StringBuilder.appendString("</head><body>", sb);
-            renderNode(bodyContent, sb);
-            StringBuilder.appendString("</body></html>", sb);
-            StringBuilder.toString(sb)
+    pub def pageWithHead(pageTitle: String, extraHead: View, bodyContent: View): View =
+        View.Frag(Vector#{
+            View.Raw("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>"),
+            View.Text(pageTitle),
+            View.Raw("</title>"),
+            extraHead,
+            View.Raw("</head><body>"),
+            bodyContent,
+            View.Raw("</body></html>")
         })
 
     // --- Core Primitives & Control-Flow Helpers ---

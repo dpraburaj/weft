@@ -27,7 +27,9 @@ Each `BehaviorRunner.record(...)` / `Behavior.record(...)` call becomes a single
 
 ## 2. One Coherent Outcome per `Behavior.action` Step
 
-`Weft.BehaviorUi` groups every HTTP request and `✓` assertion executed inside the same `Behavior.action("...", () -> ...)` block into **one PM story step**.
+`Weft.BehaviorUi` groups every HTTP request and `✓` assertion executed inside the same `Behavior.action("...", () -> ...)` block into **one PM story step**. Both `Behavior.action` and `Behavior.noteAssertion` are **100% pure (`\ Assert`, zero `IO`, zero JVM global state)**: they pass silently in plain `@Test` runs and are lexically intercepted when running inside `Behavior.withRecording` / `BehaviorRunner.record`, making them completely safe across parallel test threads.
+
+If any HTTP step runs outside an explicit `Behavior.action(...)`, you can also supply an app-specific fallback labeler via `BehaviorUi.withStepHumanizer((method, path) -> ...)` alongside `BehaviorUi.withRouter(router)` when mounting `/_behaviors`.
 
 Putting two opposite HTTP responses inside a single `Behavior.action` causes the portal to merge their assertions into a contradictory checklist:
 
@@ -86,19 +88,22 @@ Keep the two backends behaviorally identical:
 
 - **Persist state across all requests in a scenario:**
   - In pure harnesses, wrap the multi-request scenario *once* with `BehaviorRunner.bridgePureApp` — never re-install `*.runPure` handlers per request.
-  - In real DB harnesses, allocate `Storage.makeInMemory()`, `Metrics.makeInMemory()`, and `PubSub.makeInMemory()` *once per test* (outside `Layer.provide`) so uploaded blobs, counters, and events survive across requests just like database rows.
+  - For lightweight unit tests of `Session`-dependent handlers (without `SessionStore`, `Random`, or `Clock`), use `Session.runPure(initialValues, () -> ...)`.
+  - Standardized pure and recording handlers (`Storage.runPure`/`runPureWith`/`runRecording`, `StaticStore.runPure`/`runPureWith`, `PubSub.runRecording`, `JobStore.runPure`/`runInMemory`) keep non-DB side effects deterministic.
+  - In real DB harnesses, allocate `Storage.makeInMemory()`, `Metrics.makeInMemory()`, and `PubSub.makeInMemory()` *once per test* (outside `Layer.provide`) so uploaded blobs, counters, and events survive across requests just like database rows. Use `DbTest.withMigratedSqlite` / `DbTest.withTempWalDb` for DB lifecycle and `DbTest.assertSchemaStrict` (`Schema.verifyAllStrict` via `Db.dialect()`) to catch SQLite or PostgreSQL schema drift.
 - **Match SQLite/Postgres ID generation in pure stores:** use independent per-table `1i64`-based counters (`Ref.fresh(rc, 1i64)`) in `*.runPure` handlers instead of one shared counter across tables or arbitrary offsets.
 - **Propagate domain metadata in edge mocks:** if live adapters attach revision hashes, timestamps, or normalized fields to returned records, do the same in their pure mocks so downstream freshness/idempotency checks behave identically.
 - **Use deterministic clocks (`nowMs`):** pass the same fixed timestamp into pure and real test harnesses (or `TestEffects.runManualClock` when advancing time) so deadlines, relative dates, and feeds never flake.
 
 ---
 
-## 6. Use Behavior-Aware Assertions & Explicit Content Negotiation
+## 6. Use Behavior-Aware Assertions, Auto-CSRF & Explicit Content Negotiation
 
-`Weft.TestAssert` and `Behavior.verify` automatically record human-readable `✓` assertions on the active step in `/_behaviors`:
+`Weft.TestAssert`, `Behavior.verify`, and `Behavior.noteAssertion` are 100% pure (`\ Assert`, zero JVM global state) and automatically record human-readable `✓` assertions on the active step in `/_behaviors`:
 
 - Prefer `TestAssert.ok`, `TestAssert.status`, `TestAssert.redirectsTo`, `TestAssert.bodyContains`, `TestAssert.bodyContainsText`, `TestAssert.bodyNotContains`, `TestAssert.inputValue`, `TestAssert.jsonPathEq`, and `TestAssert.header`.
 - Use `Behavior.verify("Clear plain-English invariant", cond)` instead of raw `Assert.assertTrue(cond)` whenever a domain check should appear in the living specification.
+- Enable `TestSession.make(rc) |> TestSession.withAutoCsrf(true)` to automatically attach `X-CSRF-Token` headers on unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`) once a CSRF token has been seen in HTML responses, avoiding repetitive `*WithCsrf` boilerplate.
 - When testing content-negotiated responses (`Middleware.errorNegotiatedWith`), explicitly set `Accept: text/html` for browser form requests and `Accept: application/json` for API clients via `TestSession.withHeader`.
 
 ---
@@ -107,8 +112,8 @@ Keep the two backends behaviorally identical:
 
 When composing 10–25 algebraic effects via `Weft.Layer.provide` or `Weft.Layer.provideThunk`:
 
-- Split wiring into small top-level `def` helpers of **4–6 `Layer.provide` calls** each with explicit `App[...]` types, terminating each stage with `Layer.seal` (or `Layer.sealThunk`).
-- This keeps Flix's effect unifier fast and prevents JVM `MethodTooLargeException` (64KB bytecode method limit) during `flix build` and `flix test`.
+- `Layer.provide` and `Layer.provideThunk` **auto-seal every step automatically** — you do **not** need manual `|> Layer.seal` or `|> Layer.sealThunk` calls (`Layer.seal` is only needed when composing manual closures outside `Layer.provide`).
+- Split wiring into small top-level `def` helpers of **4–6 `Layer.provide` calls** each with explicit `App[...]` types. This keeps Flix's effect unifier fast and prevents JVM `MethodTooLargeException` (64KB bytecode method limit) during `flix build` and `flix test`.
 
 ---
 

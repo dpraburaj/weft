@@ -5,20 +5,19 @@ mod TestCodecAndEndpoint {
     use Weft.App
     use Weft.Auth
     use Weft.Codec
-    use Weft.ContractRouter
+    use Weft.ContractFuzz
     use Weft.Endpoint
-    use Weft.HtmlDoc
     use Weft.Json
     use Weft.Method
     use Weft.Middleware
     use Weft.OpenApi
-    use Weft.Principal
     use Weft.Req
     use Weft.Request
     use Weft.Response
+    use Weft.Router
     use Weft.Status
     use Weft.TestAssert
-    use Weft.ValidationErrors
+    use Weft.ValidationError
     use Weft.View
 
     enum CreateOrderInput {
@@ -163,22 +162,22 @@ mod TestCodecAndEndpoint {
         match Codec.decode(codec, bad) {
             case Ok(_) => Assert.fail("Expected validation failure")
             case Err(errs) =>
-                assertTrue(ValidationErrors.hasField("email", errs));
-                assertTrue(ValidationErrors.hasField("qty", errs));
-                assertTrue(ValidationErrors.hasField("tier", errs));
-                assertTrue(ValidationErrors.hasField("note", errs));
-                assertEq(expected = 4, ValidationErrors.count(errs))
+                assertTrue(ValidationError.hasField("email", errs));
+                assertTrue(ValidationError.hasField("qty", errs));
+                assertTrue(ValidationError.hasField("tier", errs));
+                assertTrue(ValidationError.hasField("note", errs));
+                assertEq(expected = 4, ValidationError.count(errs))
         }
     }
 
     @Test
     def testContractRouterExecutionNegativeContractsAndOpenApi(): Unit \ Assert = {
         let verifyToken = tok ->
-            if (tok == "secret-tok") Some(Principal.make("u1", "Ada", "customer" :: Nil))
+            if (tok == "secret-tok") Some(Auth.makePrincipal("u1", "Ada", "customer" :: Nil))
             else None;
 
-        let protectedApi = ContractRouter.empty()
-            |> ContractRouter.implement(createOrderEndpoint(), inp -> {
+        let protectedApi = Router.empty()
+            |> Router.implement(createOrderEndpoint(), inp -> {
                 let CreateOrderInput.CreateOrderInput(r) = inp;
                 let _ = Auth.userId();
                 OrderView.OrderView({
@@ -188,10 +187,10 @@ mod TestCodecAndEndpoint {
                     tier  = r#tier
                 })
             })
-            |> ContractRouter.withMiddleware(Middleware.bearerAuth(verifyToken));
+            |> Router.withMiddleware(Auth.bearer(verifyToken));
 
-        let publicApi = ContractRouter.empty()
-            |> ContractRouter.implement(getOrderEndpoint(), _ -> {
+        let publicApi = Router.empty()
+            |> Router.implement(getOrderEndpoint(), _ -> {
                 let id = Req.requireInt64Param("id");
                 OrderView.OrderView({
                     id    = id,
@@ -201,11 +200,11 @@ mod TestCodecAndEndpoint {
                 })
             });
 
-        let api = ContractRouter.empty()
-            |> ContractRouter.scope("/api/v1", protectedApi)
-            |> ContractRouter.scope("/api/v1", publicApi);
+        let api = Router.empty()
+            |> Router.scope("/api/v1", protectedApi)
+            |> Router.scope("/api/v1", publicApi);
 
-        let app: App[{}] = ContractRouter.toApp(api)
+        let app: App[{}] = Router.toApp(api)
             |> Middleware.validationErrorJson
             |> Middleware.errorJson;
 
@@ -245,7 +244,7 @@ mod TestCodecAndEndpoint {
         TestAssert.unauthorized(unauthRes);
 
         // 3. Automatic negative contract testing for every synthesized invalid payload
-        Endpoint.assertInvalidPayloadsRejected(
+        ContractFuzz.assertInvalidPayloadsRejected(
             scopedCreate,
             Nil,
             r -> Request.withHeader("Authorization", "Bearer secret-tok", r),
@@ -262,26 +261,26 @@ mod TestCodecAndEndpoint {
             case Err(e)                     => Assert.fail("Expected decoded GET order: ${e}")
         };
 
-        // 5. Zero-drift OpenAPI 3.1 generation from ContractRouter
-        let oaJson = Json.encode(OpenApi.toJson(ContractRouter.toOpenApi("Orders API", "1.0.0", api)));
+        // 5. Zero-drift OpenAPI 3.1 generation from Router
+        let oaJson = Json.encode(OpenApi.toJson(Router.toOpenApi("Orders API", "1.0.0", api)));
         assertTrue(String.contains({substr = "/api/v1/orders"}, oaJson));
         assertTrue(String.contains({substr = "/api/v1/orders/{id}"}, oaJson));
         assertTrue(String.contains({substr = "CreateOrderInput"}, oaJson));
         assertTrue(String.contains({substr = "OrderView"}, oaJson));
         assertTrue(String.contains({substr = "bearerAuth"}, oaJson));
-        assertEq(expected = 2, List.length(ContractRouter.endpoints(api)));
-        assertEq(expected = 2, List.length(ContractRouter.schemas(api)));
+        assertEq(expected = 2, List.length(Router.endpoints(api)));
+        assertEq(expected = 2, List.length(Router.schemas(api)));
 
-        // 6. Generative & boundary fuzzing across all endpoints in ContractRouter
-        let fuzzCfg = ContractRouter.defaultFuzzConfig()
-            |> ContractRouter.withFuzzSamples(15)
-            |> ContractRouter.withFuzzBearer("secret-tok")
-            |> ContractRouter.withFuzzPathParam("id", "42");
-        let fuzzSum = ContractRouter.assertContracts(fuzzCfg, app, api);
-        assertTrue(ContractRouter.fuzzPassed(fuzzSum));
-        assertEq(expected = 2, ContractRouter.fuzzEndpointsChecked(fuzzSum));
-        assertEq(expected = 1, ContractRouter.fuzzAuthChecks(fuzzSum));
-        assertEq(expected = 30, ContractRouter.fuzzValidSamples(fuzzSum))
+        // 6. Generative & boundary fuzzing across all endpoints in Router
+        let fuzzCfg = ContractFuzz.defaultConfig()
+            |> ContractFuzz.withSamples(15)
+            |> ContractFuzz.withBearer("secret-tok")
+            |> ContractFuzz.withPathParam("id", "42");
+        let fuzzSum = ContractFuzz.assertContracts(fuzzCfg, app, api);
+        assertTrue(ContractFuzz.passed(fuzzSum));
+        assertEq(expected = 2, ContractFuzz.endpointsChecked(fuzzSum));
+        assertEq(expected = 1, ContractFuzz.authChecks(fuzzSum));
+        assertEq(expected = 30, ContractFuzz.validSamples(fuzzSum))
     }
 
     @Test
@@ -290,8 +289,8 @@ mod TestCodecAndEndpoint {
         let outCodec = orderViewCodec();
 
         // 1. Property-test 40 generated samples + all negative boundaries automatically
-        Codec.assertLawful(12345i64, 40, orderCodec);
-        Codec.assertLawful(99999i64, 40, outCodec);
+        ContractFuzz.assertCodecLawful(12345i64, 40, orderCodec);
+        ContractFuzz.assertCodecLawful(99999i64, 40, outCodec);
 
         // Verify generated samples strictly obey qty in [1..20], email format, and tier enum
         let generated = Codec.samples(77i64, 25, orderCodec);
@@ -303,7 +302,7 @@ mod TestCodecAndEndpoint {
             assertTrue(r#tier == "standard" or r#tier == "express")
         }, generated);
 
-        // 2. Unified Form + HTML + Redirect Endpoints in ContractRouter (SSR/HTMX without route drift!)
+        // 2. Unified Form + HTML + Redirect Endpoints in Router (SSR/HTMX without route drift!)
         let homeEp = Endpoint.get("/shop")
             |> Endpoint.summary("Render SSR shop page")
             |> Endpoint.htmlResponse(Status.ok());
@@ -313,16 +312,16 @@ mod TestCodecAndEndpoint {
             |> Endpoint.formBody(orderCodec)
             |> Endpoint.seeOtherResponse;
 
-        let ssrRouter = ContractRouter.empty()
-            |> ContractRouter.implement(homeEp, _ ->
+        let ssrRouter = Router.empty()
+            |> Router.implement(homeEp, _ ->
                 View.page("Coffee Shop", View.h1Text("Welcome to Weft Roasters"))
             )
-            |> ContractRouter.implement(submitFormEp, inp -> {
+            |> Router.implement(submitFormEp, inp -> {
                 let CreateOrderInput.CreateOrderInput(r) = inp;
                 "/shop/receipt?tier=${r#tier}&qty=${r#qty}"
             });
 
-        let ssrApp: App[{}] = ContractRouter.toApp(ssrRouter)
+        let ssrApp: App[{}] = Router.toApp(ssrRouter)
             |> Middleware.validationErrorJson
             |> Middleware.errorJson;
 
@@ -345,15 +344,15 @@ mod TestCodecAndEndpoint {
         };
 
         // Generative fuzzing works seamlessly across HTML + Form + Redirect endpoints too!
-        let fuzzSum = ContractRouter.assertContracts(
-            ContractRouter.defaultFuzzConfig() |> ContractRouter.withFuzzSamples(12),
+        let fuzzSum = ContractFuzz.assertContracts(
+            ContractFuzz.defaultConfig() |> ContractFuzz.withSamples(12),
             ssrApp,
             ssrRouter
         );
-        assertTrue(ContractRouter.fuzzPassed(fuzzSum));
+        assertTrue(ContractFuzz.passed(fuzzSum));
 
         // OpenAPI 3.1 reflects text/html and application/x-www-form-urlencoded
-        let oa = Json.encode(OpenApi.toJson(ContractRouter.toOpenApi("SSR Shop", "1.0.0", ssrRouter)));
+        let oa = Json.encode(OpenApi.toJson(Router.toOpenApi("SSR Shop", "1.0.0", ssrRouter)));
         assertTrue(String.contains({substr = "application/x-www-form-urlencoded"}, oa));
         assertTrue(String.contains({substr = "text/html"}, oa))
     }

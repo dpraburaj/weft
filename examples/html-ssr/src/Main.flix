@@ -3,7 +3,6 @@ mod HtmlSsrApp {
     use weft::Weft.App
     use weft::Weft.Endpoint
     use weft::Weft.Endpoint.EndpointMeta
-    use weft::Weft.HtmlDoc
     use weft::Weft.HttpError
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
@@ -35,7 +34,7 @@ mod HtmlSsrApp {
     ///
     /// Shared page layout component — pure `Weft.View` composition with zero effects.
     ///
-    def layout(pageTitle: String, bodyContent: View): HtmlDoc =
+    def layout(pageTitle: String, bodyContent: View): View =
         View.pageWithHead(
             pageTitle,
             inlineStyle(
@@ -76,7 +75,7 @@ mod HtmlSsrApp {
     ///
     /// GET /?flash=... — server-rendered HTML task list.
     ///
-    def homePage(): HtmlDoc \ {Req, TaskStore} = {
+    def homePage(): View \ {Req, TaskStore} = {
         let tasks = TaskStore.listTasks();
         let flash = Req.queryParam("flash");
         let remaining = List.count(t -> not t#done, tasks);

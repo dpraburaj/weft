@@ -1,6 +1,5 @@
 pub mod Weft.Sql.Func {
     use Weft.Sql.Expr
-    use Weft.SqlValue
     use Weft.ToSql
 
     ///
@@ -17,10 +16,7 @@ pub mod Weft.Sql.Func {
     /// Invokes any SQL function `name(arg1, arg2, ...)` preserving exact parameter ordering.
     ///
     pub def call(name: String, args: List[Expr]): Expr = {
-        let argSql = args
-            |> List.map(e -> fst(Expr.toSql(e)))
-            |> String.intercalate(", ");
-        let params: List[SqlValue] = List.flatMap(e -> snd(Expr.toSql(e)), args);
+        let (argSql, params) = Expr.join(", ", args);
         Expr.raw("${name}(${argSql})", params)
     }
 

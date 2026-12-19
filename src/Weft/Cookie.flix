@@ -1,7 +1,7 @@
 pub mod Weft.Cookie {
     use Weft.Cookie
+    use Weft.Cookie.SameSite
     use Weft.Crypto
-    use Weft.SameSite
 
     ///
     /// Represents an HTTP `Set-Cookie` directive.
@@ -31,6 +31,23 @@ pub mod Weft.Cookie {
             x#httpOnly == y#httpOnly and
             x#secure == y#secure and
             x#sameSite == y#sameSite
+    }
+
+    ///
+    /// Cookie `SameSite` attribute.
+    ///
+    pub enum SameSite with Eq {
+        case Strict
+        case Lax
+        case None
+    }
+
+    instance ToString[SameSite] {
+        pub def toString(s: SameSite): String = match s {
+            case SameSite.Strict => "Strict"
+            case SameSite.Lax    => "Lax"
+            case SameSite.None   => "None"
+        }
     }
 
     ///

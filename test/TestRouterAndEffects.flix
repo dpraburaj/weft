@@ -3,11 +3,11 @@ mod TestRouterAndEffects {
     use Assert.assertTrue
     use Weft.Auth
     use Weft.Cookie
-    use Weft.CorsConfig
+    use Weft.Cors
     use Weft.HttpError
+    use Weft.IntoResponse.WithStatus
     use Weft.Json
     use Weft.Middleware
-    use Weft.Principal
     use Weft.Req
     use Weft.Request
     use Weft.Res
@@ -16,7 +16,6 @@ mod TestRouterAndEffects {
     use Weft.Status
     use Weft.TestClient
     use Weft.TestEffects
-    use Weft.WithStatus
     use Logger.Severity
 
     @Test
@@ -103,7 +102,7 @@ mod TestRouterAndEffects {
     @Test
     def testAuthEffectAndMiddleware(): Unit \ Assert = {
         let verify = tok -> if (tok == "good")
-            Some(Principal.make("1", "Ada", "admin" :: Nil))
+            Some(Auth.makePrincipal("1", "Ada", "admin" :: Nil))
         else
             None;
 
@@ -116,7 +115,7 @@ mod TestRouterAndEffects {
                 Auth.requireRole("superadmin");
                 "never"
             })
-            |> Router.withMiddleware(Middleware.bearerAuth(verify));
+            |> Router.withMiddleware(Auth.bearer(verify));
 
         let app = secretRoutes
             |> Router.toApp
@@ -158,7 +157,7 @@ mod TestRouterAndEffects {
             |> Router.get("/data", () -> "ok")
             |> Router.toApp
             |> Middleware.errorJson
-            |> Middleware.cors(CorsConfig.permissive())
+            |> Cors.middleware(Cors.permissive())
             |> Middleware.securityHeaders
             |> Middleware.timingHeader
             |> Middleware.requestLogger;

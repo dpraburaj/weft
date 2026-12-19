@@ -1,18 +1,18 @@
 pub mod Weft.S3Storage {
     use Time.Clock
     use Weft.Body
-    use Weft.ClientRequest
-    use Weft.ClientResponse
     use Weft.Crypto
     use Weft.Headers
     use Weft.HttpClient
+    use Weft.HttpClient.ClientRequest
+    use Weft.HttpClient.ClientResponse
     use Weft.Method
     use Weft.Mime
     use Weft.S3Storage
     use Weft.S3Storage.S3Config
     use Weft.Storage
-    use Weft.StorageErrorKind
-    use Weft.StoredFile
+    use Weft.Storage.StoredFile
+    use Weft.StorageError.Kind
     use Weft.Url
 
     import java.util.Objects
@@ -20,8 +20,6 @@ pub mod Weft.S3Storage {
     import java.time.Instant
     import java.time.ZoneOffset
     import java.time.format.DateTimeFormatter
-    import javax.crypto.Mac
-    import javax.crypto.spec.SecretKeySpec
 
     ///
     /// Configuration for S3-compatible object storage (AWS S3, Cloudflare R2, MinIO, GCS S3).
@@ -89,14 +87,14 @@ pub mod Weft.S3Storage {
         } with handler Storage {
             def rawPut(path, data, nowMs, k) =
                 match Storage.sanitizePath(path) {
-                    case Err(msg) => k(Err((StorageErrorKind.InvalidPath, msg)))
+                    case Err(msg) => k(Err((Kind.InvalidPath, msg)))
                     case Ok(clean) =>
                         let ct = Mime.fromPath(clean);
                         let req = signRequest(cfg, Method.Put, Some(clean), Nil, ("Content-Type", ct) :: Nil, data, nowMs);
                         let res = match HttpClient.send(req) {
-                            case Err(e) => Err((StorageErrorKind.IoError, "S3 PUT failed: ${e}"))
+                            case Err(e) => Err((Kind.IoError, "S3 PUT failed: ${e}"))
                             case Ok(resp) =>
-                                if (ClientResponse.isSuccess(resp)) Ok(())
+                                if (HttpClient.resIsSuccess(resp)) Ok(())
                                 else Err(classifyS3Status("PUT", clean, resp))
                         };
                         k(res)
@@ -104,13 +102,13 @@ pub mod Weft.S3Storage {
 
             def rawGet(path, k) =
                 match Storage.sanitizePath(path) {
-                    case Err(msg) => k(Err((StorageErrorKind.InvalidPath, msg)))
+                    case Err(msg) => k(Err((Kind.InvalidPath, msg)))
                     case Ok(clean) =>
                         let req = signRequest(cfg, Method.Get, Some(clean), Nil, Nil, Vector.empty(), Clock.now());
                         let res = match HttpClient.send(req) {
-                            case Err(e) => Err((StorageErrorKind.IoError, "S3 GET failed: ${e}"))
+                            case Err(e) => Err((Kind.IoError, "S3 GET failed: ${e}"))
                             case Ok(resp) =>
-                                if (ClientResponse.isSuccess(resp)) Ok(ClientResponse.bodyBytes(resp))
+                                if (HttpClient.resIsSuccess(resp)) Ok(HttpClient.resBodyBytes(resp))
                                 else Err(classifyS3Status("GET", clean, resp))
                         };
                         k(res)
@@ -118,18 +116,18 @@ pub mod Weft.S3Storage {
 
             def rawGetInfo(path, k) =
                 match Storage.sanitizePath(path) {
-                    case Err(msg) => k(Err((StorageErrorKind.InvalidPath, msg)))
+                    case Err(msg) => k(Err((Kind.InvalidPath, msg)))
                     case Ok(clean) =>
                         let req = signRequest(cfg, Method.Head, Some(clean), Nil, Nil, Vector.empty(), Clock.now());
                         let res = match HttpClient.send(req) {
-                            case Err(e) => Err((StorageErrorKind.IoError, "S3 HEAD failed: ${e}"))
+                            case Err(e) => Err((Kind.IoError, "S3 HEAD failed: ${e}"))
                             case Ok(resp) =>
-                                if (ClientResponse.isSuccess(resp)) {
-                                    let hdrs = ClientResponse.headers(resp);
+                                if (HttpClient.resIsSuccess(resp)) {
+                                    let hdrs = HttpClient.resHeaders(resp);
                                     let sz = Option.flatMap(Int64.fromString, Headers.get("Content-Length", hdrs))
                                         |> Option.getWithDefault(0i64);
                                     let ct = Option.getWithDefault(Mime.fromPath(clean), Headers.get("Content-Type", hdrs));
-                                    Ok(StoredFile.make(clean, sz, ct, 0i64))
+                                    Ok(Storage.makeStoredFile(clean, sz, ct, 0i64))
                                 } else {
                                     Err(classifyS3Status("HEAD", clean, resp))
                                 }
@@ -139,14 +137,14 @@ pub mod Weft.S3Storage {
 
             def rawDelete(path, k) =
                 match Storage.sanitizePath(path) {
-                    case Err(msg) => k(Err((StorageErrorKind.InvalidPath, msg)))
+                    case Err(msg) => k(Err((Kind.InvalidPath, msg)))
                     case Ok(clean) =>
                         let req = signRequest(cfg, Method.Delete, Some(clean), Nil, Nil, Vector.empty(), Clock.now());
                         let res = match HttpClient.send(req) {
-                            case Err(e) => Err((StorageErrorKind.IoError, "S3 DELETE failed: ${e}"))
+                            case Err(e) => Err((Kind.IoError, "S3 DELETE failed: ${e}"))
                             case Ok(resp) =>
-                                let code = ClientResponse.status(resp);
-                                if (ClientResponse.isSuccess(resp)) Ok(true)
+                                let code = HttpClient.resStatus(resp);
+                                if (HttpClient.resIsSuccess(resp)) Ok(true)
                                 else if (code == 404) Ok(false)
                                 else Err(classifyS3Status("DELETE", clean, resp))
                         };
@@ -159,7 +157,7 @@ pub mod Weft.S3Storage {
                     case Ok(clean) =>
                         let req = signRequest(cfg, Method.Head, Some(clean), Nil, Nil, Vector.empty(), Clock.now());
                         let found = match HttpClient.send(req) {
-                            case Ok(resp) => ClientResponse.isSuccess(resp)
+                            case Ok(resp) => HttpClient.resIsSuccess(resp)
                             case Err(_)   => false
                         };
                         k(found)
@@ -167,7 +165,7 @@ pub mod Weft.S3Storage {
 
             def rawList(prefix, k) =
                 match Storage.sanitizePrefix(prefix) {
-                    case Err(msg) => k(Err((StorageErrorKind.InvalidPath, msg)))
+                    case Err(msg) => k(Err((Kind.InvalidPath, msg)))
                     case Ok(cleanPrefix) =>
                         let qParams = if (String.isEmpty(cleanPrefix))
                             ("list-type", "2") :: Nil
@@ -175,10 +173,10 @@ pub mod Weft.S3Storage {
                             ("list-type", "2") :: ("prefix", cleanPrefix) :: Nil;
                         let req = signRequest(cfg, Method.Get, None, qParams, Nil, Vector.empty(), Clock.now());
                         let res = match HttpClient.send(req) {
-                            case Err(e) => Err((StorageErrorKind.IoError, "S3 ListObjectsV2 failed: ${e}"))
+                            case Err(e) => Err((Kind.IoError, "S3 ListObjectsV2 failed: ${e}"))
                             case Ok(resp) =>
-                                if (ClientResponse.isSuccess(resp))
-                                    Ok(parseListObjectsV2Xml(ClientResponse.body(resp)))
+                                if (HttpClient.resIsSuccess(resp))
+                                    Ok(parseListObjectsV2Xml(HttpClient.resBody(resp)))
                                 else
                                     Err(classifyS3Status("LIST", cleanPrefix, resp))
                         };
@@ -218,8 +216,7 @@ pub mod Weft.S3Storage {
             case Err(_) => objectKey
         };
         let (baseOrigin, hostHeader, canonicalUri) = resolveEndpointAndPath(cfg, Some(cleanKey));
-        let (amzDate, dateStamp) = formatSigV4Timestamps(nowMs);
-        let scope = "${dateStamp}/${c#regionName}/s3/aws4_request";
+        let (amzDate, scope, signingKey) = buildSigV4Context(cfg, nowMs);
         let baseParams =
             ("X-Amz-Algorithm",     "AWS4-HMAC-SHA256") ::
             ("X-Amz-Credential",    "${c#accessKeyId}/${scope}") ::
@@ -232,13 +229,10 @@ pub mod Weft.S3Storage {
             case None      => baseParams
         };
         let canonicalQs = buildCanonicalQuery(allParams);
-        let canonicalHeaders = "host:${hostHeader}\n";
-        let canonicalRequest =
-            "${method}\n${canonicalUri}\n${canonicalQs}\n${canonicalHeaders}\nhost\nUNSIGNED-PAYLOAD";
-        let stringToSign =
-            "AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${Crypto.sha256Hex(canonicalRequest)}";
-        let signingKey = deriveSigningKey(c#secretAccessKey, dateStamp, c#regionName, "s3");
-        let signature = Crypto.hexEncode(hmacSha256Raw(signingKey, stringToSign));
+        let signature = computeSigV4Signature(
+            amzDate, scope, signingKey, method, canonicalUri, canonicalQs,
+            "host:${hostHeader}\n", "host", "UNSIGNED-PAYLOAD"
+        );
         "${baseOrigin}${canonicalUri}?${canonicalQs}&X-Amz-Signature=${signature}"
     }
 
@@ -255,9 +249,8 @@ pub mod Weft.S3Storage {
     ): ClientRequest = {
         let S3Config.S3Config(c) = cfg;
         let (baseOrigin, hostHeader, canonicalUri) = resolveEndpointAndPath(cfg, objectKeyOpt);
-        let (amzDate, dateStamp) = formatSigV4Timestamps(nowMs);
+        let (amzDate, scope, signingKey) = buildSigV4Context(cfg, nowMs);
         let payloadHash = Crypto.hexEncode(Crypto.sha256(payload));
-        let scope = "${dateStamp}/${c#regionName}/s3/aws4_request";
 
         let baseSignHeaders =
             ("host", hostHeader) ::
@@ -277,12 +270,10 @@ pub mod Weft.S3Storage {
             |> List.map(fst)
             |> String.intercalate(";");
         let canonicalQs = buildCanonicalQuery(queryParams);
-        let canonicalRequest =
-            "${method}\n${canonicalUri}\n${canonicalQs}\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}";
-        let stringToSign =
-            "AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${Crypto.sha256Hex(canonicalRequest)}";
-        let signingKey = deriveSigningKey(c#secretAccessKey, dateStamp, c#regionName, "s3");
-        let signature = Crypto.hexEncode(hmacSha256Raw(signingKey, stringToSign));
+        let signature = computeSigV4Signature(
+            amzDate, scope, signingKey, method, canonicalUri, canonicalQs,
+            canonicalHeaders, signedHeaders, payloadHash
+        );
         let authHeader =
             "AWS4-HMAC-SHA256 Credential=${c#accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}";
 
@@ -291,22 +282,48 @@ pub mod Weft.S3Storage {
         else
             "${baseOrigin}${canonicalUri}?${canonicalQs}";
 
-        let r0 = ClientRequest.make(method, fullUrl)
-            |> ClientRequest.withHeader("x-amz-date", amzDate)
-            |> ClientRequest.withHeader("x-amz-content-sha256", payloadHash)
-            |> ClientRequest.withHeader("Authorization", authHeader);
+        let r0 = HttpClient.makeReq(method, fullUrl)
+            |> HttpClient.withHeader("x-amz-date", amzDate)
+            |> HttpClient.withHeader("x-amz-content-sha256", payloadHash)
+            |> HttpClient.withHeader("Authorization", authHeader);
         let r1 = match c#sessionToken {
-            case Some(tok) => ClientRequest.withHeader("x-amz-security-token", tok, r0)
+            case Some(tok) => HttpClient.withHeader("x-amz-security-token", tok, r0)
             case None      => r0
         };
         let r2 = List.foldLeft((acc, pair) -> {
             let (k, v) = pair;
-            ClientRequest.withHeader(k, v, acc)
+            HttpClient.withHeader(k, v, acc)
         }, r1, extraHeaders);
-        if (Vector.isEmpty(payload)) r2 else ClientRequest.withBytes(payload, r2)
+        if (Vector.isEmpty(payload)) r2 else HttpClient.withBytes(payload, r2)
     }
 
     // --- Internal SigV4 & XML Helpers ---
+
+    def buildSigV4Context(cfg: S3Config, nowMs: Int64): (String, String, Vector[Int8]) = {
+        let S3Config.S3Config(c) = cfg;
+        let (amzDate, dateStamp) = formatSigV4Timestamps(nowMs);
+        let scope = "${dateStamp}/${c#regionName}/s3/aws4_request";
+        let signingKey = deriveSigningKey(c#secretAccessKey, dateStamp, c#regionName, "s3");
+        (amzDate, scope, signingKey)
+    }
+
+    def computeSigV4Signature(
+        amzDate: String,
+        scope: String,
+        signingKey: Vector[Int8],
+        method: Method,
+        canonicalUri: String,
+        canonicalQs: String,
+        canonicalHeaders: String,
+        signedHeaders: String,
+        payloadHash: String
+    ): String = {
+        let canonicalRequest =
+            "${method}\n${canonicalUri}\n${canonicalQs}\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}";
+        let stringToSign =
+            "AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${Crypto.sha256Hex(canonicalRequest)}";
+        Crypto.hexEncode(hmacSha256Raw(signingKey, stringToSign))
+    }
 
     def deriveSigningKey(secretKey: String, dateStamp: String, regionName: String, service: String): Vector[Int8] = {
         let kSecret = Body.utf8Bytes("AWS4${secretKey}");
@@ -317,15 +334,7 @@ pub mod Weft.S3Storage {
     }
 
     def hmacSha256Raw(keyBytes: Vector[Int8], message: String): Vector[Int8] =
-        unsafe IO {
-            region rc {
-                let mac = Mac.getInstance("HmacSHA256");
-                let spec = new SecretKeySpec(Vector.toArray(rc, keyBytes), "HmacSHA256");
-                mac.init(spec);
-                let out = mac.doFinal(Vector.toArray(rc, Body.utf8Bytes(message)));
-                unsafe Read[Global] as IO { Array.toVector(out) }
-            }
-        }
+        Crypto.hmacSha256Bytes(keyBytes, Body.utf8Bytes(message))
 
     def resolveEndpointAndPath(cfg: S3Config, objectKeyOpt: Option[String]): (String, String, String) = {
         let S3Config.S3Config(c) = cfg;
@@ -381,14 +390,14 @@ pub mod Weft.S3Storage {
             (amzDate, dateStamp)
         }
 
-    def classifyS3Status(op: String, key: String, resp: ClientResponse): (StorageErrorKind, String) = {
-        let code = ClientResponse.status(resp);
+    def classifyS3Status(op: String, key: String, resp: ClientResponse): (Kind, String) = {
+        let code = HttpClient.resStatus(resp);
         if (code == 404)
-            (StorageErrorKind.NotFound, "S3 object not found: ${key}")
+            (Kind.NotFound, "S3 object not found: ${key}")
         else if (code == 401 or code == 403)
-            (StorageErrorKind.PermissionDenied, "S3 ${op} forbidden (${code}) for '${key}'")
+            (Kind.PermissionDenied, "S3 ${op} forbidden (${code}) for '${key}'")
         else
-            (StorageErrorKind.IoError, "S3 ${op} returned HTTP ${code}: ${ClientResponse.body(resp)}")
+            (Kind.IoError, "S3 ${op} returned HTTP ${code}: ${HttpClient.resBody(resp)}")
     }
 
     ///
@@ -411,11 +420,11 @@ pub mod Weft.S3Storage {
         };
         def loop(rest: String, acc: List[StoredFile]): List[StoredFile] =
             match String.indexOfLeft({substr = "<Contents>"}, rest) {
-                case None => List.sortBy(StoredFile.path, acc)
+                case None => List.sortBy(Storage.filePath, acc)
                 case Some(startIdx) =>
                     let afterStart = String.sliceRight({start = startIdx + 10}, rest);
                     match String.indexOfLeft({substr = "</Contents>"}, afterStart) {
-                        case None => List.sortBy(StoredFile.path, acc)
+                        case None => List.sortBy(Storage.filePath, acc)
                         case Some(endIdx) =>
                             let block = String.sliceLeft({end = endIdx}, afterStart);
                             let tail = String.sliceRight({start = endIdx + 11}, afterStart);
@@ -424,7 +433,7 @@ pub mod Weft.S3Storage {
                                 case Some(k) =>
                                     let sz = Option.flatMap(Int64.fromString, extractTag("Size", block))
                                         |> Option.getWithDefault(0i64);
-                                    StoredFile.make(k, sz, Mime.fromPath(k), 0i64) :: acc
+                                    Storage.makeStoredFile(k, sz, Mime.fromPath(k), 0i64) :: acc
                             };
                             loop(tail, nextAcc)
                     }
