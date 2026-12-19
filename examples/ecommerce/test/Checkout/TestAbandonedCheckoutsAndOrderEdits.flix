@@ -10,7 +10,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     def extractOrderId(loc: String): String =
         String.stripPrefix({substr = "/orders/"}, loc) |> Option.getWithDefault("1")
 
-    def findVariantIdBySku(slug: String, targetSku: String, app: App[IO], s: TestSession[r]): String \ {IO, r, Assert} = {
+    def findVariantIdBySku(slug: String, targetSku: String, app: App[IO], s: TestSession[r]): String \ {IO, Read[r], Write[r], Assert} = {
         let res = TestSession.get("/api/products/${slug}", app, s);
         TestAssert.ok(res);
         match Json.parse(Response.body(res)) {

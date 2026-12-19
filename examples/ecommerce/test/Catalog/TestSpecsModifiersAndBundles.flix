@@ -17,7 +17,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
         shipMethod: String,
         app: App[ef],
         browser: TestSession[r]
-    ): String \ ef + r + Assert = {
+    ): String \ ef + {Read[r], Write[r], Assert} = {
         let _ = TestSession.get("/checkout", app, browser);
         let r = TestSession.postFormWithCsrf("/checkout",
             ("customer_email", email) :: ("shipping_name", name) ::

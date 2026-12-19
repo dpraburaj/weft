@@ -251,8 +251,8 @@ mod TestDbPoolingAndPostgres {
                 // Open a write transaction on thread A and hold it open while thread B reads concurrently via WAL reader pool!
                 let txStarted = new CountDownLatch(1);
                 let readerDone = new CountDownLatch(1);
-                let inTxCountRef = Ref.fresh(Static, 0);
-                let concurrentReadCountRef = Ref.fresh(Static, -1);
+                let inTxCountRef = unsafe Write[Global] as IO { Ref.fresh(Global, 0) };
+                let concurrentReadCountRef = unsafe Write[Global] as IO { Ref.fresh(Global, -1) };
 
                 let writerTask = new Runnable {
                     def $run(_this: Runnable): Unit \ IO = {
@@ -262,7 +262,7 @@ mod TestDbPoolingAndPostgres {
                                 // Inside the write tx, reads route to writer conn and see uncommitted row (count == 2)
                                 let cnt = Db.queryOneMap("SELECT COUNT(*) AS c FROM items", Nil, Row.requireInt("c"))
                                     |> Option.getWithDefault(0);
-                                Ref.put(cnt, inTxCountRef);
+                                unsafe Write[Global] as IO { Ref.put(cnt, inTxCountRef) };
                                 txStarted.countDown();
                                 // Wait for concurrent reader to finish BEFORE committing!
                                 let _ = readerDone.await(5i64, TimeUnit.SECONDS);
@@ -281,14 +281,14 @@ mod TestDbPoolingAndPostgres {
                 let readRes = DbError.runToResult(() -> Sqlite.runWith(db, () -> {
                     let cnt = Db.queryOneMap("SELECT COUNT(*) AS c FROM items", Nil, Row.requireInt("c"))
                         |> Option.getWithDefault(-1);
-                    Ref.put(cnt, concurrentReadCountRef)
+                    unsafe Write[Global] as IO { Ref.put(cnt, concurrentReadCountRef) }
                 }));
                 assertTrue(Result.isOk(readRes));
                 readerDone.countDown();
                 writerThread.join(5000i64);
 
-                assertEq(expected = 2, Ref.get(inTxCountRef));
-                assertEq(expected = 1, Ref.get(concurrentReadCountRef));
+                assertEq(expected = 2, unsafe Read[Global] as IO { Ref.get(inTxCountRef) });
+                assertEq(expected = 1, unsafe Read[Global] as IO { Ref.get(concurrentReadCountRef) });
 
                 // After commit, WAL reader pool observes both committed rows!
                 let afterRes = DbError.runToResult(() -> Sqlite.runWith(db, () ->

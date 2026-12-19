@@ -7,6 +7,7 @@ pub mod Weft.JobWorker {
     use Weft.WorkerHandle
     use Time.Clock
 
+    import java.util.Objects
     import java.lang.Exception
     import java.lang.InterruptedException
     import java.lang.Runnable
@@ -49,7 +50,7 @@ pub mod Weft.JobWorker {
                                     let msg = unsafe IO {
                                         let raw = ex.getMessage();
                                         let cls = ex.getClass().getSimpleName();
-                                        "Unhandled ${cls}: ${if (Object.isNull(raw)) "no message" else raw}"
+                                        "Unhandled ${cls}: ${if (Objects.isNull(raw)) "no message" else raw}"
                                     };
                                     Err(msg)
                             }
@@ -144,13 +145,13 @@ pub mod Weft.JobWorker {
                 case ex: Exception =>
                     let raw = ex.getMessage();
                     let cls = ex.getClass().getSimpleName();
-                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
                     JulLogger.getLogger("weft.jobs").warning("JobWorker poll loop error: ${msg}");
                     Err(())
                 case ex: Throwable =>
                     let raw = ex.getMessage();
                     let cls = ex.getClass().getName();
-                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
                     JulLogger.getLogger("weft.jobs").severe("JobWorker fatal error: ${msg}");
                     throw ex
             };

@@ -45,6 +45,7 @@ mod TestFailureCleanupSafety {
     use Weft.WebSocket
     use Weft.WorkerConfig
 
+    import java.util.Objects
     import java.io.ByteArrayInputStream
     import java.io.{File => JFile}
     import java.io.IOException
@@ -110,7 +111,7 @@ mod TestFailureCleanupSafety {
 
                 // Returning Err(ConnectionFailed) from withConnection MUST evict (not return to idle)
                 let failedRes: Result[(DbErrorKind, String), Int32] =
-                    ConnectionPool.withConnection(pool, _conn -> Err((DbErrorKind.ConnectionFailed, "socket reset")));
+                    ConnectionPool.withConnection(pool, _conn -> checked_ecast(Err((DbErrorKind.ConnectionFailed, "socket reset"))));
                 match failedRes {
                     case Err((DbErrorKind.ConnectionFailed, _)) => ()
                     case _ => Assert.fail("Expected ConnectionFailed result")
@@ -382,7 +383,9 @@ mod TestFailureCleanupSafety {
 
         // Case A: Stream exceeds maxBytes enforced by runFromInputStream -> aborts with HttpError 413
         let payload = Vector.repeat(256, 65i8);
-        let bais: InputStream = checked_cast(new ByteArrayInputStream(Vector.toArray(Static, payload)));
+        let bais: InputStream = region rc {
+            checked_cast(new ByteArrayInputStream(Vector.toArray(rc, payload)))
+        };
         let res413 = run {
             Ok(RequestStream.copyToLocalFile(rootDir, "uploads/big.bin", 10000i64))
         } with RequestStream.runFromInputStream(bais, 64i64)
@@ -399,9 +402,9 @@ mod TestFailureCleanupSafety {
         let reads = new AtomicInteger(0);
         let failingStream = new InputStream {
             def read(_this: InputStream): Int32 = 65
-            def read(_this: InputStream, buf: Array[Int8, IO], off: Int32, _len: Int32): Int32 \ IO = {
+            def read(_this: InputStream, buf: Array[Int8, Global], off: Int32, _len: Int32): Int32 \ IO = {
                 if (reads.incrementAndGet() == 1) {
-                    Array.put(65i8, off, buf);
+                    unsafe Write[Global] as IO { Array.put(65i8, off, buf) };
                     1
                 } else {
                     throw new IOException("client reset mid-upload")
@@ -423,7 +426,7 @@ mod TestFailureCleanupSafety {
         // Verify ZERO leaked .weft-upload-*.tmp files or final files remain inside uploads/
         let uploadsDir = new JFile(rootDir, "uploads");
         let files = uploadsDir.listFiles();
-        let fileCount = if (Object.isNull(files)) 0 else Array.length(files);
+        let fileCount = if (Objects.isNull(files)) 0 else Array.length(files);
         assertEq(expected = 0, fileCount);
 
         let _ = uploadsDir.delete();
@@ -439,8 +442,8 @@ mod TestFailureCleanupSafety {
     def testWebSocketAbruptDisconnectFiresOnCloseOnceAndPubSubTopicGc(): Unit \ {Assert, IO} = {
         // PubSub empty-topic GC
         let broker = PubSub.makeInMemory();
-        let s1 = PubSub.subscribe(broker, "chat:ephemeral", _ -> ());
-        let s2 = PubSub.subscribe(broker, "chat:ephemeral", _ -> ());
+        let s1 = PubSub.subscribe(broker, "chat:ephemeral", _ -> checked_ecast(()));
+        let s2 = PubSub.subscribe(broker, "chat:ephemeral", _ -> checked_ecast(()));
         assertEq(expected = 1, PubSub.topicCount(broker));
         PubSub.unsubscribe(broker, "chat:ephemeral", s1);
         assertEq(expected = 1, PubSub.topicCount(broker));
@@ -455,7 +458,7 @@ mod TestFailureCleanupSafety {
         let wsRouter = WebSocket.empty()
             |> WebSocket.route(
                 "/ws/drop",
-                WebSocket.onMessage((_, _) -> ())
+                WebSocket.onMessage((_, _) -> checked_ecast(()))
                     |> WebSocket.withOnOpen(_ -> openedLatch.countDown())
                     |> WebSocket.withOnClose((_, _, _) -> {
                         let _ = closeCount.incrementAndGet();
@@ -463,7 +466,7 @@ mod TestFailureCleanupSafety {
                     })
             );
 
-        let httpApp: App[IO] = _ -> Response.text("ok");
+        let httpApp: App[IO] = _ -> checked_ecast(Response.text("ok"));
         match Server.startWithWebSockets(ServerConfig.local(0), wsRouter, httpApp) {
             case Err(e) => Assert.fail("Failed to start WS server: ${e}")
             case Ok(handle) =>

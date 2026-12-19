@@ -9,6 +9,7 @@ pub mod Weft.Scheduler {
     use Weft.ScheduleStore
     use Weft.WorkerHandle
 
+    import java.util.Objects
     import java.lang.Exception
     import java.lang.InterruptedException
     import java.lang.Runnable
@@ -142,7 +143,7 @@ pub mod Weft.Scheduler {
                         let msg = unsafe IO {
                             let raw = ex.getMessage();
                             let cls = ex.getClass().getSimpleName();
-                            "threw ${cls}: ${if (Object.isNull(raw)) "no message" else raw}"
+                            "threw ${cls}: ${if (Objects.isNull(raw)) "no message" else raw}"
                         };
                         Err(msg)
                 };
@@ -183,13 +184,13 @@ pub mod Weft.Scheduler {
                 case ex: Exception =>
                     let raw = ex.getMessage();
                     let cls = ex.getClass().getSimpleName();
-                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
                     JulLogger.getLogger("weft.scheduler").warning("Scheduler tick error: ${msg}");
                     Nil
                 case ex: Throwable =>
                     let raw = ex.getMessage();
                     let cls = ex.getClass().getName();
-                    let msg = if (Object.isNull(raw)) cls else "${cls}: ${raw}";
+                    let msg = if (Objects.isNull(raw)) cls else "${cls}: ${raw}";
                     JulLogger.getLogger("weft.scheduler").severe("Scheduler fatal error: ${msg}");
                     throw ex
             };

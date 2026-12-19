@@ -17,7 +17,7 @@ pub mod Shared.Totp {
         let sb = StringBuilder.empty(rc);
         let alpha = base32Alphabet();
         let len = Vector.length(bytes);
-        def loop(idx: Int32, buffer: Int32, bitsLeft: Int32): Unit \ rc = {
+        def loop(idx: Int32, buffer: Int32, bitsLeft: Int32): Unit \ Write[rc] = {
             if (bitsLeft >= 5) {
                 let shift = bitsLeft - 5;
                 let code = Int32.bitwiseAnd(Int32.rightShift(buffer, shift), 31);
@@ -49,7 +49,7 @@ pub mod Shared.Totp {
             if (c >= 'A' and c <= 'Z') Some(Char.toBmpCodePoint(c) - Char.toBmpCodePoint('A'))
             else if (c >= '2' and c <= '7') Some(26 + (Char.toBmpCodePoint(c) - Char.toBmpCodePoint('2')))
             else None;
-        def loop(idx: Int32, buffer: Int32, bitsLeft: Int32): Result[String, Unit] \ rc = {
+        def loop(idx: Int32, buffer: Int32, bitsLeft: Int32): Result[String, Unit] \ {Read[rc], Write[rc]} = {
             if (idx >= len) Ok(())
             else {
                 let c = String.charAt(idx, cleaned);
@@ -166,14 +166,17 @@ pub mod Shared.Totp {
         }
 
     def hmacSha1(key: Vector[Int8], msg: Vector[Int8]): Vector[Int8] =
-        unsafe IO {
-            let algo = "HmacSHA1";
-            let mac = Mac.getInstance(algo);
-            let keyArr = Vector.toArray(Static, key);
-            let spec = new SecretKeySpec(keyArr, algo);
-            mac.init(spec);
-            let outArr = mac.doFinal(Vector.toArray(Static, msg));
-            Array.toVector(outArr)
+        region rc {
+            let keyArr = Vector.toArray(rc, key);
+            let msgArr = Vector.toArray(rc, msg);
+            unsafe { Read[Global], IO } {
+                let algo = "HmacSHA1";
+                let mac = Mac.getInstance(algo);
+                let spec = new SecretKeySpec(keyArr, algo);
+                mac.init(spec);
+                let outArr = mac.doFinal(msgArr);
+                Array.toVector(outArr)
+            }
         }
 
 }

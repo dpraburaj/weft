@@ -159,7 +159,7 @@ mod TestSecurityAndSessions {
 
         region rc {
             let nowMs = Ref.fresh(rc, 1000000i64);
-            run {
+            let step: Unit -> Unit \ {SessionStore, Random, Time.Clock, Assert, Write[rc]} = () -> {
                 // 1. Anonymous read-only request does NOT emit Set-Cookie
                 let rBrowse = TestClient.get("/browse", app);
                 assertEq(expected = Status.ok(), Response.status(rBrowse));
@@ -216,9 +216,12 @@ mod TestSecurityAndSessions {
                 Ref.put(1000000i64 + 4000i64 * 1000i64, nowMs); // advance past 3600s TTL
                 let rExpired = TestClient.send(Request.get("/browse") |> Request.withCookie("weft_session", cookie3), app);
                 assertTrue(String.contains({substr = "\"cart\":\"none\""}, Response.body(rExpired)))
-            } with SessionStore.runPure
-              with Random.runDeterministic(777i64)
-              with TestEffects.runManualClock(nowMs)
+            };
+            TestEffects.runManualClock(nowMs, () ->
+                Random.runDeterministic(777i64, () ->
+                    SessionStore.runPure(step)
+                )
+            )
         }
     }
 

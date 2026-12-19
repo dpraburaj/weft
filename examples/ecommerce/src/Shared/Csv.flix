@@ -35,13 +35,13 @@ pub mod Shared.Csv {
         let curRow = MutList.empty(rc);
         let sbRef = Ref.fresh(rc, StringBuilder.empty(rc));
 
-        def finishCell(): Unit \ rc = {
+        def finishCell(): Unit \ {Read[rc], Write[rc]} = {
             let cell = StringBuilder.toString(Ref.get(sbRef));
             MutList.push(cell, curRow);
             Ref.put(StringBuilder.empty(rc), sbRef)
         };
 
-        def finishRow(): Unit \ rc = {
+        def finishRow(): Unit \ {Read[rc], Write[rc]} = {
             finishCell();
             let rowList = MutList.toList(curRow);
             MutList.clear(curRow);
@@ -53,7 +53,7 @@ pub mod Shared.Csv {
             }
         };
 
-        def loop(i: Int32, inQuotes: Bool): Unit \ rc = {
+        def loop(i: Int32, inQuotes: Bool): Unit \ {Read[rc], Write[rc]} = {
             if (i >= len) {
                 if (MutList.length(curRow) > 0 or StringBuilder.length(Ref.get(sbRef)) > 0)
                     finishRow()

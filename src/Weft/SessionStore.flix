@@ -81,7 +81,7 @@ pub mod Weft.SessionStore {
         InMemorySessionStore.InMemorySessionStore(
             new ReentrantLock(),
             Int32.max(1, maxEntries),
-            Ref.fresh(Static, Map.empty())
+            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
         )
 
     def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -120,21 +120,23 @@ pub mod Weft.SessionStore {
         } with handler SessionStore {
             def loadSession(id, nowMs, k) = {
                 let found = withLock(lock, () ->
-                    match Map.get(id, Ref.get(mapRef)) {
-                        case None => None
-                        case Some(s) =>
-                            if (SessionData.isExpired(nowMs, s)) {
-                                Ref.transform(m -> Map.remove(id, m), mapRef);
-                                None
-                            } else {
-                                Some(s)
-                            }
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        match Map.get(id, Ref.get(mapRef)) {
+                            case None => None
+                            case Some(s) =>
+                                if (SessionData.isExpired(nowMs, s)) {
+                                    Ref.transform(m -> Map.remove(id, m), mapRef);
+                                    None
+                                } else {
+                                    Some(s)
+                                }
+                        }
                     }
                 );
                 k(found)
             }
             def saveSession(session, k) = {
-                withLock(lock, () -> {
+                withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let sid = SessionData.id(session);
                     let cur = Ref.get(mapRef);
                     let prepared = if (Map.memberOf(sid, cur) or Map.size(cur) < maxEntries) {
@@ -150,12 +152,14 @@ pub mod Weft.SessionStore {
             }
             def deleteSession(id, k) = {
                 withLock(lock, () ->
-                    Ref.transform(m -> Map.remove(id, m), mapRef)
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        Ref.transform(m -> Map.remove(id, m), mapRef)
+                    }
                 );
                 k()
             }
             def pruneExpired(nowMs, k) = {
-                let removed = withLock(lock, () -> {
+                let removed = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let current = Ref.get(mapRef);
                     let remaining = Map.filter(s -> not SessionData.isExpired(nowMs, s), current);
                     let count = Map.size(current) - Map.size(remaining);

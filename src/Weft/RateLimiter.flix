@@ -182,7 +182,7 @@ pub mod Weft.RateLimiter {
         InMemoryRateLimiter.InMemoryRateLimiter(
             new ReentrantLock(),
             Int32.max(1, maxEntries),
-            Ref.fresh(Static, Map.empty())
+            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
         )
 
     def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -222,7 +222,7 @@ pub mod Weft.RateLimiter {
             f()
         } with handler RateLimiter {
             def hit(key, maxReqs, winMs, nowMs, k) = {
-                let decision = withLock(lock, () -> {
+                let decision = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let cur = Ref.get(mapRef);
                     let existing = Map.get(key, cur);
                     let (d, nextState) = evalHit(existing, maxReqs, winMs, nowMs);
@@ -238,7 +238,7 @@ pub mod Weft.RateLimiter {
                 k(decision)
             }
             def peek(key, maxReqs, winMs, nowMs, k) = {
-                let decision = withLock(lock, () -> {
+                let decision = withLock(lock, () -> unsafe Read[Global] as IO {
                     let existing = Map.get(key, Ref.get(mapRef));
                     evalPeek(existing, maxReqs, winMs, nowMs)
                 });
@@ -246,12 +246,14 @@ pub mod Weft.RateLimiter {
             }
             def reset(key, k) = {
                 withLock(lock, () ->
-                    Ref.transform(m -> Map.remove(key, m), mapRef)
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        Ref.transform(m -> Map.remove(key, m), mapRef)
+                    }
                 );
                 k()
             }
             def pruneExpired(nowMs, k) = {
-                let removed = withLock(lock, () -> {
+                let removed = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let current = Ref.get(mapRef);
                     let remaining = Map.filter(match (_, resetMs) -> nowMs < resetMs, current);
                     let count = Map.size(current) - Map.size(remaining);

@@ -247,7 +247,7 @@ mod TestP0ProductionSafety {
 
         region rc {
             let nowMs = Ref.fresh(rc, 1000000i64);
-            run {
+            let step1: Unit -> Unit \ {SessionStore, Random, Clock, Assert} = () -> {
                 // Login under secret-v1
                 let rLogin = TestClient.send(Request.post("/set"), appV1);
                 let cookieV1 = Option.getWithDefault("", extractCookieVal(rLogin));
@@ -269,9 +269,12 @@ mod TestP0ProductionSafety {
                 let rAfterRetire = TestClient.send(Request.get("/me") |> Request.withCookie("weft_session", cookieV2), appV2Only);
                 assertEq(expected = "ada", Response.body(rAfterRetire));
                 assertEq(expected = None, Response.header("Set-Cookie", rAfterRetire))
-            } with SessionStore.runPure
-              with Random.runDeterministic(42i64)
-              with TestEffects.runManualClock(nowMs);
+            };
+            TestEffects.runManualClock(nowMs, () ->
+                Random.runDeterministic(42i64, () ->
+                    SessionStore.runPure(step1)
+                )
+            );
 
             // 3. Sliding session expiration with refresh threshold
             let slidingCfg = SessionConfig.default("sliding-secret")
@@ -280,7 +283,7 @@ mod TestP0ProductionSafety {
             let slidingApp = buildApp(slidingCfg);
             Ref.put(1000000i64, nowMs);
 
-            run {
+            let step2: Unit -> Unit \ {SessionStore, Random, Clock, Assert, Write[rc]} = () -> {
                 // Create session at t = 1000s -> expires at 1100s
                 let rCreate = TestClient.send(Request.post("/set"), slidingApp);
                 let c = Option.getWithDefault("", extractCookieVal(rCreate));
@@ -306,9 +309,12 @@ mod TestP0ProductionSafety {
                 Ref.put(1300000i64, nowMs);
                 let rExpired = TestClient.send(Request.get("/me") |> Request.withCookie("weft_session", c), slidingApp);
                 assertEq(expected = "guest", Response.body(rExpired))
-            } with SessionStore.runPure
-              with Random.runDeterministic(43i64)
-              with TestEffects.runManualClock(nowMs)
+            };
+            TestEffects.runManualClock(nowMs, () ->
+                Random.runDeterministic(43i64, () ->
+                    SessionStore.runPure(step2)
+                )
+            )
         }
     }
 
@@ -356,7 +362,7 @@ mod TestP0ProductionSafety {
         let idleCfg = WorkerConfig.default()
             |> WorkerConfig.withConcurrency(2)
             |> WorkerConfig.withPollIntervalMs(10000i64);
-        let hIdle = JobWorker.startBackground(idleCfg, () -> false);
+        let hIdle = JobWorker.startBackground(idleCfg, () -> checked_ecast(false));
         Thread.sleep(30i64);
         let t0 = System.currentTimeMillis();
         let idleDrained = WorkerHandle.stopGracefully(2000i64, hIdle);
@@ -439,19 +445,21 @@ mod TestP0ProductionSafety {
         let p12Path = p12File.getAbsolutePath();
         let pass = "weftgen123";
         let keytoolBin = "${System.getProperty("java.home")}/bin/keytool";
-        let cmd: Array[String, IO] = Array#{
-            keytoolBin, "-genkeypair", "-alias", "weft",
-            "-keyalg", "RSA", "-keysize", "2048",
-            "-storetype", "PKCS12",
-            "-keystore", p12Path,
-            "-storepass", pass,
-            "-keypass", pass,
-            "-validity", "1",
-            "-dname", "CN=${cn}",
-            "-ext", "SAN=IP:127.0.0.1,DNS:localhost"
-        } @ Static;
-        let proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        let exitCode = proc.waitFor();
+        let exitCode = region rc {
+            let cmd: Array[String, rc] = Array#{
+                keytoolBin, "-genkeypair", "-alias", "weft",
+                "-keyalg", "RSA", "-keysize", "2048",
+                "-storetype", "PKCS12",
+                "-keystore", p12Path,
+                "-storepass", pass,
+                "-keypass", pass,
+                "-validity", "1",
+                "-dname", "CN=${cn}",
+                "-ext", "SAN=IP:127.0.0.1,DNS:localhost"
+            } @ rc;
+            let proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            proc.waitFor()
+        };
         assertEq(expected = 0, exitCode);
 
         let ks = KeyStore.getInstance("PKCS12");
@@ -462,19 +470,22 @@ mod TestP0ProductionSafety {
         let keyObj = ks.getKey("weft", pass.toCharArray());
         let privKey: PrivateKey = unchecked_cast(keyObj as PrivateKey);
 
-        let enc = Base64.getMimeEncoder(64, Vector.toArray(Static, Body.utf8Bytes("\n")));
-        let certB64 = enc.encodeToString(cert.getEncoded());
-        let keyB64 = enc.encodeToString(privKey.getEncoded());
+        let (certB64, keyB64): (String, String) = region rc {
+            let enc = Base64.getMimeEncoder(64, Vector.toArray(rc, Body.utf8Bytes("\n")));
+            let cb: String = enc.encodeToString(cert.getEncoded());
+            let kb: String = enc.encodeToString(privKey.getEncoded());
+            (cb, kb)
+        };
 
         let certPem = "-----BEGIN CERTIFICATE-----\n${certB64}\n-----END CERTIFICATE-----\n";
         let keyPem = "-----BEGIN PRIVATE KEY-----\n${keyB64}\n-----END PRIVATE KEY-----\n";
 
         let cOut = new FileOutputStream(certFile);
-        cOut.write(Vector.toArray(Static, Body.utf8Bytes(certPem)));
+        region rc { cOut.write(Vector.toArray(rc, Body.utf8Bytes(certPem))) };
         cOut.close();
 
         let kOut = new FileOutputStream(keyFile);
-        kOut.write(Vector.toArray(Static, Body.utf8Bytes(keyPem)));
+        region rc { kOut.write(Vector.toArray(rc, Body.utf8Bytes(keyPem))) };
         kOut.close();
 
         let _ = p12File.delete();
@@ -494,8 +505,10 @@ mod TestP0ProductionSafety {
         let tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(ks);
         let ssl = SSLContext.getInstance("TLS");
-        let noKeys: Array[KeyManager, IO] = Array#{} @ Static;
-        ssl.init(noKeys, tmf.getTrustManagers(), new SecureRandom());
+        region rc {
+            let noKeys: Array[KeyManager, rc] = Array#{} @ rc;
+            ssl.init(noKeys, tmf.getTrustManagers(), new SecureRandom())
+        };
         JHttpClient.newBuilder().sslContext(ssl).build()
     }
 
@@ -504,7 +517,7 @@ mod TestP0ProductionSafety {
         // Missing PEM returns clean Err
         let missing = ServerConfig.local(0)
             |> ServerConfig.withTls(TlsConfig.pem("/nonexistent/cert.pem", "/nonexistent/key.pem"));
-        match Server.start(missing, _ -> Response.ok("never")) {
+        match Server.start(missing, _ -> checked_ecast(Response.ok("never"))) {
             case Err(msg) => assertTrue(String.contains({substr = "TLS configuration error"}, msg))
             case Ok(h) =>
                 ServerHandle.stop(0, h);
@@ -533,7 +546,7 @@ mod TestP0ProductionSafety {
             |> TlsConfig.withAutoReload(50i64)
             |> TlsConfig.withLogReloadEvents(false);
         let srvCfg = ServerConfig.local(0) |> ServerConfig.withTls(tlsCfg);
-        let app: App[IO] = _ -> Response.text("hello pem tls");
+        let app: App[IO] = _ -> checked_ecast(Response.text("hello pem tls"));
 
         match Server.start(srvCfg, app) {
             case Err(msg) =>
@@ -556,7 +569,7 @@ mod TestP0ProductionSafety {
 
                     // 2. Corrupt PEM on disk -> fail-safe keeps serving last-known-good cert-v1!
                     let badOut = new FileOutputStream(certFile);
-                    badOut.write(Vector.toArray(Static, Body.utf8Bytes("NOT A VALID PEM")));
+                    region rc { badOut.write(Vector.toArray(rc, Body.utf8Bytes("NOT A VALID PEM"))) };
                     badOut.close();
                     let _ = certFile.setLastModified(System.currentTimeMillis() + 2000i64);
                     Thread.sleep(80i64);

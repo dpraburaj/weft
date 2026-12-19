@@ -8,6 +8,7 @@ pub mod Weft.HttpClient {
     use Weft.Json
     use Weft.Status
 
+    import java.util.Objects
     import java.lang.Exception
     import java.net.URI
     import java.net.http.{HttpClient => JHttpClient}
@@ -171,24 +172,26 @@ pub mod Weft.HttpClient {
                 let _ = b1.header(k, v);
                 ()
             }, Headers.toList(ClientRequest.headers(req)));
-            let bodyBytes = ClientRequest.bodyBytes(req);
-            let publisher = if (Vector.isEmpty(bodyBytes))
-                JBodyPublishers.noBody()
-            else
-                JBodyPublishers.ofByteArray(Vector.toArray(Static, bodyBytes));
-            let methodStr = "${ClientRequest.method(req)}";
-            let jReq = b1.method(methodStr, publisher).build();
-            let bodyHandler = JBodyHandlers.ofByteArray();
-            let jResp = client.send(jReq, bodyHandler);
-            let status = jResp.statusCode();
-            let respHeaders = readJdkHeaders(jResp.headers());
-            let respArr: Array[Int8, IO] = jResp.body();
-            let respBody = Body.bytes(Array.toVector(respArr));
-            Ok(ClientResponse.make(status, respHeaders, respBody))
+            region rc {
+                let bodyBytes = ClientRequest.bodyBytes(req);
+                let publisher = if (Vector.isEmpty(bodyBytes))
+                    JBodyPublishers.noBody()
+                else
+                    JBodyPublishers.ofByteArray(Vector.toArray(rc, bodyBytes));
+                let methodStr = "${ClientRequest.method(req)}";
+                let jReq = b1.method(methodStr, publisher).build();
+                let bodyHandler = JBodyHandlers.ofByteArray();
+                let jResp = client.send(jReq, bodyHandler);
+                let status = jResp.statusCode();
+                let respHeaders = readJdkHeaders(jResp.headers());
+                let respArr: Array[Int8, Global] = jResp.body();
+                let respBody = Body.bytes(unsafe Read[Global] as IO { Array.toVector(respArr) });
+                Ok(ClientResponse.make(status, respHeaders, respBody))
+            }
         } catch {
             case ex: Exception =>
                 let rawMsg = ex.getMessage();
-                let msg = if (Object.isNull(rawMsg)) "HTTP client request failed" else rawMsg;
+                let msg = if (Objects.isNull(rawMsg)) "HTTP client request failed" else rawMsg;
                 Err(msg)
         }
 
@@ -199,7 +202,7 @@ pub mod Weft.HttpClient {
             if (keyIter.hasNext()) {
                 let key: String = keyIter.next();
                 let vals: JList[String] = m.get(key);
-                let nextAcc = if (Object.isNull(vals))
+                let nextAcc = if (Objects.isNull(vals))
                     acc
                 else {
                     let valIter = vals.iterator();

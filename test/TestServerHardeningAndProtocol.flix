@@ -254,9 +254,9 @@ mod TestServerHardeningAndProtocol {
                     let g1 = g0.header("Accept-Encoding", "gzip");
                     let gReq = g1.method("GET", noBody).build();
                     let gResp = client.send(gReq, bytesHandler);
-                    let gBytes: Array[Int8, IO] = gResp.body();
+                    let gBytes: Array[Int8, Global] = gResp.body();
                     assertEq(expected = 200, gResp.statusCode());
-                    match Compression.gunzip(Array.toVector(gBytes)) {
+                    match Compression.gunzip(unsafe Read[Global] as IO { Array.toVector(gBytes) }) {
                         case Ok(decoded) => assertEq(expected = bigText, Body.utf8String(decoded))
                         case Err(e)      => Assert.fail("Expected valid gzip response: ${e}")
                     };
@@ -271,14 +271,14 @@ mod TestServerHardeningAndProtocol {
                 };
 
                 // 5. Coordinated graceful shutdown executes every hook even if one throws
-                let orderRef = Ref.fresh(Static, Nil);
+                let orderRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let hooks =
-                    (() -> Ref.transform(xs -> "hook1" :: xs, orderRef)) ::
+                    (() -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> "hook1" :: xs, orderRef) }) ::
                     (() -> throw new RuntimeException("simulated cleanup failure")) ::
-                    (() -> Ref.transform(xs -> "hook3" :: xs, orderRef)) ::
+                    (() -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> "hook3" :: xs, orderRef) }) ::
                     Nil;
                 Server.shutdownGracefully(0, handle, hooks);
-                assertEq(expected = "hook1" :: "hook3" :: Nil, List.reverse(Ref.get(orderRef)));
+                assertEq(expected = "hook1" :: "hook3" :: Nil, List.reverse(unsafe Read[Global] as IO { Ref.get(orderRef) }));
 
                 match outcome {
                     case Ok(())   => ()
@@ -296,7 +296,7 @@ mod TestServerHardeningAndProtocol {
         // Missing keystore returns clean Err
         let badTls = ServerConfig.local(0)
             |> ServerConfig.withTls(TlsConfig.pkcs12("/nonexistent/weft-missing.p12", "secret"));
-        match Server.start(badTls, _ -> Response.ok("never")) {
+        match Server.start(badTls, _ -> checked_ecast(Response.ok("never"))) {
             case Err(msg) => assertTrue(String.contains({substr = "TLS configuration error"}, msg))
             case Ok(h) =>
                 ServerHandle.stop(0, h);
@@ -310,23 +310,25 @@ mod TestServerHardeningAndProtocol {
         let ksPass = "wefttest123";
         let keytoolBin = "${System.getProperty("java.home")}/bin/keytool";
 
-        let cmd: Array[String, IO] = Array#{
-            keytoolBin, "-genkeypair", "-alias", "weft",
-            "-keyalg", "RSA", "-keysize", "2048",
-            "-storetype", "PKCS12",
-            "-keystore", ksPath,
-            "-storepass", ksPass,
-            "-keypass", ksPass,
-            "-validity", "1",
-            "-dname", "CN=localhost",
-            "-ext", "SAN=IP:127.0.0.1,DNS:localhost"
-        } @ Static;
-        let proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-        let exitCode = proc.waitFor();
+        let exitCode = region rc {
+            let cmd: Array[String, rc] = Array#{
+                keytoolBin, "-genkeypair", "-alias", "weft",
+                "-keyalg", "RSA", "-keysize", "2048",
+                "-storetype", "PKCS12",
+                "-keystore", ksPath,
+                "-storepass", ksPass,
+                "-keypass", ksPass,
+                "-validity", "1",
+                "-dname", "CN=localhost",
+                "-ext", "SAN=IP:127.0.0.1,DNS:localhost"
+            } @ rc;
+            let proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            proc.waitFor()
+        };
         assertEq(expected = 0, exitCode);
 
         let tlsCfg = ServerConfig.local(0) |> ServerConfig.withTls(TlsConfig.pkcs12(ksPath, ksPass));
-        let app: App[IO] = _ -> Response.text("hello over tls");
+        let app: App[IO] = _ -> checked_ecast(Response.text("hello over tls"));
 
         match Server.start(tlsCfg, app) {
             case Err(msg) =>
@@ -347,8 +349,10 @@ mod TestServerHardeningAndProtocol {
                     let tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
                     tmf.init(ks);
                     let clientSsl = SSLContext.getInstance("TLS");
-                    let noKeys: Array[KeyManager, IO] = Array#{} @ Static;
-                    clientSsl.init(noKeys, tmf.getTrustManagers(), new SecureRandom());
+                    region rc {
+                        let noKeys: Array[KeyManager, rc] = Array#{} @ rc;
+                        clientSsl.init(noKeys, tmf.getTrustManagers(), new SecureRandom())
+                    };
 
                     let client = JHttpClient.newBuilder().sslContext(clientSsl).build();
                     let req = JHttpRequest.newBuilder(URI.create("${baseUrl}/secure")).method("GET", JBodyPublishers.noBody()).build();

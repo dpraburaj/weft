@@ -20,7 +20,7 @@ pub mod Weft.InMemoryMetrics {
     /// Lock-free histogram bucket state (`boundaries`, per-bucket `LongAdder`s, `sum`, `count`).
     ///
     pub enum HistEntry {
-        case HistEntry(List[Float64], Array[LongAdder, Static], DoubleAdder, LongAdder)
+        case HistEntry(List[Float64], Array[LongAdder, Global], DoubleAdder, LongAdder)
     }
 
 }

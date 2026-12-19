@@ -99,8 +99,8 @@ pub mod Weft.JobStore {
     pub def makeInMemory(): InMemoryJobStore \ IO =
         InMemoryJobStore.InMemoryJobStore(
             new ReentrantLock(),
-            Ref.fresh(Static, 1i64),
-            Ref.fresh(Static, Map.empty())
+            unsafe Write[Global] as IO { Ref.fresh(Global, 1i64) },
+            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
         )
 
     def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -125,7 +125,7 @@ pub mod Weft.JobStore {
             f()
         } with handler JobStore {
             def insertJob(spec, nowMs, k) = {
-                let job = withLock(lock, () -> {
+                let job = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let current = Ref.get(jobs);
                     match findActiveByUniqueKey(JobSpec.uniqueKey(spec), Map.valuesOf(current)) {
                         case Some(existing) => existing
@@ -140,7 +140,7 @@ pub mod Weft.JobStore {
                 k(job)
             }
             def claimNext(queue, nowMs, k) = {
-                let claimedOpt = withLock(lock, () -> {
+                let claimedOpt = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let m = Ref.get(jobs);
                     match pickNextDue(queue, nowMs, Map.valuesOf(m)) {
                         case None => None
@@ -154,24 +154,30 @@ pub mod Weft.JobStore {
             }
             def markCompleted(id, nowMs, k) = {
                 withLock(lock, () ->
-                    Ref.transform(m -> updateJobInMap(id, j -> transitionCompleted(j, nowMs), m), jobs)
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        Ref.transform(m -> updateJobInMap(id, j -> transitionCompleted(j, nowMs), m), jobs)
+                    }
                 );
                 k()
             }
             def markRetry(id, nextRunAtMs, err, nowMs, k) = {
                 withLock(lock, () ->
-                    Ref.transform(m -> updateJobInMap(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), m), jobs)
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        Ref.transform(m -> updateJobInMap(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), m), jobs)
+                    }
                 );
                 k()
             }
             def markDead(id, err, nowMs, k) = {
                 withLock(lock, () ->
-                    Ref.transform(m -> updateJobInMap(id, j -> transitionDead(j, err, nowMs), m), jobs)
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        Ref.transform(m -> updateJobInMap(id, j -> transitionDead(j, err, nowMs), m), jobs)
+                    }
                 );
                 k()
             }
             def reclaimStale(staleBeforeMs, nowMs, k) = {
-                let count = withLock(lock, () -> {
+                let count = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let (nextMap, n) = reclaimStaleInMap(staleBeforeMs, nowMs, Ref.get(jobs));
                     Ref.put(nextMap, jobs);
                     n
@@ -179,11 +185,11 @@ pub mod Weft.JobStore {
                 k(count)
             }
             def findJob(id, k) = {
-                let opt = withLock(lock, () -> Map.get(id, Ref.get(jobs)));
+                let opt = withLock(lock, () -> unsafe Read[Global] as IO { Map.get(id, Ref.get(jobs)) });
                 k(opt)
             }
             def listJobs(qOpt, stOpt, k) = {
-                let list = withLock(lock, () -> filterAndSortJobs(qOpt, stOpt, Map.valuesOf(Ref.get(jobs))));
+                let list = withLock(lock, () -> unsafe Read[Global] as IO { filterAndSortJobs(qOpt, stOpt, Map.valuesOf(Ref.get(jobs))) });
                 k(list)
             }
         }

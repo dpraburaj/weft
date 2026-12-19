@@ -48,7 +48,7 @@ pub mod Features.Catalog.TransferAndMetaStore {
             let nextMe = Ref.fresh(rc, 2i64);
             let nextMf = Ref.fresh(rc, 3i64);
 
-            def upsertLevelPure(vid: Int64, lid: Int64, lnm: String, deltaOrSet: Int32, isDelta: Bool): InventoryLevel \ rc = {
+            def upsertLevelPure(vid: Int64, lid: Int64, lnm: String, deltaOrSet: Int32, isDelta: Bool): InventoryLevel \ {Read[rc], Write[rc]} = {
                 match List.find(lv -> lv#variantId == vid and lv#locationId == lid, Ref.get(lvlRef)) {
                     case Some(ex) =>
                         let nextAvail = Int32.max(0, if (isDelta) ex#available + deltaOrSet else deltaOrSet);

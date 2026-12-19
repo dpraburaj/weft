@@ -2,6 +2,7 @@ pub mod Weft.PubSub {
     use Weft.InMemoryPubSub
     use Weft.PubSub
 
+    import java.util.Objects
     import java.lang.Exception
     import java.util.concurrent.ConcurrentHashMap
     import java.util.concurrent.atomic.AtomicLong
@@ -64,12 +65,12 @@ pub mod Weft.PubSub {
         let InMemoryPubSub.InMemoryPubSub(topics, nextId) = broker;
         let subId = "sub-${nextId.incrementAndGet()}";
         let existing = topics.get(topic);
-        let subs = if (not Object.isNull(existing)) {
+        let subs = if (not Objects.isNull(existing)) {
             existing
         } else {
             let fresh = new ConcurrentHashMap();
             let prev = topics.putIfAbsent(topic, fresh);
-            if (Object.isNull(prev)) fresh else prev
+            if (Objects.isNull(prev)) fresh else prev
         };
         let _ = subs.put(subId, listener);
         subId
@@ -82,13 +83,13 @@ pub mod Weft.PubSub {
     pub def unsubscribe(broker: InMemoryPubSub, topic: String, subId: String): Unit \ IO = {
         let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
         let subs = topics.get(topic);
-        if (not Object.isNull(subs)) {
+        if (not Objects.isNull(subs)) {
             let _ = subs.remove(subId);
             if (subs.isEmpty()) {
                 let removed = topics.remove(topic, subs);
                 if (removed and not subs.isEmpty()) {
                     let prev = topics.putIfAbsent(topic, subs);
-                    if (not Object.isNull(prev)) {
+                    if (not Objects.isNull(prev)) {
                         prev.putAll(subs)
                     } else ()
                 } else ()
@@ -104,7 +105,7 @@ pub mod Weft.PubSub {
     pub def publishTo(broker: InMemoryPubSub, topic: String, message: String): Int32 \ IO = {
         let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
         let subs = topics.get(topic);
-        if (Object.isNull(subs))
+        if (Objects.isNull(subs))
             0
         else {
             let iter = subs.values().iterator();
@@ -131,7 +132,7 @@ pub mod Weft.PubSub {
     pub def countSubscribers(broker: InMemoryPubSub, topic: String): Int32 \ IO = {
         let InMemoryPubSub.InMemoryPubSub(topics, _) = broker;
         let subs = topics.get(topic);
-        if (Object.isNull(subs)) 0 else subs.size()
+        if (Objects.isNull(subs)) 0 else subs.size()
     }
 
     ///

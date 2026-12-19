@@ -53,7 +53,7 @@ pub mod Features.Pricing.PricingRuleStore {
                 Nil
             );
             let nextId = Ref.fresh(rc, 50i64);
-            def freshId(): Int64 \ rc = { let i = Ref.get(nextId); Ref.put(i + 1i64, nextId); i };
+            def freshId(): Int64 \ {Read[rc], Write[rc]} = { let i = Ref.get(nextId); Ref.put(i + 1i64, nextId); i };
             run {
                 f()
             } with handler PricingRuleStore {

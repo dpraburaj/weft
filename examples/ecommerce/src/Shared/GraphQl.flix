@@ -120,7 +120,7 @@ pub mod Shared.GraphQl {
             go(i, 0, false)
         };
 
-        def loop(pos: Int32): Unit \ rc = {
+        def loop(pos: Int32): Unit \ {Read[rc], Write[rc]} = {
             let p0 = skipWs(pos);
             if (p0 >= len) ()
             else {
@@ -153,7 +153,7 @@ pub mod Shared.GraphQl {
     def splitArgsRespectingQuotes(src: String): List[String] = region rc {
         let len = String.length(src);
         let out = MutList.empty(rc);
-        def loop(i: Int32, start: Int32, inStr: Bool): Unit \ rc =
+        def loop(i: Int32, start: Int32, inStr: Bool): Unit \ {Read[rc], Write[rc]} =
             if (i >= len) {
                 if (start < len) MutList.push(String.slice({start = start}, {end = len}, src), out) else ()
             } else {
@@ -189,7 +189,7 @@ pub mod Shared.GraphQl {
     def extractSelectionNames(src: String): List[String] = region rc {
         let len = String.length(src);
         let out = MutList.empty(rc);
-        def loop(i: Int32, depth: Int32): Unit \ rc =
+        def loop(i: Int32, depth: Int32): Unit \ {Read[rc], Write[rc]} =
             if (i >= len) ()
             else {
                 let c = String.charAt(i, src);

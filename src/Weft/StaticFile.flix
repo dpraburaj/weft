@@ -102,7 +102,7 @@ pub mod Weft.StaticFile {
             case 14 => 'e'
             case _  => 'f'
         };
-        def loop(shift: Int32): Unit \ rc =
+        def loop(shift: Int32): Unit \ Write[rc] =
             if (shift < 0) ()
             else {
                 let shifted = Int64.logicalRightShift({ dist = shift }, v);

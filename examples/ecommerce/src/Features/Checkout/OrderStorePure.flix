@@ -35,14 +35,14 @@ pub mod Features.Checkout.OrderStorePure {
             let nextRefId = Ref.fresh(rc, 1i64);
             let nextEvId = Ref.fresh(rc, 1i64);
 
-            def pushEvent(oid: Int64, et: String, msg: String, actor: String): Unit \ rc = {
+            def pushEvent(oid: Int64, et: String, msg: String, actor: String): Unit \ {Read[rc], Write[rc]} = {
                 let eid = Ref.get(nextEvId);
                 Ref.put(eid + 1i64, nextEvId);
                 let ev: OrderEvent = { id = eid, orderId = oid, eventType = et, message = msg, actor = actor, createdAt = "2026-01-01" };
                 Ref.transform(xs -> ev :: xs, eventsRef)
             };
 
-            def pushTx(oid: Int64, kind: String, gw: String, gwRef: String, amt: Int64, cur: String, st: String, err: String): Unit \ rc = {
+            def pushTx(oid: Int64, kind: String, gw: String, gwRef: String, amt: Int64, cur: String, st: String, err: String): Unit \ {Read[rc], Write[rc]} = {
                 let tid = Ref.get(nextTxId);
                 Ref.put(tid + 1i64, nextTxId);
                 let tx: PaymentTransaction = {

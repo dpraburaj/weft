@@ -50,7 +50,7 @@ pub mod Weft.ScheduleStore {
     pub def makeInMemory(): InMemoryScheduleStore \ IO =
         InMemoryScheduleStore.InMemoryScheduleStore(
             new ReentrantLock(),
-            Ref.fresh(Static, Map.empty())
+            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
         )
 
     def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -72,15 +72,15 @@ pub mod Weft.ScheduleStore {
             f()
         } with handler ScheduleStore {
             def getLastRun(name, k) = {
-                let res = withLock(lock, () -> Map.get(name, Ref.get(mapRef)));
+                let res = withLock(lock, () -> unsafe Read[Global] as IO { Map.get(name, Ref.get(mapRef)) });
                 k(res)
             }
             def recordRun(name, ranAtMs, k) = {
-                withLock(lock, () -> Ref.transform(m -> Map.insert(name, ranAtMs, m), mapRef));
+                withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(m -> Map.insert(name, ranAtMs, m), mapRef) });
                 k()
             }
             def clearTask(name, k) = {
-                withLock(lock, () -> Ref.transform(m -> Map.remove(name, m), mapRef));
+                withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(m -> Map.remove(name, m), mapRef) });
                 k()
             }
         }

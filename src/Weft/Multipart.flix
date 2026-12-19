@@ -317,7 +317,7 @@ pub mod Weft.Multipart {
     def unescapeQuoted(s: String): String = region rc {
         let sb = StringBuilder.empty(rc);
         let len = String.length(s);
-        def loop(i: Int32): Unit \ rc = {
+        def loop(i: Int32): Unit \ Write[rc] = {
             if (i >= len) ()
             else if (String.charAt(i, s) == '\\' and i + 1 < len) {
                 StringBuilder.append(String.charAt(i + 1, s), sb);

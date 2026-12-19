@@ -7,6 +7,7 @@ pub mod Weft.Db.Postgres {
     use Weft.Db.PostgresDb
     use Weft.DbError
 
+    import java.util.Objects
     import java.lang.Throwable
     import java.sql.Connection
     import java.sql.SQLException
@@ -126,14 +127,14 @@ pub mod Weft.Db.Postgres {
             };
             let driver = new Driver();
             let conn = driver.connect(c#jdbcUrl, props);
-            if (Object.isNull(conn))
+            if (Objects.isNull(conn))
                 Err("Invalid PostgreSQL JDBC URL: ${c#jdbcUrl}")
             else
                 Ok(conn)
         } catch {
             case ex: SQLException =>
                 let rawMsg = ex.getMessage();
-                let msg = if (Object.isNull(rawMsg)) "PostgreSQL connection failed" else rawMsg;
+                let msg = if (Objects.isNull(rawMsg)) "PostgreSQL connection failed" else rawMsg;
                 Err("Failed to connect to PostgreSQL (${c#jdbcUrl}): ${msg}")
         }
     }

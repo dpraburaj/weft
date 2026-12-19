@@ -37,7 +37,7 @@ pub mod Features.Catalog.CollectionStore {
             let colLinksRef = Ref.fresh(rc, Set.empty());
             let nextColId = Ref.fresh(rc, 50i64);
 
-            def colProducts(c: Collection): List[Product] \ {rc, CatalogStore} = {
+            def colProducts(c: Collection): List[Product] \ {Read[rc], CatalogStore} = {
                 let active = CatalogStore.listAllProducts() |> List.filter(p -> p#status == "active");
                 if (c#collectionType == "smart") {
                     match (c#ruleField, c#ruleValue) {

@@ -9,6 +9,7 @@ pub mod Weft.Db.Sqlite {
     use Weft.DbError
     use Weft.DbErrorKind
 
+    import java.util.Objects
     import java.lang.Exception
     import java.lang.Throwable
     import java.sql.Connection
@@ -39,13 +40,13 @@ pub mod Weft.Db.Sqlite {
                         openRawConnection(c#jdbcUrl, c#foreignKeys, c#busyTimeoutMs, false, true)
                     ) {
                         case Ok(readerPool) =>
-                            Ok(SqliteDb.SqliteDb(new ReentrantLock(), writerConn, Ref.fresh(Static, 0), Some(readerPool)))
+                            Ok(SqliteDb.SqliteDb(new ReentrantLock(), writerConn, unsafe Write[Global] as IO { Ref.fresh(Global, 0) }, Some(readerPool)))
                         case Err(poolErr) =>
                             safeCloseConn(writerConn);
                             Err("Failed to initialize SQLite WAL reader pool: ${poolErr}")
                     }
                 } else {
-                    Ok(SqliteDb.SqliteDb(new ReentrantLock(), writerConn, Ref.fresh(Static, 0), None))
+                    Ok(SqliteDb.SqliteDb(new ReentrantLock(), writerConn, unsafe Write[Global] as IO { Ref.fresh(Global, 0) }, None))
                 }
         }
     }
@@ -164,6 +165,12 @@ pub mod Weft.Db.Sqlite {
             let inTx = Ref.fresh(rc, false);
             let heldLocks = Ref.fresh(rc, 0);
 
+            def getTxDepth(): Int32 \ IO =
+                unsafe Read[Global] as IO { Ref.get(txDepth) };
+
+            def setTxDepth(n: Int32): Unit \ IO =
+                unsafe Write[Global] as IO { Ref.put(n, txDepth) };
+
             def unlockMany(n: Int32): Unit \ IO =
                 if (n <= 0) ()
                 else {
@@ -171,7 +178,7 @@ pub mod Weft.Db.Sqlite {
                     unlockMany(n - 1)
                 };
 
-            def cleanupLeakedTx(): Unit \ {rc, IO} = {
+            def cleanupLeakedTx(): Unit \ {Read[rc], Write[rc], IO} = {
                 let held = Ref.get(heldLocks);
                 if (held > 0) {
                     Ref.put(0, heldLocks);
@@ -182,7 +189,7 @@ pub mod Weft.Db.Sqlite {
                         case _: Throwable => ()
                     };
                     Jdbc.safeRestoreAutoCommit(conn);
-                    Ref.put(0, txDepth);
+                    setTxDepth(0);
                     unlockMany(held)
                 } else {
                     ()
@@ -211,17 +218,17 @@ pub mod Weft.Db.Sqlite {
 
                     def rawBeginTx(k) = {
                         lock.lock();
-                        let depth = Ref.get(txDepth);
+                        let depth = getTxDepth();
                         let beginRes = try {
                             if (depth == 0) {
                                 conn.setAutoCommit(false);
-                                Ref.put(1, txDepth);
+                                setTxDepth(1);
                                 Ref.put(true, inTx);
                                 Ref.transform(n -> n + 1, heldLocks);
                                 Ok(())
                             } else {
                                 Jdbc.execRaw(conn, "SAVEPOINT _weft_sp_${depth}");
-                                Ref.put(depth + 1, txDepth);
+                                setTxDepth(depth + 1);
                                 Ref.put(true, inTx);
                                 Ref.transform(n -> n + 1, heldLocks);
                                 Ok(())
@@ -241,12 +248,12 @@ pub mod Weft.Db.Sqlite {
                         if (Ref.get(heldLocks) <= 0) {
                             k(Err((DbErrorKind.TransactionFailed, "No active transaction to commit")))
                         } else {
-                            let depth = Ref.get(txDepth);
+                            let depth = getTxDepth();
                             let commitRes = try {
                                 if (depth <= 1) {
                                     conn.commit();
                                     conn.setAutoCommit(true);
-                                    Ref.put(0, txDepth);
+                                    setTxDepth(0);
                                     Ref.put(false, inTx);
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock();
@@ -254,7 +261,7 @@ pub mod Weft.Db.Sqlite {
                                 } else {
                                     let spLevel = depth - 1;
                                     Jdbc.execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}");
-                                    Ref.put(spLevel, txDepth);
+                                    setTxDepth(spLevel);
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock();
                                     Ok(())
@@ -264,13 +271,13 @@ pub mod Weft.Db.Sqlite {
                                     if (depth <= 1) {
                                         try { conn.rollback() } catch { case _: Throwable => () };
                                         Jdbc.safeRestoreAutoCommit(conn);
-                                        Ref.put(0, txDepth);
+                                        setTxDepth(0);
                                         Ref.put(false, inTx)
                                     } else {
                                         let spLevel = depth - 1;
                                         try { Jdbc.execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
                                         try { Jdbc.execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}") } catch { case _: Throwable => () };
-                                        Ref.put(spLevel, txDepth)
+                                        setTxDepth(spLevel)
                                     };
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock();
@@ -279,10 +286,10 @@ pub mod Weft.Db.Sqlite {
                                     if (depth <= 1) {
                                         try { conn.rollback() } catch { case _: Throwable => () };
                                         Jdbc.safeRestoreAutoCommit(conn);
-                                        Ref.put(0, txDepth);
+                                        setTxDepth(0);
                                         Ref.put(false, inTx)
                                     } else {
-                                        Ref.put(depth - 1, txDepth)
+                                        setTxDepth(depth - 1)
                                     };
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock();
@@ -296,12 +303,12 @@ pub mod Weft.Db.Sqlite {
                         if (Ref.get(heldLocks) <= 0) {
                             k()
                         } else {
-                            let depth = Ref.get(txDepth);
+                            let depth = getTxDepth();
                             try {
                                 if (depth <= 1) {
                                     conn.rollback();
                                     conn.setAutoCommit(true);
-                                    Ref.put(0, txDepth);
+                                    setTxDepth(0);
                                     Ref.put(false, inTx);
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock()
@@ -309,7 +316,7 @@ pub mod Weft.Db.Sqlite {
                                     let spLevel = depth - 1;
                                     Jdbc.execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${spLevel}");
                                     Jdbc.execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${spLevel}");
-                                    Ref.put(spLevel, txDepth);
+                                    setTxDepth(spLevel);
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock()
                                 }
@@ -317,10 +324,10 @@ pub mod Weft.Db.Sqlite {
                                 case _: Throwable =>
                                     if (depth <= 1) {
                                         Jdbc.safeRestoreAutoCommit(conn);
-                                        Ref.put(0, txDepth);
+                                        setTxDepth(0);
                                         Ref.put(false, inTx)
                                     } else {
-                                        Ref.put(depth - 1, txDepth)
+                                        setTxDepth(depth - 1)
                                     };
                                     Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
                                     lock.unlock()
@@ -351,7 +358,7 @@ pub mod Weft.Db.Sqlite {
         try {
             let driver = new JDBC();
             let conn = driver.connect(jdbcUrl, new Properties());
-            if (Object.isNull(conn)) {
+            if (Objects.isNull(conn)) {
                 Err("Invalid SQLite JDBC URL: ${jdbcUrl}")
             } else {
                 let stmt = conn.createStatement();
@@ -406,7 +413,7 @@ pub mod Weft.Db.Sqlite {
             case ex: Exception =>
                 lock.unlock();
                 let raw = ex.getMessage();
-                Err((DbErrorKind.QueryFailed, if (Object.isNull(raw)) "SQLite operation failed" else raw))
+                Err((DbErrorKind.QueryFailed, if (Objects.isNull(raw)) "SQLite operation failed" else raw))
             case ex: Throwable =>
                 lock.unlock();
                 throw ex

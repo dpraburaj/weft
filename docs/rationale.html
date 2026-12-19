@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Rationale | Weft</title>
+  <meta name="description" content="Why Weft exists: subtracting duplicate layers, testing real behavior fast and honestly, and using Flix algebraic effects for clean boundaries.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.24.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a class="active" href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <h1>Why Weft exists</h1>
+    <p class="lead">
+      The short version: use strong types and algebraic effects to rule out whole categories of bugs, then strip away every redundant layer until only clean domain code and verifiable product behavior remain.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>Contents</h4>
+        <ul>
+          <li><a href="#drift">1. Stop maintaining copies of the same truth</a></li>
+          <li><a href="#testing">2. Fast tests that are also real tests</a></li>
+          <li><a href="#shared">3. One artifact for Product, QA, and Engineering</a></li>
+          <li><a href="#boundaries">4. Small effects instead of DI magic</a></li>
+          <li><a href="#ceremony">5. Keep ceremony low</a></li>
+          <li><a href="#complexity">6. Shape the framework with real apps</a></li>
+        </ul>
+      </aside>
+
+      <div>
+        <h2 id="drift" style="margin-top:0;border-top:none;padding-top:0;">1. Stop maintaining copies of the same truth</h2>
+        <p>
+          Most web projects slowly drown in duplicate descriptions of the same thing. You have a Confluence page describing how checkout should work, a Gherkin file or QA sheet testing it, a YAML file documenting the REST API, and SQL migrations that quietly drift away from your data access code.
+        </p>
+        <p>
+          Whenever two artifacts describe the same behavior, one of them will eventually lie. Weft tries to collapse each pair into a single source of truth:
+        </p>
+        <ul>
+          <li><strong>Your E2E tests are the spec.</strong> Instead of writing a separate specification DSL, normal HTTP tests emit plain-English steps, verified assertions, HTTP traces, Markdown exports, and a browsable page at <code>/_behaviors</code>.</li>
+          <li><strong>Your endpoint definitions are the API docs.</strong> One typed <code>Endpoint</code> declaration drives routing, validation, reverse URLs, and OpenAPI 3.1 / Swagger UI at <code>/_docs/swagger</code>.</li>
+          <li><strong>Your table codecs check the live database.</strong> One <code>TableCodec</code> drives typed queries and inserts, and <code>TableCodec.assertAllSqliteStrict</code> verifies every column, type, nullability rule, and newly migrated table against the real SQLite schema.</li>
+        </ul>
+        <p>
+          We actually built a separate spec layer earlier in Weft's life, realized E2E tests already proved the same thing more honestly, and deleted it. If an abstraction stops pulling its weight, it gets removed.
+        </p>
+
+        <h2 id="testing">2. Fast tests that are also real tests</h2>
+        <p>
+          Traditionally, teams get stuck with an annoying tradeoff. Mock-heavy unit tests run fast, but they break every time you refactor internals and happily pass while real SQL constraints or middleware wiring are broken. Full container-based E2E tests catch real bugs, but they are slow enough that people stop running them locally.
+        </p>
+        <p>
+          Algebraic effects let you sidestep that tradeoff. In Weft, you write end-to-end HTTP journeys that exercise routing, auth, CSRF, transactions, pricing, webhooks, and rendered HTML. Then you run the exact same test function in three modes:
+        </p>
+        <ul>
+          <li><strong>Pure mode (<code>E2E_MODE=pure</code>):</strong> in-memory handlers, fixed clock, seeded randomness, zero IO, zero database.</li>
+          <li><strong>Real mode (<code>E2E_MODE=real</code>):</strong> real SQLite WAL or PostgreSQL, real migrations, real foreign keys and rollbacks.</li>
+          <li><strong>Dual mode (<code>E2E_MODE=both</code>, the default):</strong> runs both back-to-back so you know your pure handlers and real database handlers agree.</li>
+        </ul>
+        <p>
+          Because Flix tracks every effect in the type system, a stray network call or wall-clock read cannot sneak into a pure test by accident.
+        </p>
+
+        <h2 id="shared">3. One artifact for Product, QA, and Engineering</h2>
+        <p>
+          A lot of software bugs happen in the handoff between Product, QA, and Engineering, not because anyone is careless, but because each group is looking at a different document.
+        </p>
+        <p>
+          With <code>/_behaviors</code>, everyone looks at the same live output from the latest test run. Product managers can scan plain-English user stories grouped by area and persona. QA can check that both Pure and Real runs passed, inspect timings, and verify every assertion. Engineers own the executable tests right alongside the application code, with zero extra documentation to keep updated.
+        </p>
+
+        <h2 id="boundaries">4. Small effects instead of DI magic</h2>
+        <p>
+          Large apps get messy when everything talks directly to a database or a third-party SDK, or when a giant dependency injection container wires 40 services together via runtime reflection.
+        </p>
+        <p>
+          Weft encourages small, focused domain effects like <code>CatalogStore</code>, <code>OrderStore</code>, <code>InventoryStore</code>, or a vendor-agnostic <code>PaymentGateway</code>. Your core business logic only knows about those small effects. Concrete adapters (SQLite, PostgreSQL, Stripe, Razorpay, S3, local disk, or pure test doubles) plug in at one composition edge in <code>Main.flix</code> using <code>Layer.provide</code>. And because Flix runs on Java 21 virtual threads, concurrency stays direct-style without <code>async</code>/<code>await</code> function coloring.
+        </p>
+
+        <h2 id="ceremony">5. Keep ceremony low</h2>
+        <p>
+          Boilerplate should live in one place, not be copy-pasted across a hundred files. Backend switching, HTTP recording, CSRF checks, and content-negotiated error formatting happen once in the harness or middleware. Test names and routes should tell you what they do at a glance. And when server-rendered, type-checked HTML (<code>Weft.View</code>) plus HTMX is enough, you do not need to maintain a separate SPA build pipeline just to render forms and tables.
+        </p>
+
+        <h2 id="complexity">6. Shape the framework with real apps</h2>
+        <p>
+          It is easy to make a framework look clean on a 30-line Todo demo. The real friction only shows up when you build something messy: multi-currency checkout, tax rules, atomic rollbacks, modifier groups, RBAC, TOTP 2FA, webhooks, background jobs, and 50+ database tables.
+        </p>
+        <p>
+          That is why Weft is developed alongside <a href="examples.html#ecommerce">Weft Electronics</a>. Whenever building a real feature exposed awkward wiring or repeated test boilerplate (like bridging pure apps to IO, managing temp WAL databases, draining outbox jobs, or catching uncovered SQLite tables), we upstreamed the clean primitive straight into Weft.
+        </p>
+        <p>
+          Ready to try it? Head over to <a href="getting-started.html">Getting Started →</a>
+        </p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.24.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

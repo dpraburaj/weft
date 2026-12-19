@@ -2,6 +2,7 @@ pub mod Weft.TlsConfig {
     use Weft.Body
     use Weft.TlsConfig
 
+    import java.util.Objects
     import java.io.ByteArrayInputStream
     import java.io.{File => JFile}
     import java.io.FileInputStream
@@ -174,14 +175,16 @@ pub mod Weft.TlsConfig {
                             checked_cast(makeReloadingKeyManager(label, intervalMs, logReloadEvents, initialKm, stampFn, loader))
                     };
                     let sslCtx = SSLContext.getInstance("TLS");
-                    let kms: Array[KeyManager, IO] = Array#{effectiveKm} @ Static;
-                    let emptyTrust: Array[TrustManager, IO] = Array#{} @ Static;
-                    sslCtx.init(kms, emptyTrust, new SecureRandom());
+                    region rc {
+                        let kms: Array[KeyManager, rc] = Array#{effectiveKm} @ rc;
+                        let emptyTrust: Array[TrustManager, rc] = Array#{} @ rc;
+                        sslCtx.init(kms, emptyTrust, new SecureRandom())
+                    };
                     Ok(sslCtx)
                 } catch {
                     case ex: Exception =>
                         let rawMsg = ex.getMessage();
-                        let msg = if (Object.isNull(rawMsg)) "Failed to initialize TLS SSLContext" else rawMsg;
+                        let msg = if (Objects.isNull(rawMsg)) "Failed to initialize TLS SSLContext" else rawMsg;
                         Err("TLS configuration error (${label}): ${msg}")
                 }
         }
@@ -233,7 +236,7 @@ pub mod Weft.TlsConfig {
                             reloadLock.unlock();
                             if (logReloadEvents) {
                                 let rawMsg = ex.getMessage();
-                                let m = if (Object.isNull(rawMsg)) "Unexpected reload error" else rawMsg;
+                                let m = if (Objects.isNull(rawMsg)) "Unexpected reload error" else rawMsg;
                                 JulLogger.getLogger("weft.tls").warning(
                                     "Failed to reload TLS certificate from ${label} (keeping previous cert): ${m}"
                                 )
@@ -252,25 +255,25 @@ pub mod Weft.TlsConfig {
         };
 
         new X509ExtendedKeyManager {
-            def getClientAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, IO]): Array[String, IO] \ IO =
+            def getClientAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global]): Array[String, Global] \ IO =
                 current().getClientAliases(keyType, issuers)
 
-            def chooseClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, IO], issuers: Array[JPrincipal, IO], socket: Socket): String \ IO =
+            def chooseClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, Global], issuers: Array[JPrincipal, Global], socket: Socket): String \ IO =
                 current().chooseClientAlias(keyType, issuers, socket)
 
-            def chooseEngineClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, IO], issuers: Array[JPrincipal, IO], engine: SSLEngine): String \ IO =
+            def chooseEngineClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, Global], issuers: Array[JPrincipal, Global], engine: SSLEngine): String \ IO =
                 current().chooseEngineClientAlias(keyType, issuers, engine)
 
-            def getServerAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, IO]): Array[String, IO] \ IO =
+            def getServerAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global]): Array[String, Global] \ IO =
                 current().getServerAliases(keyType, issuers)
 
-            def chooseServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, IO], socket: Socket): String \ IO =
+            def chooseServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global], socket: Socket): String \ IO =
                 current().chooseServerAlias(keyType, issuers, socket)
 
-            def chooseEngineServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, IO], engine: SSLEngine): String \ IO =
+            def chooseEngineServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global], engine: SSLEngine): String \ IO =
                 current().chooseEngineServerAlias(keyType, issuers, engine)
 
-            def getCertificateChain(_this: X509ExtendedKeyManager, keyAlias: String): Array[X509Certificate, IO] \ IO =
+            def getCertificateChain(_this: X509ExtendedKeyManager, keyAlias: String): Array[X509Certificate, Global] \ IO =
                 current().getCertificateChain(keyAlias)
 
             def getPrivateKey(_this: X509ExtendedKeyManager, keyAlias: String): PrivateKey \ IO =
@@ -311,18 +314,22 @@ pub mod Weft.TlsConfig {
         } catch {
             case ex: Exception =>
                 let rawMsg = ex.getMessage();
-                Err(if (Object.isNull(rawMsg)) "Failed to load keystore" else rawMsg)
+                Err(if (Objects.isNull(rawMsg)) "Failed to load keystore" else rawMsg)
         }
 
     // --- PEM Certificate Chain + Private Key Loader ---
 
     def loadPemX509KeyManager(certPath: String, keyPath: String): Result[String, X509ExtendedKeyManager] \ IO =
         try {
-            let emptyParts: Array[String, IO] = Array#{} @ Static;
-            let certBytes = Files.readAllBytes(Paths.get(certPath, emptyParts));
-            let keyBytes = Files.readAllBytes(Paths.get(keyPath, emptyParts));
-            let certPem = Body.utf8String(Array.toVector(certBytes));
-            let keyPem = Body.utf8String(Array.toVector(keyBytes));
+            let (certPem, keyPem): (String, String) = region rc {
+                let emptyParts: Array[String, rc] = Array#{} @ rc;
+                let cb = Files.readAllBytes(Paths.get(certPath, emptyParts));
+                let kb = Files.readAllBytes(Paths.get(keyPath, emptyParts));
+                (
+                    Body.utf8String(unsafe Read[Global] as IO { Array.toVector(cb) }),
+                    Body.utf8String(unsafe Read[Global] as IO { Array.toVector(kb) })
+                )
+            };
             match (parsePemCertificates(certPem), parsePemPrivateKey(keyPem)) {
                 case (Err(e), _) => Err(e)
                 case (_, Err(e)) => Err(e)
@@ -337,10 +344,10 @@ pub mod Weft.TlsConfig {
         } catch {
             case ex: Exception =>
                 let rawMsg = ex.getMessage();
-                Err(if (Object.isNull(rawMsg)) "Failed to load PEM certificate/key" else rawMsg)
+                Err(if (Objects.isNull(rawMsg)) "Failed to load PEM certificate/key" else rawMsg)
         }
 
-    def extractX509KeyManager(ks: KeyStore, keyPassword: Array[Char, IO]): Result[String, X509ExtendedKeyManager] \ IO = {
+    def extractX509KeyManager(ks: KeyStore, keyPassword: Array[Char, Global]): Result[String, X509ExtendedKeyManager] \ IO = {
         let kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(ks, keyPassword);
         let kms = kmf.getKeyManagers();
@@ -349,7 +356,7 @@ pub mod Weft.TlsConfig {
             if (i >= len)
                 None
             else {
-                let km = Array.get(i, kms);
+                let km = unsafe Read[Global] as IO { Array.get(i, kms) };
                 try {
                     let x509: X509ExtendedKeyManager = unchecked_cast(km as X509ExtendedKeyManager);
                     Some(x509)
@@ -363,7 +370,7 @@ pub mod Weft.TlsConfig {
         }
     }
 
-    def parsePemCertificates(pem: String): Result[String, Array[Certificate, IO]] \ IO = {
+    def parsePemCertificates(pem: String): Result[String, Array[Certificate, Global]] \ IO = {
         let blocks = extractPemBlocks("CERTIFICATE", pem);
         if (List.isEmpty(blocks))
             Err("No CERTIFICATE PEM blocks found")
@@ -375,11 +382,11 @@ pub mod Weft.TlsConfig {
                     let der = decoder.decode(b64);
                     cf.generateCertificate(new ByteArrayInputStream(der))
                 }, blocks);
-                Ok(List.toArray(Static, certs))
+                Ok(unsafe Write[Global] as IO { List.toArray(Global, certs) })
             } catch {
                 case ex: Exception =>
                     let rawMsg = ex.getMessage();
-                    Err("Invalid X.509 PEM certificate: ${if (Object.isNull(rawMsg)) "parse error" else rawMsg}")
+                    Err("Invalid X.509 PEM certificate: ${if (Objects.isNull(rawMsg)) "parse error" else rawMsg}")
             }
     }
 
@@ -398,7 +405,7 @@ pub mod Weft.TlsConfig {
                     } catch {
                         case ex: Exception =>
                             let rawMsg = ex.getMessage();
-                            Err("Invalid PKCS#8 PEM private key: ${if (Object.isNull(rawMsg)) "decode error" else rawMsg}")
+                            Err("Invalid PKCS#8 PEM private key: ${if (Objects.isNull(rawMsg)) "decode error" else rawMsg}")
                     }
                 case (Nil, b64 :: _) =>
                     try {
@@ -408,14 +415,14 @@ pub mod Weft.TlsConfig {
                     } catch {
                         case ex: Exception =>
                             let rawMsg = ex.getMessage();
-                            Err("Invalid PKCS#1 RSA PEM private key: ${if (Object.isNull(rawMsg)) "decode error" else rawMsg}")
+                            Err("Invalid PKCS#1 RSA PEM private key: ${if (Objects.isNull(rawMsg)) "decode error" else rawMsg}")
                     }
                 case (Nil, Nil) =>
                     Err("No PRIVATE KEY or RSA PRIVATE KEY PEM block found")
             }
     }
 
-    def decodePkcs8PrivateKey(der: Array[Int8, IO]): Result[String, PrivateKey] \ IO = {
+    def decodePkcs8PrivateKey(der: Array[Int8, Global]): Result[String, PrivateKey] \ IO = {
         let spec = new PKCS8EncodedKeySpec(der);
         let algos = "RSA" :: "EC" :: "EdDSA" :: Nil;
         def tryAlgos(xs: List[String]): Result[String, PrivateKey] \ IO = match xs {
@@ -434,8 +441,8 @@ pub mod Weft.TlsConfig {
     /// Wraps raw ASN.1 DER PKCS#1 RSA private key bytes inside a standard PKCS#8
     /// PrivateKeyInfo envelope so JDK `KeyFactory.getInstance("RSA")` can parse it directly.
     ///
-    def wrapPkcs1RsaInPkcs8(pkcs1: Array[Int8, IO]): Array[Int8, IO] \ IO = {
-        let pkcs1Vec = Array.toVector(pkcs1);
+    def wrapPkcs1RsaInPkcs8(pkcs1: Array[Int8, Global]): Array[Int8, Global] \ IO = {
+        let pkcs1Vec = unsafe Read[Global] as IO { Array.toVector(pkcs1) };
         let pkcs1Len = Vector.length(pkcs1Vec);
         // OCTET STRING wrapping pkcs1
         let octHeader = Vector.append(Vector#{0x04i8}, derEncodeLength(pkcs1Len));
@@ -449,7 +456,7 @@ pub mod Weft.TlsConfig {
         };
         let inner = Vector.append(prefix, octBody);
         let outerHeader = Vector.append(Vector#{0x30i8}, derEncodeLength(Vector.length(inner)));
-        Vector.toArray(Static, Vector.append(outerHeader, inner))
+        unsafe Write[Global] as IO { Vector.toArray(Global, Vector.append(outerHeader, inner)) }
     }
 
     def derEncodeLength(len: Int32): Vector[Int8] =

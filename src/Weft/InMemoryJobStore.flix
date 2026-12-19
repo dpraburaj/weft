@@ -7,6 +7,6 @@ pub mod Weft.InMemoryJobStore {
     /// Thread-safe in-memory job store handle for `JobBackend.InMemory`.
     ///
     pub enum InMemoryJobStore {
-        case InMemoryJobStore(ReentrantLock, Ref[Int64, IO], Ref[Map[Int64, Job], IO])
+        case InMemoryJobStore(ReentrantLock, Ref[Int64, Global], Ref[Map[Int64, Job], Global])
     }
 }

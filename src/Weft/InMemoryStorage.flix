@@ -6,7 +6,7 @@ pub mod Weft.InMemoryStorage {
     /// Stores `(bytes, lastModifiedMs)` per normalized relative path.
     ///
     pub enum InMemoryStorage {
-        case InMemoryStorage(ReentrantLock, Ref[Map[String, (Vector[Int8], Int64)], Static])
+        case InMemoryStorage(ReentrantLock, Ref[Map[String, (Vector[Int8], Int64)], Global])
     }
 
 }

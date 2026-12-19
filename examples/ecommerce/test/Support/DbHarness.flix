@@ -161,7 +161,7 @@ pub mod Support.DbHarness {
             f -> WebhookStore.runWithDb(f)
         )
 
-    pub def loginAs(email: String, password: String, app: App[IO], browser: TestSession[r]): Response \ {IO, r} =
+    pub def loginAs(email: String, password: String, app: App[IO], browser: TestSession[r]): Response \ {IO, Read[r], Write[r]} =
         TestSession.submitLoginForm("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
 
     // --- SQLite Inspection Helpers ---

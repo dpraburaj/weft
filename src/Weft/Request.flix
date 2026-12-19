@@ -359,7 +359,7 @@ pub mod Weft.Request {
 
     def groupsToBytes(gs: List[Int32]): Vector[Int8] = region rc {
         let arr = Array.repeat(rc, 16, 0i8);
-        def loop(i: Int32, xs: List[Int32]): Unit \ rc = match xs {
+        def loop(i: Int32, xs: List[Int32]): Unit \ Write[rc] = match xs {
             case Nil => ()
             case g :: rest =>
                 Array.put(toSignedByte(Int32.logicalRightShift({ dist = 8 }, g)), i * 2, arr);

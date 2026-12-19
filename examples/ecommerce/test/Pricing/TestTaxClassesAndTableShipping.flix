@@ -9,7 +9,7 @@ mod Tests.Pricing.TaxClassesAndTableShipping {
         fields: List[(String, String)],
         app: App[ef],
         browser: TestSession[r]
-    ): String \ ef + r + Assert = {
+    ): String \ ef + {Read[r], Write[r], Assert} = {
         let _ = TestSession.get("/checkout", app, browser);
         let r = TestSession.postFormWithCsrf("/checkout", fields, app, browser);
         TestAssert.status(303, r);

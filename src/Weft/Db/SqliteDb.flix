@@ -11,6 +11,6 @@ pub mod Weft.Db.SqliteDb {
     ///   execute `SELECT` queries in parallel without contending on the writer lock!
     ///
     pub enum SqliteDb {
-        case SqliteDb(ReentrantLock, Connection, Ref[Int32, Static], Option[ConnectionPool])
+        case SqliteDb(ReentrantLock, Connection, Ref[Int32, Global], Option[ConnectionPool])
     }
 }

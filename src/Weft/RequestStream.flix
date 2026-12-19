@@ -7,6 +7,7 @@ pub mod Weft.RequestStream {
     use Weft.StorageErrorKind
     use Weft.StreamWriter
 
+    import java.util.Objects
     import java.io.ByteArrayOutputStream
     import java.io.FileOutputStream
     import java.io.InputStream
@@ -87,11 +88,11 @@ pub mod Weft.RequestStream {
         let totalLen = List.foldLeft((acc, v) -> acc + Vector.length(v), 0, ordered);
         region rc {
             let arr = Array.repeat(rc, totalLen, 0i8);
-            def copyAll(offset: Int32, xs: List[Vector[Int8]]): Unit \ rc = match xs {
+            def copyAll(offset: Int32, xs: List[Vector[Int8]]): Unit \ Write[rc] = match xs {
                 case Nil => ()
                 case v :: rest =>
                     let vLen = Vector.length(v);
-                    def copyVec(i: Int32): Unit \ rc =
+                    def copyVec(i: Int32): Unit \ Write[rc] =
                         if (i >= vLen) ()
                         else {
                             Array.put(Vector.get(i, v), offset + i, arr);
@@ -124,41 +125,47 @@ pub mod Weft.RequestStream {
             case Ok(p)    => p
             case Err(msg) => StorageError.raise(StorageErrorKind.InvalidPath, msg)
         };
-        let emptyParts: Array[String, IO] = Array#{} @ Static;
-        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
-        let rootReal = try {
-            let rootPath = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
-            let _ = Files.createDirectories(rootPath);
-            rootPath.toRealPath(linkOpts)
-        } catch {
-            case ex: Exception =>
-                let raw = ex.getMessage();
-                StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to prepare root dir" else raw)
+        let rootReal: Path = region rc {
+            let emptyParts: Array[String, rc] = Array#{} @ rc;
+            let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+            try {
+                let rootPath = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
+                let _ = Files.createDirectories(rootPath);
+                let rp: Path = rootPath.toRealPath(linkOpts);
+                rp
+            } catch {
+                case ex: Exception =>
+                    let raw = ex.getMessage();
+                    StorageError.raise(StorageErrorKind.IoError, if (Objects.isNull(raw)) "Failed to prepare root dir" else raw)
+            }
         };
         let target = rootReal.resolve(cleanRel).normalize();
         if (not target.startsWith(rootReal))
             StorageError.raise(StorageErrorKind.InvalidPath, "Storage path escapes root directory: '${relPath}'")
         else {
             let parent = target.getParent();
-            let _ = try {
-                if (not Object.isNull(parent)) {
-                    let _ = Files.createDirectories(parent);
-                    let realParent = parent.toRealPath(linkOpts);
-                    if (not realParent.startsWith(rootReal))
-                        StorageError.raise(StorageErrorKind.InvalidPath, "Parent directory escapes storage root")
-                    else ()
-                } else ()
-            } catch {
-                case ex: Exception =>
-                    let raw = ex.getMessage();
-                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to create parent dirs" else raw)
+            let _: Unit = region rc {
+                let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                try {
+                    if (not Objects.isNull(parent)) {
+                        let _ = Files.createDirectories(parent);
+                        let realParent = parent.toRealPath(linkOpts);
+                        if (not realParent.startsWith(rootReal))
+                            StorageError.raise(StorageErrorKind.InvalidPath, "Parent directory escapes storage root")
+                        else ()
+                    } else ()
+                } catch {
+                    case ex: Exception =>
+                        let raw = ex.getMessage();
+                        StorageError.raise(StorageErrorKind.IoError, if (Objects.isNull(raw)) "Failed to create parent dirs" else raw)
+                }
             };
             let tmpPath = try {
                 Files.createTempFile(parent, ".weft-upload-", ".tmp")
             } catch {
                 case ex: Exception =>
                     let raw = ex.getMessage();
-                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to create temp upload file" else raw)
+                    StorageError.raise(StorageErrorKind.IoError, if (Objects.isNull(raw)) "Failed to create temp upload file" else raw)
             };
             let out = try {
                 new FileOutputStream(tmpPath.toFile())
@@ -166,7 +173,7 @@ pub mod Weft.RequestStream {
                 case ex: Exception =>
                     try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () };
                     let raw = ex.getMessage();
-                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to open temp upload file" else raw)
+                    StorageError.raise(StorageErrorKind.IoError, if (Objects.isNull(raw)) "Failed to open temp upload file" else raw)
                 case ex: Throwable =>
                     try { let _ = Files.deleteIfExists(tmpPath); () } catch { case _: Throwable => () };
                     throw ex
@@ -188,12 +195,14 @@ pub mod Weft.RequestStream {
                             Err(CopyFail.Http(Status.payloadTooLarge(), "Streaming upload exceeds maximum allowed size of ${maxBytes} bytes"))
                         else {
                             try {
-                                out.write(Vector.toArray(Static, chunk));
+                                region rc {
+                                    out.write(Vector.toArray(rc, chunk))
+                                };
                                 writeLoop(nextTotal)
                             } catch {
                                 case ex: Exception =>
                                     let raw = ex.getMessage();
-                                    Err(CopyFail.Io(if (Object.isNull(raw)) "Write failed" else raw))
+                                    Err(CopyFail.Io(if (Objects.isNull(raw)) "Write failed" else raw))
                             }
                         }
                 };
@@ -211,14 +220,17 @@ pub mod Weft.RequestStream {
                             try {
                                 out.flush();
                                 out.close();
-                                let moveOpts: Array[StandardCopyOption, IO] = Array#{StandardCopyOption.REPLACE_EXISTING} @ Static;
-                                let _ = Files.move(tmpPath, target, moveOpts);
+                                region rc {
+                                    let moveOpts: Array[StandardCopyOption, rc] = Array#{StandardCopyOption.REPLACE_EXISTING} @ rc;
+                                    let _ = Files.move(tmpPath, target, moveOpts);
+                                    ()
+                                };
                                 totalBytes
                             } catch {
                                 case ex: Exception =>
                                     cleanupTmp();
                                     let raw = ex.getMessage();
-                                    StorageError.raise(StorageErrorKind.IoError, if (Object.isNull(raw)) "Failed to finalize upload" else raw)
+                                    StorageError.raise(StorageErrorKind.IoError, if (Objects.isNull(raw)) "Failed to finalize upload" else raw)
                             }
                     }
                 } catch {
@@ -253,7 +265,7 @@ pub mod Weft.RequestStream {
         region rc {
             let offsetRef = Ref.fresh(rc, 0);
             let totalLen = Vector.length(data);
-            def nextChunk(maxBytes: Int32): Option[Vector[Int8]] \ rc = {
+            def nextChunk(maxBytes: Int32): Option[Vector[Int8]] \ {Read[rc], Write[rc]} = {
                 let pos = Ref.get(offsetRef);
                 if (pos >= totalLen)
                     None
@@ -293,18 +305,18 @@ pub mod Weft.RequestStream {
         region rc {
             let totalReadRef = Ref.fresh(rc, 0i64);
             let eofRef = Ref.fresh(rc, false);
-            def nextInputChunk(reqSize: Int32): Result[(Status, String), Option[Vector[Int8]]] \ {rc, IO} = {
+            def nextInputChunk(reqSize: Int32): Result[(Status, String), Option[Vector[Int8]]] \ {Read[rc], Write[rc], IO} = {
                 if (Ref.get(eofRef))
                     Ok(None)
                 else {
                     let bufSize = Int32.min(65536, Int32.max(1, reqSize));
-                    let buf: Array[Int8, IO] = Array.repeat(Static, bufSize, 0i8);
+                    let buf = Array.repeat(rc, bufSize, 0i8);
                     let readRes = try {
                         Ok(stream.read(buf, 0, bufSize))
                     } catch {
                         case ex: Exception =>
                             let raw = ex.getMessage();
-                            Err(if (Object.isNull(raw)) "Stream read error" else raw)
+                            Err(if (Objects.isNull(raw)) "Stream read error" else raw)
                     };
                     match readRes {
                         case Err(msg) =>
@@ -322,7 +334,8 @@ pub mod Weft.RequestStream {
                                 Ref.put(nextTotal, totalReadRef);
                                 let out = new ByteArrayOutputStream(n);
                                 out.write(buf, 0, n);
-                                Ok(Some(Array.toVector(out.toByteArray())))
+                                let rawBytes = out.toByteArray();
+                                Ok(Some(unsafe Read[Global] as IO { Array.toVector(rawBytes) }))
                             }
                     }
                 }

@@ -2,5 +2,5 @@
 version = 1
 
 [packages."github:dpraburaj/weft"."0.24.0"]
-toml    = "sha256:461c41acf5b7d26e5edd8caa71c4e88d989b2c439c774e7e844aefb67b534f7f"
-fpkg    = "sha256:649e2ef4443da4b8e8eba99abba4a7c934503c0b62cb7d5c483c886b14422bcb"
+toml    = "sha256:17690c9ceb09eafb03c63c756e04d88639a096b47a4d5a6f99a68f004fc1967a"
+fpkg    = "sha256:6559c0c6228c0a1856ebaea1e67c4cbe5c09487f773c0d246c56c6f9cd93487a"

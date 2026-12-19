@@ -1,6 +1,7 @@
 pub mod Weft.Compression {
     use Weft.CompressionConfig
 
+    import java.util.Objects
     import java.io.ByteArrayInputStream
     import java.io.ByteArrayOutputStream
     import java.lang.Exception
@@ -14,18 +15,21 @@ pub mod Weft.Compression {
     /// Compresses `data` using GZIP (`Content-Encoding: gzip`).
     ///
     pub def gzip(data: Vector[Int8]): Vector[Int8] =
-        unsafe IO {
-            let baos = new ByteArrayOutputStream();
-            let gos = new GZIPOutputStream(baos);
-            try {
-                gos.write(Vector.toArray(Static, data));
-                gos.finish();
-                gos.close();
-                Array.toVector(baos.toByteArray())
-            } catch {
-                case ex: Throwable =>
-                    try { gos.close() } catch { case _: Throwable => () };
-                    throw ex
+        region rc {
+            let dataArr = Vector.toArray(rc, data);
+            unsafe { Read[Global], IO } {
+                let baos = new ByteArrayOutputStream();
+                let gos = new GZIPOutputStream(baos);
+                try {
+                    gos.write(dataArr);
+                    gos.finish();
+                    gos.close();
+                    Array.toVector(baos.toByteArray())
+                } catch {
+                    case ex: Throwable =>
+                        try { gos.close() } catch { case _: Throwable => () };
+                        throw ex
+                }
             }
         }
 
@@ -34,41 +38,47 @@ pub mod Weft.Compression {
     ///
     pub def gunzip(data: Vector[Int8]): Result[String, Vector[Int8]] =
         try {
-            unsafe IO {
-                let bais = new ByteArrayInputStream(Vector.toArray(Static, data));
-                let gis = new GZIPInputStream(bais);
-                try {
-                    let out = gis.readAllBytes();
-                    gis.close();
-                    Ok(Array.toVector(out))
-                } catch {
-                    case ex: Throwable =>
-                        try { gis.close() } catch { case _: Throwable => () };
-                        throw ex
+            region rc {
+                let dataArr = Vector.toArray(rc, data);
+                unsafe { Read[Global], IO } {
+                    let bais = new ByteArrayInputStream(dataArr);
+                    let gis = new GZIPInputStream(bais);
+                    try {
+                        let out = gis.readAllBytes();
+                        gis.close();
+                        Ok(Array.toVector(out))
+                    } catch {
+                        case ex: Throwable =>
+                            try { gis.close() } catch { case _: Throwable => () };
+                            throw ex
+                    }
                 }
             }
         } catch {
             case ex: Exception =>
                 let msg = ex.getMessage();
-                Err(if (Object.isNull(msg)) "Invalid GZIP payload" else msg)
+                Err(if (Objects.isNull(msg)) "Invalid GZIP payload" else msg)
         }
 
     ///
     /// Compresses `data` using zlib/deflate (`Content-Encoding: deflate`).
     ///
     pub def deflate(data: Vector[Int8]): Vector[Int8] =
-        unsafe IO {
-            let baos = new ByteArrayOutputStream();
-            let dos = new DeflaterOutputStream(baos);
-            try {
-                dos.write(Vector.toArray(Static, data));
-                dos.finish();
-                dos.close();
-                Array.toVector(baos.toByteArray())
-            } catch {
-                case ex: Throwable =>
-                    try { dos.close() } catch { case _: Throwable => () };
-                    throw ex
+        region rc {
+            let dataArr = Vector.toArray(rc, data);
+            unsafe { Read[Global], IO } {
+                let baos = new ByteArrayOutputStream();
+                let dos = new DeflaterOutputStream(baos);
+                try {
+                    dos.write(dataArr);
+                    dos.finish();
+                    dos.close();
+                    Array.toVector(baos.toByteArray())
+                } catch {
+                    case ex: Throwable =>
+                        try { dos.close() } catch { case _: Throwable => () };
+                        throw ex
+                }
             }
         }
 
@@ -77,23 +87,26 @@ pub mod Weft.Compression {
     ///
     pub def inflate(data: Vector[Int8]): Result[String, Vector[Int8]] =
         try {
-            unsafe IO {
-                let bais = new ByteArrayInputStream(Vector.toArray(Static, data));
-                let iis = new InflaterInputStream(bais);
-                try {
-                    let out = iis.readAllBytes();
-                    iis.close();
-                    Ok(Array.toVector(out))
-                } catch {
-                    case ex: Throwable =>
-                        try { iis.close() } catch { case _: Throwable => () };
-                        throw ex
+            region rc {
+                let dataArr = Vector.toArray(rc, data);
+                unsafe { Read[Global], IO } {
+                    let bais = new ByteArrayInputStream(dataArr);
+                    let iis = new InflaterInputStream(bais);
+                    try {
+                        let out = iis.readAllBytes();
+                        iis.close();
+                        Ok(Array.toVector(out))
+                    } catch {
+                        case ex: Throwable =>
+                            try { iis.close() } catch { case _: Throwable => () };
+                            throw ex
+                    }
                 }
             }
         } catch {
             case ex: Exception =>
                 let msg = ex.getMessage();
-                Err(if (Object.isNull(msg)) "Invalid deflate payload" else msg)
+                Err(if (Objects.isNull(msg)) "Invalid deflate payload" else msg)
         }
 
     ///

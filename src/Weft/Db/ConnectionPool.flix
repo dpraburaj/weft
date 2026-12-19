@@ -4,6 +4,7 @@ pub mod Weft.Db.ConnectionPool {
     use Weft.Db.PoolStats
     use Weft.DbErrorKind
 
+    import java.util.Objects
     import java.lang.Exception
     import java.lang.InterruptedException
     import java.lang.{Long => JLong}
@@ -173,7 +174,7 @@ pub mod Weft.Db.ConnectionPool {
     pub def release(pool: ConnectionPool, conn: Connection): Unit \ IO = {
         let ConnectionPool.ConnectionPool(p) = pool;
         let createdObj = p#activeMeta.remove(conn);
-        if (Object.isNull(createdObj)) {
+        if (Objects.isNull(createdObj)) {
             ()
         } else {
             let now = System.currentTimeMillis();
@@ -214,7 +215,7 @@ pub mod Weft.Db.ConnectionPool {
         let ConnectionPool.ConnectionPool(p) = pool;
         let removed = p#activeMeta.remove(conn);
         safeClose(conn);
-        if (not Object.isNull(removed)) {
+        if (not Objects.isNull(removed)) {
             let _ = p#activeCount.decrementAndGet();
             p#permits.release()
         } else {
@@ -244,7 +245,7 @@ pub mod Weft.Db.ConnectionPool {
                     case ex: Exception =>
                         evict(pool, conn);
                         let rawMsg = ex.getMessage();
-                        Err((DbErrorKind.QueryFailed, if (Object.isNull(rawMsg)) "Database operation failed" else rawMsg))
+                        Err((DbErrorKind.QueryFailed, if (Objects.isNull(rawMsg)) "Database operation failed" else rawMsg))
                     case ex: Throwable =>
                         evict(pool, conn);
                         throw ex
@@ -297,13 +298,13 @@ pub mod Weft.Db.ConnectionPool {
         deque: LinkedBlockingDeque[PooledConn]
     ): Unit \ IO = {
         let tail = deque.peekLast();
-        if (Object.isNull(tail)) {
+        if (Objects.isNull(tail)) {
             ()
         } else {
             let PooledConn.PooledConn(_, createdAtMs, lastUsedAtMs) = tail;
             if (isExpiredIdle(cfg, nowMs, createdAtMs, lastUsedAtMs)) {
                 let removed = deque.pollLast();
-                if (not Object.isNull(removed)) {
+                if (not Objects.isNull(removed)) {
                     let PooledConn.PooledConn(conn, rCreated, rLastUsed) = removed;
                     if (isExpiredIdle(cfg, nowMs, rCreated, rLastUsed)) {
                         safeClose(conn);
@@ -324,7 +325,7 @@ pub mod Weft.Db.ConnectionPool {
         deque: LinkedBlockingDeque[PooledConn]
     ): IdlePoll \ IO = {
         let entry = deque.pollFirst();
-        if (Object.isNull(entry))
+        if (Objects.isNull(entry))
             IdlePoll.Empty
         else {
             let PooledConn.PooledConn(conn, createdAtMs, lastUsedAtMs) = entry;
@@ -373,7 +374,7 @@ pub mod Weft.Db.ConnectionPool {
 
     def drainAndClose(deque: LinkedBlockingDeque[PooledConn]): Unit \ IO = {
         let entry = deque.pollFirst();
-        if (Object.isNull(entry))
+        if (Objects.isNull(entry))
             ()
         else {
             let PooledConn.PooledConn(conn, _, _) = entry;

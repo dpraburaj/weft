@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  FLIX_VERSION: "0.80.0"
+  FLIX_VERSION: "0.82.2"
 
 jobs:
   test:

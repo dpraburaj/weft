@@ -44,7 +44,8 @@ pub mod Weft.StreamWriter {
             ()
         else {
             let arr = s.getBytes(StandardCharsets.UTF_8);
-            writeBytes(Array.toVector(arr), w)
+            let bs = unsafe Read[Global] as IO { Array.toVector(arr) };
+            writeBytes(bs, w)
         }
 
     ///

@@ -73,7 +73,7 @@ pub mod Weft.TestEffects {
     /// (in epoch milliseconds), allowing tests to advance time arbitrarily via `advanceMs` /
     /// `advanceSeconds` / `advanceMinutes` or `Ref.put`.
     ///
-    pub def runManualClock(nowMsRef: Ref[Int64, r], f: Unit -> a \ ef): a \ (ef - Clock) + r =
+    pub def runManualClock(nowMsRef: Ref[Int64, r], f: Unit -> a \ ef): a \ (ef - Clock) + Read[r] =
         run {
             f()
         } with handler Clock {
@@ -83,19 +83,19 @@ pub mod Weft.TestEffects {
     ///
     /// Advances a manual clock `Ref[Int64, r]` by `deltaMs` milliseconds.
     ///
-    pub def advanceMs(deltaMs: Int64, nowMsRef: Ref[Int64, r]): Unit \ r =
+    pub def advanceMs(deltaMs: Int64, nowMsRef: Ref[Int64, r]): Unit \ {Read[r], Write[r]} =
         Ref.transform(t -> t + deltaMs, nowMsRef)
 
     ///
     /// Advances a manual clock `Ref[Int64, r]` by `seconds` seconds.
     ///
-    pub def advanceSeconds(seconds: Int64, nowMsRef: Ref[Int64, r]): Unit \ r =
+    pub def advanceSeconds(seconds: Int64, nowMsRef: Ref[Int64, r]): Unit \ {Read[r], Write[r]} =
         advanceMs(seconds * 1000i64, nowMsRef)
 
     ///
     /// Advances a manual clock `Ref[Int64, r]` by `minutes` minutes.
     ///
-    pub def advanceMinutes(minutes: Int64, nowMsRef: Ref[Int64, r]): Unit \ r =
+    pub def advanceMinutes(minutes: Int64, nowMsRef: Ref[Int64, r]): Unit \ {Read[r], Write[r]} =
         advanceMs(minutes * 60000i64, nowMsRef)
 
     ///

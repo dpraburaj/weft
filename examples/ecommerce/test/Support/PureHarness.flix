@@ -251,7 +251,7 @@ pub mod Support.PureHarness {
         password: String,
         app: App[ShopApp.ShopEffects],
         browser: TestSession[r]
-    ): Response \ ShopApp.ShopEffects + r =
+    ): Response \ ShopApp.ShopEffects + {Read[r], Write[r]} =
         TestSession.submitLoginForm("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
 
 }

@@ -107,7 +107,7 @@ mod Tests.Auth.SetupAndAuthentication {
             });
 
             Behavior.action("Repeated failed login attempts trigger 429 Too Many Requests", () -> {
-                def hammer(n: Int32): Response \ IO + rc = {
+                def hammer(n: Int32): Response \ {IO, Read[rc], Write[rc]} = {
                     let res = TestSession.postFormWithCsrf("/login",
                         ("email", "ada@example.com") :: ("password", "bad-guess") :: Nil, app, attacker);
                     if (n <= 1 or Response.statusCode(res) == 429) res else hammer(n - 1)

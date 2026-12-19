@@ -75,13 +75,15 @@ pub mod Weft.StaticStore {
 
     def resolveCanonicalDir(dir: String): Option[Path] \ IO =
         try {
-            let emptyParts: Array[String, IO] = Array#{} @ Static;
-            let p = Paths.get(dir, emptyParts).toAbsolutePath().normalize();
-            let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
-            if (Files.isDirectory(p, linkOpts))
-                Some(p.toRealPath(linkOpts))
-            else
-                None
+            region rc {
+                let emptyParts: Array[String, rc] = Array#{} @ rc;
+                let p = Paths.get(dir, emptyParts).toAbsolutePath().normalize();
+                let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                if (Files.isDirectory(p, linkOpts))
+                    Some(p.toRealPath(linkOpts))
+                else
+                    None
+            }
         } catch {
             case _: Exception => None
         }
@@ -93,20 +95,23 @@ pub mod Weft.StaticStore {
             None
         else
             try {
-                let candidate = root.resolve(relPath).normalize();
-                let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
-                if (not candidate.startsWith(root))
-                    None
-                else if (not Files.isRegularFile(candidate, linkOpts))
-                    None
-                else {
-                    let real = candidate.toRealPath(linkOpts);
-                    if (not real.startsWith(root) or not Files.isReadable(real))
+                region rc {
+                    let candidate = root.resolve(relPath).normalize();
+                    let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                    if (not candidate.startsWith(root))
+                        None
+                    else if (not Files.isRegularFile(candidate, linkOpts))
                         None
                     else {
-                        let bytes = Files.readAllBytes(real);
-                        let mtime = Files.getLastModifiedTime(real, linkOpts).toMillis();
-                        Some(StaticFile.fromBytes(relPath, Array.toVector(bytes), mtime))
+                        let real = candidate.toRealPath(linkOpts);
+                        if (not real.startsWith(root) or not Files.isReadable(real))
+                            None
+                        else {
+                            let bytes = Files.readAllBytes(real);
+                            let mtime = Files.getLastModifiedTime(real, linkOpts).toMillis();
+                            let vec = unsafe Read[Global] as IO { Array.toVector(bytes) };
+                            Some(StaticFile.fromBytes(relPath, vec, mtime))
+                        }
                     }
                 }
             } catch {

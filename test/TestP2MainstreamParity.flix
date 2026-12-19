@@ -17,6 +17,7 @@ mod TestP2MainstreamParity {
     use Weft.FromJson
     use Weft.Headers
     use Weft.HttpClient
+    use Weft.HttpError
     use Weft.Json
     use Weft.Jwt
     use Weft.Method
@@ -52,6 +53,7 @@ mod TestP2MainstreamParity {
     use Weft.WebSocket
     use Weft.WebSocket.WsMessage
 
+    import java.util.Objects
     import java.io.BufferedInputStream
     import java.lang.CharSequence
     import java.lang.Exception
@@ -304,7 +306,7 @@ mod TestP2MainstreamParity {
     // =========================================================================
 
     def unsignedBigIntBytes(bi: BigInteger): Vector[Int8] \ IO = {
-        let raw = Array.toVector(bi.toByteArray());
+        let raw = unsafe Read[Global] as IO { Array.toVector(bi.toByteArray()) };
         // Strip leading sign byte 0x00 if present per RFC 7518 JWK base64urlUInt encoding
         if (Vector.length(raw) > 1 and Vector.get(0, raw) == 0i8)
             Vector.slice({start = 1}, {end = Vector.length(raw)}, raw)
@@ -335,11 +337,15 @@ mod TestP2MainstreamParity {
             let expiredTok = Jwt.signHs256("super-jwt-secret", Jwt.withExpiresAt(nowSec - 100i64, baseClaims));
             assertTrue(Result.isErr(Jwt.verifyHs256("super-jwt-secret", validation, expiredTok)));
 
-            let protectedApp = Router.empty()
-                |> Router.get("/me", () -> Auth.userName())
-                |> Router.withMiddleware(Middleware.jwtHs256Auth("super-jwt-secret", validation, Jwt.toPrincipal))
-                |> Router.toApp
-                |> Middleware.errorJson;
+            let authRouter: Router[Auth] =
+                Router.empty() |> Router.get("/me", () -> Auth.userName());
+            let protectedRoutes: Router[{Req, HttpError, Clock}] =
+                Router.withMiddleware(
+                    h -> Middleware.jwtHs256Auth("super-jwt-secret", validation, Jwt.toPrincipal, h),
+                    authRouter
+                );
+            let protectedApp: App[Clock] =
+                Middleware.errorJson(Router.toApp(protectedRoutes));
             let rOk = protectedApp(Request.get("/me") |> Request.withBearer(hsTok));
             assertEq(expected = Status.ok(), Response.status(rOk));
             assertEq(expected = "Ada", Response.body(rOk));
@@ -383,7 +389,7 @@ mod TestP2MainstreamParity {
         let tok1 = Result.getWithDefault("", Jwt.signRs256(kp1.getPrivate(), Some("kid-1"), baseClaims));
         let tok2 = Result.getWithDefault("", Jwt.signRs256(kp2.getPrivate(), Some("kid-2"), baseClaims));
 
-        let jwksStage = Ref.fresh(Static, 1);
+        let jwksStage: Ref[Int32, Global] = unsafe Write[Global] as IO { Ref.fresh(Global, 1) };
         let (_, sentReqs) = run {
             let jwksUrl = "https://auth.example.com/.well-known/jwks.json";
             // First verification fetches JWKS (call #1)
@@ -391,10 +397,11 @@ mod TestP2MainstreamParity {
             // Second verification hits Cache (0 extra HTTP calls!)
             assertTrue(Result.isOk(Jwt.verifyWithJwksUrl(jwksUrl, 60000i64, validation, tok1)));
             // Rotate remote JWKS to include kid-2 -> unknown kid triggers automatic refresh (call #2)
-            Ref.put(2, jwksStage);
+            unsafe Write[Global] as IO { Ref.put(2, jwksStage) };
             assertTrue(Result.isOk(Jwt.verifyWithJwksUrl(jwksUrl, 60000i64, validation, tok2)))
         } with HttpClient.runRecording(_req -> {
-            let body = if (Ref.get(jwksStage) == 1)
+            let stage = unsafe Read[Global] { Ref.get(jwksStage) };
+            let body = if (stage == 1)
                 Json.encode(Json.obj(("keys", Json.arr(jwk1 :: Nil)) :: Nil))
             else
                 Json.encode(Json.obj(("keys", Json.arr(jwk1 :: jwk2 :: Nil)) :: Nil));
@@ -465,26 +472,29 @@ mod TestP2MainstreamParity {
                 })
             );
 
-        let brokerMsgs = Ref.fresh(Static, Nil);
-        let subId = PubSub.subscribe(broker, "chat:lobby", m -> Ref.transform(xs -> m :: xs, brokerMsgs));
+        let brokerMsgs = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
+        let subId = PubSub.subscribe(broker, "chat:lobby", m ->
+            unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> m :: xs, brokerMsgs) }
+        );
         let exchanged = WebSocket.testExchange(wsRouter, "/ws/chat/lobby", WsMessage.Text("hi") :: Nil);
         assertEq(expected = Some(WsMessage.Text("joined:lobby") :: WsMessage.Text("echo:lobby:hi") :: Nil), exchanged);
-        assertEq(expected = "lobby:hi" :: Nil, Ref.get(brokerMsgs));
+        assertEq(expected = "lobby:hi" :: Nil, unsafe Read[Global] as IO { Ref.get(brokerMsgs) });
         PubSub.unsubscribe(broker, "chat:lobby", subId);
 
         // 3. Live Undertow WebSocket server + JDK 21 WebSocket client over loopback TCP!
-        let httpApp: App[IO] = _ -> Response.text("http-ok");
+        let httpApp: App[IO] = _ -> checked_ecast(Response.text("http-ok"));
         match Server.startWithWebSockets(ServerConfig.local(0), wsRouter, httpApp) {
             case Err(e) => Assert.fail("Failed to start WebSocket server: ${e}")
             case Ok(handle) =>
                 let port = ServerHandle.port(handle);
-                let received = Ref.fresh(Static, Nil);
+                let received = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let gotTwo = new CountDownLatch(2);
                 let outcome = try {
                     let client = JHttpClient.newHttpClient();
                     let listener = new JWsListener {
                         def onText(_this: JWsListener, ws: JWebSocket, data: CharSequence, _last: Bool): CompletionStage[JObject] \ IO = {
-                            Ref.transform(xs -> data.toString() :: xs, received);
+                            let text = data.toString();
+                            unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> text :: xs, received) };
                             gotTwo.countDown();
                             let _ = ws.request(1i64);
                             let done: CompletableFuture[JObject] = CompletableFuture.completedFuture(unchecked_cast(null as JObject));
@@ -498,7 +508,7 @@ mod TestP2MainstreamParity {
                     let ok = gotTwo.await(5i64, TimeUnit.SECONDS);
                     let _ = ws.sendClose(1000, "done").get(5i64, TimeUnit.SECONDS);
                     assertTrue(ok);
-                    let msgs = List.reverse(Ref.get(received));
+                    let msgs = List.reverse(unsafe Read[Global] as IO { Ref.get(received) });
                     assertEq(expected = "joined:live" :: "echo:live:ping-ws" :: Nil, msgs);
                     Ok(())
                 } catch {
@@ -607,13 +617,13 @@ mod TestP2MainstreamParity {
             let bin = new BufferedInputStream(sock.getInputStream());
             let out = sock.getOutputStream();
             def sendRaw(s: String): Unit \ IO = {
-                out.write(Vector.toArray(Static, Body.utf8Bytes(s)));
+                region rc { out.write(Vector.toArray(rc, Body.utf8Bytes(s))) };
                 out.flush()
             };
             def sendBulk(s: String): Unit \ IO = {
                 let bs = Body.utf8Bytes(s);
                 sendRaw("$${Vector.length(bs)}\r\n");
-                out.write(Vector.toArray(Static, bs));
+                region rc { out.write(Vector.toArray(rc, bs)) };
                 sendRaw("\r\n")
             };
             def loop(): Unit \ IO =
@@ -633,14 +643,14 @@ mod TestP2MainstreamParity {
                                 } else if (up == "GET") {
                                     let k = Option.getWithDefault("", List.head(rest));
                                     let v = kv.get(k);
-                                    if (Object.isNull(v)) sendRaw("$-1\r\n") else sendBulk(v)
+                                    if (Objects.isNull(v)) sendRaw("$-1\r\n") else sendBulk(v)
                                 } else if (up == "SET") {
                                     match rest {
                                         case k :: v :: tail =>
                                             let isNx = List.exists(t -> String.toUpperCase(t) == "NX", tail);
                                             if (isNx) {
                                                 let prev = kv.putIfAbsent(k, v);
-                                                if (Object.isNull(prev)) sendRaw("+OK\r\n") else sendRaw("$-1\r\n")
+                                                if (Objects.isNull(prev)) sendRaw("+OK\r\n") else sendRaw("$-1\r\n")
                                             } else {
                                                 let _ = kv.put(k, v);
                                                 sendRaw("+OK\r\n")
@@ -650,11 +660,11 @@ mod TestP2MainstreamParity {
                                 } else if (up == "DEL") {
                                     let k = Option.getWithDefault("", List.head(rest));
                                     let removed = kv.remove(k);
-                                    sendRaw(if (Object.isNull(removed)) ":0\r\n" else ":1\r\n")
+                                    sendRaw(if (Objects.isNull(removed)) ":0\r\n" else ":1\r\n")
                                 } else if (up == "INCR") {
                                     let k = Option.getWithDefault("", List.head(rest));
                                     let cur = kv.get(k);
-                                    let next = (if (Object.isNull(cur)) 0i64 else Option.getWithDefault(0i64, Int64.fromString(cur))) + 1i64;
+                                    let next = (if (Objects.isNull(cur)) 0i64 else Option.getWithDefault(0i64, Int64.fromString(cur))) + 1i64;
                                     let _ = kv.put(k, "${next}");
                                     sendRaw(":${next}\r\n")
                                 } else if (up == "PEXPIRE") {
@@ -668,7 +678,7 @@ mod TestP2MainstreamParity {
                                     match rest {
                                         case _ :: "1" :: k :: owner :: Nil =>
                                             let cur = kv.get(k);
-                                            if (not Object.isNull(cur) and cur == owner) {
+                                            if (not Objects.isNull(cur) and cur == owner) {
                                                 let _ = kv.remove(k);
                                                 sendRaw(":1\r\n")
                                             } else {

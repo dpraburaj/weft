@@ -6,6 +6,7 @@ pub mod Weft.Metrics {
     use Weft.Response
     use Weft.Router
 
+    import java.util.Objects
     import java.lang.{Double => JDouble}
     import java.util.concurrent.ConcurrentHashMap
     import java.util.concurrent.atomic.AtomicLong
@@ -247,7 +248,10 @@ pub mod Weft.Metrics {
                 def incBuckets(idx: Int32, bs: List[Float64]): Unit \ IO = match bs {
                     case Nil => ()
                     case bound :: rest =>
-                        if (value <= bound) Array.get(idx, bAdders).increment() else ();
+                        if (value <= bound) {
+                            let adder = unsafe Read[Global] as IO { Array.get(idx, bAdders) };
+                            adder.increment()
+                        } else ();
                         incBuckets(idx + 1, rest)
                 };
                 incBuckets(0, bounds);
@@ -271,34 +275,34 @@ pub mod Weft.Metrics {
         key: String
     ): ConcurrentHashMap[String, v] \ IO = {
         let existing = outer.get(key);
-        if (not Object.isNull(existing))
+        if (not Objects.isNull(existing))
             existing
         else {
             let fresh = new ConcurrentHashMap();
             let prev = outer.putIfAbsent(key, fresh);
-            if (Object.isNull(prev)) fresh else prev
+            if (Objects.isNull(prev)) fresh else prev
         }
     }
 
     def getOrCreateDoubleAdder(m: ConcurrentHashMap[String, DoubleAdder], key: String): DoubleAdder \ IO = {
         let existing = m.get(key);
-        if (not Object.isNull(existing))
+        if (not Objects.isNull(existing))
             existing
         else {
             let fresh = new DoubleAdder();
             let prev = m.putIfAbsent(key, fresh);
-            if (Object.isNull(prev)) fresh else prev
+            if (Objects.isNull(prev)) fresh else prev
         }
     }
 
     def getOrCreateAtomicLong(m: ConcurrentHashMap[String, AtomicLong], key: String): AtomicLong \ IO = {
         let existing = m.get(key);
-        if (not Object.isNull(existing))
+        if (not Objects.isNull(existing))
             existing
         else {
             let fresh = new AtomicLong(JDouble.doubleToRawLongBits(0.0));
             let prev = m.putIfAbsent(key, fresh);
-            if (Object.isNull(prev)) fresh else prev
+            if (Objects.isNull(prev)) fresh else prev
         }
     }
 
@@ -318,14 +322,14 @@ pub mod Weft.Metrics {
         sortedBuckets: List[Float64]
     ): HistEntry \ IO = {
         let existing = m.get(key);
-        if (not Object.isNull(existing))
+        if (not Objects.isNull(existing))
             existing
         else {
             let addersList = List.map(_ -> new LongAdder(), sortedBuckets);
-            let addersArr = List.toArray(Static, addersList);
+            let addersArr = unsafe Write[Global] as IO { List.toArray(Global, addersList) };
             let fresh = HistEntry.HistEntry(sortedBuckets, addersArr, new DoubleAdder(), new LongAdder());
             let prev = m.putIfAbsent(key, fresh);
-            if (Object.isNull(prev)) fresh else prev
+            if (Objects.isNull(prev)) fresh else prev
         }
     }
 
@@ -337,13 +341,13 @@ pub mod Weft.Metrics {
             if (iter.hasNext()) {
                 let mName: String = iter.next();
                 let inner = outer.get(mName);
-                let innerMap = if (Object.isNull(inner)) Map.empty() else {
+                let innerMap = if (Objects.isNull(inner)) Map.empty() else {
                     let iIter = inner.keySet().iterator();
                     def loopInner(iAcc: Map[String, Float64]): Map[String, Float64] \ IO =
                         if (iIter.hasNext()) {
                             let lKey: String = iIter.next();
                             let adder = inner.get(lKey);
-                            let nextIAcc = if (Object.isNull(adder)) iAcc else Map.insert(lKey, adder.sum(), iAcc);
+                            let nextIAcc = if (Objects.isNull(adder)) iAcc else Map.insert(lKey, adder.sum(), iAcc);
                             loopInner(nextIAcc)
                         } else iAcc;
                     loopInner(Map.empty())
@@ -361,13 +365,13 @@ pub mod Weft.Metrics {
             if (iter.hasNext()) {
                 let mName: String = iter.next();
                 let inner = outer.get(mName);
-                let innerMap = if (Object.isNull(inner)) Map.empty() else {
+                let innerMap = if (Objects.isNull(inner)) Map.empty() else {
                     let iIter = inner.keySet().iterator();
                     def loopInner(iAcc: Map[String, Float64]): Map[String, Float64] \ IO =
                         if (iIter.hasNext()) {
                             let lKey: String = iIter.next();
                             let atom = inner.get(lKey);
-                            let nextIAcc = if (Object.isNull(atom)) iAcc
+                            let nextIAcc = if (Objects.isNull(atom)) iAcc
                                 else Map.insert(lKey, JDouble.longBitsToDouble(atom.get()), iAcc);
                             loopInner(nextIAcc)
                         } else iAcc;
@@ -386,19 +390,20 @@ pub mod Weft.Metrics {
             if (iter.hasNext()) {
                 let mName: String = iter.next();
                 let inner = outer.get(mName);
-                let innerMap = if (Object.isNull(inner)) Map.empty() else {
+                let innerMap = if (Objects.isNull(inner)) Map.empty() else {
                     let iIter = inner.keySet().iterator();
                     def loopInner(iAcc: Map[String, (List[(Float64, Int64)], Float64, Int64)]): Map[String, (List[(Float64, Int64)], Float64, Int64)] \ IO =
                         if (iIter.hasNext()) {
                             let lKey: String = iIter.next();
                             let entry = inner.get(lKey);
-                            let nextIAcc = if (Object.isNull(entry)) iAcc else {
+                            let nextIAcc = if (Objects.isNull(entry)) iAcc else {
                                 let HistEntry.HistEntry(bounds, adders, sumAdder, countAdder) = entry;
                                 def readBuckets(idx: Int32, bs: List[Float64], bAcc: List[(Float64, Int64)]): List[(Float64, Int64)] \ IO =
                                     match bs {
                                         case Nil => List.reverse(bAcc)
                                         case bound :: rest =>
-                                            let c = Array.get(idx, adders).sum();
+                                            let adder = unsafe Read[Global] as IO { Array.get(idx, adders) };
+                                            let c = adder.sum();
                                             readBuckets(idx + 1, rest, (bound, c) :: bAcc)
                                     };
                                 let bList = readBuckets(0, bounds, Nil);
@@ -492,7 +497,7 @@ pub mod Weft.Metrics {
     def sanitizeMetricName(raw: String): String = region rc {
         let sb = StringBuilder.empty(rc);
         let len = String.length(raw);
-        def loop(i: Int32): Unit \ rc =
+        def loop(i) =
             if (i >= len) ()
             else {
                 let c = String.charAt(i, raw);
@@ -506,7 +511,7 @@ pub mod Weft.Metrics {
     def sanitizeLabelName(raw: String): String = region rc {
         let sb = StringBuilder.empty(rc);
         let len = String.length(raw);
-        def loop(i: Int32): Unit \ rc =
+        def loop(i) =
             if (i >= len) ()
             else {
                 let c = String.charAt(i, raw);

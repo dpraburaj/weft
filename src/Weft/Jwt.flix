@@ -12,6 +12,7 @@ pub mod Weft.Jwt {
     use Weft.Jwt.JwtValidation
     use Weft.Principal
 
+    import java.util.Objects
     import java.lang.Exception
     import java.math.BigInteger
     import java.security.KeyFactory
@@ -205,17 +206,20 @@ pub mod Weft.Jwt {
         };
         let signingInput = encodeSigningInput(Json.obj(hdrFields), rawJson(c));
         try {
-            unsafe IO {
-                let sig = Signature.getInstance(jcaAlg);
-                sig.initSign(privateKey);
-                sig.update(Vector.toArray(Static, Body.utf8Bytes(signingInput)));
-                let rawSig = Array.toVector(sig.sign());
-                Ok("${signingInput}.${Crypto.base64UrlEncode(rawSig)}")
+            region rc {
+                let inputArr = Vector.toArray(rc, Body.utf8Bytes(signingInput));
+                unsafe { Read[Global], IO } {
+                    let sig = Signature.getInstance(jcaAlg);
+                    sig.initSign(privateKey);
+                    sig.update(inputArr);
+                    let rawSig = Array.toVector(sig.sign());
+                    Ok("${signingInput}.${Crypto.base64UrlEncode(rawSig)}")
+                }
             }
         } catch {
             case ex: Exception =>
                 let raw = ex.getMessage();
-                Err("Failed to sign ${algName} JWT: ${if (Object.isNull(raw)) "signing error" else raw}")
+                Err("Failed to sign ${algName} JWT: ${if (Objects.isNull(raw)) "signing error" else raw}")
         }
     }
 
@@ -232,11 +236,15 @@ pub mod Weft.Jwt {
                 match headerString("alg", hdr) {
                     case Some(alg) if alg == expectedAlg =>
                         let validSig = try {
-                            unsafe IO {
-                                let sig = Signature.getInstance(jcaAlg);
-                                sig.initVerify(publicKey);
-                                sig.update(Vector.toArray(Static, Body.utf8Bytes(signingInput)));
-                                sig.verify(Vector.toArray(Static, sigBytes))
+                            region rc {
+                                let inputArr = Vector.toArray(rc, Body.utf8Bytes(signingInput));
+                                let sigArr = Vector.toArray(rc, sigBytes);
+                                unsafe IO {
+                                    let sig = Signature.getInstance(jcaAlg);
+                                    sig.initVerify(publicKey);
+                                    sig.update(inputArr);
+                                    sig.verify(sigArr)
+                                }
                             }
                         } catch {
                             case _: Exception => false
@@ -364,11 +372,15 @@ pub mod Weft.Jwt {
                         match (Crypto.base64UrlDecode(nB64), Crypto.base64UrlDecode(eB64)) {
                             case (Ok(nBytes), Ok(eBytes)) =>
                                 try {
-                                    unsafe IO {
-                                        let modulus = new BigInteger(1, Vector.toArray(Static, nBytes));
-                                        let exponent = new BigInteger(1, Vector.toArray(Static, eBytes));
-                                        let spec = new RSAPublicKeySpec(modulus, exponent);
-                                        Some(KeyFactory.getInstance("RSA").generatePublic(spec))
+                                    region rc {
+                                        let nArr = Vector.toArray(rc, nBytes);
+                                        let eArr = Vector.toArray(rc, eBytes);
+                                        unsafe IO {
+                                            let modulus = new BigInteger(1, nArr);
+                                            let exponent = new BigInteger(1, eArr);
+                                            let spec = new RSAPublicKeySpec(modulus, exponent);
+                                            Some(KeyFactory.getInstance("RSA").generatePublic(spec))
+                                        }
                                     }
                                 } catch {
                                     case _: Exception => None
@@ -386,16 +398,19 @@ pub mod Weft.Jwt {
                         match Crypto.base64UrlDecode(xB64) {
                             case Ok(xBytes) if Vector.length(xBytes) == 32 =>
                                 try {
-                                    unsafe IO {
-                                        // ASN.1 SubjectPublicKeyInfo header for Ed25519 (OID 1.3.101.112)
-                                        let spkiPrefix = Vector#{
-                                            0x30i8, 0x2ai8, 0x30i8, 0x05i8,
-                                            0x06i8, 0x03i8, 0x2bi8, 0x65i8, 0x70i8,
-                                            0x03i8, 0x21i8, 0x00i8
-                                        };
-                                        let spki = Vector.append(spkiPrefix, xBytes);
-                                        let spec = new X509EncodedKeySpec(Vector.toArray(Static, spki));
-                                        Some(KeyFactory.getInstance("Ed25519").generatePublic(spec))
+                                    // ASN.1 SubjectPublicKeyInfo header for Ed25519 (OID 1.3.101.112)
+                                    let spkiPrefix = Vector#{
+                                        0x30i8, 0x2ai8, 0x30i8, 0x05i8,
+                                        0x06i8, 0x03i8, 0x2bi8, 0x65i8, 0x70i8,
+                                        0x03i8, 0x21i8, 0x00i8
+                                    };
+                                    let spki = Vector.append(spkiPrefix, xBytes);
+                                    region rc {
+                                        let spkiArr = Vector.toArray(rc, spki);
+                                        unsafe IO {
+                                            let spec = new X509EncodedKeySpec(spkiArr);
+                                            Some(KeyFactory.getInstance("Ed25519").generatePublic(spec))
+                                        }
                                     }
                                 } catch {
                                     case _: Exception => None

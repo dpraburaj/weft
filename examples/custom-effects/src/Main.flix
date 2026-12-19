@@ -221,16 +221,18 @@ mod LiveBookmarkStore {
     import java.util.concurrent.locks.ReentrantLock
 
     pub enum State {
-        case State(ReentrantLock, Ref[Map[Int32, Bookmark], Static], Ref[Int32, Static])
+        case State(ReentrantLock, Ref[Map[Int32, Bookmark], Global], Ref[Int32, Global])
     }
 
     pub def init(): State \ IO = {
         let first = { id = 1, title = "Flix Language", url = "https://flix.dev", createdBy = "system" };
-        State.State(
-            new ReentrantLock(),
-            Ref.fresh(Static, Map.singleton(1, first)),
-            Ref.fresh(Static, 2)
-        )
+        unsafe Write[Global] as IO {
+            State.State(
+                new ReentrantLock(),
+                Ref.fresh(Global, Map.singleton(1, first)),
+                Ref.fresh(Global, 2)
+            )
+        }
     }
 
     def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -253,16 +255,16 @@ mod LiveBookmarkStore {
         } with handler BookmarkStore {
             def listAll(k) = {
                 let items = withLock(lock, () ->
-                    Map.valuesOf(Ref.get(itemsRef)) |> List.sortBy(b -> b#id)
+                    unsafe Read[Global] as IO { Map.valuesOf(Ref.get(itemsRef)) |> List.sortBy(b -> b#id) }
                 );
                 k(items)
             }
             def findById(id, k) = {
-                let found = withLock(lock, () -> Map.get(id, Ref.get(itemsRef)));
+                let found = withLock(lock, () -> unsafe Read[Global] as IO { Map.get(id, Ref.get(itemsRef)) });
                 k(found)
             }
             def create(title, url, createdBy, k) = {
-                let item = withLock(lock, () -> {
+                let item = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let id = Ref.get(nextIdRef);
                     Ref.put(id + 1, nextIdRef);
                     let b = { id = id, title = title, url = url, createdBy = createdBy };
@@ -272,7 +274,7 @@ mod LiveBookmarkStore {
                 k(item)
             }
             def remove(id, k) = {
-                let existed = withLock(lock, () -> {
+                let existed = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let m = Ref.get(itemsRef);
                     if (Map.memberOf(id, m)) {
                         Ref.put(Map.remove(id, m), itemsRef);

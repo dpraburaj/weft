@@ -6,7 +6,7 @@ pub mod Weft.InMemoryScheduleStore {
     /// for scheduled recurring tasks.
     ///
     pub enum InMemoryScheduleStore {
-        case InMemoryScheduleStore(ReentrantLock, Ref[Map[String, Int64], Static])
+        case InMemoryScheduleStore(ReentrantLock, Ref[Map[String, Int64], Global])
     }
 
 }

@@ -9,6 +9,7 @@ pub mod Weft.Tracing {
     use Weft.TraceContext
     use Weft.Tracing
 
+    import java.util.Objects
     import java.lang.Throwable
 
     ///
@@ -99,7 +100,7 @@ pub mod Weft.Tracing {
         unsafe IO {
             let raw = ex.getMessage();
             let cls = ex.getClass().getSimpleName();
-            if (Object.isNull(raw)) cls else "${cls}: ${raw}"
+            if (Objects.isNull(raw)) cls else "${cls}: ${raw}"
         }
 
     ///

@@ -160,7 +160,7 @@ pub mod Support.E2EHarness {
         password: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         TestSession.submitLoginForm("/login", ("email", email) :: ("password", password) :: Nil, app, browser)
 
     pub def postJson(
@@ -168,14 +168,14 @@ pub mod Support.E2EHarness {
         bodyStr: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         TestSession.postJsonString(path, bodyStr, app, browser)
 
     pub def postGraphQl(
         gqlQuery: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         TestSession.postGraphQl(gqlQuery, app, browser)
 
     pub def getBearer(
@@ -183,7 +183,7 @@ pub mod Support.E2EHarness {
         token: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         TestSession.getBearer(path, token, app, browser)
 
     pub def postBearer(
@@ -192,7 +192,7 @@ pub mod Support.E2EHarness {
         bodyStr: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         TestSession.postBearerJson(path, token, bodyStr, app, browser)
 
     pub def placeQuickCardOrder(
@@ -203,7 +203,7 @@ pub mod Support.E2EHarness {
         regionStr: String,
         app: App[ef],
         browser: TestSession[r]
-    ): Response \ ef + r = {
+    ): Response \ ef + {Read[r], Write[r]} = {
         let _ = TestSession.get("/", app, browser);
         let _ = TestSession.postFormWithCsrf("/cart/items",
             ("product_id", productId) :: ("quantity", qty) :: Nil, app, browser);

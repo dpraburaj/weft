@@ -41,9 +41,9 @@ pub mod Features.Catalog.ModifierStore {
             let nextGroupId = Ref.fresh(rc, 5i64);
             let nextOptId   = Ref.fresh(rc, 11i64);
             let nextRuleId  = Ref.fresh(rc, 2i64);
-            def freshGroupId(): Int64 \ rc = { let i = Ref.get(nextGroupId); Ref.put(i + 1i64, nextGroupId); i };
-            def freshOptId(): Int64 \ rc   = { let i = Ref.get(nextOptId); Ref.put(i + 1i64, nextOptId); i };
-            def freshRuleId(): Int64 \ rc  = { let i = Ref.get(nextRuleId); Ref.put(i + 1i64, nextRuleId); i };
+            def freshGroupId(): Int64 \ {Read[rc], Write[rc]} = { let i = Ref.get(nextGroupId); Ref.put(i + 1i64, nextGroupId); i };
+            def freshOptId(): Int64 \ {Read[rc], Write[rc]}   = { let i = Ref.get(nextOptId); Ref.put(i + 1i64, nextOptId); i };
+            def freshRuleId(): Int64 \ {Read[rc], Write[rc]}  = { let i = Ref.get(nextRuleId); Ref.put(i + 1i64, nextRuleId); i };
             run {
                 f()
             } with handler ModifierStore {

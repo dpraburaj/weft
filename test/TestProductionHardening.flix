@@ -38,6 +38,7 @@ mod TestProductionHardening {
     use Weft.Status
     use Weft.TestEffects
 
+    import java.util.Objects
     import java.io.{File => JFile}
     import java.lang.Exception
     import java.lang.Runnable
@@ -266,19 +267,19 @@ mod TestProductionHardening {
 
                 // Subsequent write on a DIFFERENT virtual thread succeeds immediately (proving lock was unlocked!)
                 let otherDone = new CountDownLatch(1);
-                let otherOk = Ref.fresh(Static, false);
+                let otherOk = unsafe Write[Global] as IO { Ref.fresh(Global, false) };
                 let _ = Thread.ofVirtual().start(new Runnable {
                     def $run(_r: Runnable): Unit \ IO = {
                         let r = DbError.runToResult(() -> Sqlite.runWith(db, () -> {
                             let _ = Db.execute("INSERT INTO notes (body) VALUES (?)", SqlValue.text("committed-ok") :: Nil);
                             ()
                         }));
-                        if (Result.isOk(r)) Ref.put(true, otherOk) else ();
+                        if (Result.isOk(r)) unsafe Write[Global] as IO { Ref.put(true, otherOk) } else ();
                         otherDone.countDown()
                     }
                 });
                 assertTrue(otherDone.await(5i64, TimeUnit.SECONDS));
-                assertTrue(Ref.get(otherOk));
+                assertTrue(unsafe Read[Global] as IO { Ref.get(otherOk) });
 
                 let countRes = DbError.runToResult(() -> Sqlite.runWith(db, () ->
                     Db.queryOneMap("SELECT COUNT(*) AS c FROM notes", Nil, Weft.Row.requireInt("c"))
@@ -447,7 +448,7 @@ mod TestProductionHardening {
     @Test
     def testLivePostgresIntegrationWhenConfigured(): Unit \ {Assert, IO} = {
         let envUrl = System.getenv("WEFT_TEST_POSTGRES_URL");
-        if (Object.isNull(envUrl) or String.isEmpty(String.trim(envUrl))) {
+        if (Objects.isNull(envUrl) or String.isEmpty(String.trim(envUrl))) {
             // Skipped locally unless WEFT_TEST_POSTGRES_URL is provided (enabled in GitHub Actions CI)
             ()
         } else {

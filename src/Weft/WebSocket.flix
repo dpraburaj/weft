@@ -193,20 +193,21 @@ pub mod Weft.WebSocket {
         match matchRoute(pathPart, ws) {
             case None => None
             case Some((wsHandler, paramsMap)) =>
-                let sentRef: Ref[List[WsMessage], Static] = Ref.fresh(Static, Nil);
+                let sentRef: Ref[List[WsMessage], Global] = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let sess = makeSession(
                     pathPart,
                     paramsMap,
                     Url.parseQuery(rawQ),
                     Headers.empty(),
-                    txt -> Ref.transform(xs -> WsMessage.Text(txt) :: xs, sentRef),
-                    bs  -> Ref.transform(xs -> WsMessage.Binary(bs) :: xs, sentRef),
-                    (code, reason) -> Ref.transform(xs -> WsMessage.Close(code, reason) :: xs, sentRef)
+                    txt -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> WsMessage.Text(txt) :: xs, sentRef) },
+                    bs  -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> WsMessage.Binary(bs) :: xs, sentRef) },
+                    (code, reason) -> unsafe { Read[Global], Write[Global] } as IO { Ref.transform(xs -> WsMessage.Close(code, reason) :: xs, sentRef) }
                 );
                 invokeOpen(sess, wsHandler);
                 List.forEach(msg -> invokeMessage(sess, msg, wsHandler), incoming);
                 invokeClose(sess, 1000, "Normal closure", wsHandler);
-                Some(List.reverse(Ref.get(sentRef)))
+                let sent = unsafe Read[Global] as IO { Ref.get(sentRef) };
+                Some(List.reverse(sent))
         }
     }
 

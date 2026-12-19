@@ -91,9 +91,13 @@ pub mod Weft.ClientRequest {
 
     pub def withBasicAuth(username: String, password: String, req: ClientRequest): ClientRequest = {
         let raw = Body.utf8Bytes("${username}:${password}");
-        let encoded = unsafe IO {
-            let enc = Base64.getEncoder();
-            enc.encodeToString(Vector.toArray(Static, raw))
+        let encoded: String = region rc {
+            let arr = Vector.toArray(rc, raw);
+            unsafe IO {
+                let enc = Base64.getEncoder();
+                let s: String = enc.encodeToString(arr);
+                s
+            }
         };
         withHeader("Authorization", "Basic ${encoded}", req)
     }

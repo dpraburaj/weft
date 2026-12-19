@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Getting Started | Weft</title>
+  <meta name="description" content="Install Weft v0.24.0, build your first Flix web app, wire databases and views, and write dual-mode E2E tests.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.24.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a class="active" href="getting-started.html">Getting Started</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <h1>Getting Started</h1>
+    <p class="lead">Everything you need to go from a fresh directory to a running, tested Weft app.</p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>Contents</h4>
+        <ul>
+          <li><a href="#install">Install &amp; Scaffold</a></li>
+          <li><a href="#first-app">Your first app</a></li>
+          <li><a href="#layers">Wiring layers</a></li>
+          <li><a href="#database">Database &amp; TableCodec</a></li>
+          <li><a href="#views">Views &amp; HTMX</a></li>
+          <li><a href="#testing">Writing tests &amp; /_behaviors</a></li>
+        </ul>
+      </aside>
+
+      <div>
+        <h2 id="install" style="margin-top:0;border-top:none;padding-top:0;">Install &amp; Scaffold</h2>
+        <p>You will need <strong>Flix 0.82.2+</strong> and <strong>JDK 21+</strong>. Install Weft into an existing Flix project:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>flix install dpraburaj/weft</code></pre>
+        </div>
+        <p>Or add it directly in <code>flix.toml</code>:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>flix.toml</span></div>
+          <pre><code>[package]
+version    = "0.1.0"
+repository = "github:you/my-app"
+flix       = "0.82.2"
+
+[dependencies]
+"github:dpraburaj/weft" = { version = "0.24.0", mount = "weft", security = "unrestricted" }</code></pre>
+        </div>
+        <p>If you prefer starting from a generated layout, the bundled <code>bin/weft</code> CLI scaffolds vertical-slice, hexagonal, or minimal apps and comes with a live-reload dev loop:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>./bin/weft new my-app
+./bin/weft new billing-api --arch hexagonal --db postgres --ui api
+./bin/weft new notes-web   --arch vertical  --db sqlite   --ui ssr
+./bin/weft spec
+./bin/weft dev</code></pre>
+        </div>
+
+        <h2 id="first-app">Your first app</h2>
+        <p>A Weft app is a function <code>App[ef] = Request -&gt; Response \ ef</code>. Route handlers declare the effects they use, middleware discharges them step by step, and <code>main</code> supplies the concrete <code>IO</code> handlers at the edge:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>src/Main.flix</span></div>
+          <pre><code class="language-flix">use Time.Clock
+use weft::Weft.App
+use weft::Weft.HttpError
+use weft::Weft.Json
+use weft::Weft.Layer
+use weft::Weft.Middleware
+use weft::Weft.Req
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+
+def greet(): Json \ {Req, HttpError} = {
+    let name = Req.requireParam("name");
+    Json.obj(("message", Json.str("Hello, ${name}!")) :: Nil)
+}
+
+def main(): Unit \ IO = {
+    let app: App[{Logger, Clock}] = Router.empty()
+        |> Router.get("/health", () -> "ok")
+        |> Router.get("/hello/:name", greet)
+        |> Router.toApp
+        |> Middleware.errorJson
+        |> Middleware.timingHeader
+        |> Middleware.requestLogger;
+
+    let ioApp: App[IO] = app
+        |> Layer.provide(Logger.runWithIO)
+        |> Layer.provide(Clock.runWithIO);
+
+    match Server.serve(ServerConfig.local(8080), ioApp) {
+        case Ok(())   => ()
+        case Err(msg) => println("Server error: ${msg}")
+    }
+}</code></pre>
+        </div>
+
+        <h2 id="layers">Wiring larger apps with <code>Layer.seal</code></h2>
+        <p>Once your app grows past a dozen domain effects, split your wiring into small helper functions of 4 to 6 <code>Layer.provide</code> calls with explicit <code>App[...]</code> types, and end each stage with <code>Layer.seal</code>. That keeps Flix's effect unifier snappy and avoids the JVM 64KB bytecode method limit:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>src/Main.flix</span></div>
+          <pre><code class="language-flix">pub def wireSqliteAndIo(
+    db: SqliteDb,
+    app: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}]
+): App[IO] =
+    app
+        |> Layer.provide(Sqlite.runWith(db))
+        |> Layer.provide(DbError.runToHttpErrorSafe)
+        |> Layer.provide(HttpError.runAsHtml)
+        |> Layer.provide(Random.runWithSecureRandom)
+        |> Layer.provide(Clock.runWithIO)
+        |> Layer.provide(Logger.runWithIO)
+        |> Layer.seal</code></pre>
+        </div>
+
+        <h2 id="database">Database &amp; <code>TableCodec</code></h2>
+        <p><code>Weft.Db</code> runs over SQLite (WAL with a concurrent read pool) or PostgreSQL (pooled JDBC). Define each table once with <code>TableCodec</code> to power typed reads, inserts, and live schema checks:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>src/Notes/NoteStore.flix</span></div>
+          <pre><code class="language-flix">let noteCodec: TableCodec[Note] =
+    TableCodec.make("notes", id -> title -> { id = id, title = title })
+        |> TableCodec.id64("id", n -> n#id)
+        |> TableCodec.textField("title", n -> n#title)
+        |> TableCodec.finish;
+
+// Atomic transaction: rolls back automatically on HttpError or DbError
+let id = Db.transactionHttp(() ->
+    TableCodec.insertRow(noteCodec, { id = 0i64, title = "Hello" })
+        |> Insert.insertAndGetId
+);
+
+// Checks every declared column AND fails if any migrated non-_weft_* SQLite table lacks a codec
+TableCodec.assertAllSqliteStrict(TableCodec.meta(noteCodec) :: Nil)</code></pre>
+        </div>
+
+        <h2 id="views">Server-rendered views &amp; HTMX</h2>
+        <p><code>Weft.View</code> is a pure HTML ADT that escapes text automatically in a single pass. Pair it with <code>Weft.Htmx</code> when you want partial updates without a frontend build step:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>src/Views/TaskPage.flix</span></div>
+          <pre><code class="language-flix">def taskRow(task: Task): View =
+    li(Vector#{
+        cls("row"),
+        span(Vector#{ clsIf(task#done, "done"), text(task#title) }),
+        form(Vector#{
+            action("/tasks/${task#id}/toggle"),
+            method("post"),
+            button(Vector#{ type_("submit"), text("Toggle") })
+        })
+    })</code></pre>
+        </div>
+
+        <h2 id="testing">Writing tests &amp; mounting <code>/_behaviors</code></h2>
+        <p>Because your app is just a function, tests call it directly in-process with zero sockets. Use <code>TestClient</code> for quick one-off requests, <code>TestSession</code> for stateful browser journeys (cookies, auto-CSRF, redirects, GraphQL, Bearer tokens), <code>TestEffects.runWebInfra</code> to handle all 9 standard Weft web effects purely in one call, and <code>DbTest.withTempWalDb</code> for temporary pooled SQLite WAL databases.</p>
+
+        <div class="code-card">
+          <div class="code-bar"><span>test/TestApp.flix</span></div>
+          <pre><code class="language-flix">let runner = BehaviorRunner.make(
+    // Pure backend: 1735689600000i64 is 2025-01-01T00:00:00Z, 42i64 is the PRNG seed
+    sc -> BehaviorRunner.bridgePureApp(
+        serve -> TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () -> serve(pureApp)),
+        1735689600000i64,
+        sc
+    ),
+    // Real backend: fresh SQLite WAL database + real handlers
+    sc -> DbTest.withTempWalDb("my-app-wal", 4, db -> sc(realCtx, wireRealApp(db)))
+);
+
+@Test
+pub def testLoginAndDashboard(): Unit \ {IO, Assert} =
+    runner |> BehaviorRunner.record(
+        "Accounts", "Member", "Member signs in and opens dashboard",
+        (_ctx, app) -> region rc {
+            let browser = TestSession.make(rc);
+            Behavior.action("Sign in with valid credentials", () -> {
+                let res = TestSession.submitLoginForm(
+                    "/login",
+                    ("email", "ada@example.com") :: ("password", "secret") :: Nil,
+                    app, browser
+                );
+                TestAssert.redirectsTo("/dashboard", res)
+            });
+            Behavior.action("Confirm dashboard greets the signed-in member", () -> {
+                let page = TestSession.get("/dashboard", app, browser);
+                TestAssert.ok(page);
+                TestAssert.bodyContainsText("Welcome back, Ada", page)
+            })
+        }
+    )</code></pre>
+        </div>
+
+        <p>Wrap your <code>App[IO]</code> with <code>BehaviorUi.serve</code> in <code>Main.flix</code> to expose <code>/_behaviors</code> and <code>/_docs/swagger</code>:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>src/Main.flix</span></div>
+          <pre><code class="language-flix">let portal = BehaviorUi.make("My App", "1.0.0")
+    |> BehaviorUi.withEndpoints(MyApp.endpointSpecs())
+    |> BehaviorUi.withNavLink("App", "/");
+
+let ioApp = BehaviorUi.serve(portal, baseIoApp);</code></pre>
+        </div>
+
+        <p>Run tests in dual mode, pure-only mode, or real-DB-only mode:</p>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>rm -rf build/behaviors &amp;&amp; flix test   # dual mode (default): Pure + Real
+E2E_MODE=pure flix test               # fast pure in-memory run only
+E2E_MODE=real flix test               # real SQLite/Postgres run only</code></pre>
+        </div>
+
+        <p>
+          For deeper guidance on structuring clear behaviors (one journey per behavior, one coherent outcome per <code>Behavior.action</code>, and Pure/Real parity), see <a href="https://github.com/dpraburaj/weft/blob/main/BEHAVIOR_TESTING.md" target="_blank" rel="noopener">BEHAVIOR_TESTING.md</a> in the repository.
+        </p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.24.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

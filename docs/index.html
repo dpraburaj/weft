@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Weft | A Web Framework for Flix</title>
+  <meta name="description" content="A full-featured web framework for Flix 0.82.2 built around algebraic effects, Java 21 virtual threads, and living E2E behaviors.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.24.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="notice">
+      <strong>Early alpha (v0.24.0):</strong> Weft is an experimental framework for Flix 0.82.2 and JDK 21+. APIs still move around, so treat it as a playground rather than a production dependency for now.
+    </div>
+
+    <div class="intro-row">
+      <div class="intro-copy">
+        <h1>Why another web framework?</h1>
+        <p class="lead">
+          Weft is a full-featured web framework for <strong>Flix (0.82.2)</strong> built on algebraic effects and Java 21 virtual threads.
+        </p>
+        <p>
+          Fair question. The world is not short on web frameworks. We built Weft because most web apps end up carrying too many copies of the same truth: a DI container to wire services, mock-heavy unit tests that miss real database bugs, slow container E2E suites nobody wants to run locally, and separate docs for product managers and QA that go stale a week after they are written.
+        </p>
+        <p>
+          Flix has algebraic effects built right into the language, and that changes how a web framework can work. In Weft, every side effect (the database, the clock, randomness, auth, background jobs, and your own domain stores) shows up in the type signature. Your app itself does not touch <code>IO</code>, so you can run the exact same end-to-end HTTP tests purely in memory in milliseconds, and against a real SQLite or PostgreSQL database. Those tests also generate a readable behavior portal at <code>/_behaviors</code>, so your tests and your product specs are the same thing. <a href="rationale.html">Read the full rationale →</a>
+        </p>
+      </div>
+      <img src="mascot.png" alt="Weft weaverbird mascot" class="intro-mascot" width="172" height="155">
+    </div>
+
+    <div class="meta-row">
+      <span>Flix 0.82.2+</span>
+      <span>JDK 21+</span>
+      <span>Apache 2.0</span>
+    </div>
+
+    <h2>Installing Weft</h2>
+    <div class="code-card">
+      <div class="code-bar"><span>Terminal</span></div>
+      <pre><code>flix install dpraburaj/weft</code></pre>
+    </div>
+    <p>Or add it to your <code>flix.toml</code> (<code>security = "unrestricted"</code> is needed for Undertow, virtual threads, and JDBC drivers):</p>
+    <div class="code-card">
+      <div class="code-bar"><span>flix.toml</span></div>
+      <pre><code>[dependencies]
+"github:dpraburaj/weft" = { version = "0.24.0", mount = "weft", security = "unrestricted" }</code></pre>
+    </div>
+
+    <h2>What it looks like</h2>
+    <p>
+      In Weft, an app is just a function <code>Request -&gt; Response \ ef</code>. Handlers list only the effects they actually use, middleware handles them layer by layer, and the compiler refuses to start the server if you forgot to wire something.
+    </p>
+
+    <div data-tab-group="overview">
+      <div class="code-tabs" role="tablist">
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="routing">Routing &amp; Layers</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="testing">Dual-Mode E2E</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="sql">SQL &amp; TableCodec</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="jobs">Outbox Jobs</button>
+      </div>
+
+      <div class="tab-panel active" data-panel="routing">
+        <div class="code-card">
+          <div class="code-bar"><span>src/Main.flix</span></div>
+          <pre><code class="language-flix">def createItem(): WithStatus[Json] \ {Req, HttpError, Auth, ItemStore} = {
+    Auth.requireRole("editor");
+    let body  = Req.jsonBody();
+    let title = Json.requireNonEmptyString("title", body);
+    let item  = ItemStore.create(title, Auth.userName());
+    WithStatus.WithStatus(Status.created(), Item.toJson(item))
+}
+
+let protectedApi = Router.empty()
+    |> Router.post("/items", createItem)
+    |> Router.withMiddleware(Middleware.bearerAuth(verifyToken)); // handles Auth
+
+let app: App[{ItemStore, Logger, Clock}] =
+    Router.empty()
+        |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
+        |> Router.scope("/api", protectedApi)
+        |> Router.toApp
+        |> Middleware.errorJson
+        |> Middleware.timingHeader
+        |> Middleware.requestLogger;
+
+let ioApp: App[IO] = app
+    |> Layer.provide(ItemStore.runWithDb(db))
+    |> Layer.provide(Logger.runWithIO)
+    |> Layer.provide(Clock.runWithIO)
+    |> Layer.seal;</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="testing">
+        <div class="code-card">
+          <div class="code-bar"><span>test/TestPromos.flix</span></div>
+          <pre><code class="language-flix">let runner = BehaviorRunner.make(
+    sc -> BehaviorRunner.bridgePureApp(
+        serve -> TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () -> serve(pureApp)),
+        1735689600000i64,
+        sc
+    ),
+    sc -> DbTest.withTempWalDb("store-wal", 4, db -> sc(realCtx, wireRealApp(db)))
+);
+
+@Test
+pub def testShopperAppliesPromoCode(): Unit \ {IO, Assert} =
+    runner |> BehaviorRunner.record(
+        "Cart &amp; Promotions", "Shopper", "Shopper applies WELCOME10 promo code",
+        (_ctx, app) -> region rc {
+            let s = TestSession.make(rc);
+            Behavior.action("Submit WELCOME10 coupon with auto-CSRF", () -> {
+                let _ = TestSession.get("/", app, s);
+                let r = TestSession.postFormWithCsrf("/cart/promo", ("code", "WELCOME10") :: Nil, app, s);
+                TestAssert.redirectsTo("/cart", r)
+            });
+            Behavior.action("Verify discount appears in cart", () -> {
+                let cart = TestSession.get("/cart", app, s);
+                TestAssert.ok(cart);
+                TestAssert.bodyContainsText("-$10.00", cart)
+            })
+        }
+    )</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="sql">
+        <div class="code-card">
+          <div class="code-bar"><span>src/Shared/TableCodecs.flix</span></div>
+          <pre><code class="language-flix">let notesCodec: TableCodec[Note] =
+    TableCodec.make("notes", id -> slug -> title -> { id = id, slug = slug, title = title })
+        |> TableCodec.id64("id", n -> n#id)
+        |> TableCodec.textField("slug", n -> n#slug)
+        |> TableCodec.textField("title", n -> n#title)
+        |> TableCodec.finish;
+
+let createdId = Db.transactionHttp(() ->
+    TableCodec.insertRow(notesCodec, newNote)
+        |> Insert.insertAndGetId
+);
+
+// Checks column types and nullability, and fails if any non-_weft_* SQLite table lacks a codec
+TableCodec.assertAllSqliteStrict(allTableMetas())</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="jobs">
+        <div class="code-card">
+          <div class="code-bar"><span>src/Checkout.flix</span></div>
+          <pre><code class="language-flix">Db.transactionHttp(() -> {
+    let order = OrderStore.create(input);
+    let _ = JobQueue.dispatchUnique(
+        "order-email-${order#id}",
+        "order.confirm",
+        Json.obj(("orderId", Json.int64(order#id)) :: Nil)
+    );
+    order
+});
+
+let (emails, webhookReqs) = DbTest.drainJobsRecording(db, jobRegistry);
+TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <h2>Living behaviors at <code>/_behaviors</code></h2>
+    <p>
+      Whenever you run <code>flix test</code>, Weft writes a JSON record of each E2E journey into <code>build/behaviors/</code>. Mounting <code>BehaviorUi.serve</code> turns those files into a clean page at <code>/_behaviors</code> (plus Markdown at <code>/_behaviors/spec.md</code> and Swagger UI at <code>/_docs/swagger</code>). A product manager can read the steps; an engineer can open the HTTP trace underneath.
+    </p>
+
+    <div class="behavior-sample">
+      <div class="behavior-sample-head">
+        <div>
+          <strong>Buying three accessories automatically applies Buy 2 Get 1 Free</strong><br>
+          <span style="font-size:0.82rem;color:var(--text-muted)">Area: Cart, Pricing &amp; Promotions · Persona: Shopper</span>
+        </div>
+        <div class="behavior-sample-status">Pure: pass (3ms) · Real: pass (11ms)</div>
+      </div>
+      <div class="behavior-step">
+        <div class="behavior-step-title">1. Shopper adds 3 OLED Power Meters and gets 1 free (-$64.00)</div>
+        <ul class="behavior-asserts">
+          <li>✓ Status is 200 OK</li>
+          <li>✓ Response contains "Buy 2 Get 1 Free Accessories"</li>
+          <li>✓ Response contains "-$64.00"</li>
+          <li>✓ Response contains "$128.00"</li>
+        </ul>
+        <details>
+          <summary>HTTP trace (3 requests)</summary>
+          <div>GET / -&gt; 200 (2ms)</div>
+          <div>POST /cart/items -&gt; 303 /cart (3ms)</div>
+          <div>GET /cart -&gt; 200 (2ms)</div>
+        </details>
+      </div>
+      <div class="behavior-step">
+        <div class="behavior-step-title">2. Shopper completes checkout and views order receipt</div>
+        <ul class="behavior-asserts">
+          <li>✓ Redirects to /orders/1</li>
+          <li>✓ Status is 200 OK</li>
+          <li>✓ Response contains "$128.00"</li>
+        </ul>
+        <details>
+          <summary>HTTP trace (2 requests)</summary>
+          <div>POST /checkout -&gt; 303 /orders/1 (4ms)</div>
+          <div>GET /orders/1 -&gt; 200 (2ms)</div>
+        </details>
+      </div>
+    </div>
+
+    <h2>What is included</h2>
+    <p>Weft ships with the pieces you usually end up bolting together yourself, all written as composable Flix effects:</p>
+    <table class="data-table">
+      <thead>
+        <tr><th>Area</th><th>Key Modules</th><th>What it covers</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>HTTP &amp; Routing</strong></td>
+          <td><code>Router</code>, <code>Layer</code>, <code>Req</code>, <code>Res</code>, <code>HttpError</code>, <code>Json</code>, <code>Multipart</code>, <code>StaticFiles</code>, <code>RequestStream</code></td>
+          <td>Radix-trie router, <code>Layer.provide</code> and <code>Layer.seal</code>, JSON codecs, streaming bodies, SSE, ETag/Range static files, streaming uploads.</td>
+        </tr>
+        <tr>
+          <td><strong>Views &amp; Forms</strong></td>
+          <td><code>View</code>, <code>HtmlDoc</code>, <code>Htmx</code>, <code>FormView</code>, <code>Validate</code>, <code>Accept</code>, <code>Compression</code></td>
+          <td>HTML-escaping single-pass view ADT, HTMX fragment helpers, Codec-bound form rendering with 422 errors, content negotiation, gzip/deflate.</td>
+        </tr>
+        <tr>
+          <td><strong>Auth &amp; Security</strong></td>
+          <td><code>Auth</code>, <code>OptionalAuth</code>, <code>Session</code>, <code>Csrf</code>, <code>Jwt</code>, <code>OAuth2</code>, <code>Crypto</code>, <code>Middleware</code></td>
+          <td>Bearer auth, HS256/RS256/EdDSA JWT + JWKS, OAuth2/OIDC PKCE, signed rotating sessions, CSRF, PBKDF2, CORS, CIDR rate limiting.</td>
+        </tr>
+        <tr>
+          <td><strong>Database &amp; SQL</strong></td>
+          <td><code>Db</code>, <code>Db.Sqlite</code>, <code>Db.Postgres</code>, <code>Migration</code>, <code>Weft.Sql.*</code>, <code>TableCodec</code></td>
+          <td>SQLite WAL read pool, pooled PostgreSQL, nested savepoints, reversible migrations, typed SQL builder, strict two-way SQLite schema checks.</td>
+        </tr>
+        <tr>
+          <td><strong>Jobs &amp; Scheduler</strong></td>
+          <td><code>JobQueue</code>, <code>JobStore</code>, <code>JobBackend</code>, <code>JobWorker</code>, <code>Scheduler</code></td>
+          <td>Pure, InMemory, SQLite, and Postgres (<code>SKIP LOCKED</code>) queues, transactional outbox, deduplication, backoff retries, interval and UTC cron.</td>
+        </tr>
+        <tr>
+          <td><strong>Infra &amp; Backends</strong></td>
+          <td><code>Cache</code>, <code>RateLimiter</code>, <code>Storage</code>, <code>S3Storage</code>, <code>Mailer</code>, <code>HttpClient</code>, <code>Env</code>, <code>Redis</code></td>
+          <td>Pure/InMemory/SQL/Redis cache and rate limiter, local and SigV4 S3/R2/MinIO storage, Resend/HTTP mailer, pooled JDK 21 HTTP client.</td>
+        </tr>
+        <tr>
+          <td><strong>Server &amp; Ops</strong></td>
+          <td><code>Server</code>, <code>TlsConfig</code>, <code>WebSocket</code>, <code>PubSub</code>, <code>Metrics</code>, <code>Tracing</code>, <code>Health</code></td>
+          <td>Undertow HTTP/1.1 + HTTP/2 + hot-reloading PEM TLS on virtual threads, WebSockets, PubSub, Prometheus metrics, W3C tracing, health probes.</td>
+        </tr>
+        <tr>
+          <td><strong>Testing &amp; Contracts</strong></td>
+          <td><code>Codec</code>, <code>Endpoint</code>, <code>ContractRouter</code>, <code>Behavior</code>, <code>BehaviorRunner</code>, <code>BehaviorUi</code>, <code>TestClient</code>, <code>TestSession</code>, <code>TestAssert</code>, <code>TestEffects</code>, <code>DbTest</code></td>
+          <td>Unified JSON/form codecs, OpenAPI 3.1, boundary fuzzing, dual-mode pure/real E2E runner, stateful cookie/CSRF browser, temp WAL SQLite helpers.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Try it out</h2>
+    <p>
+      Start with <a href="getting-started.html">Getting Started</a>, read <a href="rationale.html">Rationale</a> to see the thinking behind the design, or browse the six runnable projects in <a href="examples.html">Examples</a> (ranging from a small Hello World API up to a 58-table e-commerce app with 135 dual-mode behaviors).
+    </p>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.24.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

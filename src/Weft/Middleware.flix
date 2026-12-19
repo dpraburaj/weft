@@ -43,6 +43,7 @@ pub mod Weft.Middleware {
     use Weft.View
     use Time.Clock
 
+    import java.util.Objects
     import java.lang.Throwable
 
     def rethrow(ex: Throwable): a =
@@ -610,7 +611,7 @@ pub mod Weft.Middleware {
                 let errMsg = unsafe IO {
                     let rawMsg = ex.getMessage();
                     let cls = ex.getClass().getSimpleName();
-                    if (Object.isNull(rawMsg)) cls else "${cls}: ${rawMsg}"
+                    if (Objects.isNull(rawMsg)) cls else "${cls}: ${rawMsg}"
                 };
                 let errBaseAttrs =
                     ("http.method", methodStr) ::

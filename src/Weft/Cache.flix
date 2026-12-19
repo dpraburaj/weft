@@ -305,8 +305,8 @@ pub mod Weft.Cache {
         InMemoryCache.InMemoryCache(
             new ReentrantLock(),
             Int32.max(1, maxEntries),
-            Ref.fresh(Static, Map.empty()),
-            Ref.fresh(Static, Map.empty())
+            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) },
+            unsafe Write[Global] as IO { Ref.fresh(Global, Map.empty()) }
         )
 
     def withMutex(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -352,21 +352,23 @@ pub mod Weft.Cache {
         } with handler Cache {
             def getRaw(key, nowMs, k) = {
                 let found = withMutex(lock, () ->
-                    match Map.get(key, Ref.get(entriesRef)) {
-                        case None => None
-                        case Some((v, expOpt)) =>
-                            if (isExpiredOpt(nowMs, expOpt)) {
-                                Ref.transform(m -> Map.remove(key, m), entriesRef);
-                                None
-                            } else {
-                                Some(v)
-                            }
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        match Map.get(key, Ref.get(entriesRef)) {
+                            case None => None
+                            case Some((v, expOpt)) =>
+                                if (isExpiredOpt(nowMs, expOpt)) {
+                                    Ref.transform(m -> Map.remove(key, m), entriesRef);
+                                    None
+                                } else {
+                                    Some(v)
+                                }
+                        }
                     }
                 );
                 k(found)
             }
             def putRaw(key, value, expOpt, k) = {
-                withMutex(lock, () -> {
+                withMutex(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let cur = Ref.get(entriesRef);
                     let prepared = if (Map.memberOf(key, cur) or Map.size(cur) < maxEntries)
                         cur
@@ -378,19 +380,21 @@ pub mod Weft.Cache {
             }
             def forget(key, k) = {
                 withMutex(lock, () ->
-                    Ref.transform(m -> Map.remove(key, m), entriesRef)
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        Ref.transform(m -> Map.remove(key, m), entriesRef)
+                    }
                 );
                 k()
             }
             def clear(k) = {
-                withMutex(lock, () -> {
+                withMutex(lock, () -> unsafe Write[Global] as IO {
                     Ref.put(Map.empty(), entriesRef);
                     Ref.put(Map.empty(), locksRef)
                 });
                 k()
             }
             def pruneExpired(nowMs, k) = {
-                let removed = withMutex(lock, () -> {
+                let removed = withMutex(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let curE = Ref.get(entriesRef);
                     let remE = Map.filter(match (_, expOpt) -> not isExpiredOpt(nowMs, expOpt), curE);
                     let removedE = Map.size(curE) - Map.size(remE);
@@ -406,24 +410,28 @@ pub mod Weft.Cache {
             }
             def acquireLock(name, owner, expMs, nowMs, k) = {
                 let acquired = withMutex(lock, () ->
-                    match Map.get(name, Ref.get(locksRef)) {
-                        case Some((curOwner, curExp)) if nowMs < curExp and curOwner != owner =>
-                            false
-                        case _ =>
-                            Ref.transform(m -> Map.insert(name, (owner, expMs), m), locksRef);
-                            true
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        match Map.get(name, Ref.get(locksRef)) {
+                            case Some((curOwner, curExp)) if nowMs < curExp and curOwner != owner =>
+                                false
+                            case _ =>
+                                Ref.transform(m -> Map.insert(name, (owner, expMs), m), locksRef);
+                                true
+                        }
                     }
                 );
                 k(acquired)
             }
             def releaseLock(name, owner, k) = {
                 let released = withMutex(lock, () ->
-                    match Map.get(name, Ref.get(locksRef)) {
-                        case Some((curOwner, _)) if curOwner == owner =>
-                            Ref.transform(m -> Map.remove(name, m), locksRef);
-                            true
-                        case _ =>
-                            false
+                    unsafe { Read[Global], Write[Global] } as IO {
+                        match Map.get(name, Ref.get(locksRef)) {
+                            case Some((curOwner, _)) if curOwner == owner =>
+                                Ref.transform(m -> Map.remove(name, m), locksRef);
+                                true
+                            case _ =>
+                                false
+                        }
                     }
                 );
                 k(released)

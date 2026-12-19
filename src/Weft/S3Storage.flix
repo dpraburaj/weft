@@ -15,6 +15,7 @@ pub mod Weft.S3Storage {
     use Weft.StoredFile
     use Weft.Url
 
+    import java.util.Objects
     import java.net.URI
     import java.time.Instant
     import java.time.ZoneOffset
@@ -317,11 +318,13 @@ pub mod Weft.S3Storage {
 
     def hmacSha256Raw(keyBytes: Vector[Int8], message: String): Vector[Int8] =
         unsafe IO {
-            let mac = Mac.getInstance("HmacSHA256");
-            let spec = new SecretKeySpec(Vector.toArray(Static, keyBytes), "HmacSHA256");
-            mac.init(spec);
-            let out = mac.doFinal(Vector.toArray(Static, Body.utf8Bytes(message)));
-            Array.toVector(out)
+            region rc {
+                let mac = Mac.getInstance("HmacSHA256");
+                let spec = new SecretKeySpec(Vector.toArray(rc, keyBytes), "HmacSHA256");
+                mac.init(spec);
+                let out = mac.doFinal(Vector.toArray(rc, Body.utf8Bytes(message)));
+                unsafe Read[Global] as IO { Array.toVector(out) }
+            }
         }
 
     def resolveEndpointAndPath(cfg: S3Config, objectKeyOpt: Option[String]): (String, String, String) = {
@@ -331,7 +334,7 @@ pub mod Weft.S3Storage {
             let s = u.getScheme();
             let h = u.getHost();
             let p = u.getPort();
-            (if (Object.isNull(s)) "https" else s, if (Object.isNull(h)) "localhost" else h, p)
+            (if (Objects.isNull(s)) "https" else s, if (Objects.isNull(h)) "localhost" else h, p)
         };
         let effectiveHost = if (c#pathStyle) rawHost else "${c#bucket}.${rawHost}";
         let hostHeader = if (port > 0) "${effectiveHost}:${port}" else effectiveHost;

@@ -13,6 +13,7 @@ pub mod Weft.Redis {
     use Weft.SessionStore
     use Weft.Url
 
+    import java.util.Objects
     import java.io.BufferedInputStream
     import java.io.ByteArrayOutputStream
     import java.io.InputStream
@@ -101,16 +102,16 @@ pub mod Weft.Redis {
             unsafe IO {
                 let u = URI.create(String.trim(rawUrl));
                 let schemeObj = u.getScheme();
-                let scheme = if (Object.isNull(schemeObj)) "" else String.toLowerCase(schemeObj);
+                let scheme = if (Objects.isNull(schemeObj)) "" else String.toLowerCase(schemeObj);
                 if (scheme != "redis" and scheme != "rediss")
                     Err("Redis URL must start with redis:// or rediss://")
                 else {
                     let hostObj = u.getHost();
-                    let host = if (Object.isNull(hostObj) or String.isEmpty(hostObj)) "127.0.0.1" else hostObj;
+                    let host = if (Objects.isNull(hostObj) or String.isEmpty(hostObj)) "127.0.0.1" else hostObj;
                     let p = u.getPort();
                     let port = if (p > 0) p else 6379;
                     let userInfoObj = u.getRawUserInfo();
-                    let (userOpt, passOpt) = if (Object.isNull(userInfoObj) or String.isEmpty(userInfoObj)) {
+                    let (userOpt, passOpt) = if (Objects.isNull(userInfoObj) or String.isEmpty(userInfoObj)) {
                         (None, None)
                     } else {
                         match String.indexOfLeft({substr = ":"}, userInfoObj) {
@@ -123,7 +124,7 @@ pub mod Weft.Redis {
                         }
                     };
                     let pathObj = u.getPath();
-                    let db = if (Object.isNull(pathObj) or String.isEmpty(pathObj) or pathObj == "/") {
+                    let db = if (Objects.isNull(pathObj) or String.isEmpty(pathObj) or pathObj == "/") {
                         0
                     } else {
                         let stripped = match String.stripPrefix({substr = "/"}, pathObj) {
@@ -148,7 +149,7 @@ pub mod Weft.Redis {
         } catch {
             case ex: Exception =>
                 let raw = ex.getMessage();
-                Err("Invalid Redis URL: ${if (Object.isNull(raw)) "parse error" else raw}")
+                Err("Invalid Redis URL: ${if (Objects.isNull(raw)) "parse error" else raw}")
         }
 
     pub def withPassword(pass: String, cfg: RedisConfig): RedisConfig =
@@ -195,11 +196,11 @@ pub mod Weft.Redis {
         let ordered = List.reverse(Ref.get(chunks));
         let total = List.foldLeft((acc, v) -> acc + Vector.length(v), 0, ordered);
         let arr = Array.repeat(rc, total, 0i8);
-        def copyAll(off: Int32, xs: List[Vector[Int8]]): Unit \ rc = match xs {
+        def copyAll(off: Int32, xs: List[Vector[Int8]]): Unit \ Write[rc] = match xs {
             case Nil => ()
             case v :: rest =>
                 let len = Vector.length(v);
-                def copyVec(i: Int32): Unit \ rc =
+                def copyVec(i: Int32): Unit \ Write[rc] =
                     if (i >= len) ()
                     else {
                         Array.put(Vector.get(i, v), off + i, arr);
@@ -292,7 +293,7 @@ pub mod Weft.Redis {
         r#closed.set(true);
         def drain(): Unit \ IO = {
             let conn = r#idle.pollFirst();
-            if (Object.isNull(conn)) ()
+            if (Objects.isNull(conn)) ()
             else {
                 closeConn(conn);
                 drain()
@@ -667,7 +668,7 @@ pub mod Weft.Redis {
 
     def pollOrOpenConn(cfg: RedisConfig, idle: LinkedBlockingDeque[RedisConn]): Result[String, RedisConn] \ IO = {
         let entry = idle.pollFirst();
-        if (Object.isNull(entry)) {
+        if (Objects.isNull(entry)) {
             openRawConn(cfg)
         } else {
             let RedisConn.RedisConn(sock, _, _) = entry;
@@ -733,7 +734,7 @@ pub mod Weft.Redis {
         } catch {
             case ex: Exception =>
                 let raw = ex.getMessage();
-                Err("Failed to connect to Redis at ${c#host}:${c#port}: ${if (Object.isNull(raw)) "connection error" else raw}")
+                Err("Failed to connect to Redis at ${c#host}:${c#port}: ${if (Objects.isNull(raw)) "connection error" else raw}")
         }
     }
 
@@ -741,13 +742,15 @@ pub mod Weft.Redis {
         let RedisConn.RedisConn(_, bin, out) = conn;
         try {
             let encoded = encodeCommand(args);
-            out.write(Vector.toArray(Static, encoded));
+            region rc {
+                out.write(Vector.toArray(rc, encoded))
+            };
             out.flush();
             readResp(bin)
         } catch {
             case ex: Exception =>
                 let raw = ex.getMessage();
-                Err("Redis I/O error: ${if (Object.isNull(raw)) "socket error" else raw}")
+                Err("Redis I/O error: ${if (Objects.isNull(raw)) "socket error" else raw}")
         }
     }
 
@@ -764,8 +767,10 @@ pub mod Weft.Redis {
                 Err("Unexpected EOF reading RESP line")
             else if (b == 13) {
                 let next = inStream.read();
-                if (next == 10)
-                    Ok(Body.utf8String(Array.toVector(baos.toByteArray())))
+                if (next == 10) {
+                    let bytes = baos.toByteArray();
+                    Ok(Body.utf8String(unsafe Read[Global] as IO { Array.toVector(bytes) }))
+                }
                 else if (next < 0)
                     Err("Unexpected EOF after CR in RESP line")
                 else {
@@ -784,9 +789,9 @@ pub mod Weft.Redis {
     def readExactBytes(inStream: BufferedInputStream, count: Int32): Result[String, Vector[Int8]] \ IO =
         if (count <= 0)
             Ok(Vector.empty())
-        else {
-            let buf: Array[Int8, IO] = Array.repeat(Static, count, 0i8);
-            def loop(off: Int32): Result[String, Vector[Int8]] \ IO =
+        else region rc {
+            let buf: Array[Int8, rc] = Array.repeat(rc, count, 0i8);
+            def loop(off) =
                 if (off >= count)
                     Ok(Array.toVector(buf))
                 else {

@@ -17,8 +17,8 @@ mod TestOrders {
     def runPureEnv(
         now: Ref[Int64, r],
         sentEmails: Ref[List[(String, String)], r],
-        f: (Request -> Response \ {JobQueue, JobStore, Clock}) -> a \ {r, Mailer, JobQueue, JobStore, Clock, Logger, IO, Assert}
-    ): a \ {r, IO, Assert} = {
+        f: (Request -> Response \ {JobQueue, JobStore, Clock}) -> a \ {Read[r], Write[r], Mailer, JobQueue, JobStore, Clock, Logger, IO, Assert}
+    ): a \ {Read[r], Write[r], IO, Assert} = {
         let baseApp = OrderJobsApp.buildApp();
         let app: Request -> Response \ {JobQueue, JobStore, Clock} = req ->
             run { baseApp(req) } with TestEffects.runSilentLogger;

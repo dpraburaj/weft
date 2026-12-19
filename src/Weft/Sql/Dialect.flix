@@ -126,7 +126,7 @@ pub mod Weft.Sql.Dialect {
         let inSingle = Ref.fresh(rc, false);
         let inDouble = Ref.fresh(rc, false);
         let remParams = Ref.fresh(rc, params);
-        def loop(i: Int32): Unit \ rc =
+        def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
             if (i >= len) ()
             else {
                 let ch = String.charAt(i, sql);
@@ -204,7 +204,7 @@ pub mod Weft.Sql.Dialect {
         let inSingle = Ref.fresh(rc, false);
         let inDouble = Ref.fresh(rc, false);
         let idx = Ref.fresh(rc, 1);
-        def loop(i: Int32): Unit \ rc =
+        def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
             if (i >= len) ()
             else {
                 let ch = String.charAt(i, sql);

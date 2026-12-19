@@ -366,7 +366,7 @@ pub mod Weft.View {
 
     // --- Single-Pass Streaming Renderer (Zero Effect Overhead) ---
 
-    def renderNode(v: View, sb: StringBuilder[r]): Unit \ r = match v {
+    def renderNode(v: View, sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = match v {
         case View.Empty           => ()
         case View.Text(s)         => appendEscaped(s, sb)
         case View.Raw(s)          => StringBuilder.appendString(s, sb)
@@ -390,7 +390,7 @@ pub mod Weft.View {
             StringBuilder.append('>', sb)
     }
 
-    def renderVectorChildren(items: Vector[View], sb: StringBuilder[r]): Unit \ r = {
+    def renderVectorChildren(items: Vector[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = {
         let len = Vector.length(items);
         def loop(i) =
             if (i >= len) ()
@@ -401,20 +401,20 @@ pub mod Weft.View {
         loop(0)
     }
 
-    def renderListChildren(items: List[View], sb: StringBuilder[r]): Unit \ r = match items {
+    def renderListChildren(items: List[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = match items {
         case Nil => ()
         case x :: rest =>
             renderNode(x, sb);
             renderListChildren(rest, sb)
     }
 
-    def writeAttrs(items: Vector[View], sb: StringBuilder[r]): Unit \ r = {
+    def writeAttrs(items: Vector[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = {
         let openedClass = writeVectorClasses(items, false, sb);
         if (openedClass) StringBuilder.append('"', sb) else ();
         writeVectorNonClassAttrs(items, sb)
     }
 
-    def writeVectorClasses(items: Vector[View], opened: Bool, sb: StringBuilder[r]): Bool \ r = {
+    def writeVectorClasses(items: Vector[View], opened: Bool, sb: StringBuilder[r]): Bool \ {Read[r], Write[r]} = {
         let len = Vector.length(items);
         def loop(i, isOpen) =
             if (i >= len) isOpen
@@ -425,14 +425,14 @@ pub mod Weft.View {
         loop(0, opened)
     }
 
-    def writeListClasses(items: List[View], opened: Bool, sb: StringBuilder[r]): Bool \ r = match items {
+    def writeListClasses(items: List[View], opened: Bool, sb: StringBuilder[r]): Bool \ {Read[r], Write[r]} = match items {
         case Nil => opened
         case x :: rest =>
             let nextOpen = writeNodeClasses(x, opened, sb);
             writeListClasses(rest, nextOpen, sb)
     }
 
-    def writeNodeClasses(v: View, opened: Bool, sb: StringBuilder[r]): Bool \ r = match v {
+    def writeNodeClasses(v: View, opened: Bool, sb: StringBuilder[r]): Bool \ {Read[r], Write[r]} = match v {
         case View.Class(c) =>
             if (opened) StringBuilder.append(' ', sb)
             else StringBuilder.appendString(" class=\"", sb);
@@ -452,7 +452,7 @@ pub mod Weft.View {
         case _                  => opened
     }
 
-    def writeVectorNonClassAttrs(items: Vector[View], sb: StringBuilder[r]): Unit \ r = {
+    def writeVectorNonClassAttrs(items: Vector[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = {
         let len = Vector.length(items);
         def loop(i) =
             if (i >= len) ()
@@ -463,14 +463,14 @@ pub mod Weft.View {
         loop(0)
     }
 
-    def writeListNonClassAttrs(items: List[View], sb: StringBuilder[r]): Unit \ r = match items {
+    def writeListNonClassAttrs(items: List[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = match items {
         case Nil => ()
         case x :: rest =>
             writeNodeNonClassAttrs(x, sb);
             writeListNonClassAttrs(rest, sb)
     }
 
-    def writeNodeNonClassAttrs(v: View, sb: StringBuilder[r]): Unit \ r = match v {
+    def writeNodeNonClassAttrs(v: View, sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = match v {
         case View.Attr(k, vOpt) if k != "class" =>
             StringBuilder.append(' ', sb);
             StringBuilder.appendString(k, sb);
@@ -498,13 +498,13 @@ pub mod Weft.View {
         loop(0)
     }
 
-    def appendEscaped(s: String, sb: StringBuilder[r]): Unit \ r =
+    def appendEscaped(s: String, sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} =
         if (not needsEscape(s))
             StringBuilder.appendString(s, sb)
         else
             appendEscapedSlow(s, sb)
 
-    def appendEscapedSlow(s: String, sb: StringBuilder[r]): Unit \ r = {
+    def appendEscapedSlow(s: String, sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = {
         let len = String.length(s);
         def loop(i) =
             if (i >= len) ()

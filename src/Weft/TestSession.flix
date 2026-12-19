@@ -60,7 +60,7 @@ pub mod Weft.TestSession {
     /// Redirect following defaults to `false` (enable with `TestSession.withFollowRedirects(true)`).
     /// Exchange recording defaults to `false` (enable with `TestSession.withRecording(true)`).
     ///
-    pub def make(rc: Region[r]): TestSession[r] \ r =
+    pub def make(rc: Region[r]): TestSession[r] \ Write[r] =
         TestSession.TestSession({
             cookies         = Ref.fresh(rc, Map.empty()),
             defaultHeaders  = Ref.fresh(rc, Headers.empty()),
@@ -79,7 +79,7 @@ pub mod Weft.TestSession {
     ///
     /// Enables or disables automatic redirect following (`301`/`302`/`303`/`307`/`308`).
     ///
-    pub def withFollowRedirects(enabled: Bool, s: TestSession[r]): TestSession[r] \ r = {
+    pub def withFollowRedirects(enabled: Bool, s: TestSession[r]): TestSession[r] \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(enabled, st#followRedirects);
         s
@@ -88,7 +88,7 @@ pub mod Weft.TestSession {
     ///
     /// Sets the maximum number of redirect hops before returning the last redirect response.
     ///
-    pub def withMaxRedirects(n: Int32, s: TestSession[r]): TestSession[r] \ r = {
+    pub def withMaxRedirects(n: Int32, s: TestSession[r]): TestSession[r] \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Int32.max(0, n), st#maxRedirects);
         s
@@ -97,7 +97,7 @@ pub mod Weft.TestSession {
     ///
     /// Sets a default header attached to every subsequent request unless overridden per-request.
     ///
-    pub def withHeader(name: String, value: String, s: TestSession[r]): TestSession[r] \ r = {
+    pub def withHeader(name: String, value: String, s: TestSession[r]): TestSession[r] \ {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         Ref.transform(h -> Headers.set(name, value, h), st#defaultHeaders);
         s
@@ -106,13 +106,13 @@ pub mod Weft.TestSession {
     ///
     /// Sets a default `Authorization: Bearer <token>` header on the session.
     ///
-    pub def withBearer(token: String, s: TestSession[r]): TestSession[r] \ r =
+    pub def withBearer(token: String, s: TestSession[r]): TestSession[r] \ {Read[r], Write[r]} =
         withHeader("Authorization", "Bearer ${token}", s)
 
     ///
     /// Removes a single default header (case-insensitive) from the session.
     ///
-    pub def withoutHeader(name: String, s: TestSession[r]): TestSession[r] \ r = {
+    pub def withoutHeader(name: String, s: TestSession[r]): TestSession[r] \ {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         Ref.transform(h -> Headers.remove(name, h), st#defaultHeaders);
         s
@@ -122,7 +122,7 @@ pub mod Weft.TestSession {
     /// Sets a simulated client peer IP (`Request.remoteAddr`) attached to every request
     /// unless overridden per-request (useful for rate-limiter and proxy tests).
     ///
-    pub def withRemoteAddr(ip: String, s: TestSession[r]): TestSession[r] \ r = {
+    pub def withRemoteAddr(ip: String, s: TestSession[r]): TestSession[r] \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Some(ip), st#remoteAddr);
         s
@@ -131,7 +131,7 @@ pub mod Weft.TestSession {
     ///
     /// Removes all default headers from the session.
     ///
-    pub def clearHeaders(s: TestSession[r]): Unit \ r = {
+    pub def clearHeaders(s: TestSession[r]): Unit \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Headers.empty(), st#defaultHeaders)
     }
@@ -140,7 +140,7 @@ pub mod Weft.TestSession {
     /// Resets cookies, cached CSRF token, default headers, remoteAddr, and last URL/response
     /// (simulates opening a fresh browser session).
     ///
-    pub def reset(s: TestSession[r]): Unit \ r = {
+    pub def reset(s: TestSession[r]): Unit \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Map.empty(), st#cookies);
         Ref.put(Headers.empty(), st#defaultHeaders);
@@ -157,7 +157,7 @@ pub mod Weft.TestSession {
     /// Enables or disables recording of HTTP request/response exchanges on `s`
     /// (useful for inspecting request/response exchanges in E2E tests and `Weft.Behavior`).
     ///
-    pub def withRecording(enabled: Bool, s: TestSession[r]): TestSession[r] \ r = {
+    pub def withRecording(enabled: Bool, s: TestSession[r]): TestSession[r] \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(enabled, st#recording);
         s
@@ -166,7 +166,7 @@ pub mod Weft.TestSession {
     ///
     /// Returns all recorded `HttpExchange`s in chronological order without clearing them.
     ///
-    pub def exchanges(s: TestSession[r]): List[HttpExchange] \ r = {
+    pub def exchanges(s: TestSession[r]): List[HttpExchange] \ Read[r] = {
         let TestSession.TestSession(st) = s;
         List.reverse(Ref.get(st#exchanges))
     }
@@ -174,7 +174,7 @@ pub mod Weft.TestSession {
     ///
     /// Returns all recorded `HttpExchange`s in chronological order and clears the buffer.
     ///
-    pub def drainExchanges(s: TestSession[r]): List[HttpExchange] \ r = {
+    pub def drainExchanges(s: TestSession[r]): List[HttpExchange] \ {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         let captured = List.reverse(Ref.get(st#exchanges));
         Ref.put(Nil, st#exchanges);
@@ -184,7 +184,7 @@ pub mod Weft.TestSession {
     ///
     /// Clears any recorded `HttpExchange`s buffered on `s`.
     ///
-    pub def clearExchanges(s: TestSession[r]): Unit \ r = {
+    pub def clearExchanges(s: TestSession[r]): Unit \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Nil, st#exchanges)
     }
@@ -326,25 +326,25 @@ pub mod Weft.TestSession {
 
     // --- Cookie Jar Inspection & Manipulation ---
 
-    pub def cookies(s: TestSession[r]): Map[String, String] \ r = {
+    pub def cookies(s: TestSession[r]): Map[String, String] \ Read[r] = {
         let TestSession.TestSession(st) = s;
         Ref.get(st#cookies)
     }
 
-    pub def cookie(name: String, s: TestSession[r]): Option[String] \ r =
+    pub def cookie(name: String, s: TestSession[r]): Option[String] \ Read[r] =
         Map.get(name, cookies(s))
 
-    pub def setCookie(name: String, value: String, s: TestSession[r]): Unit \ r = {
+    pub def setCookie(name: String, value: String, s: TestSession[r]): Unit \ {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         Ref.transform(m -> Map.insert(name, value, m), st#cookies)
     }
 
-    pub def deleteCookie(name: String, s: TestSession[r]): Unit \ r = {
+    pub def deleteCookie(name: String, s: TestSession[r]): Unit \ {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         Ref.transform(m -> Map.remove(name, m), st#cookies)
     }
 
-    pub def clearCookies(s: TestSession[r]): Unit \ r = {
+    pub def clearCookies(s: TestSession[r]): Unit \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Map.empty(), st#cookies)
     }
@@ -355,7 +355,7 @@ pub mod Weft.TestSession {
     /// Returns the most recent CSRF token automatically extracted from an HTML
     /// response (`<meta name="csrf-token" content="...">` or `<input name="_csrf" value="...">`).
     ///
-    pub def csrfToken(s: TestSession[r]): Option[String] \ r = {
+    pub def csrfToken(s: TestSession[r]): Option[String] \ Read[r] = {
         let TestSession.TestSession(st) = s;
         Ref.get(st#csrfToken)
     }
@@ -363,7 +363,7 @@ pub mod Weft.TestSession {
     ///
     /// Explicitly sets the cached CSRF token used by `*WithCsrf` helpers.
     ///
-    pub def setCsrfToken(token: String, s: TestSession[r]): Unit \ r = {
+    pub def setCsrfToken(token: String, s: TestSession[r]): Unit \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(Some(token), st#csrfToken)
     }
@@ -371,7 +371,7 @@ pub mod Weft.TestSession {
     ///
     /// Clears the cached CSRF token.
     ///
-    pub def clearCsrfToken(s: TestSession[r]): Unit \ r = {
+    pub def clearCsrfToken(s: TestSession[r]): Unit \ Write[r] = {
         let TestSession.TestSession(st) = s;
         Ref.put(None, st#csrfToken)
     }
@@ -382,7 +382,7 @@ pub mod Weft.TestSession {
     /// Returns the URL (path + optional `?query`) of the most recently executed request
     /// (including the final target of any followed redirects).
     ///
-    pub def lastUrl(s: TestSession[r]): Option[String] \ r = {
+    pub def lastUrl(s: TestSession[r]): Option[String] \ Read[r] = {
         let TestSession.TestSession(st) = s;
         Ref.get(st#lastUrl)
     }
@@ -390,7 +390,7 @@ pub mod Weft.TestSession {
     ///
     /// Returns the most recently received `Response`, if any request has been sent.
     ///
-    pub def lastResponse(s: TestSession[r]): Option[Response] \ r = {
+    pub def lastResponse(s: TestSession[r]): Option[Response] \ Read[r] = {
         let TestSession.TestSession(st) = s;
         Ref.get(st#lastResponse)
     }
@@ -401,7 +401,7 @@ pub mod Weft.TestSession {
     /// Sends `req` through `app` with stored cookies and default headers, updating the
     /// cookie jar from any `Set-Cookie` response headers and following redirects if enabled.
     ///
-    pub def send(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + r = {
+    pub def send(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         if (Ref.get(st#followRedirects))
             sendFollowing(req, app, s)
@@ -412,7 +412,7 @@ pub mod Weft.TestSession {
     ///
     /// Sends `req` through `app` without following redirects (still updates cookies and cached CSRF token).
     ///
-    pub def sendNoRedirect(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + r = {
+    pub def sendNoRedirect(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         let prepared = attachSessionState(req, s);
         let reqUrl = formatRequestUrl(prepared);
@@ -438,10 +438,10 @@ pub mod Weft.TestSession {
     /// Sends `req` through `app` and follows redirects (`301`/`302`/`303`/`307`/`308`)
     /// up to `maxRedirects`, persisting cookies and CSRF tokens seen on every hop.
     ///
-    pub def sendFollowing(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + r = {
+    pub def sendFollowing(req: Request, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         let maxHops = Ref.get(st#maxRedirects);
-        def loop(curReq: Request, hopsRemaining: Int32): Response \ ef + r = {
+        def loop(curReq: Request, hopsRemaining: Int32): Response \ ef + {Read[r], Write[r]} = {
             let res = sendNoRedirect(curReq, app, s);
             let code = Status.code(Response.status(res));
             if (isRedirectCode(code) and hopsRemaining > 0) {
@@ -472,7 +472,7 @@ pub mod Weft.TestSession {
     /// HTMX `HX-Redirect` headers, continuing through any subsequent redirect chain up to
     /// `maxRedirects`. Returns `res` unchanged if it is not a redirect.
     ///
-    pub def follow(res: Response, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def follow(res: Response, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         match redirectLocation(res) {
             case Some(loc) => sendFollowing(Request.get(loc), app, s)
             case None      => res
@@ -482,7 +482,7 @@ pub mod Weft.TestSession {
     /// Follows at most one redirect hop from `res` (`Location` on 3xx, or `HX-Redirect`),
     /// returning `res` unchanged if it is not a redirect.
     ///
-    pub def followOnce(res: Response, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def followOnce(res: Response, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         match redirectLocation(res) {
             case Some(loc) => sendNoRedirect(Request.get(loc), app, s)
             case None      => res
@@ -492,12 +492,12 @@ pub mod Weft.TestSession {
     /// Sends `GET path` and follows any redirect chain regardless of the session's
     /// `followRedirects` setting.
     ///
-    pub def getFollowing(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def getFollowing(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         sendFollowing(Request.get(path), app, s)
 
     // --- Ergonomic HTTP Verb Helpers ---
 
-    pub def get(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def get(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.get(path), app, s)
 
     ///
@@ -508,22 +508,22 @@ pub mod Weft.TestSession {
         params: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(Request.get(appendQuery(path, params)), app, s)
 
-    pub def head(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def head(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.head(path), app, s)
 
-    pub def delete(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def delete(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.delete(path), app, s)
 
     ///
     /// Sends `DELETE path` attaching the cached CSRF token in `X-CSRF-Token` when present.
     ///
-    pub def deleteWithCsrf(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def deleteWithCsrf(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(attachCsrfHeader(Request.delete(path), s), app, s)
 
-    pub def postText(path: String, body: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postText(path: String, body: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", "text/plain")
@@ -538,7 +538,7 @@ pub mod Weft.TestSession {
         data: Vector[Int8],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", contentType)
@@ -552,7 +552,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/x-www-form-urlencoded")
@@ -570,7 +570,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         postForm(path, injectCsrfField(fields, s), app, s)
 
     pub def postMultipart(
@@ -579,7 +579,7 @@ pub mod Weft.TestSession {
         files: List[UploadedFile],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r = {
+    ): Response \ ef + {Read[r], Write[r]} = {
         let boundary = "WeftSessionBoundary7MA4YWxkTrZu0gW";
         let payload = Multipart.encode(boundary, fields, files);
         send(
@@ -601,7 +601,7 @@ pub mod Weft.TestSession {
         files: List[UploadedFile],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         postMultipart(path, injectCsrfField(fields, s), files, app, s)
 
     // --- JSON Helpers ---
@@ -609,16 +609,16 @@ pub mod Weft.TestSession {
     ///
     /// Sends `GET path` with `Accept: application/json`.
     ///
-    pub def getJson(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def getJson(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.get(path) |> Request.withHeader("Accept", "application/json"), app, s)
 
     ///
     /// Sends `DELETE path` with `Accept: application/json`.
     ///
-    pub def deleteJson(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def deleteJson(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.delete(path) |> Request.withHeader("Accept", "application/json"), app, s)
 
-    pub def postJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -631,7 +631,7 @@ pub mod Weft.TestSession {
     ///
     /// Sends `POST path` with a pre-encoded JSON string body (`Content-Type: application/json`).
     ///
-    pub def postJsonString(path: String, rawJson: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postJsonString(path: String, rawJson: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -644,19 +644,19 @@ pub mod Weft.TestSession {
     ///
     /// Sends a GraphQL query/mutation to `/graphql` via `POST` with properly JSON-encoded `{"query": ...}`.
     ///
-    pub def postGraphQl(gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postGraphQl(gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         postGraphQlAt("/graphql", gqlQuery, app, s)
 
     ///
     /// Sends a GraphQL query/mutation to `path` via `POST` with properly JSON-encoded `{"query": ...}`.
     ///
-    pub def postGraphQlAt(path: String, gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postGraphQlAt(path: String, gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         postJson(path, Json.obj(("query", Json.str(gqlQuery)) :: Nil), app, s)
 
     ///
     /// Sends a one-shot `GET path` with `Authorization: Bearer <token>` without mutating session default headers.
     ///
-    pub def getBearer(path: String, token: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def getBearer(path: String, token: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.get(path)
                 |> Request.withHeader("Authorization", "Bearer ${token}")
@@ -669,7 +669,7 @@ pub mod Weft.TestSession {
     /// Sends a one-shot `POST path` with `Authorization: Bearer <token>` and a raw JSON string body
     /// without mutating session default headers.
     ///
-    pub def postBearerJson(path: String, token: String, rawJson: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postBearerJson(path: String, token: String, rawJson: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Authorization", "Bearer ${token}")
@@ -689,7 +689,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r = {
+    ): Response \ ef + {Read[r], Write[r]} = {
         let _ = get(loginPath, app, s);
         postFormWithCsrf(loginPath, fields, app, s)
     }
@@ -722,7 +722,7 @@ pub mod Weft.TestSession {
     ///
     /// Like `postJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
     ///
-    pub def postJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def postJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -733,7 +733,7 @@ pub mod Weft.TestSession {
             s
         )
 
-    pub def putJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def putJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.put(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -746,7 +746,7 @@ pub mod Weft.TestSession {
     ///
     /// Like `putJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
     ///
-    pub def putJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def putJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.put(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -757,7 +757,7 @@ pub mod Weft.TestSession {
             s
         )
 
-    pub def patchJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def patchJson(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.patch(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -770,7 +770,7 @@ pub mod Weft.TestSession {
     ///
     /// Like `patchJson`, also attaching the cached CSRF token in `X-CSRF-Token` when present.
     ///
-    pub def patchJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def patchJsonWithCsrf(path: String, payload: Json, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.patch(path)
                 |> Request.withHeader("Content-Type", "application/json")
@@ -786,7 +786,7 @@ pub mod Weft.TestSession {
     ///
     /// Sends an HTMX `GET path` request (`HX-Request: true`).
     ///
-    pub def hxGet(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def hxGet(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.get(path) |> Request.withHeader("HX-Request", "true"), app, s)
 
     ///
@@ -797,7 +797,7 @@ pub mod Weft.TestSession {
         params: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(Request.get(appendQuery(path, params)) |> Request.withHeader("HX-Request", "true"), app, s)
 
     ///
@@ -809,7 +809,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -828,7 +828,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.post(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -847,7 +847,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         hxPostFormWithCsrf(path, fields, app, s)
 
     ///
@@ -858,7 +858,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.put(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -876,7 +876,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.put(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -895,7 +895,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.patch(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -913,7 +913,7 @@ pub mod Weft.TestSession {
         fields: List[(String, String)],
         app: App[ef],
         s: TestSession[r]
-    ): Response \ ef + r =
+    ): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.patch(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -927,14 +927,14 @@ pub mod Weft.TestSession {
     ///
     /// Sends an HTMX `DELETE path` request (`HX-Request: true`) without auto-CSRF.
     ///
-    pub def hxDelete(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def hxDelete(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(Request.delete(path) |> Request.withHeader("HX-Request", "true"), app, s)
 
     ///
     /// Sends an HTMX `DELETE path` request (`HX-Request: true`) and automatically attaches
     /// the cached CSRF token in `X-CSRF-Token` when present.
     ///
-    pub def hxDeleteWithCsrf(path: String, app: App[ef], s: TestSession[r]): Response \ ef + r =
+    pub def hxDeleteWithCsrf(path: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
         send(
             Request.delete(path)
                 |> Request.withHeader("HX-Request", "true")
@@ -973,7 +973,7 @@ pub mod Weft.TestSession {
             }
     }
 
-    def injectCsrfField(fields: List[(String, String)], s: TestSession[r]): List[(String, String)] \ r =
+    def injectCsrfField(fields: List[(String, String)], s: TestSession[r]): List[(String, String)] \ Read[r] =
         if (List.exists(match (k, _) -> k == "_csrf", fields))
             fields
         else
@@ -982,7 +982,7 @@ pub mod Weft.TestSession {
                 case None      => fields
             }
 
-    def attachCsrfHeader(req: Request, s: TestSession[r]): Request \ r =
+    def attachCsrfHeader(req: Request, s: TestSession[r]): Request \ Read[r] =
         if (Option.nonEmpty(Request.header("X-CSRF-Token", req)))
             req
         else
@@ -991,7 +991,7 @@ pub mod Weft.TestSession {
                 case None      => req
             }
 
-    def absorbCsrfToken(res: Response, s: TestSession[r]): Unit \ r =
+    def absorbCsrfToken(res: Response, s: TestSession[r]): Unit \ Write[r] =
         match Response.bodyValue(res) {
             case Body.Text(_) =>
                 match TestClient.extractCsrfToken(res) {
@@ -1017,7 +1017,7 @@ pub mod Weft.TestSession {
         if (String.isEmpty(q)) p else "${p}?${q}"
     }
 
-    def attachSessionState(req: Request, s: TestSession[r]): Request \ r = {
+    def attachSessionState(req: Request, s: TestSession[r]): Request \ Read[r] = {
         let TestSession.TestSession(st) = s;
         // Merge default headers under explicit request headers (request wins)
         let mergedHeaders = Headers.merge(Ref.get(st#defaultHeaders), Request.headers(req));
@@ -1035,7 +1035,7 @@ pub mod Weft.TestSession {
         , r2, jar)
     }
 
-    def absorbCookies(res: Response, s: TestSession[r]): Unit \ r = {
+    def absorbCookies(res: Response, s: TestSession[r]): Unit \ {Read[r], Write[r]} = {
         let TestSession.TestSession(st) = s;
         let setCookies = Headers.getAll("Set-Cookie", Response.headers(res));
         List.forEach(rawHeader -> {

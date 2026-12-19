@@ -35,14 +35,17 @@ mod TestUpstreamTesting {
     use Weft.TestSession
     use Weft.Tracing
 
+    import java.util.Objects
     import java.io.{File => JFile}
     import java.lang.System
 
     def cleanupDir(dir: String): Unit \ IO = {
         let d = new JFile(dir);
         let files = d.listFiles();
-        if (not Object.isNull(files)) {
-            Array.forEach(f -> { let _ = f.delete(); () }, files)
+        if (not Objects.isNull(files)) {
+            unsafe Read[Global] as IO {
+                Array.forEach(f -> { let _ = f.delete(); () }, files)
+            }
         } else ();
         let _ = d.delete();
         ()

@@ -5,6 +5,7 @@ pub mod Weft.Db.Jdbc {
     use Weft.Row
     use Weft.SqlValue
 
+    import java.util.Objects
     import java.lang.Exception
     import java.lang.Throwable
     import java.sql.Connection
@@ -37,7 +38,7 @@ pub mod Weft.Db.Jdbc {
         pinnedConn: Ref[Option[Connection], r],
         connBroken: Ref[Bool, r],
         action: Connection -> Result[(DbErrorKind, String), b] \ IO
-    ): Result[(DbErrorKind, String), b] \ {r, IO} =
+    ): Result[(DbErrorKind, String), b] \ {Read[r], Write[r], IO} =
         match Ref.get(pinnedConn) {
             case Some(conn) =>
                 let res = action(conn);
@@ -60,7 +61,7 @@ pub mod Weft.Db.Jdbc {
             let connBroken: Ref[Bool, rc] = Ref.fresh(rc, false);
             let txDepth: Ref[Int32, rc] = Ref.fresh(rc, 0);
 
-            def finishOuterConn(conn: Connection): Unit \ {rc, IO} = {
+            def finishOuterConn(conn: Connection): Unit \ {Read[rc], Write[rc], IO} = {
                 let broken = Ref.get(connBroken);
                 Ref.put(None, pinnedConn);
                 Ref.put(false, connBroken);
@@ -71,7 +72,7 @@ pub mod Weft.Db.Jdbc {
                     ConnectionPool.release(pool, conn)
             };
 
-            def cleanupLeakedTx(): Unit \ {rc, IO} =
+            def cleanupLeakedTx(): Unit \ {Read[rc], Write[rc], IO} =
                 match Ref.get(pinnedConn) {
                     case None => ()
                     case Some(conn) =>
@@ -471,7 +472,9 @@ pub mod Weft.Db.Jdbc {
                     case SqlValue.SqlText(s)  => ps.setString(idx, s)
                     case SqlValue.SqlBool(b)  =>
                         if (boolAsInt) ps.setInt(idx, if (b) 1 else 0) else ps.setBoolean(idx, b)
-                    case SqlValue.SqlBlob(bs) => ps.setBytes(idx, Vector.toArray(Static, bs))
+                    case SqlValue.SqlBlob(bs) => region rc {
+                        ps.setBytes(idx, Vector.toArray(rc, bs))
+                    }
                 };
                 loop(idx + 1, tl)
         };
@@ -499,7 +502,7 @@ pub mod Weft.Db.Jdbc {
             else {
                 let colName = meta.getColumnLabel(idx);
                 let obj = rs.getObject(idx);
-                let sqlVal = if (Object.isNull(obj))
+                let sqlVal = if (Objects.isNull(obj))
                     SqlValue.SqlNull
                 else
                     match obj.getClass().getName() {
@@ -510,7 +513,9 @@ pub mod Weft.Db.Jdbc {
                         case "java.lang.Float"      => SqlValue.SqlFloat(rs.getDouble(idx))
                         case "java.math.BigDecimal" => SqlValue.SqlFloat(rs.getDouble(idx))
                         case "java.lang.Boolean"    => SqlValue.SqlBool(rs.getBoolean(idx))
-                        case "[B"                   => SqlValue.SqlBlob(Array.toVector(rs.getBytes(idx)))
+                        case "[B"                   =>
+                            let bs = rs.getBytes(idx);
+                            SqlValue.SqlBlob(unsafe Read[Global] as IO { Array.toVector(bs) })
                         case _                      => SqlValue.SqlText(rs.getString(idx))
                     };
                 loopCols(idx + 1, (colName, sqlVal) :: acc)
@@ -525,9 +530,9 @@ pub mod Weft.Db.Jdbc {
     ///
     pub def classifySqlException(ex: SQLException): (DbErrorKind, String) = {
         let rawMsg = ex.getMessage();
-        let msg = if (Object.isNull(rawMsg)) "SQL error" else rawMsg;
+        let msg = if (Objects.isNull(rawMsg)) "SQL error" else rawMsg;
         let stateObj = unsafe IO { ex.getSQLState() };
-        let state = if (Object.isNull(stateObj)) "" else stateObj;
+        let state = if (Objects.isNull(stateObj)) "" else stateObj;
         let upper = String.toUpperCase(msg);
         if (String.startsWith({prefix = "23"}, state) or String.contains({substr = "CONSTRAINT"}, upper))
             (DbErrorKind.ConstraintViolation, msg)

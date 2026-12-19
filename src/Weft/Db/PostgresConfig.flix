@@ -3,6 +3,7 @@ pub mod Weft.Db.PostgresConfig {
     use Weft.Db.PostgresConfig
     use Weft.Url
 
+    import java.util.Objects
     import java.lang.Exception
     import java.net.URI
 
@@ -85,23 +86,23 @@ pub mod Weft.Db.PostgresConfig {
                 unsafe IO {
                     let uri = URI.create(trimmed);
                     let hostObj = uri.getHost();
-                    if (Object.isNull(hostObj) or String.isEmpty(hostObj))
+                    if (Objects.isNull(hostObj) or String.isEmpty(hostObj))
                         Err("Missing host in DATABASE_URL")
                     else {
                         let rawPort = uri.getPort();
                         let portNum = if (rawPort > 0) rawPort else 5432;
                         let rawPath = uri.getPath();
-                        let dbName = if (Object.isNull(rawPath)) "" else stripLeadingSlash(rawPath);
+                        let dbName = if (Objects.isNull(rawPath)) "" else stripLeadingSlash(rawPath);
                         if (String.isEmpty(dbName))
                             Err("Missing database name in DATABASE_URL")
                         else {
                             let userInfoObj = uri.getRawUserInfo();
-                            let (user, pass) = if (Object.isNull(userInfoObj))
+                            let (user, pass) = if (Objects.isNull(userInfoObj))
                                 ("", "")
                             else
                                 parseUserInfo(userInfoObj);
                             let rawQueryObj = uri.getRawQuery();
-                            let queryStr = if (Object.isNull(rawQueryObj)) "" else rawQueryObj;
+                            let queryStr = if (Objects.isNull(rawQueryObj)) "" else rawQueryObj;
                             let queryParams = Url.parseQuery(queryStr);
                             let sslOpt = Map.get("sslmode", queryParams);
                             let jdbc = if (String.isEmpty(queryStr))
@@ -124,7 +125,7 @@ pub mod Weft.Db.PostgresConfig {
             } catch {
                 case ex: Exception =>
                     let rawMsg = ex.getMessage();
-                    Err("Invalid DATABASE_URL: ${if (Object.isNull(rawMsg)) "malformed URI" else rawMsg}")
+                    Err("Invalid DATABASE_URL: ${if (Objects.isNull(rawMsg)) "malformed URI" else rawMsg}")
             }
     }
 

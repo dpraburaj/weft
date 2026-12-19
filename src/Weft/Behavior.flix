@@ -6,6 +6,7 @@ pub mod Weft.Behavior {
     use Weft.Response
     use Weft.Status
 
+    import java.util.Objects
     import java.io.{File => JFile}
     import java.lang.Exception
     import java.lang.{Object => JObject}
@@ -91,7 +92,7 @@ pub mod Weft.Behavior {
     ///
     pub def configuredMode(): String \ IO = {
         let raw = System.getenv("E2E_MODE");
-        if (Object.isNull(raw)) "both"
+        if (Objects.isNull(raw)) "both"
         else String.toLowerCase(String.trim(raw))
     }
 
@@ -112,7 +113,7 @@ pub mod Weft.Behavior {
         let sb = StringBuilder.empty(rc);
         let lower = String.toLowerCase(String.trim(s));
         let len = String.length(lower);
-        def loop(i: Int32, lastDash: Bool): Unit \ rc =
+        def loop(i: Int32, lastDash: Bool): Unit \ {Read[rc], Write[rc]} =
             if (i >= len) ()
             else {
                 let c = String.charAt(i, lower);
@@ -155,7 +156,7 @@ pub mod Weft.Behavior {
 
     def activeStateIO(): Option[RecordingState] \ IO = {
         let raw = System.getProperties().get(unchecked_cast(threadRecKey() as JObject));
-        if (Object.isNull(raw)) None
+        if (Objects.isNull(raw)) None
         else Some(unchecked_cast(raw as RecordingState))
     }
 
@@ -582,9 +583,9 @@ pub mod Weft.Behavior {
             if (not d.exists() or not d.isDirectory()) Nil
             else {
                 let arr = d.listFiles();
-                if (Object.isNull(arr)) Nil
+                if (Objects.isNull(arr)) Nil
                 else {
-                    let files = Array.toList(arr);
+                    let files = unsafe Read[Global] as IO { Array.toList(arr) };
                     files
                         |> List.filter(f -> f.isFile() and String.endsWith({suffix = ".json"}, f.getName()))
                         |> List.filterMap(f ->

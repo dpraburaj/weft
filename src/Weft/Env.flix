@@ -2,6 +2,7 @@ pub mod Weft.Env {
     use Weft.Env
     use Weft.Validate
 
+    import java.util.Objects
     import java.lang.System
 
     ///
@@ -140,7 +141,7 @@ pub mod Weft.Env {
         } with handler Env {
             def getVar(name, k) = {
                 let raw = System.getenv(name);
-                let opt = if (Object.isNull(raw)) None else Some(raw);
+                let opt = if (Objects.isNull(raw)) None else Some(raw);
                 k(opt)
             }
         }
@@ -154,7 +155,7 @@ pub mod Weft.Env {
         } with handler Env {
             def getVar(name, k) = {
                 let raw = System.getenv(name);
-                let opt = if (Object.isNull(raw)) Map.get(name, defaults) else Some(raw);
+                let opt = if (Objects.isNull(raw)) Map.get(name, defaults) else Some(raw);
                 k(opt)
             }
         }

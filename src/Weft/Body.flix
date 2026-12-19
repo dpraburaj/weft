@@ -153,11 +153,12 @@ pub mod Weft.Body {
         case Body.Stream(fn) =>
             let out = new ByteArrayOutputStream();
             let writer = StreamWriter.make(
-                bs -> out.write(Vector.toArray(Static, bs)),
-                () -> ()
+                bs -> region rc { out.write(Vector.toArray(rc, bs)) },
+                () -> checked_ecast(())
             );
             fn(writer);
-            Array.toVector(out.toByteArray())
+            let raw = out.toByteArray();
+            unsafe Read[Global] as IO { Array.toVector(raw) }
         case other =>
             asBytes(other)
     }
@@ -175,7 +176,7 @@ pub mod Weft.Body {
         if (String.isEmpty(s))
             Vector.empty()
         else
-            unsafe IO {
+            unsafe { Read[Global], IO } {
                 let arr = s.getBytes(StandardCharsets.UTF_8);
                 Array.toVector(arr)
             }
@@ -187,9 +188,11 @@ pub mod Weft.Body {
         if (Vector.isEmpty(bs))
             ""
         else
-            unsafe IO {
-                let arr = Vector.toArray(Static, bs);
-                new JString(arr, StandardCharsets.UTF_8)
+            region rc {
+                let arr = Vector.toArray(rc, bs);
+                unsafe IO {
+                    new JString(arr, StandardCharsets.UTF_8)
+                }
             }
 
 }

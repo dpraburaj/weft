@@ -50,6 +50,7 @@ mod TestInfraEffects {
     use Weft.WorkerConfig
     use Weft.WorkerHandle
 
+    import java.util.Objects
     import java.io.{File => JFile}
     import java.lang.System
     import java.lang.Thread
@@ -414,15 +415,15 @@ mod TestInfraEffects {
         };
 
         // Background virtual-thread scheduler loop starts and stops cleanly
-        let ticks = Ref.fresh(Static, 0);
+        let ticks = unsafe Write[Global] as IO { Ref.fresh(Global, 0) };
         let handle = Scheduler.startBackground(15i64, () -> {
-            Ref.transform(n -> n + 1, ticks);
+            unsafe { Read[Global], Write[Global] } as IO { Ref.transform(n -> n + 1, ticks) };
             "bg" :: Nil
         });
         Thread.sleep(60i64);
         WorkerHandle.stop(handle);
         assertFalse(WorkerHandle.isRunning(handle));
-        assertTrue(Ref.get(ticks) >= 1)
+        assertTrue(unsafe Read[Global] as IO { Ref.get(ticks) } >= 1)
     }
 
     // =========================================================================
@@ -545,13 +546,13 @@ mod TestInfraEffects {
 
     def deleteRecursive(f: JFile): Unit \ IO = {
         if (f.isDirectory()) {
-            let kids: Array[JFile, IO] = f.listFiles();
-            if (not Object.isNull(kids)) {
+            let kids: Array[JFile, Global] = f.listFiles();
+            if (not Objects.isNull(kids)) {
                 let len = Array.length(kids);
                 def loop(i: Int32): Unit \ IO =
                     if (i >= len) ()
                     else {
-                        deleteRecursive(Array.get(i, kids));
+                        deleteRecursive(unsafe Read[Global] as IO { Array.get(i, kids) });
                         loop(i + 1)
                     };
                 loop(0)

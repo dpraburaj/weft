@@ -56,14 +56,16 @@ pub mod Weft.StaticFiles {
     ///
     pub def serveFileStream(cfg: StaticConfig, rootDir: String, rawRelPath: String): Response \ {Req, HttpError, IO} = {
         let cleanRel = sanitizePath(StaticConfig.enableDotfiles(cfg), rawRelPath)
-            |> HttpError.orNotFound("Static file not found");
+            |> HttpError.orNotFound("Global file not found");
         let (realPath, matchedRel) = resolveSafeDiskFile(rootDir, cfg, cleanRel)
-            |> HttpError.orNotFound("Static file not found");
-        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
+            |> HttpError.orNotFound("Global file not found");
         let (fileSize, mtimeMs) = try {
-            (Files.size(realPath), Files.getLastModifiedTime(realPath, linkOpts).toMillis())
+            region rc {
+                let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                (Files.size(realPath), Files.getLastModifiedTime(realPath, linkOpts).toMillis())
+            }
         } catch {
-            case _: Exception => HttpError.notFound("Static file not found")
+            case _: Exception => HttpError.notFound("Global file not found")
         };
 
         let etagEnabled = StaticConfig.enableEtag(cfg);
@@ -120,86 +122,89 @@ pub mod Weft.StaticFiles {
         }
     }
 
-    def resolveSafeDiskFile(rootDir: String, cfg: StaticConfig, cleanRel: String): Option[(Path, String)] \ IO = {
-        let emptyParts: Array[String, IO] = Array#{} @ Static;
-        let linkOpts: Array[LinkOption, IO] = Array#{} @ Static;
-        let rootOpt = try {
-            let p = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
-            if (Files.isDirectory(p, linkOpts)) Some(p.toRealPath(linkOpts)) else None
-        } catch {
-            case _: Exception => None
-        };
-        def tryRel(root: Path, rel: String): Option[(Path, String)] \ IO =
-            if (String.isEmpty(rel))
-                None
-            else
-                try {
-                    let cand = root.resolve(rel).normalize();
-                    if (not cand.startsWith(root) or not Files.isRegularFile(cand, linkOpts))
-                        None
-                    else {
-                        let real = cand.toRealPath(linkOpts);
-                        if (real.startsWith(root) and Files.isReadable(real))
-                            Some((real, rel))
-                        else
+    def resolveSafeDiskFile(rootDir: String, cfg: StaticConfig, cleanRel: String): Option[(Path, String)] \ IO =
+        region rc {
+            let emptyParts: Array[String, rc] = Array#{} @ rc;
+            let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+            let rootOpt = try {
+                let p = Paths.get(rootDir, emptyParts).toAbsolutePath().normalize();
+                if (Files.isDirectory(p, linkOpts)) Some(p.toRealPath(linkOpts)) else None
+            } catch {
+                case _: Exception => None
+            };
+            def tryRel(root: Path, rel: String): Option[(Path, String)] \ IO =
+                if (String.isEmpty(rel))
+                    None
+                else
+                    try {
+                        let cand = root.resolve(rel).normalize();
+                        if (not cand.startsWith(root) or not Files.isRegularFile(cand, linkOpts))
                             None
+                        else {
+                            let real = cand.toRealPath(linkOpts);
+                            if (real.startsWith(root) and Files.isReadable(real))
+                                Some((real, rel))
+                            else
+                                None
+                        }
+                    } catch {
+                        case _: Exception => None
+                    };
+            match rootOpt {
+                case None => None
+                case Some(root) =>
+                    if (String.isEmpty(cleanRel)) {
+                        match StaticConfig.indexFile(cfg) {
+                            case Some(idx) => tryRel(root, idx)
+                            case None      => None
+                        }
+                    } else {
+                        match tryRel(root, cleanRel) {
+                            case Some(hit) => Some(hit)
+                            case None =>
+                                match StaticConfig.indexFile(cfg) {
+                                    case Some(idx) => tryRel(root, "${cleanRel}/${idx}")
+                                    case None      => None
+                                }
+                        }
                     }
-                } catch {
-                    case _: Exception => None
-                };
-        match rootOpt {
-            case None => None
-            case Some(root) =>
-                if (String.isEmpty(cleanRel)) {
-                    match StaticConfig.indexFile(cfg) {
-                        case Some(idx) => tryRel(root, idx)
-                        case None      => None
-                    }
-                } else {
-                    match tryRel(root, cleanRel) {
-                        case Some(hit) => Some(hit)
-                        case None =>
-                            match StaticConfig.indexFile(cfg) {
-                                case Some(idx) => tryRel(root, "${cleanRel}/${idx}")
-                                case None      => None
-                            }
-                    }
-                }
+            }
         }
-    }
 
     def streamFileSlice(filePath: Path, startOffset: Int64, length: Int64, writer: StreamWriter): Unit \ IO = {
         if (length <= 0i64)
             ()
         else {
-            let opts: Array[OpenOption, IO] = Array#{checked_cast(StandardOpenOption.READ)} @ Static;
-            let ch = FileChannel.open(filePath, opts);
-            try {
-                let _ = ch.position(startOffset);
-                let chunkBuf: Array[Int8, IO] = Array.repeat(Static, 16384, 0i8);
-                let bb = ByteBuffer.wrap(chunkBuf);
-                def loop(remaining: Int64): Unit \ IO =
-                    if (remaining <= 0i64)
-                        ()
-                    else {
-                        let toRead = if (remaining > 16384i64) 16384 else Int64.clampToInt32(min = 1, max = 16384, remaining);
-                        let _ = bb.clear();
-                        let _ = bb.limit(toRead);
-                        let n = ch.read(bb);
-                        if (n <= 0)
+            region rc {
+                let opts: Array[OpenOption, rc] = Array#{checked_cast(StandardOpenOption.READ)} @ rc;
+                let ch = FileChannel.open(filePath, opts);
+                try {
+                    let _ = ch.position(startOffset);
+                    let chunkBuf: Array[Int8, rc] = Array.repeat(rc, 16384, 0i8);
+                    let bb = ByteBuffer.wrap(chunkBuf);
+                    def loop(remaining: Int64): Unit \ {Read[rc], IO} =
+                        if (remaining <= 0i64)
                             ()
                         else {
-                            let slice = Vector.slice({start = 0}, {end = n}, Array.toVector(chunkBuf));
-                            StreamWriter.writeBytes(slice, writer);
-                            loop(remaining - Int32.toInt64(n))
-                        }
-                    };
-                loop(length);
-                ch.close()
-            } catch {
-                case ex: Exception =>
-                    try { ch.close() } catch { case _: Exception => () };
-                    throw ex
+                            let toRead = if (remaining > 16384i64) 16384 else Int64.clampToInt32(min = 1, max = 16384, remaining);
+                            let _ = bb.clear();
+                            let _ = bb.limit(toRead);
+                            let n = ch.read(bb);
+                            if (n <= 0)
+                                ()
+                            else {
+                                let slice = Vector.slice({start = 0}, {end = n}, Array.toVector(chunkBuf));
+                                StreamWriter.writeBytes(slice, writer);
+                                loop(remaining - Int32.toInt64(n))
+                            }
+                        };
+                    loop(length);
+                    ch.close()
+                } catch {
+                    case ex: Exception =>
+                        try { ch.close() } catch { case _: Exception => () };
+                        throw ex
+                }
             }
         }
     }
@@ -233,9 +238,9 @@ pub mod Weft.StaticFiles {
     ///
     pub def servePath(cfg: StaticConfig, rawRelPath: String): Response \ {Req, HttpError, StaticStore} = {
         let cleanRel = sanitizePath(StaticConfig.enableDotfiles(cfg), rawRelPath)
-            |> HttpError.orNotFound("Static file not found");
+            |> HttpError.orNotFound("Global file not found");
         let fileOpt = resolveFile(cfg, cleanRel);
-        let file = fileOpt |> HttpError.orNotFound("Static file not found");
+        let file = fileOpt |> HttpError.orNotFound("Global file not found");
 
         let etagEnabled = StaticConfig.enableEtag(cfg);
         let etagVal = StaticFile.etag(file);

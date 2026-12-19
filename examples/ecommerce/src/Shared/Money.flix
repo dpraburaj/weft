@@ -170,7 +170,7 @@ pub mod Shared.Money {
         let sb = StringBuilder.empty(rc);
         let lower = String.toLowerCase(String.trim(raw));
         let len = String.length(lower);
-        def loop(i: Int32, lastDash: Bool): Unit \ rc = {
+        def loop(i: Int32, lastDash: Bool): Unit \ {Read[rc], Write[rc]} = {
             if (i >= len) ()
             else {
                 let c = String.charAt(i, lower);

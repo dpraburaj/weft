@@ -112,8 +112,8 @@ pub mod Features.Cart.CartStore {
             let promosRef = Ref.fresh(rc, seedPromos);
             let gcsRef = Ref.fresh(rc, seedGiftCards);
             let nextGcId = Ref.fresh(rc, Int32.toInt64(List.length(seedGiftCards)) + 1i64);
-            def freshLineId(): Int64 \ rc = { let i = Ref.get(nextLineId); Ref.put(i + 1i64, nextLineId); i };
-            def linesFor(owner: String): List[CartLine] \ rc =
+            def freshLineId(): Int64 \ {Read[rc], Write[rc]} = { let i = Ref.get(nextLineId); Ref.put(i + 1i64, nextLineId); i };
+            def linesFor(owner: String): List[CartLine] \ Read[rc] =
                 Map.toList(Ref.get(itemsRef))
                     |> List.filterMap(match ((ok, vid, _), (lid, pid, qty, mSum, mDelta)) ->
                         if (ok != owner or qty <= 0) None

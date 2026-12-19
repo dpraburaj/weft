@@ -149,7 +149,6 @@ mod TestStaticFiles {
 
     @Test
     def testStaticStoreRunFromDirRealFilesystem(): Unit \ {Assert, IO} = {
-        let emptyOpts: Array[OpenOption, IO] = Array#{} @ Static;
         let tmpRoot = System.getProperty("java.io.tmpdir");
         let baseFile = new File(tmpRoot, "weft-static-test-${System.nanoTime()}");
         let pubFile = new File(baseFile, "public");
@@ -166,10 +165,14 @@ mod TestStaticFiles {
         let dotFile: Path = pubDir.resolve(".env");
 
         let pngBytes = samplePng();
-        let _ = Files.write(secretFile, Vector.toArray(Static, Body.utf8Bytes("TOP SECRET")), emptyOpts);
-        let _ = Files.write(cssFile, Vector.toArray(Static, Body.utf8Bytes("h1{margin:0}")), emptyOpts);
-        let _ = Files.write(pngFile, Vector.toArray(Static, pngBytes), emptyOpts);
-        let _ = Files.write(dotFile, Vector.toArray(Static, Body.utf8Bytes("DB_PASS=123")), emptyOpts);
+        region rc {
+            let emptyOpts: Array[OpenOption, rc] = Array#{} @ rc;
+            let _ = Files.write(secretFile, Vector.toArray(rc, Body.utf8Bytes("TOP SECRET")), emptyOpts);
+            let _ = Files.write(cssFile, Vector.toArray(rc, Body.utf8Bytes("h1{margin:0}")), emptyOpts);
+            let _ = Files.write(pngFile, Vector.toArray(rc, pngBytes), emptyOpts);
+            let _ = Files.write(dotFile, Vector.toArray(rc, Body.utf8Bytes("DB_PASS=123")), emptyOpts);
+            ()
+        };
 
         let app = StaticFiles.routes("/assets", StaticConfig.default())
             |> Router.toApp

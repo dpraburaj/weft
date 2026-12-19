@@ -285,7 +285,7 @@ mod TestE2eSessionJourney {
         db: Weft.Db.SqliteDb,
         staticAssets: Map[String, Vector[Int8]],
         stripeMock: ClientRequest -> Result[String, ClientResponse],
-        stripeCallsRef: Ref[List[ClientRequest], Static]
+        stripeCallsRef: Ref[List[ClientRequest], Global]
     ): App[IO] = {
         let app = buildShopApp();
         req -> {
@@ -296,7 +296,9 @@ mod TestE2eSessionJourney {
                   with JobQueue.runWithDb
                   with StaticStore.runPure(staticAssets)
                   with HttpClient.runRecording(stripeMock);
-                Ref.transform(xs -> List.append(xs, calls), stripeCallsRef);
+                unsafe { Read[Global], Write[Global] } as IO {
+                    Ref.transform(xs -> List.append(xs, calls), stripeCallsRef)
+                };
                 res
             } with Sqlite.runWith(db)
               with DbError.runToHttpError
@@ -308,10 +310,12 @@ mod TestE2eSessionJourney {
         }
     }
 
-    def drainReceiptJobs(db: Weft.Db.SqliteDb, sentEmailsRef: Ref[List[Int64], Static]): Result[(Weft.DbErrorKind, String), Int32] \ IO = {
+    def drainReceiptJobs(db: Weft.Db.SqliteDb, sentEmailsRef: Ref[List[Int64], Global]): Result[(Weft.DbErrorKind, String), Int32] \ IO = {
         let reg = JobRegistry.empty()
             |> JobRegistry.register("email.receipt", job -> {
-                Ref.transform(xs -> Job.id(job) :: xs, sentEmailsRef)
+                unsafe { Read[Global], Write[Global] } as IO {
+                    Ref.transform(xs -> Job.id(job) :: xs, sentEmailsRef)
+                }
             });
         run {
             JobWorker.drain(WorkerConfig.default(), reg)
@@ -325,8 +329,8 @@ mod TestE2eSessionJourney {
     def verifyGuestBrowsingAndCart(
         shopApp: App[IO],
         browser: TestSession[r]
-    ): (String, String) \ {Assert, IO, r} = {
-        // 1. Static asset loads with PNG MIME + exact bytes
+    ): (String, String) \ {Assert, IO, Read[r], Write[r]} = {
+        // 1. Global asset loads with PNG MIME + exact bytes
         let rLogo = TestSession.get("/static/logo.png", shopApp, browser);
         assertEq(expected = Status.ok(), Response.status(rLogo));
         assertEq(expected = Some("image/png"), Response.header("Content-Type", rLogo));
@@ -359,7 +363,7 @@ mod TestE2eSessionJourney {
         guestCookie: String,
         shopApp: App[IO],
         browser: TestSession[r]
-    ): Unit \ {Assert, IO, r} = {
+    ): Unit \ {Assert, IO, Read[r], Write[r]} = {
         // 5. Guest logs in -> session ID rotates, redirects to /checkout, guest cart preserved!
         let rLogin = TestSession.postForm(
             "/login",
@@ -386,7 +390,7 @@ mod TestE2eSessionJourney {
 
     ///
     /// Full end-to-end e-commerce checkout journey combining Milestones 1-5:
-    /// Static assets + SQLite catalog + guest cart session + CSRF form + login session rotation
+    /// Global assets + SQLite catalog + guest cart session + CSRF form + login session rotation
     /// + multi-field validation + outbound Stripe HttpClient charge + atomic Db.transactionHttp
     /// transactional outbox job + JobWorker email dispatch — all tested via stateful TestSession!
     ///
@@ -404,8 +408,8 @@ mod TestE2eSessionJourney {
                 let staticAssets = Map#{"logo.png" => Vector#{-119i8, 80i8, 78i8, 71i8}};
                 let stripeMock: ClientRequest -> Result[String, ClientResponse] =
                     _req -> Ok(ClientResponse.json(200, Json.obj(("id", Json.str("ch_ok")) :: Nil)));
-                let sentEmailsRef = Ref.fresh(Static, Nil);
-                let stripeCallsRef = Ref.fresh(Static, Nil);
+                let sentEmailsRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
+                let stripeCallsRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let shopApp = wireShopApp(db, staticAssets, stripeMock, stripeCallsRef);
 
                 region rc {
@@ -417,8 +421,8 @@ mod TestE2eSessionJourney {
                 };
 
                 assertEq(expected = Ok(1), drainReceiptJobs(db, sentEmailsRef));
-                assertEq(expected = 1, List.length(Ref.get(stripeCallsRef)));
-                assertEq(expected = 1i64 :: Nil, Ref.get(sentEmailsRef));
+                assertEq(expected = 1, List.length(unsafe Read[Global] as IO { Ref.get(stripeCallsRef) }));
+                assertEq(expected = 1i64 :: Nil, unsafe Read[Global] as IO { Ref.get(sentEmailsRef) });
                 Sqlite.close(db)
         }
     }

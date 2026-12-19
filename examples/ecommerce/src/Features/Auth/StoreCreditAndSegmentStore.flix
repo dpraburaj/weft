@@ -49,7 +49,7 @@ pub mod Features.Auth.StoreCreditAndSegmentStore {
             let nextLid   = Ref.fresh(rc, 1i64);
             let nextSid   = Ref.fresh(rc, 4i64);
 
-            def balFor(uid: Int64): Int64 \ rc =
+            def balFor(uid: Int64): Int64 \ Read[rc] =
                 match List.find(e -> e#userId == uid, Ref.get(ledgerRef)) {
                     case Some(e) => e#balanceAfterCents
                     case None    => 0i64

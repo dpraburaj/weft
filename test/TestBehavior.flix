@@ -14,14 +14,17 @@ mod TestBehavior {
     use Weft.TestAssert
     use Weft.TestSession
 
+    import java.util.Objects
     import java.io.{File => JFile}
     import java.lang.System
 
     def cleanupDir(dir: String): Unit \ IO = {
         let d = new JFile(dir);
         let files = d.listFiles();
-        if (not Object.isNull(files)) {
-            Array.forEach(f -> { let _ = f.delete(); () }, files)
+        if (not Objects.isNull(files)) {
+            unsafe Read[Global] as IO {
+                Array.forEach(f -> { let _ = f.delete(); () }, files)
+            }
         } else ();
         let _ = d.delete();
         ()
@@ -87,7 +90,7 @@ mod TestBehavior {
             |> Router.get("/api/ping", () -> Response.text("pong"))
             |> Router.post("/api/items", () -> Response.withStatus(Status.created(), Response.text("created")));
         let innerApp: App[{}] = Router.toApp(router) |> Middleware.errorJson;
-        let ioApp: App[IO] = req -> innerApp(req);
+        let ioApp: App[IO] = req -> checked_ecast(innerApp(req));
 
         Behavior.recordDualInDir(
             tmpDir,

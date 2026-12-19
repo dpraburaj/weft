@@ -351,21 +351,23 @@ mod TestP1ProductionOps {
         let tmpDir = new JFile(System.getProperty("java.io.tmpdir"), "weft-stream-storage-${System.nanoTime()}");
         let rootDir = tmpDir.getAbsolutePath();
         let sample = Body.utf8Bytes(String.repeat(2000, "0123456789ABCDEF")); // 32 KiB
-        let inStream = new ByteArrayInputStream(Vector.toArray(Static, sample));
-
-        let ioRes = StorageError.runToResult(() -> {
-            let written = Storage.writeLocalStream(rootDir, "nested/data.bin", checked_cast(inStream), 1024i64 * 1024i64);
-            assertEq(expected = 32000i64, written);
-            let baos = new ByteArrayOutputStream();
-            let writer = StreamWriter.make(
-                bs -> baos.write(Vector.toArray(Static, bs)),
-                () -> ()
-            );
-            let streamed = Storage.streamLocalFile(rootDir, "nested/data.bin", writer);
-            assertEq(expected = 32000i64, streamed);
-            assertEq(expected = sample, Array.toVector(baos.toByteArray()))
-        });
-        assertTrue(Result.isOk(ioRes));
+        let ioOk: Bool = region rc {
+            let inStream = new ByteArrayInputStream(Vector.toArray(rc, sample));
+            let res = StorageError.runToResult(() -> {
+                let written = Storage.writeLocalStream(rootDir, "nested/data.bin", checked_cast(inStream), 1024i64 * 1024i64);
+                assertEq(expected = 32000i64, written);
+                let baos = new ByteArrayOutputStream();
+                let writer = StreamWriter.make(
+                    bs -> region rc2 { baos.write(Vector.toArray(rc2, bs)) },
+                    () -> checked_ecast(())
+                );
+                let streamed = Storage.streamLocalFile(rootDir, "nested/data.bin", writer);
+                assertEq(expected = 32000i64, streamed);
+                assertEq(expected = sample, unsafe Read[Global] as IO { Array.toVector(baos.toByteArray()) })
+            });
+            Result.isOk(res)
+        };
+        assertTrue(ioOk);
 
         // Cleanup
         let _ = (new JFile(tmpDir, "nested/data.bin")).delete();
@@ -383,7 +385,7 @@ mod TestP1ProductionOps {
         // Build a 128 KiB deterministic payload
         let unitBlock = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz-_"; // 64 bytes
         let bigPayloadStr = String.repeat(2048, unitBlock); // 131,072 bytes (128 KiB)
-        let bigPayloadBytes = Vector.toArray(Static, Body.utf8Bytes(bigPayloadStr));
+        let bigPayloadVec = Body.utf8Bytes(bigPayloadStr);
 
         let router = Router.empty()
             |> Router.post("/uploads/:name", () -> {
@@ -393,12 +395,9 @@ mod TestP1ProductionOps {
             })
             |> Router.merge(StaticFiles.routesFromDir("/files", rootDir, StaticConfig.default()));
 
-        let app: App[{RequestStream, IO}] = req ->
-            router
-                |> Router.toApp
-                |> Middleware.storageErrorToHttp
-                |> Middleware.errorJson
-                |> (a -> a(req));
+        let routed: App[{HttpError, RequestStream, StorageError, IO}] = Router.toApp(router);
+        let withStorageErr: App[{HttpError, RequestStream, IO}] = Middleware.storageErrorToHttp(routed);
+        let app: App[{RequestStream, IO}] = Middleware.errorJson(withStorageErr);
 
         let srvCfg = ServerConfig.local(0)
             |> ServerConfig.withMaxBodyBytes(196608) // 192 KiB cap
@@ -414,10 +413,14 @@ mod TestP1ProductionOps {
                     let client = JHttpClient.newHttpClient();
 
                     // 1. Stream 128 KiB upload directly to disk via RequestStream.copyToLocalFile
-                    let upReq = JHttpRequest.newBuilder(URI.create("${baseUrl}/uploads/big.bin")).method("POST", JBodyPublishers.ofByteArray(bigPayloadBytes)).build();
-                    let upResp = client.send(upReq, JBodyHandlers.ofString());
-                    let upBody: String = upResp.body();
-                    assertEq(expected = 200, upResp.statusCode());
+                    let (upCode, upBody): (Int32, String) = region rc {
+                        let upPub = JBodyPublishers.ofByteArray(Vector.toArray(rc, bigPayloadVec));
+                        let upReq = JHttpRequest.newBuilder(URI.create("${baseUrl}/uploads/big.bin")).method("POST", upPub).build();
+                        let upResp = client.send(upReq, JBodyHandlers.ofString());
+                        let b: String = upResp.body();
+                        (upResp.statusCode(), b)
+                    };
+                    assertEq(expected = 200, upCode);
                     assertTrue(String.contains({substr = "\"written\":131072"}, upBody));
 
                     // 2. Serve full file back via FileChannel streaming StaticFiles.routesFromDir
@@ -444,10 +447,13 @@ mod TestP1ProductionOps {
                     assertEq(expected = 304, condResp.statusCode());
 
                     // 5. Oversized streaming upload (> 192 KiB) rejected with 413
-                    let tooBigBytes = Vector.toArray(Static, Body.utf8Bytes(String.repeat(4096, unitBlock))); // 256 KiB
-                    let bigReq = JHttpRequest.newBuilder(URI.create("${baseUrl}/uploads/huge.bin")).method("POST", JBodyPublishers.ofByteArray(tooBigBytes)).build();
-                    let bigResp = client.send(bigReq, JBodyHandlers.ofString());
-                    assertEq(expected = 413, bigResp.statusCode());
+                    let bigCode: Int32 = region rc {
+                        let tooBigPub = JBodyPublishers.ofByteArray(Vector.toArray(rc, Body.utf8Bytes(String.repeat(4096, unitBlock))));
+                        let bigReq = JHttpRequest.newBuilder(URI.create("${baseUrl}/uploads/huge.bin")).method("POST", tooBigPub).build();
+                        let bigResp = client.send(bigReq, JBodyHandlers.ofString());
+                        bigResp.statusCode()
+                    };
+                    assertEq(expected = 413, bigCode);
                     Ok(())
                 } catch {
                     case ex: Exception => Err(ex.getMessage())

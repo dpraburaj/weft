@@ -150,7 +150,7 @@ mod TestServer {
             |> Router.toApp
             |> Middleware.errorJson;
 
-        let ioApp: App[IO] = req -> app(req);
+        let ioApp: App[IO] = req -> checked_ecast(app(req));
         let cfg = ServerConfig.local(0) |> ServerConfig.withMaxBodyBytes(256);
 
         match Server.start(cfg, ioApp) {
@@ -165,34 +165,44 @@ mod TestServer {
 
                     // 1. Raw binary round-trip preserves non-UTF-8 bytes over TCP
                     let rawVec = Vector#{-119i8, 80i8, 78i8, 71i8, 13i8, 10i8, 26i8, 10i8, 0i8, -1i8, -2i8};
-                    let rawArr = Vector.toArray(Static, rawVec);
-                    let b0 = HttpRequest.newBuilder(URI.create("${baseUrl}/binary"));
-                    let b1 = b0.header("Content-Type", "application/octet-stream");
-                    let binReq = b1.method("POST", HttpRequest$BodyPublishers.ofByteArray(rawArr)).build();
-                    let binResp = client.send(binReq, bytesHandler);
-                    let binRespBytes: Array[Int8, IO] = binResp.body();
-                    assertEq(expected = 200, binResp.statusCode());
-                    assertEq(expected = rawVec, Array.toVector(binRespBytes));
+                    let (binCode, binBytes): (Int32, Vector[Int8]) = region rc {
+                        let rawPub = HttpRequest$BodyPublishers.ofByteArray(Vector.toArray(rc, rawVec));
+                        let b0 = HttpRequest.newBuilder(URI.create("${baseUrl}/binary"));
+                        let b1 = b0.header("Content-Type", "application/octet-stream");
+                        let binReq = b1.method("POST", rawPub).build();
+                        let binResp = client.send(binReq, bytesHandler);
+                        let binRespBytes: Array[Int8, Global] = binResp.body();
+                        (binResp.statusCode(), unsafe Read[Global] as IO { Array.toVector(binRespBytes) })
+                    };
+                    assertEq(expected = 200, binCode);
+                    assertEq(expected = rawVec, binBytes);
 
                     // 2. Live multipart/form-data upload returns exact uploaded bytes
                     let boundary = "LiveBoundary123";
                     let uploaded = UploadedFile.make("img", "tiny.png", "image/png", rawVec);
                     let mpVec = Multipart.encode(boundary, ("title", "Logo") :: Nil, uploaded :: Nil);
-                    let m0 = HttpRequest.newBuilder(URI.create("${baseUrl}/upload"));
-                    let m1 = m0.header("Content-Type", "multipart/form-data; boundary=${boundary}");
-                    let mpReq = m1.method("POST", HttpRequest$BodyPublishers.ofByteArray(Vector.toArray(Static, mpVec))).build();
-                    let mpResp = client.send(mpReq, bytesHandler);
-                    let mpRespBytes: Array[Int8, IO] = mpResp.body();
-                    assertEq(expected = 200, mpResp.statusCode());
-                    assertEq(expected = rawVec, Array.toVector(mpRespBytes));
+                    let (mpCode, mpBytes): (Int32, Vector[Int8]) = region rc {
+                        let mpPub = HttpRequest$BodyPublishers.ofByteArray(Vector.toArray(rc, mpVec));
+                        let m0 = HttpRequest.newBuilder(URI.create("${baseUrl}/upload"));
+                        let m1 = m0.header("Content-Type", "multipart/form-data; boundary=${boundary}");
+                        let mpReq = m1.method("POST", mpPub).build();
+                        let mpResp = client.send(mpReq, bytesHandler);
+                        let mpRespBytes: Array[Int8, Global] = mpResp.body();
+                        (mpResp.statusCode(), unsafe Read[Global] as IO { Array.toVector(mpRespBytes) })
+                    };
+                    assertEq(expected = 200, mpCode);
+                    assertEq(expected = rawVec, mpBytes);
 
                     // 3. Payload exceeding ServerConfig.maxBodyBytes (256) is rejected with 413
-                    let bigArr: Array[Int8, IO] = Array.repeat(Static, 300, 65i8);
-                    let g0 = HttpRequest.newBuilder(URI.create("${baseUrl}/binary"));
-                    let g1 = g0.header("Content-Type", "application/octet-stream");
-                    let bigReq = g1.method("POST", HttpRequest$BodyPublishers.ofByteArray(bigArr)).build();
-                    let bigResp = client.send(bigReq, strHandler);
-                    assertEq(expected = 413, bigResp.statusCode());
+                    let bigCode: Int32 = region rc {
+                        let bigPub = HttpRequest$BodyPublishers.ofByteArray(Array.repeat(rc, 300, 65i8));
+                        let g0 = HttpRequest.newBuilder(URI.create("${baseUrl}/binary"));
+                        let g1 = g0.header("Content-Type", "application/octet-stream");
+                        let bigReq = g1.method("POST", bigPub).build();
+                        let bigResp = client.send(bigReq, strHandler);
+                        bigResp.statusCode()
+                    };
+                    assertEq(expected = 413, bigCode);
 
                     // 4. Weft.HttpClient.runWithJdk talks cleanly to the live server (binary round-trip)
                     let clientOutcome = Weft.HttpClient.runWithJdk(() ->
@@ -233,7 +243,7 @@ mod TestServer {
             |> Router.toApp
             |> Middleware.errorJson;
 
-        let ioApp: App[IO] = req -> app(req);
+        let ioApp: App[IO] = req -> checked_ecast(app(req));
 
         // 1. Default ioThreads matches Runtime.availableProcessors()
         let expectedCores = Int32.max(1, Runtime.getRuntime().availableProcessors());

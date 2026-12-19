@@ -21,10 +21,13 @@ pub mod Weft.Crypto {
     /// Computes the SHA-256 digest of `data`.
     ///
     pub def sha256(data: Vector[Int8]): Vector[Int8] =
-        unsafe IO {
-            let md = MessageDigest.getInstance("SHA-256");
-            let out = md.digest(Vector.toArray(Static, data));
-            Array.toVector(out)
+        region rc {
+            let dataArr = Vector.toArray(rc, data);
+            unsafe { Read[Global], IO } {
+                let md = MessageDigest.getInstance("SHA-256");
+                let out = md.digest(dataArr);
+                Array.toVector(out)
+            }
         }
 
     ///
@@ -37,12 +40,16 @@ pub mod Weft.Crypto {
     /// Computes the HMAC-SHA256 authentication tag over raw bytes `message` using `secret`.
     ///
     pub def hmacSha256(secret: String, message: Vector[Int8]): Vector[Int8] =
-        unsafe IO {
-            let mac = Mac.getInstance("HmacSHA256");
-            let keySpec = new SecretKeySpec(Vector.toArray(Static, Body.utf8Bytes(secret)), "HmacSHA256");
-            mac.init(keySpec);
-            let out = mac.doFinal(Vector.toArray(Static, message));
-            Array.toVector(out)
+        region rc {
+            let keyArr = Vector.toArray(rc, Body.utf8Bytes(secret));
+            let msgArr = Vector.toArray(rc, message);
+            unsafe { Read[Global], IO } {
+                let mac = Mac.getInstance("HmacSHA256");
+                let keySpec = new SecretKeySpec(keyArr, "HmacSHA256");
+                mac.init(keySpec);
+                let out = mac.doFinal(msgArr);
+                Array.toVector(out)
+            }
         }
 
     ///
@@ -63,8 +70,12 @@ pub mod Weft.Crypto {
     /// Compares two byte vectors in constant time to prevent timing attacks.
     ///
     pub def constantTimeEqBytes(a: Vector[Int8], b: Vector[Int8]): Bool =
-        unsafe IO {
-            MessageDigest.isEqual(Vector.toArray(Static, a), Vector.toArray(Static, b))
+        region rc {
+            let aArr = Vector.toArray(rc, a);
+            let bArr = Vector.toArray(rc, b);
+            unsafe IO {
+                MessageDigest.isEqual(aArr, bArr)
+            }
         }
 
     ///
@@ -187,10 +198,13 @@ pub mod Weft.Crypto {
         if (Vector.isEmpty(bs))
             ""
         else
-            unsafe IO {
-                let enc = Base64.getUrlEncoder();
-                let unpadded = enc.withoutPadding();
-                unpadded.encodeToString(Vector.toArray(Static, bs))
+            region rc {
+                let arr = Vector.toArray(rc, bs);
+                unsafe IO {
+                    let enc = Base64.getUrlEncoder();
+                    let unpadded = enc.withoutPadding();
+                    unpadded.encodeToString(arr)
+                }
             }
 
     ///
@@ -201,7 +215,7 @@ pub mod Weft.Crypto {
             Ok(Vector.empty())
         else
             try {
-                unsafe IO {
+                unsafe { Read[Global], IO } {
                     let dec = Base64.getUrlDecoder();
                     Ok(Array.toVector(dec.decode(s)))
                 }
@@ -233,7 +247,7 @@ pub mod Weft.Crypto {
             case 14 => 'e'
             case _  => 'f'
         };
-        def loop(i: Int32): Unit \ rc = {
+        def loop(i: Int32): Unit \ Write[rc] = {
             if (i >= len) ()
             else {
                 let v = Int32.bitwiseAnd(Int8.toInt32(Vector.get(i, bs)), 255);
@@ -257,7 +271,7 @@ pub mod Weft.Crypto {
             region rc {
                 let byteLen = len / 2;
                 let arr = Array.repeat(rc, byteLen, 0i8);
-                def loop(i: Int32): Result[String, Vector[Int8]] \ rc = {
+                def loop(i: Int32): Result[String, Vector[Int8]] \ {Read[rc], Write[rc]} = {
                     if (i >= byteLen)
                         Ok(Array.toVector(arr))
                     else {
@@ -282,15 +296,17 @@ pub mod Weft.Crypto {
     // --- Internal Helpers ---
 
     def pbkdf2Sha256(password: String, salt: Vector[Int8], iterations: Int32, keyBytes: Int32): Vector[Int8] =
-        unsafe IO {
-            let chars = password.toCharArray();
-            let saltArr = Vector.toArray(Static, salt);
-            let spec = new PBEKeySpec(chars, saltArr, iterations, keyBytes * 8);
-            let skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-            let secretKey = skf.generateSecret(spec);
-            let encoded = secretKey.getEncoded();
-            spec.clearPassword();
-            Array.toVector(encoded)
+        region rc {
+            let saltArr = Vector.toArray(rc, salt);
+            unsafe { Read[Global], IO } {
+                let chars = password.toCharArray();
+                let spec = new PBEKeySpec(chars, saltArr, iterations, keyBytes * 8);
+                let skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
+                let secretKey = skf.generateSecret(spec);
+                let encoded = secretKey.getEncoded();
+                spec.clearPassword();
+                Array.toVector(encoded)
+            }
         }
 
     def hexNibble(c: Char): Option[Int32] = {

@@ -31,10 +31,13 @@ pub mod Weft.Random {
         if (Vector.isEmpty(bs))
             ""
         else
-            unsafe IO {
-                let enc = Base64.getUrlEncoder();
-                let unpadded = enc.withoutPadding();
-                unpadded.encodeToString(Vector.toArray(Static, bs))
+            region rc {
+                let arr = Vector.toArray(rc, bs);
+                unsafe IO {
+                    let enc = Base64.getUrlEncoder();
+                    let unpadded = enc.withoutPadding();
+                    unpadded.encodeToString(arr)
+                }
             }
     }
 
@@ -70,9 +73,12 @@ pub mod Weft.Random {
                 if (count <= 0)
                     k(Vector.empty())
                 else {
-                    let arr: Array[Int8, IO] = Array.repeat(Static, count, 0i8);
-                    sr.nextBytes(arr);
-                    k(Array.toVector(arr))
+                    let bs = region rc {
+                        let arr = Array.repeat(rc, count, 0i8);
+                        sr.nextBytes(arr);
+                        Array.toVector(arr)
+                    };
+                    k(bs)
                 }
         }
     }
@@ -121,7 +127,7 @@ pub mod Weft.Random {
 
     // --- Internal Helpers ---
 
-    def nextSplitMix64(state: Ref[Int64, r]): Int64 \ r = {
+    def nextSplitMix64(state: Ref[Int64, r]): Int64 \ {Read[r], Write[r]} = {
         let s = Ref.get(state) + -7046029254386353131i64; // 0x9e3779b97f4a7c15
         Ref.put(s, state);
         let z1 = Int64.bitwiseXor(s, Int64.logicalRightShift({ dist = 30 }, s)) * -4658895280553007687i64;
@@ -129,10 +135,10 @@ pub mod Weft.Random {
         Int64.bitwiseXor(z2, Int64.logicalRightShift({ dist = 31 }, z2))
     }
 
-    def generateSplitMixBytes(count: Int32, state: Ref[Int64, r]): Vector[Int8] \ r =
+    def generateSplitMixBytes(count: Int32, state: Ref[Int64, r]): Vector[Int8] \ {Read[r], Write[r]} =
         region local {
             let arr = Array.repeat(local, count, 0i8);
-            def fill(i: Int32, word: Int64, rem: Int32): Unit \ {r, local} = {
+            def fill(i: Int32, word: Int64, rem: Int32): Unit \ {Read[r], Write[r], Write[local]} = {
                 if (i >= count)
                     ()
                 else if (rem <= 0)
@@ -175,7 +181,7 @@ pub mod Weft.Random {
             case 14 => 'e'
             case _  => 'f'
         };
-        def loop(i: Int32): Unit \ rc = {
+        def loop(i: Int32): Unit \ Write[rc] = {
             if (i >= len) ()
             else {
                 let v = Int32.bitwiseAnd(Int8.toInt32(Vector.get(i, bs)), 255);

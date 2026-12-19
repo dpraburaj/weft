@@ -1,9 +1,17 @@
 # Weft
 
+<p align="left">
+  <img src="docs/mascot.png" alt="Weft weaverbird mascot" width="128">
+</p>
+
 > [!WARNING]
 > **Early Alpha / Experimental Playground:** Weft is an alpha framework for exploring web development with algebraic effects in Flix. APIs will break without notice and it is **not intended for production use**.
 
-A **full-featured, batteries-included web framework** for **Flix (0.80.0)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**. See [PHILOSOPHY.md](PHILOSOPHY.md) for the design principles behind Weft and [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md) for best practices on writing Living Behaviors.
+A **full-featured, batteries-included web framework** for **Flix (0.82.2)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**.
+
+- **Website & Docs:** [dpraburaj.github.io/weft](https://dpraburaj.github.io/weft/)
+- **Design Principles:** [PHILOSOPHY.md](PHILOSOPHY.md)
+- **Living Behavior Testing Guide:** [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md)
 
 ## Installation
 
@@ -18,7 +26,7 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 "github:dpraburaj/weft" = { version = "0.24.0", mount = "weft", security = "unrestricted" }
 ```
 
-Requires **Flix 0.80.0+** and **JDK 21+**.
+Requires **Flix 0.82.2+** and **JDK 21+**.
 
 ### Scaffold, Live-Reload & Verify (`bin/weft`)
 

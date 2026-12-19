@@ -206,7 +206,7 @@ mod LiveTaskStore {
     import java.util.concurrent.locks.ReentrantLock
 
     pub enum State {
-        case State(ReentrantLock, Ref[List[Task], Static], Ref[Int32, Static])
+        case State(ReentrantLock, Ref[List[Task], Global], Ref[Int32, Global])
     }
 
     pub def init(): State \ IO = {
@@ -214,7 +214,9 @@ mod LiveTaskStore {
             { id = 1, title = "Explore Weft algebraic effects", done = true } ::
             { id = 2, title = "Build an HTML page with Weft.View", done = false } ::
             Nil;
-        State.State(new ReentrantLock(), Ref.fresh(Static, seed), Ref.fresh(Static, 3))
+        unsafe Write[Global] as IO {
+            State.State(new ReentrantLock(), Ref.fresh(Global, seed), Ref.fresh(Global, 3))
+        }
     }
 
     def withLock(lock: ReentrantLock, action: Unit -> b \ IO): b \ IO = {
@@ -236,9 +238,9 @@ mod LiveTaskStore {
             f()
         } with handler TaskStore {
             def listTasks(k) =
-                k(withLock(lock, () -> Ref.get(tasksRef)))
+                k(withLock(lock, () -> unsafe Read[Global] as IO { Ref.get(tasksRef) }))
             def addTask(title, k) = {
-                let task = withLock(lock, () -> {
+                let task = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let id = Ref.get(nextIdRef);
                     Ref.put(id + 1, nextIdRef);
                     let t = { id = id, title = title, done = false };
@@ -248,7 +250,7 @@ mod LiveTaskStore {
                 k(task)
             }
             def toggleTask(id, k) = {
-                let found = withLock(lock, () -> {
+                let found = withLock(lock, () -> unsafe { Read[Global], Write[Global] } as IO {
                     let current = Ref.get(tasksRef);
                     let exists = List.exists(t -> t#id == id, current);
                     if (exists)
