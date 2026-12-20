@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.26.0"
+CLI_VERSION = "0.27.0"
 DEFAULT_FLIX_VERSION = "0.82.2"
-DEFAULT_WEFT_VERSION = "0.26.0"
+DEFAULT_WEFT_VERSION = "0.27.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")

@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.26.0</span>
+        <span class="brand-version">v0.27.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -31,7 +31,7 @@
 
   <main class="container">
     <div class="notice">
-      <strong>Early alpha (v0.26.0):</strong> Weft is an experimental framework for Flix 0.82.2 and JDK 21+. APIs still move around, so treat it as a playground rather than a production dependency for now.
+      <strong>Early alpha (v0.27.0):</strong> Weft is an experimental framework for Flix 0.82.2 and JDK 21+. APIs still move around, so treat it as a playground rather than a production dependency for now.
     </div>
 
     <div class="intro-row">
@@ -65,7 +65,7 @@
     <div class="code-card">
       <div class="code-bar"><span>flix.toml</span></div>
       <pre><code>[dependencies]
-"github:dpraburaj/weft" = { version = "0.26.0", mount = "weft", security = "unrestricted" }</code></pre>
+"github:dpraburaj/weft" = { version = "0.27.0", mount = "weft", security = "unrestricted" }</code></pre>
     </div>
 
     <h2>What it looks like</h2>
@@ -262,7 +262,7 @@ TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
         <tr>
           <td><strong>Infra &amp; Backends</strong></td>
           <td><code>Cache</code>, <code>RateLimiter</code>, <code>Storage</code>, <code>S3Storage</code>, <code>StaticStore</code>, <code>Mailer</code>, <code>HttpClient</code>, <code>Env</code>, <code>Redis</code></td>
-          <td>Pure/InMemory/SQL/Redis cache and rate limiter, standardized local/pure/recording storage and static stores, SigV4 S3/R2/MinIO, Resend/HTTP mailer, pooled JDK 21 HTTP client.</td>
+          <td>Pure/InMemory/SQL/Redis cache and rate limiter, standardized local/pure/recording storage and static stores, SigV4 S3/R2/MinIO, Resend/HTTP mailer, pooled JDK 21 HTTP client with non-blocking <code>sendAsync</code>/<code>await</code>/<code>sendAll</code> fan-out.</td>
         </tr>
         <tr>
           <td><strong>Server &amp; Ops</strong></td>
@@ -285,7 +285,7 @@ TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.26.0 · Apache 2.0</div>
+      <div>Weft v0.27.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="rationale.html">Rationale</a>
         <a href="getting-started.html">Getting Started</a>

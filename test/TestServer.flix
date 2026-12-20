@@ -8,6 +8,7 @@ mod TestServer {
     use Weft.Body
     use Weft.IntoResponse.WithStatus
     use Weft.Json
+    use Weft.Layer
     use Weft.Middleware
     use Weft.Multipart
     use Weft.Req
@@ -23,6 +24,7 @@ mod TestServer {
     import java.lang.Exception
     import java.lang.Runnable
     import java.lang.Runtime
+    import java.lang.System
     import java.lang.Thread
     import java.net.URI
     import java.net.http.HttpClient
@@ -324,6 +326,93 @@ mod TestServer {
                 match outcome {
                     case Ok(())   => ()
                     case Err(msg) => Assert.fail("Undertow multi-event-loop test failed: ${msg}")
+                }
+        }
+    }
+
+    @Test
+    def testLiveHttpClientConcurrentFanOutAndStructuredCancellation(): Unit \ {Assert, IO} = {
+        let upstream = Router.empty()
+            |> Router.get("/slow/:id", () -> {
+                let id = Req.requireParam("id");
+                Thread.sleep(150i64);
+                Response.text("resp-${id}")
+            })
+            |> Router.get("/very-slow", () -> {
+                Thread.sleep(3000i64);
+                Response.text("too-late")
+            })
+            |> Router.toApp
+            |> Middleware.errorJson;
+
+        match Server.start(ServerConfig.local(0), req -> checked_ecast(upstream(req))) {
+            case Err(msg) => Assert.fail("Failed to start upstream server: ${msg}")
+            case Ok(handle) =>
+                let jdkClient = Weft.HttpClient.makeJdk();
+                let outcome = try {
+                    let baseUrl = ServerHandle.url(handle);
+
+                    // 1. True concurrent fan-out: warm up connection/HTTP version, then 3 x 200ms calls
+                    //    must overlap in flight and finish well under sequential 600ms!
+                    let _ = Weft.HttpClient.runWithJdkClient(jdkClient, () ->
+                        Weft.HttpClient.get("${baseUrl}/slow/warmup")
+                    );
+                    let t0 = System.nanoTime();
+                    let batchRes = Weft.HttpClient.runWithJdkClient(jdkClient, () ->
+                        Weft.HttpClient.getAll(
+                            "${baseUrl}/slow/a" :: "${baseUrl}/slow/b" :: "${baseUrl}/slow/c" :: Nil
+                        )
+                    );
+                    let elapsedMs = (System.nanoTime() - t0) / 1000000i64;
+                    let bodies = List.map(Result.map(Weft.HttpClient.resBody), batchRes);
+                    assertEq(expected = Ok("resp-a") :: Ok("resp-b") :: Ok("resp-c") :: Nil, bodies);
+                    if (elapsedMs >= 420i64)
+                        Assert.fail("Expected 3x150ms concurrent fan-out to finish < 420ms, took ${elapsedMs}ms")
+                    else ();
+
+                    // 2. Structured cancellation: HttpError short-circuit inside runWithJdkClient
+                    //    cancels any un-awaited in-flight PendingResponse automatically!
+                    region rc {
+                        let capturedPendingRef = Ref.fresh(rc, None);
+                        let gatewayApp = Router.empty()
+                            |> Router.get("/cancel-test", () -> {
+                                let pSlow = Weft.HttpClient.getAsync("${baseUrl}/very-slow");
+                                Ref.put(Some(pSlow), capturedPendingRef);
+                                let pBad = Weft.HttpClient.getAsync("http://[::invalid-host");
+                                let _ = Weft.HttpClient.awaitOrBadGateway(pBad);
+                                let _ = Weft.HttpClient.awaitOrBadGateway(pSlow);
+                                Response.text("unreachable")
+                            })
+                            |> Router.toApp
+                            |> Middleware.errorJson
+                            |> Layer.provide(Weft.HttpClient.runWithJdkClient(jdkClient));
+
+                        let c0 = System.nanoTime();
+                        let res = gatewayApp(Weft.Request.get("/cancel-test"));
+                        let cancelElapsedMs = (System.nanoTime() - c0) / 1000000i64;
+                        assertEq(expected = Status.badGateway(), Response.status(res));
+                        if (cancelElapsedMs >= 1500i64)
+                            Assert.fail("Expected prompt 502 on short-circuit, took ${cancelElapsedMs}ms")
+                        else ();
+                        match Ref.get(capturedPendingRef) {
+                            case None => Assert.fail("Expected captured PendingResponse")
+                            case Some(pSlow) =>
+                                let doneFlag = Weft.HttpClient.isPendingDone(pSlow);
+                                let cancelFlag = Weft.HttpClient.isPendingCancelled(pSlow);
+                                if (not cancelFlag or not doneFlag)
+                                    Assert.fail("Expected pSlow cancelled=true done=true, got cancelled=${cancelFlag} done=${doneFlag}")
+                                else ()
+                        }
+                    };
+                    Ok(())
+                } catch {
+                    case ex: Exception => Err(ex.getMessage())
+                };
+                Weft.HttpClient.closeJdk(jdkClient);
+                ServerHandle.stop(0, handle);
+                match outcome {
+                    case Ok(())   => ()
+                    case Err(msg) => Assert.fail("Live HttpClient fan-out test failed: ${msg}")
                 }
         }
     }

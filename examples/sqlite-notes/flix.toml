@@ -4,4 +4,4 @@ repository = "github:dpraburaj/weft-example-sqlite-notes"
 flix       = "0.82.2"
 
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.26.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.27.0", mount = "weft", security = "unrestricted" }

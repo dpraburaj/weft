@@ -634,4 +634,61 @@ mod TestInfraEffects {
         assertEq(expected = 1, List.length(queuedSent))
     }
 
+    @Test
+    def testHttpClientAsyncFanOutAndPureRecording(): Unit \ Assert = {
+        let responder = req -> {
+            let u = HttpClient.reqUrl(req);
+            if (String.contains({substr = "fail"}, u))
+                Err("connection refused")
+            else
+                Ok(HttpClient.okResponse("body:${u}"))
+        };
+
+        // 1. Overlapping start/await + getAll + await2 + await3 — 100% pure, zero IO!
+        let ((combined, batchBodies), recorded) = HttpClient.runRecording(responder, () -> {
+            let p1 = HttpClient.getAsync("https://svc-a.test/rates");
+            let p2 = HttpClient.postJsonAsync("https://svc-b.test/tax", Json.obj(("cents", Json.int(1000)) :: Nil));
+            let (r1, r2) = HttpClient.await2(p1, p2);
+            let b1 = Result.map(HttpClient.resBody, r1);
+            let b2 = Result.map(HttpClient.resBody, r2);
+
+            let batch = HttpClient.getAll(
+                "https://svc-c.test/1" :: "https://svc-c.test/2" :: "https://svc-c.test/3" :: Nil
+            ) |> List.map(Result.map(HttpClient.resBody));
+            ((b1, b2), batch)
+        });
+
+        assertEq(expected = (Ok("body:https://svc-a.test/rates"), Ok("body:https://svc-b.test/tax")), combined);
+        assertEq(
+            expected = Ok("body:https://svc-c.test/1") :: Ok("body:https://svc-c.test/2") :: Ok("body:https://svc-c.test/3") :: Nil,
+            batchBodies
+        );
+        assertEq(expected = 5, List.length(recorded));
+        assertEq(
+            expected =
+                "https://svc-a.test/rates" ::
+                "https://svc-b.test/tax" ::
+                "https://svc-c.test/1" ::
+                "https://svc-c.test/2" ::
+                "https://svc-c.test/3" :: Nil,
+            List.map(HttpClient.reqUrl, recorded)
+        );
+
+        // 2. awaitOrBadGateway & sendAllOrBadGateway translate transport errors to 502 Bad Gateway
+        let fanOutApp = Router.empty()
+            |> Router.get("/aggregate", () -> {
+                let p1 = HttpClient.getAsync("https://svc-a.test/ok");
+                let p2 = HttpClient.getAsync("https://svc-b.test/fail");
+                let _r1 = HttpClient.awaitOrBadGateway(p1);
+                let _r2 = HttpClient.awaitOrBadGateway(p2);
+                Response.text("unreachable")
+            })
+            |> Router.toApp
+            |> Middleware.errorJson;
+
+        let errRes = HttpClient.runMock(responder, () -> TestClient.get("/aggregate", fanOutApp));
+        assertEq(expected = Status.badGateway(), Response.status(errRes));
+        assertTrue(String.contains({substr = "connection refused"}, Response.body(errRes)))
+    }
+
 }

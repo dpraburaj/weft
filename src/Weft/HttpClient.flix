@@ -5,6 +5,7 @@ pub mod Weft.HttpClient {
     use Weft.HttpClient.ClientRequest
     use Weft.HttpClient.ClientResponse
     use Weft.HttpClient.JdkHttpClient
+    use Weft.HttpClient.PendingResponse
     use Weft.HttpError
     use Weft.Json
     use Weft.Method
@@ -14,14 +15,22 @@ pub mod Weft.HttpClient {
     import java.util.Base64
     import java.util.Objects
     import java.lang.Exception
+    import java.lang.InterruptedException
+    import java.lang.Thread
+    import java.lang.Throwable
     import java.net.URI
     import java.net.http.{HttpClient => JHttpClient}
     import java.net.http.{HttpClient$Redirect => JRedirect}
     import java.net.http.{HttpHeaders => JHttpHeaders}
     import java.net.http.{HttpRequest => JHttpRequest}
     import java.net.http.{HttpRequest$BodyPublishers => JBodyPublishers}
+    import java.net.http.{HttpResponse => JHttpResponse}
     import java.net.http.{HttpResponse$BodyHandlers => JBodyHandlers}
     import java.time.Duration
+    import java.util.concurrent.CancellationException
+    import java.util.concurrent.CompletableFuture
+    import java.util.concurrent.ExecutionException
+    import java.util.concurrent.atomic.AtomicBoolean
     import java.util.{List => JList}
     import java.util.{Map => JMap}
 
@@ -29,11 +38,30 @@ pub mod Weft.HttpClient {
     /// Algebraic effect for outbound HTTP requests (payment gateways, email APIs,
     /// shipping calculators, OAuth providers, object storage).
     ///
-    /// Production code handles this with `HttpClient.runWithJdk` (`IO`);
+    /// Supports both synchronous requests (`send`, `get`, `postJson`) and non-blocking
+    /// intra-request fan-out (`sendAsync`, `getAsync`, `await`, `sendAll`, `getAll`) while
+    /// keeping route handlers 100% `IO`-free and purely testable.
+    ///
+    /// Production code handles this with `HttpClient.runWithJdkClient` / `runWithJdk` (`IO`);
     /// tests handle it 100% purely with `HttpClient.runMock` or `HttpClient.runRecording`.
     ///
     pub eff HttpClient {
         def send(req: ClientRequest): Result[String, ClientResponse]
+        def sendAsync(req: ClientRequest): PendingResponse
+        def await(pending: PendingResponse): Result[String, ClientResponse]
+    }
+
+    ///
+    /// Handle representing an in-flight (or already-resolved, in pure tests) outbound HTTP
+    /// request started via `HttpClient.sendAsync` / `getAsync`.
+    ///
+    /// Resolve it with `HttpClient.await`, `awaitOrBadGateway`, or `awaitAll`. Any un-awaited
+    /// `InFlight` requests are automatically cancelled when `HttpClient.runWithJdkClient` exits
+    /// (on normal return, `HttpError` handled inside the runner, or `Throwable`).
+    ///
+    pub enum PendingResponse {
+        case Ready(Result[String, ClientResponse])
+        case InFlight(CompletableFuture[JHttpResponse[Array[Int8, Global]]], AtomicBoolean)
     }
 
     // --- ClientRequest & ClientResponse Types ---
@@ -218,10 +246,117 @@ pub mod Weft.HttpClient {
     /// Sends `req` and translates any transport failure into `502 Bad Gateway` via `HttpError`.
     ///
     pub def sendOrBadGateway(req: ClientRequest): ClientResponse \ {HttpClient, HttpError} =
-        match HttpClient.send(req) {
-            case Ok(res)  => res
+        unwrapOrBadGateway(HttpClient.send(req))
+
+    // --- Concurrent Fan-Out Helpers (IO-Free & Purely Testable!) ---
+
+    ///
+    /// Starts an asynchronous `GET` request immediately, returning a `PendingResponse`
+    /// that can be awaited later while other HTTP calls or DB queries run in parallel.
+    ///
+    pub def getAsync(url: String): PendingResponse \ HttpClient =
+        HttpClient.sendAsync(getReq(url))
+
+    ///
+    /// Starts an asynchronous JSON `POST` request immediately.
+    ///
+    pub def postJsonAsync(url: String, payload: Json): PendingResponse \ HttpClient =
+        HttpClient.sendAsync(postJsonReq(url, payload))
+
+    ///
+    /// Starts an asynchronous form-encoded `POST` request immediately.
+    ///
+    pub def postFormAsync(url: String, fields: List[(String, String)]): PendingResponse \ HttpClient =
+        HttpClient.sendAsync(postFormReq(url, fields))
+
+    ///
+    /// Awaits `pending` and translates any transport failure into `502 Bad Gateway` via `HttpError`.
+    ///
+    pub def awaitOrBadGateway(pending: PendingResponse): ClientResponse \ {HttpClient, HttpError} =
+        unwrapOrBadGateway(HttpClient.await(pending))
+
+    ///
+    /// Awaits two `PendingResponse` handles in order.
+    ///
+    pub def await2(
+        p1: PendingResponse,
+        p2: PendingResponse
+    ): (Result[String, ClientResponse], Result[String, ClientResponse]) \ HttpClient =
+        (HttpClient.await(p1), HttpClient.await(p2))
+
+    ///
+    /// Awaits three `PendingResponse` handles in order.
+    ///
+    pub def await3(
+        p1: PendingResponse,
+        p2: PendingResponse,
+        p3: PendingResponse
+    ): (Result[String, ClientResponse], Result[String, ClientResponse], Result[String, ClientResponse]) \ HttpClient =
+        (HttpClient.await(p1), HttpClient.await(p2), HttpClient.await(p3))
+
+    ///
+    /// Awaits a list of `PendingResponse` handles, preserving original order.
+    ///
+    pub def awaitAll(pendings: List[PendingResponse]): List[Result[String, ClientResponse]] \ HttpClient =
+        List.map(HttpClient.await, pendings)
+
+    ///
+    /// Awaits a list of `PendingResponse` handles, raising `502 Bad Gateway` on the first
+    /// transport failure (un-awaited handles are cancelled when `runWithJdkClient` exits).
+    ///
+    pub def awaitAllOrBadGateway(pendings: List[PendingResponse]): List[ClientResponse] \ {HttpClient, HttpError} =
+        List.map(awaitOrBadGateway, pendings)
+
+    ///
+    /// Fans out all `reqs` concurrently (via `sendAsync`), then awaits every response
+    /// in original order. Runs concurrently via JDK NIO under `runWithJdkClient` and
+    /// deterministically with zero IO under `runMock` / `runRecording`.
+    ///
+    pub def sendAll(reqs: List[ClientRequest]): List[Result[String, ClientResponse]] \ HttpClient = {
+        let pendings = List.map(HttpClient.sendAsync, reqs);
+        awaitAll(pendings)
+    }
+
+    ///
+    /// Fans out `GET` requests to all `urls` concurrently and awaits all responses in order.
+    ///
+    pub def getAll(urls: List[String]): List[Result[String, ClientResponse]] \ HttpClient =
+        sendAll(List.map(getReq, urls))
+
+    ///
+    /// Fans out all `reqs` concurrently and raises `502 Bad Gateway` if any transport fails.
+    ///
+    pub def sendAllOrBadGateway(reqs: List[ClientRequest]): List[ClientResponse] \ {HttpClient, HttpError} = {
+        let pendings = List.map(HttpClient.sendAsync, reqs);
+        awaitAllOrBadGateway(pendings)
+    }
+
+    ///
+    /// Returns `true` if `pending` has already completed (succeeded, failed, or was cancelled).
+    ///
+    pub def isPendingDone(pending: PendingResponse): Bool \ IO = match pending {
+        case PendingResponse.Ready(_)        => true
+        case PendingResponse.InFlight(cf, _) => cf.isDone()
+    }
+
+    ///
+    /// Returns `true` if an `InFlight` `PendingResponse` was cancelled.
+    ///
+    pub def isPendingCancelled(pending: PendingResponse): Bool \ IO = match pending {
+        case PendingResponse.Ready(_)            => false
+        case PendingResponse.InFlight(cf, cFlag) => cFlag.get() or cf.isCancelled()
+    }
+
+    def unwrapOrBadGateway(res: Result[String, ClientResponse]): ClientResponse \ HttpError =
+        match res {
+            case Ok(resp) => resp
             case Err(msg) => HttpError.raise(Status.badGateway(), "Upstream HTTP error: ${msg}")
         }
+
+    def unwrapReady(pending: PendingResponse): Result[String, ClientResponse] = match pending {
+        case PendingResponse.Ready(res)      => res
+        case PendingResponse.InFlight(_, _)  => Err("Cannot await live InFlight PendingResponse in pure mock handler")
+    }
 
     // --- Pure Test Handlers ---
 
@@ -235,12 +370,14 @@ pub mod Weft.HttpClient {
         run {
             f()
         } with handler HttpClient {
-            def send(req, k) = k(responder(req))
+            def send(req, k)      = k(responder(req))
+            def sendAsync(req, k) = k(PendingResponse.Ready(responder(req)))
+            def await(pending, k) = k(unwrapReady(pending))
         }
 
     ///
-    /// 100% pure mock handler that ALSO records every outbound `ClientRequest` in order,
-    /// returning `(result, sentRequests)`.
+    /// 100% pure mock handler that ALSO records every outbound `ClientRequest` in order
+    /// (including `sendAsync` / `sendAll` calls), returning `(result, sentRequests)`.
     ///
     pub def runRecording(
         responder: ClientRequest -> Result[String, ClientResponse] \ ef2,
@@ -255,6 +392,12 @@ pub mod Weft.HttpClient {
                     Ref.transform(xs -> req :: xs, logRef);
                     k(responder(req))
                 }
+                def sendAsync(req, k) = {
+                    Ref.transform(xs -> req :: xs, logRef);
+                    k(PendingResponse.Ready(responder(req)))
+                }
+                def await(pending, k) =
+                    k(unwrapReady(pending))
             };
             (result, List.reverse(Ref.get(logRef)))
         }
@@ -305,12 +448,52 @@ pub mod Weft.HttpClient {
     /// Handles `HttpClient` against a shared, long-lived `JdkHttpClient` (recommended for
     /// production servers to reuse pooled HTTP/1.1 & HTTP/2 connections across requests).
     ///
+    /// Automatically tracks every `sendAsync` `CompletableFuture` created inside `f` and
+    /// cancels any un-awaited in-flight futures when this scope exits (on normal return,
+    /// `HttpError` handled inside `f`, or `Throwable`). Place `runWithJdkClient` *outside*
+    /// `Middleware.errorJson`/`errorHtml` so error short-circuits still trigger cancellation.
+    ///
     pub def runWithJdkClient(client: JdkHttpClient, f: Unit -> a \ ef): a \ (ef - HttpClient) + IO = {
         let JdkHttpClient.JdkHttpClient(jClient) = client;
-        run {
-            f()
-        } with handler HttpClient {
-            def send(req, k) = k(executeJdk(jClient, req))
+        region rc {
+            let trackedRef = Ref.fresh(rc, Nil);
+            def cancelUnawaited(): Unit \ {Read[rc], Write[rc], IO} = {
+                List.forEach(match (cf, cFlag) -> {
+                    try {
+                        if (not cf.isDone()) {
+                            cFlag.set(true);
+                            let _ = cf.cancel(true);
+                            ()
+                        } else ()
+                    } catch {
+                        case _: Exception => ()
+                    }
+                }, Ref.get(trackedRef));
+                Ref.put(Nil, trackedRef)
+            };
+            let res = try {
+                run {
+                    f()
+                } with handler HttpClient {
+                    def send(req, k) = k(executeJdk(jClient, req))
+                    def sendAsync(req, k) = {
+                        let pending = startJdkAsync(jClient, req);
+                        match pending {
+                            case PendingResponse.InFlight(cf, cFlag) =>
+                                Ref.transform(xs -> (cf, cFlag) :: xs, trackedRef)
+                            case PendingResponse.Ready(_) => ()
+                        };
+                        k(pending)
+                    }
+                    def await(pending, k) = k(awaitJdk(pending))
+                }
+            } catch {
+                case ex: Throwable =>
+                    cancelUnawaited();
+                    rethrow(ex)
+            };
+            cancelUnawaited();
+            res
         }
     }
 
@@ -327,43 +510,98 @@ pub mod Weft.HttpClient {
             closeJdk(client);
             res
         } catch {
-            case ex: Exception =>
+            case ex: Throwable =>
                 closeJdk(client);
-                throw ex
+                rethrow(ex)
         }
+    }
+
+    def rethrow(ex: Throwable): a =
+        unsafe IO { throw ex }
+
+    def exceptionMsg(fallback: String, ex: Throwable): String = {
+        let rawMsg = ex.getMessage();
+        if (Objects.isNull(rawMsg)) fallback else rawMsg
+    }
+
+    def buildJdkRequest(req: ClientRequest): JHttpRequest \ IO = {
+        let uri = URI.create(reqUrl(req));
+        let b0 = JHttpRequest.newBuilder(uri);
+        let timeoutMs = reqTimeoutMs(req);
+        let b1 = if (timeoutMs > 0i64) b0.timeout(Duration.ofMillis(timeoutMs)) else b0;
+        List.forEach(match (k, v) -> {
+            let _ = b1.header(k, v);
+            ()
+        }, Headers.toList(reqHeaders(req)));
+        region rc {
+            let bodyBytes = reqBodyBytes(req);
+            let publisher = if (Vector.isEmpty(bodyBytes))
+                JBodyPublishers.noBody()
+            else
+                JBodyPublishers.ofByteArray(Vector.toArray(rc, bodyBytes));
+            let methodStr = "${reqMethod(req)}";
+            b1.method(methodStr, publisher).build()
+        }
+    }
+
+    def fromJdkResponse(jResp: JHttpResponse[Array[Int8, Global]]): ClientResponse \ IO = {
+        let status = jResp.statusCode();
+        let respHeaders = readJdkHeaders(jResp.headers());
+        let respArr: Array[Int8, Global] = jResp.body();
+        let respBody = Body.bytes(unsafe Read[Global] as IO { Array.toVector(respArr) });
+        makeResponse(status, respHeaders, respBody)
     }
 
     def executeJdk(client: JHttpClient, req: ClientRequest): Result[String, ClientResponse] \ IO =
         try {
-            let uri = URI.create(reqUrl(req));
-            let b0 = JHttpRequest.newBuilder(uri);
-            let timeoutMs = reqTimeoutMs(req);
-            let b1 = if (timeoutMs > 0i64) b0.timeout(Duration.ofMillis(timeoutMs)) else b0;
-            List.forEach(match (k, v) -> {
-                let _ = b1.header(k, v);
-                ()
-            }, Headers.toList(reqHeaders(req)));
-            region rc {
-                let bodyBytes = reqBodyBytes(req);
-                let publisher = if (Vector.isEmpty(bodyBytes))
-                    JBodyPublishers.noBody()
-                else
-                    JBodyPublishers.ofByteArray(Vector.toArray(rc, bodyBytes));
-                let methodStr = "${reqMethod(req)}";
-                let jReq = b1.method(methodStr, publisher).build();
-                let bodyHandler = JBodyHandlers.ofByteArray();
-                let jResp = client.send(jReq, bodyHandler);
-                let status = jResp.statusCode();
-                let respHeaders = readJdkHeaders(jResp.headers());
-                let respArr: Array[Int8, Global] = jResp.body();
-                let respBody = Body.bytes(unsafe Read[Global] as IO { Array.toVector(respArr) });
-                Ok(makeResponse(status, respHeaders, respBody))
-            }
+            let jReq = buildJdkRequest(req);
+            let jResp = client.send(jReq, JBodyHandlers.ofByteArray());
+            Ok(fromJdkResponse(jResp))
         } catch {
             case ex: Exception =>
-                let rawMsg = ex.getMessage();
-                let msg = if (Objects.isNull(rawMsg)) "HTTP client request failed" else rawMsg;
-                Err(msg)
+                Err(exceptionMsg("HTTP client request failed", checked_cast(ex)))
+        }
+
+    def startJdkAsync(client: JHttpClient, req: ClientRequest): PendingResponse \ IO =
+        try {
+            let jReq = buildJdkRequest(req);
+            let cf = client.sendAsync(jReq, JBodyHandlers.ofByteArray());
+            PendingResponse.InFlight(cf, new AtomicBoolean(false))
+        } catch {
+            case ex: Exception =>
+                PendingResponse.Ready(Err(exceptionMsg("HTTP client request failed", checked_cast(ex))))
+        }
+
+    def awaitJdk(pending: PendingResponse): Result[String, ClientResponse] \ IO =
+        match pending {
+            case PendingResponse.Ready(res) => res
+            case PendingResponse.InFlight(cf, cFlag) =>
+                if (cFlag.get())
+                    Err("HTTP client request was cancelled")
+                else
+                    try {
+                        let jResp = cf.get();
+                        Ok(fromJdkResponse(jResp))
+                    } catch {
+                        case ex: ExecutionException =>
+                            if (cFlag.get())
+                                Err("HTTP client request was cancelled")
+                            else {
+                                let cause = ex.getCause();
+                                let msg = if (Objects.isNull(cause))
+                                    exceptionMsg("HTTP client async request failed", checked_cast(ex))
+                                else
+                                    exceptionMsg("HTTP client async request failed", cause);
+                                Err(msg)
+                            }
+                        case _: CancellationException =>
+                            Err("HTTP client request was cancelled")
+                        case _: InterruptedException =>
+                            Thread.currentThread().interrupt();
+                            Err("HTTP client request was interrupted")
+                        case ex: Exception =>
+                            Err(exceptionMsg("HTTP client async request failed", checked_cast(ex)))
+                    }
         }
 
     def readJdkHeaders(jHeaders: JHttpHeaders): Headers \ IO = {
