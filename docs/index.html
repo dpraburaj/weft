@@ -75,13 +75,44 @@
 
     <div data-tab-group="overview">
       <div class="code-tabs" role="tablist">
-        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="routing">Routing &amp; Layers</button>
+        <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hello">Hello World</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="routing">Routing &amp; Layers</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="testing">Dual-Mode E2E</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="sql">SQL &amp; TableCodec</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="jobs">Outbox Jobs</button>
       </div>
 
-      <div class="tab-panel active" data-panel="routing">
+      <div class="tab-panel active" data-panel="hello">
+        <div class="code-card">
+          <div class="code-bar"><span>src/Main.flix</span></div>
+          <pre><code class="language-flix">// A pure handler: no effects at all
+def hello(): String =
+    "Hello, world!"
+
+// Reads path and query params via the Req effect (still no IO)
+def greet(): Json \ Req = {
+    let name = Req.param("name") |> Option.getWithDefault("world");
+    let loud = Req.queryParam("loud") == Some("true");
+    let msg  = if (loud) String.toUpperCase("Hello, ${name}!") else "Hello, ${name}!";
+    Json.obj(("message", Json.str(msg)) :: Nil)
+}
+
+def buildApp(): App[{}] =
+    Router.empty()
+        |> Router.get("/", hello)
+        |> Router.get("/hello/:name", greet)
+        |> Router.toApp
+        |> Middleware.errorJson
+
+def main(): Unit \ IO = {
+    let app = buildApp();
+    let _ = Server.serve(ServerConfig.local(8080), req -> checked_ecast(app(req)));
+    ()
+}</code></pre>
+        </div>
+      </div>
+
+      <div class="tab-panel" data-panel="routing">
         <div class="code-card">
           <div class="code-bar"><span>src/Main.flix</span></div>
           <pre><code class="language-flix">def createItem(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Auth, ItemStore} = {
