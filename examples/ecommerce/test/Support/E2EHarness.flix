@@ -1,61 +1,32 @@
 pub mod Support.E2EHarness {
-    use Shared.Schema
     use Support.DbHarness
-    use Support.Fixtures
-    use Support.PureHarness
     use weft::Weft.App
-    use weft::Weft.Behavior
     use weft::Weft.BehaviorRunner
     use weft::Weft.BehaviorRunner.{Backend, DualRunner, RunContext}
-    use weft::Weft.Db.Sqlite
-    use weft::Weft.DbError
-    use weft::Weft.Health
     use weft::Weft.Response
     use weft::Weft.TestSession
 
     import java.lang.System
 
     ///
-    /// Execution backend & context aliases for Dual-mode End-to-End tests:
-    /// - `Backend.Pure`: 100% pure, zero-IO, zero-SQLite in-memory handlers (`ShopApp.ShopEffects`)
-    /// - `Backend.Real`: Real SQLite WAL database + real `runWithDb` handlers + real `IO` clock/storage
-    ///
-    /// Controlled via `E2E_MODE` environment variable (`pure` | `real` | `both`, default: `both`).
+    /// End-to-End test runner backed by real PostgreSQL template-cloned databases
+    /// (`Weft.DbTest.withTemplatePostgres`), with pure in-memory mocks strictly at
+    /// external I/O edges (`PaymentGateway`, `Storage`, `StaticStore`, `Mailer`).
     ///
     pub type alias E2EBackend = Backend
 
     pub type alias E2EContext = RunContext
 
-    pub def configuredMode(): String \ IO = Behavior.configuredMode()
-
-    pub def shouldRunPure(): Bool \ IO = Behavior.shouldRunPure()
-
-    pub def shouldRunReal(): Bool \ IO = Behavior.shouldRunReal()
-
     def standardRunner(): DualRunner =
-        BehaviorRunner.make(
-            sc -> BehaviorRunner.bridgePureApp(
-                serve -> PureHarness.runPureShopWithOrdersIO(Nil, Nil, serve),
-                1735689600000i64,
-                sc
-            ),
-            runReal
-        )
+        BehaviorRunner.makeReal(runReal)
 
     def freshRunner(): DualRunner =
-        BehaviorRunner.make(
-            sc -> BehaviorRunner.bridgePureApp(
-                serve -> PureHarness.runPureFreshStoreIO(serve),
-                1735689600000i64,
-                sc
-            ),
-            runFreshReal
-        )
+        BehaviorRunner.makeReal(runFreshReal)
 
     ///
-    /// Primary E2E Behavior entrypoint: runs `scenario` against `E2E_MODE` (`pure` | `real` | `both`)
-    /// and automatically publishes the verified behavior + live HTTP trace (including failure snapshots)
-    /// to `build/behaviors/*.json` for the PM / QA / Engineering portal (`/_behaviors`).
+    /// Primary E2E Behavior entrypoint: runs `scenario` against an isolated cloned PostgreSQL
+    /// database and publishes the verified behavior + live HTTP trace to `build/behaviors/*.json`
+    /// for the PM / QA / Engineering portal (`/_behaviors`).
     ///
     pub def behavior(
         area: String,
@@ -66,7 +37,7 @@ pub mod Support.E2EHarness {
         standardRunner() |> BehaviorRunner.record(area, persona, title, scenario)
 
     ///
-    /// E2E Behavior entrypoint for First-Run Setup Wizard tests on an uninitialized store.
+    /// E2E Behavior entrypoint for First-Run Setup Wizard tests on an uninitialized PostgreSQL store.
     ///
     pub def behaviorFreshStore(
         area: String,
@@ -77,8 +48,7 @@ pub mod Support.E2EHarness {
         freshRunner() |> BehaviorRunner.record(area, persona, title, scenario)
 
     ///
-    /// Single E2E entrypoint: runs `scenario` against the backend(s) configured by `E2E_MODE`
-    /// (`pure` = 100% in-memory pure domain handlers, `real` = real SQLite WAL + DB handlers, `both` = default).
+    /// Executes `scenario` against an isolated cloned PostgreSQL database without writing a behavior file.
     ///
     pub def execute(
         scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
@@ -86,7 +56,7 @@ pub mod Support.E2EHarness {
         standardRunner() |> BehaviorRunner.execute(scenario)
 
     ///
-    /// Single E2E entrypoint for First-Run Setup Wizard tests on an uninitialized store.
+    /// Executes a First-Run Setup Wizard scenario against a fresh unseeded PostgreSQL database.
     ///
     pub def executeFreshStore(
         scenario: (E2EContext, App[IO]) -> Unit \ {IO, Assert}
@@ -94,18 +64,7 @@ pub mod Support.E2EHarness {
         freshRunner() |> BehaviorRunner.execute(scenario)
 
     ///
-    /// Runs an E2E scenario 100% purely (zero IO, zero SQLite, deterministic clock `1735689600000ms`).
-    ///
-    pub def runPure(
-        scenario: (E2EContext, App[ShopApp.ShopEffects]) -> Unit \ ShopApp.ShopEffects + Assert
-    ): Unit \ Assert = {
-        let ctx: E2EContext = { backend = Backend.Pure, nowMs = 1735689600000i64 };
-        let _ = PureHarness.runPureShop(app -> scenario(ctx, app));
-        ()
-    }
-
-    ///
-    /// Runs an E2E scenario against the real SQLite database and real `runWithDb` handlers.
+    /// Runs an E2E scenario against an isolated seeded PostgreSQL database and real `runWithDb` handlers.
     ///
     pub def runReal(
         scenario: (E2EContext, App[IO]) -> Unit \ IO + Assert
@@ -116,43 +75,18 @@ pub mod Support.E2EHarness {
         })
 
     ///
-    /// Runs a First-Run Setup Wizard E2E scenario on a completely uninitialized store (pure, zero IO).
-    ///
-    pub def runFreshPure(
-        scenario: (E2EContext, App[ShopApp.ShopEffects]) -> Unit \ ShopApp.ShopEffects + Assert
-    ): Unit \ Assert = {
-        let ctx: E2EContext = { backend = Backend.Pure, nowMs = 1735689600000i64 };
-        let _ = PureHarness.runPureFreshStore(app -> scenario(ctx, app));
-        ()
-    }
-
-    ///
-    /// Runs a First-Run Setup Wizard E2E scenario on a fresh, unseeded SQLite database (`Schema.initSchemaOnly`).
+    /// Runs a First-Run Setup Wizard E2E scenario on a fresh, unseeded PostgreSQL database (`Schema.initSchemaOnly`).
     ///
     pub def runFreshReal(
         scenario: (E2EContext, App[IO]) -> Unit \ IO + Assert
     ): Unit \ {IO, Assert} =
-        match Sqlite.withInMemory(db -> {
-            let initRes = run {
-                Schema.initSchemaOnly()
-            } with Sqlite.runWith(db)
-              with DbError.runToResult;
-            match initRes {
-                case Err((k, msg)) => Assert.fail("Fresh schema init failed (${k}): ${msg}")
-                case Ok(()) =>
-                    let drainState = Health.makeDrainState();
-                    let app = ShopApp.buildWithBaseUrl(Fixtures.testSecret(), 1000, Fixtures.testBaseUrl());
-                    let wired = DbHarness.wireTestApp(db, drainState, Fixtures.defaultStaticAssets(), app);
-                    let ctx: E2EContext = { backend = Backend.Real, nowMs = System.currentTimeMillis() };
-                    scenario(ctx, wired)
-            }
-        }) {
-            case Ok(())   => ()
-            case Err(msg) => Assert.fail("Failed to open fresh SQLite DB: ${msg}")
-        }
+        DbHarness.withFreshTestEnv((_db, app) -> {
+            let ctx: E2EContext = { backend = Backend.Real, nowMs = System.currentTimeMillis() };
+            scenario(ctx, app)
+        })
 
     // =========================================================================
-    // Backend-Agnostic Polymorphic E2E HTTP Helpers (delegating to Weft.TestSession)
+    // Polymorphic E2E HTTP Helpers (delegating to Weft.TestSession)
     // =========================================================================
 
     pub def login(

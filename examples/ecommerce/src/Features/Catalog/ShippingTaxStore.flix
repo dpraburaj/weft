@@ -23,67 +23,6 @@ pub mod Features.Catalog.ShippingTaxStore {
         def deleteTaxRule(id: Int64): Bool
     }
 
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - ShippingTaxStore) =
-        region rc {
-            let shipsRef = Ref.fresh(rc, Domain.defaultShippingRates(7500i64));
-            let taxesRef = Ref.fresh(rc, Domain.defaultTaxRules());
-            let nextShipId = Ref.fresh(rc, 20i64);
-            let nextTaxId = Ref.fresh(rc, 20i64);
-            run {
-                f()
-            } with handler ShippingTaxStore {
-                def listShippingRates(activeOnly, k) = {
-                    let all = Ref.get(shipsRef);
-                    k(if (activeOnly) List.filter(r -> r#active, all) else all)
-                }
-                def saveShippingRate(code, name, desc, priceCents, freeOverOpt, active, k) = {
-                    let normCode = Shared.Money.slugify(code);
-                    let exists = List.exists(r -> r#code == normCode, Ref.get(shipsRef));
-                    if (exists) {
-                        Ref.transform(xs -> List.map(r ->
-                            if (r#code == normCode) { name = name, description = desc, priceCents = priceCents, freeOverCents = freeOverOpt, active = active | r }
-                            else r
-                        , xs), shipsRef);
-                        k(List.find(r -> r#code == normCode, Ref.get(shipsRef)) |> Option.map(r -> r#id) |> Option.getWithDefault(1i64))
-                    } else {
-                        let id = Ref.get(nextShipId);
-                        Ref.put(id + 1i64, nextShipId);
-                        let rec: ShippingRate = {
-                            id = id, code = normCode, name = name, description = desc,
-                            priceCents = priceCents, freeOverCents = freeOverOpt, active = active,
-                            position = Int64.clampToInt32(min = 1, max = 999, id)
-                        };
-                        Ref.transform(xs -> List.append(xs, rec :: Nil), shipsRef);
-                        k(id)
-                    }
-                }
-                def deleteShippingRate(id, k) = {
-                    let before = List.length(Ref.get(shipsRef));
-                    Ref.transform(xs -> List.filter(r -> r#id != id, xs), shipsRef);
-                    k(List.length(Ref.get(shipsRef)) < before)
-                }
-                def listTaxRules(activeOnly, k) = {
-                    let all = Ref.get(taxesRef);
-                    k(if (activeOnly) List.filter(r -> r#active, all) else all)
-                }
-                def saveTaxRule(country, reg, name, rateBps, active, k) = {
-                    let id = Ref.get(nextTaxId);
-                    Ref.put(id + 1i64, nextTaxId);
-                    let rec: TaxRule = { id = id, country = country, stateRegion = reg, name = name, rateBps = rateBps, active = active };
-                    Ref.transform(xs ->
-                        let kept = List.filter(t -> not (String.toUpperCase(t#country) == String.toUpperCase(country) and String.toUpperCase(t#stateRegion) == String.toUpperCase(reg)), xs);
-                        List.append(kept, rec :: Nil)
-                    , taxesRef);
-                    k(id)
-                }
-                def deleteTaxRule(id, k) = {
-                    let before = List.length(Ref.get(taxesRef));
-                    Ref.transform(xs -> List.filter(r -> r#id != id, xs), taxesRef);
-                    k(List.length(Ref.get(taxesRef)) < before)
-                }
-            }
-        }
-
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - ShippingTaxStore) + {Db, DbError} =
         run {
             f()

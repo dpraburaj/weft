@@ -21,48 +21,6 @@ pub mod Features.Checkout.WebhookStore {
         def recordWebhookDelivery(subId: Int64, topic: String, targetUrl: String, statusCode: Int32, success: Bool, durationMs: Int64, preview: String): Unit
     }
 
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - WebhookStore) =
-        region rc {
-            let webhooksRef = Ref.fresh(rc, Nil);
-            let deliveriesRef = Ref.fresh(rc, Nil);
-            let nextWhId = Ref.fresh(rc, 1i64);
-            let nextDelId = Ref.fresh(rc, 1i64);
-            run {
-                f()
-            } with handler WebhookStore {
-                def listWebhooks(k) = k(Ref.get(webhooksRef))
-                def createWebhook(topic, url, secret, k) = {
-                    let id = Ref.get(nextWhId);
-                    Ref.put(id + 1i64, nextWhId);
-                    let w: WebhookSubscription = { id = id, topic = topic, targetUrl = url, secret = secret, active = true, createdAt = "2026-01-01" };
-                    Ref.transform(xs -> w :: xs, webhooksRef);
-                    k(id)
-                }
-                def toggleWebhook(id, k) = {
-                    let exists = List.exists(w -> w#id == id, Ref.get(webhooksRef));
-                    Ref.transform(xs -> List.map(w -> if (w#id == id) { active = not w#active | w } else w, xs), webhooksRef);
-                    k(exists)
-                }
-                def deleteWebhook(id, k) = {
-                    let before = List.length(Ref.get(webhooksRef));
-                    Ref.transform(xs -> List.filter(w -> w#id != id, xs), webhooksRef);
-                    k(List.length(Ref.get(webhooksRef)) < before)
-                }
-                def listWebhookDeliveries(lim, k) = k(List.take(lim, Ref.get(deliveriesRef)))
-                def recordWebhookDelivery(sid, topic, url, code, ok, dur, prev, k) = {
-                    let id = Ref.get(nextDelId);
-                    Ref.put(id + 1i64, nextDelId);
-                    let d: WebhookDelivery = {
-                        id = id, subscriptionId = sid, topic = topic, targetUrl = url,
-                        statusCode = code, success = ok, durationMs = dur,
-                        payloadPreview = prev, createdAt = "2026-01-01"
-                    };
-                    Ref.transform(xs -> d :: xs, deliveriesRef);
-                    k()
-                }
-            }
-        }
-
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - WebhookStore) + {Db, DbError} =
         run {
             f()

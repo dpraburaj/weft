@@ -118,7 +118,8 @@ mod Tests.Payments.CardAuthorizationAndDrivers {
         // 4. Production startup validation rejects Sandbox & missing provider keys
         let baseCfg = {
             appEnv = "production", port = 8080, baseUrl = "https://shop.example.com",
-            dbPath = "store.db", dbReadPoolSize = 4,
+            databaseUrl = "postgres://postgres:postgres@127.0.0.1:5432/weft_commerce",
+            dbMaxConnections = 10,
             sessionSecret = "prod-random-secret-at-least-32-chars-ok",
             publicDir = "public", seedDemo = false,
             storageBackend = StorageBackend.LocalDir("uploads"),

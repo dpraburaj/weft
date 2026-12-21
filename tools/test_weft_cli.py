@@ -32,16 +32,16 @@ weft = load_weft_module()
 
 class WeftCliTests(unittest.TestCase):
     def test_validate_weft_version_blocks_traversal_and_toml_injection(self) -> None:
-        self.assertEqual(weft.validate_weft_version("0.28.0"), "0.28.0")
+        self.assertEqual(weft.validate_weft_version("0.29.0"), "0.29.0")
         self.assertEqual(weft.validate_weft_version(" 1.2.3-rc.1 "), "1.2.3-rc.1")
         for bad in (
             "../../outside",
             '1.0" }\n[x]\na="',
-            "0.28.0/extra",
-            "0.28.0\\extra",
+            "0.29.0/extra",
+            "0.29.0\\extra",
             "",
             "latest",
-            "0.28..0",
+            "0.29..0",
         ):
             with self.assertRaises(ValueError, msg=f"Expected rejection for {bad!r}"):
                 weft.validate_weft_version(bad)
@@ -126,7 +126,7 @@ class WeftCliTests(unittest.TestCase):
             arch="minimal",
             db="none",
             ui="api",
-            weft_version="0.28.0",
+            weft_version="0.29.0",
             flix_version="0.82.2",
         )
         files = weft.build_project_files(spec)

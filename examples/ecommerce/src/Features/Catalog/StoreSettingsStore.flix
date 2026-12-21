@@ -23,49 +23,6 @@ pub mod Features.Catalog.StoreSettingsStore {
         def listAuditLog(limit: Int32): List[AdminAuditEntry]
     }
 
-    pub def runPure(seedPages: List[CmsPage], f: Unit -> a \ ef): a \ (ef - StoreSettingsStore) =
-        region rc {
-            let pagesRef = Ref.fresh(rc, seedPages);
-            let settingsRef = Ref.fresh(rc, Domain.defaultStoreSettings());
-            let auditRef = Ref.fresh(rc, Nil);
-            let nextPageId = Ref.fresh(rc, 50i64);
-            let nextAuditId = Ref.fresh(rc, 1i64);
-            run {
-                f()
-            } with handler StoreSettingsStore {
-                def getStoreSettings(k) = k(Ref.get(settingsRef))
-                def updateStoreSettings(st, k) = { Ref.put(st, settingsRef); k() }
-                def listCmsPages(incDrafts, k) =
-                    k(if (incDrafts) Ref.get(pagesRef) else List.filter(p -> p#published, Ref.get(pagesRef)))
-                def findCmsPage(h, k) = k(List.find(p -> p#handle == h, Ref.get(pagesRef)))
-                def saveCmsPage(handle, title, body, pubF, k) = {
-                    match List.find(p -> p#handle == handle, Ref.get(pagesRef)) {
-                        case Some(old) =>
-                            let upd = { title = title, body = body, published = pubF | old };
-                            Ref.transform(xs -> List.map(p -> if (p#id == old#id) upd else p, xs), pagesRef);
-                            k(old#id)
-                        case None =>
-                            let id = Ref.get(nextPageId);
-                            Ref.put(id + 1i64, nextPageId);
-                            let pg: CmsPage = { id = id, handle = handle, title = title, body = body, published = pubF, updatedAt = "2026-01-01" };
-                            Ref.transform(xs -> pg :: xs, pagesRef);
-                            k(id)
-                    }
-                }
-                def recordAudit(actor, action, resource, detail, k) = {
-                    let id = Ref.get(nextAuditId);
-                    Ref.put(id + 1i64, nextAuditId);
-                    let entry: AdminAuditEntry = {
-                        id = id, actor = actor, action = action, resource = resource,
-                        detail = detail, createdAt = "2026-01-01"
-                    };
-                    Ref.transform(xs -> entry :: xs, auditRef);
-                    k()
-                }
-                def listAuditLog(lim, k) = k(List.take(lim, Ref.get(auditRef)))
-            }
-        }
-
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - StoreSettingsStore) + {Db, DbError} =
         run {
             f()

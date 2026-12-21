@@ -25,54 +25,6 @@ pub mod Features.Checkout.ReturnStore {
         def resolveReturn(returnId: Int64, decision: String, refundCents: Int64, restock: Bool, resolutionNote: String, actor: String): Result[String, ReturnRequest]
     }
 
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - ReturnStore) + OrderStore =
-        region rc {
-            let returnsRef = Ref.fresh(rc, Nil);
-            let nextRetId = Ref.fresh(rc, 1i64);
-            run {
-                f()
-            } with handler ReturnStore {
-                def requestReturn(oid, email, reason, k) = {
-                    match OrderStore.findOrderById(oid) {
-                        case None => k(Err("Order #${oid} not found"))
-                        case Some(o) =>
-                            let rid = Ref.get(nextRetId);
-                            Ref.put(rid + 1i64, nextRetId);
-                            let req: ReturnRequest = {
-                                id = rid, orderId = oid, orderNumber = o#orderNumber,
-                                customerEmail = email, reason = reason, status = "requested",
-                                refundCents = 0i64, restock = true, resolutionNote = "", createdAt = "2026-01-01"
-                            };
-                            Ref.transform(xs -> req :: xs, returnsRef);
-                            k(Ok(req))
-                    }
-                }
-                def listReturns(k) = k(Ref.get(returnsRef))
-                def listReturnsForOrder(oid, k) = k(List.filter(r -> r#orderId == oid, Ref.get(returnsRef)))
-                def resolveReturn(retId, decision, refundCents, restock, note, actor, k) = {
-                    match List.find(r -> r#id == retId, Ref.get(returnsRef)) {
-                        case None => k(Err("Return request #${retId} not found"))
-                        case Some(r) =>
-                            if (decision == "approve" and refundCents > 0i64) {
-                                let rstType = if (restock) "return" else "no_restock";
-                                match OrderStore.createRefund(r#orderId, refundCents, rstType, "RMA #${retId}: ${note}", actor) {
-                                    case Err(e) => k(Err("Return refund failed: ${refundErrMsg(e)}"))
-                                    case Ok(_) =>
-                                        let upd: ReturnRequest = { status = "refunded", refundCents = refundCents, restock = restock, resolutionNote = note | r };
-                                        Ref.transform(xs -> List.map(x -> if (x#id == retId) upd else x, xs), returnsRef);
-                                        k(Ok(upd))
-                                }
-                            } else {
-                                let nextSt = if (decision == "approve") "approved" else "rejected";
-                                let upd: ReturnRequest = { status = nextSt, refundCents = 0i64, restock = restock, resolutionNote = note | r };
-                                Ref.transform(xs -> List.map(x -> if (x#id == retId) upd else x, xs), returnsRef);
-                                k(Ok(upd))
-                            }
-                    }
-                }
-            }
-        }
-
     pub def runWithDb(
         f: Unit -> a \ ef
     ): a \ (ef - ReturnStore) + {Db, DbError, PaymentGateway, JobQueue, PubSub, Metrics} =

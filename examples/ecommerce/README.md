@@ -1,6 +1,6 @@
 # Weft Commerce — Full-Featured Self-Hostable E-Commerce Platform
 
-A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), full enterprise commerce engine **inspired by both Magento Community Edition and Shopify**, self-service returns/exchanges portal, merchant backoffice, JWT-authenticated Admin REST API, Storefront GraphQL API, HMAC-signed webhook engine, and **Living E2E Behavior Portal (`/_behaviors`)** built with **Flix + Weft v0.28.0 + SQLite (WAL pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **24 Focused Algebraic-Effect Domain Stores** across **58 live-verified SQLite tables**.
+A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), full enterprise commerce engine **inspired by both Magento Community Edition and Shopify**, self-service returns/exchanges portal, merchant backoffice, JWT-authenticated Admin REST API, Storefront GraphQL API, HMAC-signed webhook engine, and **Living E2E Behavior Portal (`/_behaviors`)** built with **Flix + Weft v0.29.0 + PostgreSQL (pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **24 Focused Algebraic-Effect Domain Stores** across **58 live-verified PostgreSQL tables**.
 
 ## Launch-Ready Capabilities
 
@@ -13,7 +13,7 @@ A self-hostable, white-label e-commerce storefront, guest & member checkout, **g
 ### Shopping, Checkout, Payments & Post-Purchase
 * **Guest Checkout & Order Tracking:** Shop and check out without creating an account, receive a private tokenized receipt link (`/orders/t/:token`), and look up orders anytime via **Public Order Tracking** (`/track` by order number + email).
 * **Gateway-Agnostic `PaymentGateway` Algebraic Effect:** Commerce logic (`OrderStore`, `CheckoutFeature`, `PaymentWebhookFeature`) depends exclusively on the provider-independent `PaymentGateway` effect and canonical `NormalizedPaymentEvent` (`PaymentSucceeded`, `PaymentAuthorized`, `PaymentFailed`, `PaymentRefunded`) with a unified `POST /webhooks/payments/:provider` endpoint. Ships with pluggable drivers under `src/Features/Payments/Drivers/`: **Stripe** (`Stripe-Signature`), **Razorpay** (`X-Razorpay-Signature`), **Generic HTTP / Bring-Your-Own-Gateway** (`X-Payment-Signature`), **Manual/COD**, and **Sandbox** (`tok_visa_ok`, `tok_authorize_only`, `tok_declined`, `tok_insufficient_funds`). Every charge, authorization, capture, and refund is recorded in `payment_transactions`.
-* **Idempotent Atomic Checkout:** Re-submitting with the same `idempotency_key` returns the existing order without double-charging or double-deducting inventory; declined cards or insufficient stock roll back the SQLite transaction atomically.
+* **Idempotent Atomic Checkout:** Re-submitting with the same `idempotency_key` returns the existing order without double-charging or double-deducting inventory; declined cards or insufficient stock roll back the PostgreSQL transaction atomically.
 * **Dynamic Shipping Rates & Regional Tax Rules:** Merchant-configurable shipping rates (with optional free-shipping thresholds) and country/state-region tax rules (`rate_bps`) live-recalculated via HTMX during checkout.
 * **Discounts & Gift Cards:** Percentage, fixed-amount, free-shipping, automatic, usage-limited, and expiration-checked promo codes (`WELCOME10`, `SAVE15`, `FREESHIP`) plus atomic gift card redemption (`GIFT-WE-5000`).
 * **Customer Portal, Wishlist, Password Reset & Returns/RMA:** Saved shipping addresses (`/account`), **Customer Wishlist** (`/wishlist`), token-hashed expiring **Password Reset** (`/forgot-password` -> `/reset-password/:token`), printable **Order Invoices** (`/orders/:id/invoice`), and self-service **Return Requests (RMA)** (`/orders/:id/return`).
@@ -31,7 +31,7 @@ A self-hostable, white-label e-commerce storefront, guest & member checkout, **g
 ### Merchant Backoffice, Bulk Operations & Headless API
 * **Full Order Lifecycle & RMA:** Dual financial/fulfillment statuses, payment **Capture**, split **Fulfillments** with tracking emails, partial/full **Refunds** with inventory restock (`no_restock`/`cancel`/`return`), **Returns/RMA approval & restock** (`/admin/returns`), **Order Cancellations**, **Activity Timeline & Notes**, **Draft Orders**, and **Order CSV Export** (`/admin/orders/export.csv`).
 * **Bulk Catalog Operations & Multi-Location Inventory:** **Product CSV Export** (`/admin/products/export.csv`) and RFC 4180 **Bulk CSV Product Import** (`/admin/products/import`), full variant & gallery CRUD, manual collection product picker, review moderation (`/admin/reviews`), multi-location warehouses (`/admin/inventory`), **Admin Audit Log**, and **Staff Role Management** (`customer`/`admin`).
-* **Analytics, CRM, Webhooks, Headless API & Living Behavior Portal:** SQL CTE + Window analytics (`/admin/analytics`), LTV-ranked Customers CRM (`/admin/customers`), HS256 JWT **Admin REST API** (`/api/admin/v1/*`) with O(1) keyset cursor pagination and OpenAPI 3.1 / Swagger UI (`/_docs/swagger`), HMAC-SHA256 signed outgoing webhooks, and the **Living E2E Behavior Portal (`/_behaviors`)** — a zero-JS UI for Product Managers, QA, and Engineering automatically populated from every dual-mode E2E test run (with area/persona/search filters, Pure + SQLite verification badges, expandable recorded HTTP journeys, `/_behaviors/spec.md`, and `/_behaviors/report.json`).
+* **Analytics, CRM, Webhooks, Headless API & Living Behavior Portal:** SQL CTE + Window analytics (`/admin/analytics`), LTV-ranked Customers CRM (`/admin/customers`), HS256 JWT **Admin REST API** (`/api/admin/v1/*`) with O(1) keyset cursor pagination and OpenAPI 3.1 / Swagger UI (`/_docs/swagger`), HMAC-SHA256 signed outgoing webhooks, and the **Living E2E Behavior Portal (`/_behaviors`)** — a zero-JS UI for Product Managers, QA, and Engineering automatically populated from every E2E test run against real PostgreSQL (with area/persona/search filters, live verification badges, expandable recorded HTTP journeys, `/_behaviors/spec.md`, and `/_behaviors/report.json`).
 
 ## Clean Project, Spec & Test Organization
 
@@ -41,7 +41,7 @@ examples/ecommerce/
 │   └── styles.css                       # Editorial storefront + calm high-density admin CSS
 ├── src/
 │   ├── App.flix                         # Composition root & middleware pipeline (zero Db coupling)
-│   ├── Main.flix                        # Production edge wiring (SQLite WAL, S3/LocalDir, Pluggable Payment Drivers, Resend/Log, Workers)
+│   ├── Main.flix                        # Production edge wiring (PostgreSQL pool, S3/LocalDir, Pluggable Payment Drivers, Resend/Log, Workers)
 │   ├── Shared/                          # Shared kernel
 │   │   ├── Config.flix                  # Env config loader + APP_ENV=production startup guard
 │   │   ├── Domain.flix                  # Domain types, dynamic shipping/tax/checkout pricing engine
@@ -49,8 +49,8 @@ examples/ecommerce/
 │   │   ├── Csv.flix                     # RFC 4180 CSV encoder & parser
 │   │   ├── Seo.flix                     # robots.txt, sitemap.xml, Product JSON-LD
 │   │   ├── Codecs.flix                  # Codec-bound form/API validators
-│   │   ├── Schema.flix                  # SQLite DDL (`initSchemaOnly` + `initAndSeed`, 7 migrations)
-│   │   ├── TableCodecs.flix             # Core + CommerceTableCodecs + StorefrontTableCodecs (58 live-verified SQLite tables)
+│   │   ├── Schema.flix                  # PostgreSQL DDL (`initSchemaOnly` + `initAndSeed`, 7 migrations)
+│   │   ├── TableCodecs.flix             # Core + CommerceTableCodecs + StorefrontTableCodecs (58 live-verified PostgreSQL tables)
 │   │   ├── ModifierEngine.flix          # Pure Modifier Group validation/pricing & BOGO/Buy-X-Get-Y Cart Price Rules engine
 │   │   ├── Layout.flix                  # White-label storefront, setup wizard & admin shells
 │   │   ├── Artwork.flix                 # Procedural editorial SVG product artwork
@@ -65,11 +65,10 @@ examples/ecommerce/
 │       └── Api/                         # AdminApiFeature (HS256 JWT + ContractRouter) & GraphQlFeature (/_behaviors powered by Weft.BehaviorUi)
 └── test/                                # Feature-mirrored tests (1-to-1 with src/Features/, no Integration/ silo)
     ├── Support/                         # Shared test infrastructure
-    │   ├── Fixtures.flix                # Deterministic pure fixtures, users, orders & webhook secrets
-    │   ├── PureHarness.flix             # 100% pure zero-IO full-app harness (`runPureShop`, `runPureFreshStore`)
-    │   ├── DbHarness.flix               # Real SQLite WAL + in-memory Storage + JobWorker test harness
-    │   └── E2EHarness.flix              # Dual-mode E2E runner + live HTTP behavior recorder (`E2E_MODE=pure|real|both`)
-    ├── Admin/                           # Security/ACL/2FA, branding/analytics/CRM/webhooks, cache/indexers/WAL/schema
+    │   ├── Fixtures.flix                # Test secrets, base URL, and static assets
+    │   ├── DbHarness.flix               # Real PostgreSQL rollback sessions (`DbTest.withPostgresRollbackSession`) + template-cloned pooled DB (`DbTest.withTemplatePostgres`) + pure edge mocks
+    │   └── E2EHarness.flix              # Live E2E behavior runner (`Weft.BehaviorRunner.makeReal`) publishing `/_behaviors`
+    ├── Admin/                           # Security/ACL/2FA, branding/analytics/CRM/webhooks, cache/indexers/Postgres health/schema
     │   ├── TestAdminSecurityAndAcl.flix
     │   ├── TestAdminSettingsAnalyticsAndCrm.flix
     │   └── TestAdminSystemAndDbHealth.flix
@@ -117,15 +116,15 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 145 feature-mirrored tests (135 dual-mode E2E behaviors + 10 contract/unit checks; default E2E_MODE=both generates build/behaviors/*.json for /_behaviors!)
+# Run all 146 feature-mirrored tests against real PostgreSQL (auto-uses TEST_DATABASE_URL if set,
+# or auto-starts a fast ephemeral local PostgreSQL server tuned with fsync=off and rollback sessions!)
 flix test
 
-# Run E2E behaviors in pure zero-IO mode or real SQLite handler mode:
-E2E_MODE=pure flix test
-E2E_MODE=real flix test
+# Or point tests at an already-running Docker / CI PostgreSQL instance (0ms startup):
+TEST_DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/postgres" flix test
 
 # Start the server on http://127.0.0.1:8080 (open /_behaviors for the PM/QA/Eng Behavior Portal and /_docs/swagger for Admin API docs)
-flix run
+DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/weft_commerce" flix run
 ```
 
 **Demo Credentials & Codes:**
@@ -144,7 +143,8 @@ HOST=0.0.0.0 \
 PORT=8080 \
 BASE_URL=https://shop.yourdomain.com \
 SESSION_SECRET="$(openssl rand -hex 32)" \
-DB_PATH=/var/lib/weft-shop/store.db \
+DATABASE_URL="postgres://weft:secret@db.internal:5432/weft_commerce?sslmode=require" \
+DB_MAX_CONNECTIONS=20 \
 PAYMENT_PROVIDER=custom \
 PAYMENT_PROVIDER_NAME=acme-pay \
 PAYMENT_API_BASE_URL=https://payments.yourdomain.com \
@@ -173,7 +173,8 @@ Then open `https://shop.yourdomain.com` to complete the one-time **Store Setup W
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Bind address and port. |
 | `BASE_URL` | `http://127.0.0.1:8080` | Public canonical URL used in emails, SEO links, and `sitemap.xml`. |
 | `SESSION_SECRET` | dev default | Secret used for HMAC-signed sessions, CSRF tokens, and Admin API JWTs. **Required in production.** |
-| `DB_PATH` / `DB_READ_POOL_SIZE` | `weft-electronics.db` / `4` | SQLite WAL database path and reader pool size. |
+| `DATABASE_URL` / `DB_MAX_CONNECTIONS` | `postgres://postgres:postgres@127.0.0.1:5432/weft_commerce` / `10` | PostgreSQL connection URL (`postgres://`, `postgresql://`, or `jdbc:postgresql://`) and pool size. |
+| `TEST_DATABASE_URL` | *(auto local PG)* | Optional external PostgreSQL admin URL for `flix test` (0ms startup); defaults to auto-started ephemeral local PostgreSQL (`fsync=off`). |
 | `PAYMENT_PROVIDER` | `sandbox` | `stripe`, `razorpay`, `custom` (any HTTP payment gateway), `manual` (COD/invoice), or `sandbox` (dev/test tokens). |
 | `PAYMENT_WEBHOOK_SECRET` | dev default | Shared HMAC-SHA256 secret for `POST /webhooks/payments/:provider` (also accepts `STRIPE_WEBHOOK_SECRET` / `RAZORPAY_WEBHOOK_SECRET`). |
 | `STRIPE_SECRET_KEY` | — | Required when `PAYMENT_PROVIDER=stripe`. |

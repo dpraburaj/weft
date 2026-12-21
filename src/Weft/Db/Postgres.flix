@@ -3,6 +3,7 @@ pub mod Weft.Db.Postgres {
     use Weft.Db.ConnectionPool.PoolConfig
     use Weft.Db.ConnectionPool.PoolStats
     use Weft.Db.Jdbc
+    use Weft.Db.Jdbc.RollbackSession
     use Weft.Db.Postgres.Config
     use Weft.Db.Postgres.Db
     use Weft.DbError
@@ -345,6 +346,40 @@ pub mod Weft.Db.Postgres {
         let Db.Db(pool, _) = db;
         Jdbc.runPooledDb(Dialect.Postgres, false, Jdbc.doInsertAndGetIdPostgres, pool, f)
     }
+
+    ///
+    /// Runs `f` with `Weft.Db` pinned to a single outer transaction on `db` that converts
+    /// every `Db.transaction` / `Db.transactionHttp` into a nested `SAVEPOINT` and
+    /// unconditionally rolls back all writes when `f` exits.
+    ///
+    pub def runInRollbackTx(db: Db, f: Unit -> a \ ef): a \ (ef - Weft.Db) + IO = {
+        let Db.Db(pool, _) = db;
+        Jdbc.runSingleConnRollbackTx(Dialect.Postgres, false, Jdbc.doInsertAndGetIdPostgres, pool, f)
+    }
+
+    ///
+    /// Opens a pinned outer-transaction `RollbackSession` on `db` usable across multiple
+    /// HTTP requests in a test (via `Postgres.runOnRollbackSession(session)`).
+    /// Always close with `Postgres.closeRollbackSession` (or prefer `DbTest.withPostgresRollbackSession`).
+    ///
+    pub def openRollbackSession(db: Db): Result[(DbError.Kind, String), RollbackSession] \ IO = {
+        let Db.Db(pool, _) = db;
+        Jdbc.openRollbackSession(pool)
+    }
+
+    ///
+    /// Rolls back the outer transaction on `session`, invokes `afterRollback` on the clean
+    /// connection, and returns the connection to `db`'s pool.
+    ///
+    pub def closeRollbackSession(session: RollbackSession, afterRollback: Connection -> Unit \ IO): Unit \ IO =
+        Jdbc.closeRollbackSession(session, afterRollback)
+
+    ///
+    /// Handles `Weft.Db` on an open `RollbackSession` (converting nested `Db.transaction` calls
+    /// into `SAVEPOINT`s and guarding standalone statements against PostgreSQL `25P02` aborts).
+    ///
+    pub def runOnRollbackSession(session: RollbackSession, f: Unit -> a \ ef): a \ (ef - Weft.Db) + IO =
+        Jdbc.runOnRollbackSession(Dialect.Postgres, false, Jdbc.doInsertAndGetIdPostgres, session, f)
 
     // --- Internal Driver Connection Factory & URL Parsing Helpers ---
 

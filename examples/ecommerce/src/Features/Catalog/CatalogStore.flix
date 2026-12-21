@@ -1,6 +1,5 @@
 pub mod Features.Catalog.CatalogStore {
     use Features.Catalog.CatalogStore
-    use Features.Catalog.CatalogStorePure
     use Features.Catalog.InventoryStore
     use Shared.Domain.{
         CatalogFilter, Category, NewProduct, Product, ProductImage,
@@ -53,12 +52,6 @@ pub mod Features.Catalog.CatalogStore {
         def createSubCategory(slug: String, name: String, description: String, parentIdOpt: Option[Int64]): Int64
         def deleteCategory(id: Int64): Bool
     }
-
-    pub def runPure(
-        seedProducts: List[Product],
-        f: Unit -> a \ ef
-    ): a \ (ef - CatalogStore) + InventoryStore =
-        CatalogStorePure.runPure(seedProducts, f)
 
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - CatalogStore) + {Db, DbError, Storage, StorageError, PubSub, Clock} =
         run {

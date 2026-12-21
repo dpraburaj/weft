@@ -21,41 +21,6 @@ pub mod Features.Catalog.ReviewStore {
         def deleteReview(reviewId: Int64): Bool
     }
 
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - ReviewStore) =
-        region rc {
-            let reviewsRef = Ref.fresh(rc, Nil);
-            let nextRevId = Ref.fresh(rc, 1i64);
-            run {
-                f()
-            } with handler ReviewStore {
-                def listReviews(pid, k) =
-                    k(List.filter(r -> r#productId == pid and r#status == "published", Ref.get(reviewsRef)))
-                def listAllReviews(k) = k(Ref.get(reviewsRef))
-                def addReview(pid, uidOpt, author, rating, title, body, verified, k) = {
-                    let id = Ref.get(nextRevId);
-                    Ref.put(id + 1i64, nextRevId);
-                    let r: ProductReview = {
-                        id = id, productId = pid, productName = "Product #${pid}", userId = uidOpt,
-                        authorName = author, rating = Int32.min(5, Int32.max(1, rating)),
-                        title = title, body = body, verifiedBuyer = verified,
-                        status = "published", createdAt = "2026-01-01"
-                    };
-                    Ref.transform(xs -> r :: xs, reviewsRef);
-                    k(id)
-                }
-                def setReviewStatus(rid, st, k) = {
-                    let exists = List.exists(r -> r#id == rid, Ref.get(reviewsRef));
-                    Ref.transform(xs -> List.map(r -> if (r#id == rid) { status = st | r } else r, xs), reviewsRef);
-                    k(exists)
-                }
-                def deleteReview(rid, k) = {
-                    let before = List.length(Ref.get(reviewsRef));
-                    Ref.transform(xs -> List.filter(r -> r#id != rid, xs), reviewsRef);
-                    k(List.length(Ref.get(reviewsRef)) < before)
-                }
-            }
-        }
-
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - ReviewStore) + {Db, DbError} =
         run {
             f()

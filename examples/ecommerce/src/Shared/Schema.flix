@@ -17,14 +17,14 @@ pub mod Shared.Schema {
     use weft::Weft.ToSql
 
     ///
-    /// Versioned SQLite migrations for the production Weft Commerce platform.
+    /// Versioned PostgreSQL migrations for the production Weft Commerce platform.
     ///
     pub def migrations(): List[Migration] =
         Migration.make(
             1,
             "create_core_commerce_tables",
             "CREATE TABLE users (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  email TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  password_hash TEXT NOT NULL," +
@@ -36,17 +36,17 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE password_resets (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
             "  token_hash TEXT NOT NULL UNIQUE," +
-            "  expires_at_ms INTEGER NOT NULL," +
+            "  expires_at_ms BIGINT NOT NULL," +
             "  used INTEGER NOT NULL DEFAULT 0," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE INDEX idx_password_resets_user ON password_resets(user_id);" +
             "CREATE TABLE customer_addresses (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
             "  label TEXT NOT NULL," +
             "  shipping_name TEXT NOT NULL," +
             "  address TEXT NOT NULL," +
@@ -58,14 +58,14 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_addresses_user ON customer_addresses(user_id);" +
             "CREATE TABLE categories (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  slug TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  description TEXT NOT NULL DEFAULT ''," +
             "  position INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE TABLE products (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  sku TEXT NOT NULL UNIQUE," +
             "  slug TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
@@ -76,11 +76,11 @@ pub mod Shared.Schema {
             "  description TEXT NOT NULL," +
             "  meta_title TEXT NOT NULL DEFAULT ''," +
             "  meta_description TEXT NOT NULL DEFAULT ''," +
-            "  price_cents INTEGER NOT NULL CHECK (price_cents > 0)," +
-            "  compare_at_price_cents INTEGER," +
+            "  price_cents BIGINT NOT NULL CHECK (price_cents > 0)," +
+            "  compare_at_price_cents BIGINT," +
             "  stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0)," +
             "  image_mime TEXT," +
-            "  image_blob BLOB," +
+            "  image_blob BYTEA," +
             "  image_key TEXT," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
@@ -88,8 +88,8 @@ pub mod Shared.Schema {
             "CREATE INDEX idx_products_category ON products(category);" +
             "CREATE INDEX idx_products_status ON products(status);" +
             "CREATE TABLE product_images (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  image_key TEXT NOT NULL," +
             "  mime TEXT NOT NULL DEFAULT 'image/jpeg'," +
             "  alt_text TEXT NOT NULL DEFAULT ''," +
@@ -97,15 +97,15 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_product_images_prod ON product_images(product_id);" +
             "CREATE TABLE product_variants (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  title TEXT NOT NULL," +
             "  sku TEXT NOT NULL UNIQUE," +
             "  option1 TEXT NOT NULL DEFAULT 'Default'," +
             "  option2 TEXT NOT NULL DEFAULT ''," +
-            "  price_cents INTEGER NOT NULL CHECK (price_cents > 0)," +
-            "  compare_at_price_cents INTEGER," +
-            "  cost_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0)," +
+            "  price_cents BIGINT NOT NULL CHECK (price_cents > 0)," +
+            "  compare_at_price_cents BIGINT," +
+            "  cost_cents BIGINT NOT NULL DEFAULT 0 CHECK (cost_cents >= 0)," +
             "  stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0)," +
             "  committed INTEGER NOT NULL DEFAULT 0 CHECK (committed >= 0)," +
             "  track_inventory INTEGER NOT NULL DEFAULT 1," +
@@ -114,7 +114,7 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_variants_product ON product_variants(product_id);" +
             "CREATE TABLE collections (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  handle TEXT NOT NULL UNIQUE," +
             "  title TEXT NOT NULL," +
             "  description TEXT NOT NULL," +
@@ -123,14 +123,14 @@ pub mod Shared.Schema {
             "  rule_value TEXT" +
             ");" +
             "CREATE TABLE collection_products (" +
-            "  collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  collection_id BIGINT NOT NULL REFERENCES collections(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  PRIMARY KEY (collection_id, product_id)" +
             ");" +
             "CREATE TABLE product_reviews (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
-            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  user_id BIGINT REFERENCES users(id) ON DELETE SET NULL," +
             "  author_name TEXT NOT NULL," +
             "  rating INTEGER NOT NULL CHECK (rating >= 1 AND rating <= 5)," +
             "  title TEXT NOT NULL," +
@@ -141,21 +141,21 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_reviews_product ON product_reviews(product_id);" +
             "CREATE TABLE wishlist_items (" +
-            "  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
             "  PRIMARY KEY (user_id, product_id)" +
             ");" +
             "CREATE TABLE inventory_locations (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  name TEXT NOT NULL UNIQUE," +
             "  city TEXT NOT NULL," +
             "  country TEXT NOT NULL," +
             "  is_default INTEGER NOT NULL DEFAULT 0" +
             ");" +
             "CREATE TABLE inventory_adjustments (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
             "  location_name TEXT NOT NULL DEFAULT 'Main Warehouse'," +
             "  delta INTEGER NOT NULL," +
             "  new_qty INTEGER NOT NULL CHECK (new_qty >= 0)," +
@@ -165,28 +165,28 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_inv_adj_variant ON inventory_adjustments(variant_id);" +
             "CREATE TABLE shipping_rates (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  code TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  description TEXT NOT NULL DEFAULT ''," +
-            "  price_cents INTEGER NOT NULL DEFAULT 0 CHECK (price_cents >= 0)," +
-            "  free_over_cents INTEGER," +
+            "  price_cents BIGINT NOT NULL DEFAULT 0 CHECK (price_cents >= 0)," +
+            "  free_over_cents BIGINT," +
             "  active INTEGER NOT NULL DEFAULT 1," +
             "  position INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE TABLE tax_rules (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  country TEXT NOT NULL," +
             "  region TEXT NOT NULL DEFAULT ''," +
             "  name TEXT NOT NULL," +
-            "  rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (rate_bps >= 0)," +
+            "  rate_bps BIGINT NOT NULL DEFAULT 0 CHECK (rate_bps >= 0)," +
             "  active INTEGER NOT NULL DEFAULT 1," +
             "  UNIQUE(country, region)" +
             ");" +
             "CREATE TABLE cart_items (" +
             "  owner_key TEXT NOT NULL," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  quantity INTEGER NOT NULL CHECK (quantity > 0)," +
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
             "  PRIMARY KEY (owner_key, variant_id)" +
@@ -194,10 +194,10 @@ pub mod Shared.Schema {
             "CREATE TABLE promo_codes (" +
             "  code TEXT PRIMARY KEY," +
             "  kind TEXT NOT NULL DEFAULT 'percentage'," +
-            "  value_cents INTEGER NOT NULL DEFAULT 0," +
+            "  value_cents BIGINT NOT NULL DEFAULT 0," +
             "  percent_off INTEGER NOT NULL DEFAULT 0," +
             "  free_ship INTEGER NOT NULL DEFAULT 0," +
-            "  min_subtotal_cents INTEGER NOT NULL DEFAULT 0," +
+            "  min_subtotal_cents BIGINT NOT NULL DEFAULT 0," +
             "  usage_limit INTEGER," +
             "  usage_count INTEGER NOT NULL DEFAULT 0," +
             "  expires_at TEXT," +
@@ -206,19 +206,19 @@ pub mod Shared.Schema {
             "  description TEXT NOT NULL" +
             ");" +
             "CREATE TABLE gift_cards (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  code TEXT NOT NULL UNIQUE," +
-            "  initial_cents INTEGER NOT NULL CHECK (initial_cents > 0)," +
-            "  balance_cents INTEGER NOT NULL CHECK (balance_cents >= 0)," +
+            "  initial_cents BIGINT NOT NULL CHECK (initial_cents > 0)," +
+            "  balance_cents BIGINT NOT NULL CHECK (balance_cents >= 0)," +
             "  recipient_email TEXT NOT NULL DEFAULT ''," +
             "  note TEXT NOT NULL DEFAULT ''," +
             "  active INTEGER NOT NULL DEFAULT 1," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE orders (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  order_number TEXT NOT NULL UNIQUE," +
-            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  user_id BIGINT REFERENCES users(id) ON DELETE SET NULL," +
             "  customer_email TEXT NOT NULL," +
             "  access_token TEXT NOT NULL UNIQUE," +
             "  idempotency_key TEXT UNIQUE," +
@@ -233,13 +233,13 @@ pub mod Shared.Schema {
             "  shipping_method TEXT NOT NULL DEFAULT 'standard'," +
             "  promo_code TEXT," +
             "  gift_card_code TEXT," +
-            "  subtotal_cents INTEGER NOT NULL," +
-            "  discount_cents INTEGER NOT NULL DEFAULT 0," +
-            "  shipping_cents INTEGER NOT NULL DEFAULT 0," +
-            "  tax_cents INTEGER NOT NULL DEFAULT 0," +
-            "  gift_card_cents INTEGER NOT NULL DEFAULT 0," +
-            "  total_cents INTEGER NOT NULL," +
-            "  refunded_cents INTEGER NOT NULL DEFAULT 0," +
+            "  subtotal_cents BIGINT NOT NULL," +
+            "  discount_cents BIGINT NOT NULL DEFAULT 0," +
+            "  shipping_cents BIGINT NOT NULL DEFAULT 0," +
+            "  tax_cents BIGINT NOT NULL DEFAULT 0," +
+            "  gift_card_cents BIGINT NOT NULL DEFAULT 0," +
+            "  total_cents BIGINT NOT NULL," +
+            "  refunded_cents BIGINT NOT NULL DEFAULT 0," +
             "  status TEXT NOT NULL DEFAULT 'paid'," +
             "  financial_status TEXT NOT NULL DEFAULT 'paid'," +
             "  fulfillment_status TEXT NOT NULL DEFAULT 'unfulfilled'," +
@@ -251,26 +251,26 @@ pub mod Shared.Schema {
             "CREATE INDEX idx_orders_email ON orders(customer_email);" +
             "CREATE INDEX idx_orders_fulfillment ON orders(fulfillment_status);" +
             "CREATE TABLE order_items (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id)," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id)," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id)," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id)," +
             "  variant_title TEXT NOT NULL DEFAULT 'Default'," +
             "  sku TEXT NOT NULL," +
             "  product_name TEXT NOT NULL," +
-            "  unit_cents INTEGER NOT NULL," +
+            "  unit_cents BIGINT NOT NULL," +
             "  quantity INTEGER NOT NULL," +
             "  fulfilled_quantity INTEGER NOT NULL DEFAULT 0," +
             "  refunded_quantity INTEGER NOT NULL DEFAULT 0," +
-            "  line_total_cents INTEGER NOT NULL" +
+            "  line_total_cents BIGINT NOT NULL" +
             ");" +
             "CREATE TABLE payment_transactions (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
             "  kind TEXT NOT NULL," +
             "  gateway TEXT NOT NULL," +
             "  gateway_ref TEXT NOT NULL," +
-            "  amount_cents INTEGER NOT NULL," +
+            "  amount_cents BIGINT NOT NULL," +
             "  currency_code TEXT NOT NULL DEFAULT 'USD'," +
             "  status TEXT NOT NULL DEFAULT 'succeeded'," +
             "  error_message TEXT NOT NULL DEFAULT ''," +
@@ -279,8 +279,8 @@ pub mod Shared.Schema {
             "CREATE INDEX idx_pay_tx_order ON payment_transactions(order_id);" +
             "CREATE INDEX idx_pay_tx_ref ON payment_transactions(gateway_ref);" +
             "CREATE TABLE fulfillments (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
             "  carrier TEXT NOT NULL," +
             "  tracking_number TEXT NOT NULL," +
             "  status TEXT NOT NULL DEFAULT 'success'," +
@@ -288,28 +288,28 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE refunds (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
-            "  amount_cents INTEGER NOT NULL CHECK (amount_cents > 0)," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  amount_cents BIGINT NOT NULL CHECK (amount_cents > 0)," +
             "  restock_type TEXT NOT NULL DEFAULT 'no_restock'," +
             "  reason TEXT NOT NULL," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE return_requests (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
             "  customer_email TEXT NOT NULL," +
             "  reason TEXT NOT NULL," +
             "  status TEXT NOT NULL DEFAULT 'requested'," +
-            "  refund_cents INTEGER NOT NULL DEFAULT 0," +
+            "  refund_cents BIGINT NOT NULL DEFAULT 0," +
             "  restock INTEGER NOT NULL DEFAULT 1," +
             "  resolution_note TEXT NOT NULL DEFAULT ''," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE INDEX idx_returns_order ON return_requests(order_id);" +
             "CREATE TABLE order_events (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
             "  event_type TEXT NOT NULL," +
             "  message TEXT NOT NULL," +
             "  actor TEXT NOT NULL DEFAULT 'system'," +
@@ -317,31 +317,31 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_order_events_order ON order_events(order_id);" +
             "CREATE TABLE draft_orders (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  draft_number TEXT NOT NULL UNIQUE," +
             "  customer_email TEXT NOT NULL," +
             "  customer_name TEXT NOT NULL," +
             "  status TEXT NOT NULL DEFAULT 'open'," +
             "  note TEXT NOT NULL DEFAULT ''," +
-            "  subtotal_cents INTEGER NOT NULL DEFAULT 0," +
-            "  shipping_cents INTEGER NOT NULL DEFAULT 0," +
-            "  total_cents INTEGER NOT NULL DEFAULT 0," +
-            "  converted_order_id INTEGER REFERENCES orders(id)," +
+            "  subtotal_cents BIGINT NOT NULL DEFAULT 0," +
+            "  shipping_cents BIGINT NOT NULL DEFAULT 0," +
+            "  total_cents BIGINT NOT NULL DEFAULT 0," +
+            "  converted_order_id BIGINT REFERENCES orders(id)," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE draft_order_items (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  draft_order_id INTEGER NOT NULL REFERENCES draft_orders(id) ON DELETE CASCADE," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id)," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id)," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  draft_order_id BIGINT NOT NULL REFERENCES draft_orders(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id)," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id)," +
             "  sku TEXT NOT NULL," +
             "  title TEXT NOT NULL," +
-            "  unit_cents INTEGER NOT NULL," +
+            "  unit_cents BIGINT NOT NULL," +
             "  quantity INTEGER NOT NULL CHECK (quantity > 0)," +
-            "  line_total_cents INTEGER NOT NULL" +
+            "  line_total_cents BIGINT NOT NULL" +
             ");" +
             "CREATE TABLE cms_pages (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  handle TEXT NOT NULL UNIQUE," +
             "  title TEXT NOT NULL," +
             "  body TEXT NOT NULL," +
@@ -349,11 +349,11 @@ pub mod Shared.Schema {
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE store_settings (" +
-            "  id INTEGER PRIMARY KEY CHECK (id = 1)," +
+            "  id BIGINT PRIMARY KEY CHECK (id = 1)," +
             "  store_name TEXT NOT NULL," +
             "  tagline TEXT NOT NULL," +
             "  announcement_text TEXT NOT NULL," +
-            "  free_ship_threshold_cents INTEGER NOT NULL DEFAULT 7500," +
+            "  free_ship_threshold_cents BIGINT NOT NULL DEFAULT 7500," +
             "  support_email TEXT NOT NULL," +
             "  store_address TEXT NOT NULL DEFAULT ''," +
             "  currency_code TEXT NOT NULL DEFAULT 'USD'," +
@@ -366,7 +366,7 @@ pub mod Shared.Schema {
             "  guest_checkout_enabled INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE TABLE admin_audit_log (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  actor TEXT NOT NULL," +
             "  action TEXT NOT NULL," +
             "  resource TEXT NOT NULL," +
@@ -374,7 +374,7 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE webhooks (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  topic TEXT NOT NULL," +
             "  target_url TEXT NOT NULL," +
             "  secret TEXT NOT NULL," +
@@ -382,13 +382,13 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE webhook_deliveries (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  subscription_id INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  subscription_id BIGINT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE," +
             "  topic TEXT NOT NULL," +
             "  target_url TEXT NOT NULL," +
             "  status_code INTEGER NOT NULL DEFAULT 0," +
             "  success INTEGER NOT NULL DEFAULT 0," +
-            "  duration_ms INTEGER NOT NULL DEFAULT 0," +
+            "  duration_ms BIGINT NOT NULL DEFAULT 0," +
             "  payload_preview TEXT NOT NULL DEFAULT ''," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");"
@@ -396,67 +396,71 @@ pub mod Shared.Schema {
         Migration.make(
             2,
             "add_product_updated_at_trigger",
-            "CREATE TRIGGER trg_products_updated_at AFTER UPDATE ON products " +
+            "CREATE OR REPLACE FUNCTION trg_products_set_updated_at() RETURNS TRIGGER AS $$ " +
             "BEGIN " +
-            "  UPDATE products SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id; " +
-            "END;"
+            "  NEW.updated_at := CURRENT_TIMESTAMP::TEXT; " +
+            "  RETURN NEW; " +
+            "END; " +
+            "$$ LANGUAGE plpgsql;" +
+            "CREATE TRIGGER trg_products_updated_at BEFORE UPDATE ON products " +
+            "FOR EACH ROW EXECUTE FUNCTION trg_products_set_updated_at();"
         ) ::
         Migration.make(
             3,
             "add_enterprise_commerce_tables",
-            "ALTER TABLE categories ADD COLUMN parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL;" +
+            "ALTER TABLE categories ADD COLUMN parent_id BIGINT REFERENCES categories(id) ON DELETE SET NULL;" +
             "ALTER TABLE products ADD COLUMN product_type TEXT NOT NULL DEFAULT 'simple';" +
             "ALTER TABLE products ADD COLUMN tax_class TEXT NOT NULL DEFAULT 'taxable';" +
-            "ALTER TABLE users ADD COLUMN customer_group_id INTEGER NOT NULL DEFAULT 1;" +
+            "ALTER TABLE users ADD COLUMN customer_group_id BIGINT NOT NULL DEFAULT 1;" +
             "ALTER TABLE users ADD COLUMN admin_role_code TEXT NOT NULL DEFAULT 'super_admin';" +
             "CREATE TABLE customer_groups (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  code TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  tax_exempt INTEGER NOT NULL DEFAULT 0," +
             "  default_disc_pct INTEGER NOT NULL DEFAULT 0" +
             ");" +
             "CREATE TABLE tier_prices (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
-            "  customer_group_id INTEGER REFERENCES customer_groups(id) ON DELETE SET NULL," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  customer_group_id BIGINT REFERENCES customer_groups(id) ON DELETE SET NULL," +
             "  min_qty INTEGER NOT NULL," +
-            "  unit_price_cents INTEGER NOT NULL" +
+            "  unit_price_cents BIGINT NOT NULL" +
             ");" +
             "CREATE INDEX idx_tier_prices_prod ON tier_prices(product_id);" +
             "CREATE TABLE catalog_price_rules (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  name TEXT NOT NULL," +
             "  category TEXT," +
-            "  customer_group_id INTEGER REFERENCES customer_groups(id) ON DELETE SET NULL," +
+            "  customer_group_id BIGINT REFERENCES customer_groups(id) ON DELETE SET NULL," +
             "  discount_kind TEXT NOT NULL DEFAULT 'percent'," +
-            "  discount_value INTEGER NOT NULL DEFAULT 0," +
+            "  discount_value BIGINT NOT NULL DEFAULT 0," +
             "  priority INTEGER NOT NULL DEFAULT 10," +
             "  active INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE TABLE table_rate_rules (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  country TEXT NOT NULL DEFAULT '*'," +
             "  region TEXT NOT NULL DEFAULT '*'," +
             "  condition_type TEXT NOT NULL DEFAULT 'weight'," +
-            "  min_condition INTEGER NOT NULL DEFAULT 0," +
-            "  max_condition INTEGER," +
-            "  price_cents INTEGER NOT NULL DEFAULT 0," +
+            "  min_condition BIGINT NOT NULL DEFAULT 0," +
+            "  max_condition BIGINT," +
+            "  price_cents BIGINT NOT NULL DEFAULT 0," +
             "  active INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE TABLE store_views (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  code TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  locale TEXT NOT NULL DEFAULT 'en_US'," +
             "  currency_code TEXT NOT NULL DEFAULT 'USD'," +
             "  currency_symbol TEXT NOT NULL DEFAULT '$'," +
-            "  rate_bps INTEGER NOT NULL DEFAULT 10000," +
+            "  rate_bps BIGINT NOT NULL DEFAULT 10000," +
             "  is_default INTEGER NOT NULL DEFAULT 0," +
             "  active INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE TABLE cms_blocks (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  identifier TEXT NOT NULL UNIQUE," +
             "  title TEXT NOT NULL," +
             "  content TEXT NOT NULL," +
@@ -464,14 +468,14 @@ pub mod Shared.Schema {
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE url_rewrites (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  request_path TEXT NOT NULL UNIQUE," +
             "  target_path TEXT NOT NULL," +
             "  redirect_code INTEGER NOT NULL DEFAULT 301," +
             "  description TEXT NOT NULL DEFAULT ''" +
             ");" +
             "CREATE TABLE search_terms (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  query_text TEXT NOT NULL UNIQUE," +
             "  synonym_for TEXT NOT NULL DEFAULT ''," +
             "  redirect_url TEXT NOT NULL DEFAULT ''," +
@@ -479,7 +483,7 @@ pub mod Shared.Schema {
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE newsletter_subscribers (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  email TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL DEFAULT ''," +
             "  status TEXT NOT NULL DEFAULT 'subscribed'," +
@@ -487,8 +491,8 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE product_attributes (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  attr_code TEXT NOT NULL," +
             "  attr_label TEXT NOT NULL," +
             "  attr_value TEXT NOT NULL," +
@@ -496,16 +500,16 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_prod_attrs_prod ON product_attributes(product_id);" +
             "CREATE TABLE product_links (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
-            "  linked_product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  linked_product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  link_type TEXT NOT NULL," +
             "  position INTEGER NOT NULL DEFAULT 0," +
             "  UNIQUE(product_id, linked_product_id, link_type)" +
             ");" +
             "CREATE TABLE downloadable_links (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  title TEXT NOT NULL," +
             "  file_url TEXT NOT NULL DEFAULT ''," +
             "  file_content TEXT NOT NULL DEFAULT ''," +
@@ -513,10 +517,10 @@ pub mod Shared.Schema {
             "  max_downloads INTEGER NOT NULL DEFAULT 5" +
             ");" +
             "CREATE TABLE customer_downloads (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
-            "  link_id INTEGER NOT NULL REFERENCES downloadable_links(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  user_id BIGINT REFERENCES users(id) ON DELETE SET NULL," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  link_id BIGINT NOT NULL REFERENCES downloadable_links(id) ON DELETE CASCADE," +
             "  product_name TEXT NOT NULL," +
             "  link_title TEXT NOT NULL," +
             "  downloads_used INTEGER NOT NULL DEFAULT 0," +
@@ -525,8 +529,8 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE stock_alerts (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  email TEXT NOT NULL," +
             "  alert_type TEXT NOT NULL DEFAULT 'stock'," +
             "  notified INTEGER NOT NULL DEFAULT 0," +
@@ -534,38 +538,38 @@ pub mod Shared.Schema {
             "  UNIQUE(product_id, email, alert_type)" +
             ");" +
             "CREATE TABLE sales_invoices (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  invoice_number TEXT NOT NULL UNIQUE," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
             "  status TEXT NOT NULL DEFAULT 'paid'," +
-            "  subtotal_cents INTEGER NOT NULL," +
-            "  tax_cents INTEGER NOT NULL," +
-            "  shipping_cents INTEGER NOT NULL," +
-            "  total_cents INTEGER NOT NULL," +
+            "  subtotal_cents BIGINT NOT NULL," +
+            "  tax_cents BIGINT NOT NULL," +
+            "  shipping_cents BIGINT NOT NULL," +
+            "  total_cents BIGINT NOT NULL," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE INDEX idx_sales_invoices_order ON sales_invoices(order_id);" +
             "CREATE TABLE credit_memos (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  memo_number TEXT NOT NULL UNIQUE," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
-            "  subtotal_cents INTEGER NOT NULL," +
-            "  adjustment_positive INTEGER NOT NULL DEFAULT 0," +
-            "  adjustment_negative INTEGER NOT NULL DEFAULT 0," +
-            "  total_cents INTEGER NOT NULL," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  subtotal_cents BIGINT NOT NULL," +
+            "  adjustment_positive BIGINT NOT NULL DEFAULT 0," +
+            "  adjustment_negative BIGINT NOT NULL DEFAULT 0," +
+            "  total_cents BIGINT NOT NULL," +
             "  restock INTEGER NOT NULL DEFAULT 1," +
             "  reason TEXT NOT NULL DEFAULT ''," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE INDEX idx_credit_memos_order ON credit_memos(order_id);" +
             "CREATE TABLE admin_roles (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  code TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  permissions TEXT NOT NULL DEFAULT 'all'" +
             ");" +
             "CREATE TABLE admin_two_factor (" +
-            "  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE," +
+            "  user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE," +
             "  secret_base32 TEXT NOT NULL," +
             "  enabled INTEGER NOT NULL DEFAULT 0," +
             "  recovery_codes TEXT NOT NULL DEFAULT ''," +
@@ -576,15 +580,15 @@ pub mod Shared.Schema {
             "  title TEXT NOT NULL," +
             "  status TEXT NOT NULL DEFAULT 'ready'," +
             "  last_run_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
-            "  record_count INTEGER NOT NULL DEFAULT 0" +
+            "  record_count BIGINT NOT NULL DEFAULT 0" +
             ");"
         ) ::
         Migration.make(
             4,
             "add_modifiers_bogo_and_cart_extras",
             "CREATE TABLE modifier_groups (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  name TEXT NOT NULL," +
             "  selection_type TEXT NOT NULL DEFAULT 'single'," +
             "  required INTEGER NOT NULL DEFAULT 0," +
@@ -594,17 +598,17 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_mod_groups_prod ON modifier_groups(product_id);" +
             "CREATE TABLE modifier_options (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  group_id INTEGER NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  group_id BIGINT NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE," +
             "  name TEXT NOT NULL," +
             "  sku_suffix TEXT NOT NULL DEFAULT ''," +
-            "  price_delta_cents INTEGER NOT NULL DEFAULT 0," +
+            "  price_delta_cents BIGINT NOT NULL DEFAULT 0," +
             "  is_default INTEGER NOT NULL DEFAULT 0," +
             "  position INTEGER NOT NULL DEFAULT 1" +
             ");" +
             "CREATE INDEX idx_mod_opts_grp ON modifier_options(group_id);" +
             "CREATE TABLE cart_price_rules (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  name TEXT NOT NULL," +
             "  rule_kind TEXT NOT NULL DEFAULT 'bogo'," +
             "  target_category TEXT," +
@@ -612,19 +616,19 @@ pub mod Shared.Schema {
             "  buy_qty INTEGER NOT NULL DEFAULT 1," +
             "  get_qty INTEGER NOT NULL DEFAULT 1," +
             "  discount_pct INTEGER NOT NULL DEFAULT 100," +
-            "  discount_cents INTEGER NOT NULL DEFAULT 0," +
+            "  discount_cents BIGINT NOT NULL DEFAULT 0," +
             "  active INTEGER NOT NULL DEFAULT 1," +
             "  priority INTEGER NOT NULL DEFAULT 10" +
             ");" +
             "CREATE TABLE cart_items_v2 (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  owner_key TEXT NOT NULL," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
             "  quantity INTEGER NOT NULL CHECK (quantity > 0)," +
             "  modifier_signature TEXT NOT NULL DEFAULT ''," +
             "  modifiers_summary TEXT NOT NULL DEFAULT ''," +
-            "  modifier_delta_cents INTEGER NOT NULL DEFAULT 0," +
+            "  modifier_delta_cents BIGINT NOT NULL DEFAULT 0," +
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP," +
             "  UNIQUE(owner_key, variant_id, modifier_signature)" +
             ");" +
@@ -633,12 +637,12 @@ pub mod Shared.Schema {
             "DROP TABLE cart_items;" +
             "ALTER TABLE cart_items_v2 RENAME TO cart_items;" +
             "ALTER TABLE order_items ADD COLUMN modifiers_summary TEXT NOT NULL DEFAULT '';" +
-            "ALTER TABLE order_items ADD COLUMN modifier_delta_cents INTEGER NOT NULL DEFAULT 0;"
+            "ALTER TABLE order_items ADD COLUMN modifier_delta_cents BIGINT NOT NULL DEFAULT 0;"
         ) ::
         Migration.make(
             5,
             "add_billing_currency_backorders_and_comments",
-            "ALTER TABLE orders ADD COLUMN exchange_rate_bps INTEGER NOT NULL DEFAULT 10000;" +
+            "ALTER TABLE orders ADD COLUMN exchange_rate_bps BIGINT NOT NULL DEFAULT 10000;" +
             "ALTER TABLE orders ADD COLUMN billing_name TEXT NOT NULL DEFAULT '';" +
             "ALTER TABLE orders ADD COLUMN billing_address TEXT NOT NULL DEFAULT '';" +
             "ALTER TABLE orders ADD COLUMN billing_city TEXT NOT NULL DEFAULT '';" +
@@ -654,12 +658,12 @@ pub mod Shared.Schema {
             6,
             "add_modern_commerce_tables",
             "CREATE TABLE abandoned_checkouts (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  recovery_token TEXT NOT NULL UNIQUE," +
-            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  user_id BIGINT REFERENCES users(id) ON DELETE SET NULL," +
             "  customer_email TEXT NOT NULL," +
             "  items_json TEXT NOT NULL DEFAULT '[]'," +
-            "  subtotal_cents INTEGER NOT NULL DEFAULT 0," +
+            "  subtotal_cents BIGINT NOT NULL DEFAULT 0," +
             "  currency_code TEXT NOT NULL DEFAULT 'USD'," +
             "  status TEXT NOT NULL DEFAULT 'open'," +
             "  recovery_sent_at TEXT NOT NULL DEFAULT ''," +
@@ -668,10 +672,10 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_abandoned_status ON abandoned_checkouts(status);" +
             "CREATE TABLE store_credit_ledger (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
-            "  delta_cents INTEGER NOT NULL," +
-            "  balance_after_cents INTEGER NOT NULL," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE," +
+            "  delta_cents BIGINT NOT NULL," +
+            "  balance_after_cents BIGINT NOT NULL," +
             "  kind TEXT NOT NULL DEFAULT 'grant'," +
             "  note TEXT NOT NULL DEFAULT ''," +
             "  actor TEXT NOT NULL DEFAULT 'system'," +
@@ -679,7 +683,7 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_store_credit_user ON store_credit_ledger(user_id);" +
             "CREATE TABLE customer_segments (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  name TEXT NOT NULL," +
             "  code TEXT NOT NULL UNIQUE," +
             "  rule_kind TEXT NOT NULL DEFAULT 'min_spent'," +
@@ -688,12 +692,12 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE inventory_transfers (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  reference TEXT NOT NULL UNIQUE," +
             "  source_location TEXT NOT NULL DEFAULT ''," +
             "  destination_location TEXT NOT NULL," +
             "  supplier_name TEXT NOT NULL DEFAULT ''," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
             "  qty_ordered INTEGER NOT NULL DEFAULT 1," +
             "  qty_received INTEGER NOT NULL DEFAULT 0," +
             "  status TEXT NOT NULL DEFAULT 'draft'," +
@@ -701,7 +705,7 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE selling_plans (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  name TEXT NOT NULL," +
             "  interval_unit TEXT NOT NULL DEFAULT 'month'," +
             "  interval_count INTEGER NOT NULL DEFAULT 1," +
@@ -710,14 +714,14 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE subscription_contracts (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  user_id BIGINT REFERENCES users(id) ON DELETE SET NULL," +
             "  customer_email TEXT NOT NULL," +
-            "  product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
-            "  selling_plan_id INTEGER NOT NULL REFERENCES selling_plans(id) ON DELETE CASCADE," +
+            "  product_id BIGINT NOT NULL REFERENCES products(id) ON DELETE CASCADE," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  selling_plan_id BIGINT NOT NULL REFERENCES selling_plans(id) ON DELETE CASCADE," +
             "  quantity INTEGER NOT NULL DEFAULT 1," +
-            "  unit_cents INTEGER NOT NULL DEFAULT 0," +
+            "  unit_cents BIGINT NOT NULL DEFAULT 0," +
             "  status TEXT NOT NULL DEFAULT 'active'," +
             "  skipped_cycles INTEGER NOT NULL DEFAULT 0," +
             "  next_billing_at TEXT NOT NULL DEFAULT '2026-02-01'," +
@@ -725,7 +729,7 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_subs_user ON subscription_contracts(user_id);" +
             "CREATE TABLE blog_articles (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  slug TEXT NOT NULL UNIQUE," +
             "  title TEXT NOT NULL," +
             "  author TEXT NOT NULL DEFAULT 'Editorial Team'," +
@@ -736,8 +740,8 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE blog_comments (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  article_id INTEGER NOT NULL REFERENCES blog_articles(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  article_id BIGINT NOT NULL REFERENCES blog_articles(id) ON DELETE CASCADE," +
             "  author_name TEXT NOT NULL," +
             "  author_email TEXT NOT NULL DEFAULT ''," +
             "  body TEXT NOT NULL," +
@@ -746,7 +750,7 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_blog_comments_art ON blog_comments(article_id);" +
             "CREATE TABLE navigation_menus (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  location TEXT NOT NULL DEFAULT 'header'," +
             "  label TEXT NOT NULL," +
             "  url TEXT NOT NULL," +
@@ -760,14 +764,14 @@ pub mod Shared.Schema {
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE metaobject_definitions (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  type_code TEXT NOT NULL UNIQUE," +
             "  name TEXT NOT NULL," +
             "  fields_spec TEXT NOT NULL DEFAULT ''," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE metaobject_entries (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  type_code TEXT NOT NULL," +
             "  handle TEXT NOT NULL," +
             "  fields_json TEXT NOT NULL DEFAULT '{}'," +
@@ -776,9 +780,9 @@ pub mod Shared.Schema {
             "  UNIQUE(type_code, handle)" +
             ");" +
             "CREATE TABLE metafields (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  owner_type TEXT NOT NULL," +
-            "  owner_id INTEGER NOT NULL," +
+            "  owner_id BIGINT NOT NULL," +
             "  namespace TEXT NOT NULL," +
             "  field_key TEXT NOT NULL," +
             "  value_type TEXT NOT NULL DEFAULT 'single_line_text'," +
@@ -796,13 +800,13 @@ pub mod Shared.Schema {
             "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE order_exchanges (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  return_id INTEGER NOT NULL REFERENCES return_requests(id) ON DELETE CASCADE," +
-            "  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
-            "  returned_variant_id INTEGER NOT NULL," +
-            "  exchange_variant_id INTEGER NOT NULL," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  return_id BIGINT NOT NULL REFERENCES return_requests(id) ON DELETE CASCADE," +
+            "  order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE," +
+            "  returned_variant_id BIGINT NOT NULL," +
+            "  exchange_variant_id BIGINT NOT NULL," +
             "  quantity INTEGER NOT NULL DEFAULT 1," +
-            "  price_diff_cents INTEGER NOT NULL DEFAULT 0," +
+            "  price_diff_cents BIGINT NOT NULL DEFAULT 0," +
             "  status TEXT NOT NULL DEFAULT 'completed'," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");"
@@ -811,9 +815,9 @@ pub mod Shared.Schema {
             7,
             "add_operations_and_marketing_tables",
             "CREATE TABLE inventory_levels (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  variant_id INTEGER NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
-            "  location_id INTEGER NOT NULL," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  variant_id BIGINT NOT NULL REFERENCES product_variants(id) ON DELETE CASCADE," +
+            "  location_id BIGINT NOT NULL," +
             "  location_name TEXT NOT NULL DEFAULT 'Main Warehouse'," +
             "  available INTEGER NOT NULL DEFAULT 0," +
             "  committed INTEGER NOT NULL DEFAULT 0," +
@@ -822,18 +826,18 @@ pub mod Shared.Schema {
             ");" +
             "CREATE INDEX idx_inventory_levels_variant ON inventory_levels(variant_id);" +
             "CREATE TABLE order_attributions (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
-            "  order_id INTEGER NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE," +
+            "  id BIGSERIAL PRIMARY KEY," +
+            "  order_id BIGINT NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE," +
             "  utm_source TEXT NOT NULL DEFAULT ''," +
             "  utm_medium TEXT NOT NULL DEFAULT ''," +
             "  utm_campaign TEXT NOT NULL DEFAULT ''," +
             "  landing_path TEXT NOT NULL DEFAULT ''," +
-            "  tip_cents INTEGER NOT NULL DEFAULT 0," +
+            "  tip_cents BIGINT NOT NULL DEFAULT 0," +
             "  order_tags TEXT NOT NULL DEFAULT ''," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE contact_inquiries (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  name TEXT NOT NULL," +
             "  email TEXT NOT NULL," +
             "  subject TEXT NOT NULL," +
@@ -843,11 +847,11 @@ pub mod Shared.Schema {
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");" +
             "CREATE TABLE market_configs (" +
-            "  id INTEGER PRIMARY KEY AUTOINCREMENT," +
+            "  id BIGSERIAL PRIMARY KEY," +
             "  store_view_code TEXT NOT NULL UNIQUE," +
             "  countries_csv TEXT NOT NULL DEFAULT ''," +
             "  tax_inclusive INTEGER NOT NULL DEFAULT 0," +
-            "  duty_rate_bps INTEGER NOT NULL DEFAULT 0," +
+            "  duty_rate_bps BIGINT NOT NULL DEFAULT 0," +
             "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP" +
             ");"
         ) ::
@@ -1507,20 +1511,20 @@ pub mod Shared.Schema {
         )
             |> Insert.addRow(
                 ToSql.toSql("WELCOME10") :: ToSql.toSql("percentage") :: ToSql.toSql(0i64) ::
-                ToSql.toSql(10) :: ToSql.toSql(false) :: ToSql.toSql(0i64) ::
-                SqlValue.nullVal() :: ToSql.toSql(0) :: SqlValue.nullVal() :: ToSql.toSql(false) :: ToSql.toSql(true) ::
+                ToSql.toSql(10) :: ToSql.toSql(0) :: ToSql.toSql(0i64) ::
+                SqlValue.nullVal() :: ToSql.toSql(0) :: SqlValue.nullVal() :: ToSql.toSql(0) :: ToSql.toSql(1) ::
                 ToSql.toSql("10% off your order") :: Nil
             )
             |> Insert.addRow(
                 ToSql.toSql("FREESHIP") :: ToSql.toSql("free_shipping") :: ToSql.toSql(0i64) ::
-                ToSql.toSql(0) :: ToSql.toSql(true) :: ToSql.toSql(0i64) ::
-                SqlValue.nullVal() :: ToSql.toSql(0) :: SqlValue.nullVal() :: ToSql.toSql(false) :: ToSql.toSql(true) ::
+                ToSql.toSql(0) :: ToSql.toSql(1) :: ToSql.toSql(0i64) ::
+                SqlValue.nullVal() :: ToSql.toSql(0) :: SqlValue.nullVal() :: ToSql.toSql(0) :: ToSql.toSql(1) ::
                 ToSql.toSql("Complimentary shipping") :: Nil
             )
             |> Insert.addRow(
                 ToSql.toSql("SAVE15") :: ToSql.toSql("fixed_amount") :: ToSql.toSql(1500i64) ::
-                ToSql.toSql(0) :: ToSql.toSql(false) :: ToSql.toSql(6000i64) ::
-                ToSql.toSql(100) :: ToSql.toSql(0) :: SqlValue.nullVal() :: ToSql.toSql(false) :: ToSql.toSql(true) ::
+                ToSql.toSql(0) :: ToSql.toSql(0) :: ToSql.toSql(6000i64) ::
+                ToSql.toSql(100) :: ToSql.toSql(0) :: SqlValue.nullVal() :: ToSql.toSql(0) :: ToSql.toSql(1) ::
                 ToSql.toSql("$15 off orders $60+") :: Nil
             )
             |> Insert.onConflictDoNothing("code" :: Nil)

@@ -2,6 +2,9 @@ pub mod Weft.DbTest {
     use Time.Clock
     use Weft.Body
     use Weft.Db
+    use Weft.Db.Jdbc.RollbackSession
+    use Weft.Db.Postgres
+    use Weft.Db.Postgres.{Db => PostgresDb}
     use Weft.Db.Sqlite
     use Weft.Db.Sqlite.{Db => SqliteDb}
     use Weft.DbError
@@ -9,6 +12,7 @@ pub mod Weft.DbTest {
     use Weft.Headers
     use Weft.HttpClient
     use Weft.HttpClient.ClientRequest
+    use Weft.Internal.PgTestServer
     use Weft.JobError
     use Weft.JobStore
     use Weft.JobWorker
@@ -183,6 +187,145 @@ pub mod Weft.DbTest {
             })
         } with JobStore.runWithDb
           with Sqlite.runWith(db)
+          with DbError.runToResult
+          with Clock.runWithIO
+          with Logger.runWithIO;
+        match res {
+            case Ok(pair) => pair
+            case Err(_)   => (Nil, Nil)
+        }
+    }
+
+    ///
+    /// Returns `true` when real PostgreSQL testing is available on this machine (either
+    /// `TEST_DATABASE_URL` is configured or local `initdb`/`pg_ctl`/`postgres` binaries exist).
+    ///
+    pub def hasPostgresTestSupport(): Bool \ IO =
+        PgTestServer.hasPostgresSupport()
+
+    ///
+    /// Runs `f(db)` against an isolated real PostgreSQL database (backed by `TEST_DATABASE_URL`
+    /// if set, or an auto-started shared local PostgreSQL process tuned with `fsync=off`),
+    /// cloned from a cached empty template DB and dropped automatically on exit.
+    ///
+    pub def withTestPostgres(
+        f: PostgresDb -> a \ ef
+    ): a \ ef + {IO, Assert} =
+        PgTestServer.withClonedTemplateDb("_weft_empty", 4, _ -> (), f)
+
+    ///
+    /// Runs `migrations` once into a cached PostgreSQL template database identified by
+    /// `templateKey`, then clones a fresh isolated database for each call to `f(db)`.
+    ///
+    pub def withMigratedPostgres(
+        templateKey: String,
+        migrations: List[Migration],
+        f: PostgresDb -> a \ ef
+    ): a \ ef + {IO, Assert} =
+        withTemplatePostgres(templateKey, 4, db -> {
+            let migRes = run {
+                let _ = Migration.runAll(migrations);
+                ()
+            } with Postgres.runWith(db)
+              with DbError.runToResult;
+            match migRes {
+                case Err((_, msg)) => Assert.fail("PostgreSQL migration failed in template '${templateKey}': ${msg}")
+                case Ok(())        => ()
+            }
+        }, f)
+
+    ///
+    /// Runs `setup(templateDb)` **once** per JVM process for `templateKey` (e.g., migrations +
+    /// seed data), then gives every test invocation its own isolated pooled PostgreSQL database
+    /// cloned via `CREATE DATABASE ... TEMPLATE ...` (~15ms) and automatically dropped on exit.
+    ///
+    /// Supports full concurrency, multi-connection pooling, `FOR UPDATE SKIP LOCKED`,
+    /// `JobWorker`, `Scheduler`, and parallel `flix test` execution with zero lock contention.
+    ///
+    pub def withTemplatePostgres(
+        templateKey: String,
+        poolSize: Int32,
+        setup: PostgresDb -> Unit \ ef1,
+        f: PostgresDb -> a \ ef2
+    ): a \ ef1 + ef2 + {IO, Assert} =
+        PgTestServer.withClonedTemplateDb(templateKey, poolSize, setup, f)
+
+    ///
+    /// Runs `f(db)` against a shared pooled PostgreSQL database initialized once per JVM from
+    /// `templateKey`, designed to pair with `Postgres.runInRollbackTx(db, ...)` for sub-2ms
+    /// single-connection outer-transaction rollback tests.
+    ///
+    pub def withPostgresRollback(
+        templateKey: String,
+        setup: PostgresDb -> Unit \ ef1,
+        f: PostgresDb -> a \ ef2
+    ): a \ ef1 + ef2 + {IO, Assert} =
+        PgTestServer.withSharedRollbackDb(templateKey, 16, setup, f)
+
+    ///
+    /// Ultra-fast (<2ms overhead) PostgreSQL test runner for multi-request E2E suites:
+    /// initializes a shared warm PostgreSQL database **once** per JVM for `templateKey`,
+    /// pins a single outer transaction (`RollbackSession`) across every HTTP request in `f`,
+    /// converts nested `Db.transaction` calls into `SAVEPOINT`s, and automatically rolls back
+    /// all writes + resets any modified PostgreSQL sequences to their exact post-setup state on exit!
+    ///
+    pub def withPostgresRollbackSession(
+        templateKey: String,
+        setup: PostgresDb -> Unit \ ef1,
+        f: (PostgresDb, RollbackSession) -> a \ ef2
+    ): a \ ef1 + ef2 + {IO, Assert} =
+        PgTestServer.withRollbackSession(templateKey, 16, setup, f)
+
+    ///
+    /// Drains all queued jobs in a PostgreSQL `db` using `Mailer.runRecording` and
+    /// `HttpClient.runRecording` (with a synthetic `200 OK` HTTP mock response),
+    /// returning `(sentEmails, sentHttpRequests)`.
+    ///
+    pub def drainJobsRecordingPostgres(
+        db: PostgresDb,
+        reg: Registry[{Mailer, HttpClient, Clock, JobError}]
+    ): (List[Email], List[ClientRequest]) \ IO = {
+        let cfg = JobWorker.defaultConfig();
+        let mockResp = HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"ok\":true}"));
+        let res = run {
+            let ((_, emails), reqs) =
+                HttpClient.runRecording(_ -> Ok(mockResp), () ->
+                    Mailer.runRecording(() -> JobWorker.drain(cfg, reg))
+                );
+            (emails, reqs)
+        } with JobStore.runWithDb
+          with Postgres.runWith(db)
+          with DbError.runToResult
+          with Clock.runWithIO
+          with Logger.runWithIO;
+        match res {
+            case Ok(pair) => pair
+            case Err(_)   => (Nil, Nil)
+        }
+    }
+
+    ///
+    /// Like `drainJobsRecordingPostgres`, allowing applications whose `JobWorker.Registry`
+    /// requires custom domain effects (e.g., `WebhookStore`) to discharge them inside the
+    /// PostgreSQL context.
+    ///
+    pub def drainJobsRecordingPostgresWith(
+        db: PostgresDb,
+        reg: Registry[ef + {Mailer, HttpClient, Clock, JobError}],
+        dischargeExtra: (Unit -> (List[Email], List[ClientRequest]) \ ef + {JobStore, Db, DbError, Clock, Logger}) -> (List[Email], List[ClientRequest]) \ {JobStore, Db, DbError, Clock, Logger}
+    ): (List[Email], List[ClientRequest]) \ IO = {
+        let cfg = JobWorker.defaultConfig();
+        let mockResp = HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"ok\":true}"));
+        let res = run {
+            dischargeExtra(() -> {
+                let ((_, emails), reqs) =
+                    HttpClient.runRecording(_ -> Ok(mockResp), () ->
+                        Mailer.runRecording(() -> JobWorker.drain(cfg, reg))
+                    );
+                (emails, reqs)
+            })
+        } with JobStore.runWithDb
+          with Postgres.runWith(db)
           with DbError.runToResult
           with Clock.runWithIO
           with Logger.runWithIO;

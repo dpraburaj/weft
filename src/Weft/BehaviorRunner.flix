@@ -56,6 +56,7 @@ pub mod Weft.BehaviorRunner {
         case DualRunner({
             dir       = String,
             pureNowMs = Int64,
+            realOnly  = Bool,
             runPure   = ((RunContext, App[IO]) -> Unit \ {IO, Assert}) -> Unit \ {IO, Assert},
             runReal   = ((RunContext, App[IO]) -> Unit \ {IO, Assert}) -> Unit \ {IO, Assert}
         })
@@ -72,7 +73,25 @@ pub mod Weft.BehaviorRunner {
         DualRunner.DualRunner({
             dir       = Behavior.defaultDir(),
             pureNowMs = 1735689600000i64,
+            realOnly  = false,
             runPure   = runPure,
+            runReal   = runReal
+        })
+
+    ///
+    /// Creates a single-backend `DualRunner` backed exclusively by a real database / IO harness
+    /// (such as `DbTest.withTemplatePostgres` or `DbTest.withMigratedSqlite`), eliminating the need
+    /// to maintain duplicate hand-written pure store fakes while still publishing full `/_behaviors`
+    /// living specifications.
+    ///
+    pub def makeReal(
+        runReal: ((RunContext, App[IO]) -> Unit \ {IO, Assert}) -> Unit \ {IO, Assert}
+    ): DualRunner =
+        DualRunner.DualRunner({
+            dir       = Behavior.defaultDir(),
+            pureNowMs = 1735689600000i64,
+            realOnly  = true,
+            runPure   = _ -> (),
             runReal   = runReal
         })
 
@@ -225,8 +244,12 @@ pub mod Weft.BehaviorRunner {
                 case Err(msg) => Assert.fail(msg)
                 case Ok(mode) =>
                     let DualRunner.DualRunner(r) = runner;
-                    if (mode == "pure" or mode == "both") r#runPure(scenario) else ();
-                    if (mode == "real" or mode == "both") r#runReal(scenario) else ()
+                    if (r#realOnly) {
+                        r#runReal(scenario)
+                    } else {
+                        if (mode == "pure" or mode == "both") r#runPure(scenario) else ();
+                        if (mode == "real" or mode == "both") r#runReal(scenario) else ()
+                    }
             }
         }
 
@@ -263,8 +286,8 @@ pub mod Weft.BehaviorRunner {
                 case Err(msg) => Assert.fail(msg)
                 case Ok(mode) =>
                     let DualRunner.DualRunner(r) = runner;
-                    let runP = mode == "pure" or mode == "both";
-                    let runR = mode == "real" or mode == "both";
+                    let runP = not r#realOnly and (mode == "pure" or mode == "both");
+                    let runR = r#realOnly or mode == "real" or mode == "both";
                     let pureSteps: ArrayList[JObject] = new ArrayList();
                     let realSteps: ArrayList[JObject] = new ArrayList();
 

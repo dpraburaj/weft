@@ -1,6 +1,5 @@
 pub mod Features.Checkout.OrderStore {
     use Features.Checkout.OrderStore
-    use Features.Checkout.OrderStorePure
     use Features.Payments.PaymentGateway
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError, PaymentWebhookEventKind, PaymentWebhookReceipt
@@ -82,13 +81,6 @@ pub mod Features.Checkout.OrderStore {
         def addOrderTip(orderId: Int64, tipCents: Int64): Option[Order]
         def createRenewalOrder(userIdOpt: Option[Int64], email: String, productId: Int64, variantId: Int64, variantTitle: String, sku: String, productName: String, unitCents: Int64, qty: Int32, planName: String): Order
     }
-
-    pub def runPure(
-        seedOrders: List[Order],
-        seedItems: List[OrderItem],
-        f: Unit -> a \ ef
-    ): a \ (ef - OrderStore) + {PaymentGateway, Features.Catalog.ProductExtrasStore, Features.Catalog.InventoryStore} =
-        OrderStorePure.runPure(seedOrders, seedItems, f)
 
     pub def runWithDb(
         f: Unit -> a \ ef
@@ -355,7 +347,7 @@ pub mod Features.Checkout.OrderStore {
                     } else {
                         let affected = if (allowBo) {
                             Db.execute(
-                                "UPDATE product_variants SET stock = MAX(0, stock - ?), committed = committed + ? WHERE id = ?",
+                                "UPDATE product_variants SET stock = GREATEST(0, stock - ?), committed = committed + ? WHERE id = ?",
                                 SqlValue.int(line#quantity) :: SqlValue.int(line#quantity) ::
                                 SqlValue.int64(line#variantId) :: Nil
                             )
@@ -904,7 +896,7 @@ pub mod Features.Checkout.OrderStore {
                                                 SqlValue.int(take) :: SqlValue.int64(it#id) :: Nil
                                             );
                                             let _ = Db.execute(
-                                                "UPDATE product_variants SET committed = MAX(0, committed - ?) WHERE id = ?",
+                                                "UPDATE product_variants SET committed = GREATEST(0, committed - ?) WHERE id = ?",
                                                 SqlValue.int(take) :: SqlValue.int64(it#variantId) :: Nil
                                             );
                                             ()
@@ -1016,7 +1008,7 @@ pub mod Features.Checkout.OrderStore {
                                     let restockQty = Domain.restockDelta(restockType, it#quantity - it#refundedQuantity);
                                     if (restockQty > 0) {
                                         let _ = Db.execute(
-                                            "UPDATE product_variants SET stock = stock + ?, committed = MAX(0, committed - ?) WHERE id = ?",
+                                            "UPDATE product_variants SET stock = stock + ?, committed = GREATEST(0, committed - ?) WHERE id = ?",
                                             SqlValue.int(restockQty) :: SqlValue.int(restockQty) :: SqlValue.int64(it#variantId) :: Nil
                                         );
                                         let _ = Db.execute(
@@ -1120,7 +1112,7 @@ pub mod Features.Checkout.OrderStore {
                             let unfulfilled = Int32.max(0, it#quantity - it#fulfilledQuantity);
                             if (unfulfilled > 0) {
                                 let _ = Db.execute(
-                                    "UPDATE product_variants SET stock = stock + ?, committed = MAX(0, committed - ?) WHERE id = ?",
+                                    "UPDATE product_variants SET stock = stock + ?, committed = GREATEST(0, committed - ?) WHERE id = ?",
                                     SqlValue.int(unfulfilled) :: SqlValue.int(unfulfilled) :: SqlValue.int64(it#variantId) :: Nil
                                 );
                                 let newQty = Query.table("product_variants") |> Query.columns("stock" :: Nil)
@@ -1222,7 +1214,7 @@ pub mod Features.Checkout.OrderStore {
                         |> Insert.set("quantity", q)
                         |> Insert.set("line_total_cents", lineTot)
                         |> Insert.execute;
-                    let _ = Db.execute("UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?", SqlValue.int(q) :: SqlValue.int64(vid) :: Nil);
+                    let _ = Db.execute("UPDATE product_variants SET stock = GREATEST(0, stock - ?) WHERE id = ?", SqlValue.int(q) :: SqlValue.int64(vid) :: Nil);
                     dbLogEvent(oid, "order_edited", "Added ${q}x ${pnm} (${sku}) to order", actor);
                     match dbRecalculateEditedOrder(oid) {
                         case Some(upd) => Ok(upd)
@@ -1251,7 +1243,7 @@ pub mod Features.Checkout.OrderStore {
                                 |> Update.whereEq("id", itemId)
                                 |> Update.execute;
                             if (delta != 0) {
-                                let _ = Db.execute("UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?", SqlValue.int(delta) :: SqlValue.int64(it#variantId) :: Nil);
+                                let _ = Db.execute("UPDATE product_variants SET stock = GREATEST(0, stock - ?) WHERE id = ?", SqlValue.int(delta) :: SqlValue.int64(it#variantId) :: Nil);
                                 ()
                             } else ();
                             dbLogEvent(oid, "order_edited", "Updated ${it#productName} qty ${it#quantity} -> ${q}", actor);
@@ -1349,7 +1341,7 @@ pub mod Features.Checkout.OrderStore {
             |> Insert.set("quantity", q)
             |> Insert.set("line_total_cents", sub)
             |> Insert.execute;
-        let _ = Db.execute("UPDATE product_variants SET stock = MAX(0, stock - ?) WHERE id = ?", SqlValue.int(q) :: SqlValue.int64(vid) :: Nil);
+        let _ = Db.execute("UPDATE product_variants SET stock = GREATEST(0, stock - ?) WHERE id = ?", SqlValue.int(q) :: SqlValue.int64(vid) :: Nil);
         dbLogEvent(oid, "subscription_renewal", "Subscription auto-renewal order generated for '${planName}'", "system");
         match dbFindOrderById(oid) {
             case Some(o) => o

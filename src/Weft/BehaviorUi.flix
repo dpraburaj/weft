@@ -402,10 +402,14 @@ pub mod Weft.BehaviorUi {
         let realOk = List.count(rec -> rec#realRan and rec#realPassed, allRecords);
         let totalSteps = List.foldLeft((acc, rec) -> acc + List.length(rec#steps), 0, allRecords);
         let totalAssertions = List.foldLeft((acc, rec) -> acc + countAssertions(rec#steps), 0, allRecords);
+        let anyPure = List.exists(rec -> rec#pureRan, allRecords);
+        let backendKpi =
+            if (anyPure) kpiCard("Backends", "Pure ${pureOk} · Real ${realOk}", "Dual-handler parity")
+            else kpiCard("Backends", "Real ${realOk} / ${total}", "Live database verified");
         View.section(Vector#{
             View.cls("kpi-grid"),
             kpiCard("Verified Behaviors", "${passing} / ${total}", "${pct}% passing"),
-            kpiCard("Backends", "Pure ${pureOk} · Real ${realOk}", "Dual-handler parity"),
+            backendKpi,
             kpiCard("Verified Assertions", "${totalAssertions}", "Across ${totalSteps} HTTP calls"),
             kpiCard("Coverage", "${List.length(areas)} Areas", "${List.length(personas)} personas")
         })

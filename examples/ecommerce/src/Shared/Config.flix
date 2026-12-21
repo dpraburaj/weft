@@ -29,8 +29,8 @@ pub mod Shared.Config {
         appEnv            = String,
         port              = Int32,
         baseUrl           = String,
-        dbPath            = String,
-        dbReadPoolSize    = Int32,
+        databaseUrl       = String,
+        dbMaxConnections  = Int32,
         sessionSecret     = String,
         publicDir         = String,
         seedDemo          = Bool,
@@ -46,8 +46,8 @@ pub mod Shared.Config {
         let appEnv = Env.getOrDefault("APP_ENV", "development") |> String.toLowerCase |> String.trim;
         let port = Env.getIntOrDefault("PORT", 8080);
         let baseUrl = Env.getOrDefault("BASE_URL", "http://127.0.0.1:${port}");
-        let dbPath = Env.getOrDefault("DB_PATH", "store.db");
-        let readPoolSize = Env.getIntOrDefault("DB_READ_POOL_SIZE", 4);
+        let databaseUrl = Env.getOrDefault("DATABASE_URL", "postgres://postgres:postgres@127.0.0.1:5432/weft_commerce");
+        let maxConns = Env.getIntOrDefault("DB_MAX_CONNECTIONS", 10);
         let sessionSecret = Env.getOrDefault("SESSION_SECRET", defaultDevSecret());
         let publicDir = Env.getOrDefault("PUBLIC_DIR", "public");
         let uploadsDir = Env.getOrDefault("UPLOADS_DIR", "uploads");
@@ -122,8 +122,8 @@ pub mod Shared.Config {
             appEnv            = appEnv,
             port              = port,
             baseUrl           = baseUrl,
-            dbPath            = dbPath,
-            dbReadPoolSize    = readPoolSize,
+            databaseUrl       = databaseUrl,
+            dbMaxConnections  = maxConns,
             sessionSecret     = sessionSecret,
             publicDir         = publicDir,
             seedDemo          = seedDemo,

@@ -2,10 +2,10 @@ mod Tests.Api.AdminRestApi {
     use Assert.{assertEq, assertTrue}
     use Features.Api.AdminApiFeature
     use Features.Checkout.WebhookStore
+    use Support.DbHarness
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
     use Support.Fixtures
-    use Support.PureHarness
     use weft::Weft.Behavior
     use weft::Weft.Body
     use weft::Weft.ContractFuzz
@@ -133,7 +133,7 @@ mod Tests.Api.AdminRestApi {
         let mockResp = HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"received\":true}"));
         let reg = ShopApp.jobRegistry(Fixtures.testBaseUrl());
         let sentReqs = TestEffects.runStandard(1735689600000i64, 99i64, () ->
-            WebhookStore.runPure(() ->
+            run {
                 JobStore.runPure(() ->
                     JobQueue.runWithStore(() -> {
                         let _ = JobQueue.dispatch("webhook.deliver", Json.obj(
@@ -150,7 +150,14 @@ mod Tests.Api.AdminRestApi {
                         reqs
                     })
                 )
-            )
+            } with handler WebhookStore {
+                def listWebhooks(k)                           = k(Nil)
+                def createWebhook(_, _, _, k)                 = k(1i64)
+                def toggleWebhook(_, k)                       = k(false)
+                def deleteWebhook(_, k)                       = k(false)
+                def listWebhookDeliveries(_, k)               = k(Nil)
+                def recordWebhookDelivery(_, _, _, _, _, _, _, k) = k()
+            }
         );
         assertEq(expected = 1, List.length(sentReqs));
         match sentReqs {
@@ -161,10 +168,10 @@ mod Tests.Api.AdminRestApi {
         }
     }
 
-    /// Pure generative & boundary contract fuzzing across all Admin API endpoints via `Weft.ContractFuzz`.
+    /// Generative & boundary contract fuzzing across all Admin API endpoints via `Weft.ContractFuzz` on real PostgreSQL.
     @Test
-    pub def testAdminApiContractFuzzing(): Unit \ Assert = {
-        let _ = PureHarness.runPureShop(app -> region rc {
+    pub def testAdminApiContractFuzzing(): Unit \ {IO, Assert} =
+        DbHarness.withTestEnv((_db, app) -> region rc {
             let api = TestSession.make(rc);
             let tokRes = E2EHarness.postJson("/api/auth/token", "{\"email\":\"admin@weftelectronics.com\",\"password\":\"admin123\"}", app, api);
             TestAssert.ok(tokRes);
@@ -178,7 +185,5 @@ mod Tests.Api.AdminRestApi {
             let summary = ContractFuzz.assertContracts(fuzzCfg, app, AdminApiFeature.protectedRoutes(Fixtures.testSecret()));
             assertTrue(ContractFuzz.passed(summary));
             assertEq(expected = 8, ContractFuzz.endpointsChecked(summary))
-        });
-        ()
-    }
+        })
 }

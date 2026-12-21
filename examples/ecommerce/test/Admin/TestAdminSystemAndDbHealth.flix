@@ -7,7 +7,7 @@ mod Tests.Admin.SystemAndDbHealth {
     use Time.Clock
     use weft::Weft.Behavior
     use weft::Weft.Cache
-    use weft::Weft.Db.Sqlite
+    use weft::Weft.Db.Postgres
     use weft::Weft.DbError
     use weft::Weft.DbTest
     use weft::Weft.Email
@@ -100,13 +100,13 @@ mod Tests.Admin.SystemAndDbHealth {
             })
         })
 
-    /// Verifies that all 58 live SQLite tables match their declared TableDefs & TableCodecs with zero drift and zero uncovered tables.
+    /// Verifies that all 58 live PostgreSQL tables match their declared TableDefs & TableCodecs with zero drift and zero uncovered tables.
     @Test
-    pub def testLiveSqliteSchemaMatchesAllTableCodecs(): Unit \ {IO, Assert} =
+    pub def testLivePostgresSchemaMatchesAllTableCodecs(): Unit \ {IO, Assert} =
         DbHarness.withTestEnv((db, _app) -> {
             let checkRes = run {
                 DbTest.assertSchemaStrict(TableCodecs.allTableDefs())
-            } with Sqlite.runWith(db)
+            } with Postgres.runWith(db)
               with DbError.runToResult;
             match checkRes {
                 case Ok(())        => ()
@@ -114,21 +114,21 @@ mod Tests.Admin.SystemAndDbHealth {
             }
         })
 
-    /// Pooled SQLite WAL runtime probes (/health, /readyz drain 503), maintenance scheduler, and outbox email/webhook worker.
+    /// Pooled PostgreSQL runtime probes (/health, /readyz drain 503), maintenance scheduler, and outbox email/webhook worker.
     @Test
-    pub def testPooledWalHealthDrainSchedulerOutboxAndPasswordResetEmail(): Unit \ {IO, Assert} =
-        DbHarness.withPooledWalTestEnv((db, drainState, app) -> {
+    pub def testPooledPostgresHealthDrainSchedulerOutboxAndPasswordResetEmail(): Unit \ {IO, Assert} =
+        DbHarness.withPooledTestEnvDrain((db, drainState, app) -> {
             // 1. /healthz, /health, /readyz -> 200; DrainState flips /readyz -> 503
             TestAssert.ok(TestClient.get("/healthz", app));
             let h = TestClient.get("/health", app);
             TestAssert.ok(h);
-            TestAssert.bodyContains("sqlite-wal", h);
+            TestAssert.bodyContains("postgres", h);
             TestAssert.ok(TestClient.get("/readyz", app));
 
             Health.markDraining(drainState);
             assertEq(expected = 503, Response.statusCode(TestClient.get("/readyz", app)));
 
-            // 2. Maintenance scheduler runs all 4 periodic tasks cleanly on pooled SQLite WAL
+            // 2. Maintenance scheduler runs all 4 periodic tasks cleanly on pooled PostgreSQL
             let sched = ShopApp.maintenanceScheduler();
             let tickRes = run {
                 Scheduler.tick(sched)
@@ -137,7 +137,7 @@ mod Tests.Admin.SystemAndDbHealth {
               with Cache.runWithDb
               with RateLimiter.runWithDb
               with JobStore.runWithDb
-              with Sqlite.runWith(db)
+              with Postgres.runWith(db)
               with DbError.runToResult
               with Clock.runWithIO
               with Logger.runWithIO;

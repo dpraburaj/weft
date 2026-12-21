@@ -23,7 +23,7 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.28.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.29.0", mount = "weft", security = "unrestricted" }
 ```
 
 Requires **Flix 0.82.2+** and **JDK 21+**.
@@ -153,7 +153,7 @@ let createdId = Db.transactionHttp(() ->
 | **Infra & Backends** | `Cache`, `RateLimiter`, `Storage`, `S3Storage`, `StaticStore`, `Mailer`, `HttpClient`, `Env`, `Redis` | Pure/InMemory/SQL/Redis backends, standardized `runPure`/`runPureWith`/`runRecording`/`runWithDir` handlers (`Storage`, `StaticStore`, `Storage.StoredFile`), AWS SigV4 S3/R2/MinIO + presigned URLs, Resend/HTTP mailer, pooled JDK 21 `HttpClient` (`ClientRequest`/`ClientResponse` + non-blocking `sendAsync`/`await`/`sendAll`/`getAll` fan-out with auto-cancellation) |
 | **Realtime & Server** | `Server`, `TlsConfig`, `WebSocket`, `PubSub`, `Metrics`, `Tracing`, `Health` | Undertow multi-event-loop HTTP/1.1 + HTTP/2 + hot-reloading TLS on virtual threads, WebSockets + `PubSub` (`PubSub.runRecording`), Prometheus `Metrics.middleware`/`middlewareWithPathLabel`, W3C `Tracing.middleware` (`Span`/`TraceContext`), `/healthz`/`/readyz` (`Health.Report`) |
 | **Contracts & Behaviors** | `Codec`, `Endpoint`, `ContractFuzz`, `Behavior`, `BehaviorRunner`, `BehaviorUi` | Unified JSON + HTML-form + path/query `Codec`s & `Endpoint`s (`Endpoint.url`, `Router.implement`, `Router.toOpenApi`), generative boundary & codec-law fuzzing (`ContractFuzz.assertContracts`/`assertCodecLawful`), dual-mode E2E-as-Spec runner (`BehaviorRunner.make`/`bridgePureApp`/`record` with `E2E_MODE=pure\|real\|both` + failure snapshots), 100% pure (`\ Assert`) `Behavior.action` & `Behavior.noteAssertion`, zero-JS `/_behaviors` portal (`BehaviorUi.withRouter`, `BehaviorUi.withStepHumanizer`), Markdown/JSON exports, and `/_docs/swagger` |
-| **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects`, `DbTest` | Stateless & stateful cookie/`TestSession.withAutoCsrf`/HTMX/GraphQL/Bearer/HTML testing, `Session.runPure`, `bodyContainsText` & `jsonPath*` assertions, 1-call `TestEffects.runWebInfra`, `DbTest.withMigratedSqlite`/`withTempWalDb`/`assertSchema`/`assertSchemaStrict`, and outbox email/webhook recording (`DbTest.drainJobsRecording`) |
+| **Testing** | `TestClient`, `TestSession`, `TestAssert`, `TestEffects`, `DbTest` | Stateless & stateful cookie/`TestSession.withAutoCsrf`/HTMX/GraphQL/Bearer/HTML testing, `Session.runPure`, `bodyContainsText` & `jsonPath*` assertions, 1-call `TestEffects.runWebInfra`, `DbTest.withMigratedSqlite`/`withTempWalDb`/`withTemplatePostgres`/`withPostgresRollbackSession`/`assertSchema`/`assertSchemaStrict`, and outbox email/webhook recording (`DbTest.drainJobsRecording`/`drainJobsRecordingPostgres`) |
 
 ## Examples
 
@@ -164,7 +164,7 @@ Runnable projects live in [`examples/`](examples/README.md):
 - [`sqlite-notes`](examples/sqlite-notes/) — SQLite REST API with typed `Weft.Sql.*`, migrations, `Db.transactionHttp`, `409 Conflict` mapping
 - [`background-jobs`](examples/background-jobs/) — Virtual-thread `JobWorker`, delayed jobs, backoff retries, clock-driven tests
 - [`html-ssr`](examples/html-ssr/) — Pure `Weft.View` server-rendered HTML, forms, `Middleware.errorHtml`
-- [`ecommerce`](examples/ecommerce/) — Full **Weft Electronics** commerce platform (inspired by Magento CE & Shopify, 24 algebraic-effect domain stores across 58 strictly verified SQLite tables, Vertical Slices, SSR + HTMX, SQLite WAL, pluggable Stripe/Razorpay/Generic HTTP/Manual payment drivers, GraphQL, JWT Admin REST API, 145 dual-mode E2E tests / 135 living behaviors, and `/_behaviors` Living Behavior Portal)
+- [`ecommerce`](examples/ecommerce/) — Full **Weft Electronics** commerce platform (inspired by Magento CE & Shopify, 24 algebraic-effect domain stores across 58 strictly verified PostgreSQL tables, Vertical Slices, SSR + HTMX, pooled PostgreSQL, pluggable Stripe/Razorpay/Generic HTTP/Manual payment drivers, GraphQL, JWT Admin REST API, 146 live PostgreSQL E2E tests / 135 living behaviors via rollback sessions, and `/_behaviors` Living Behavior Portal)
 
 ```bash
 cd examples/hello-world && flix test && flix run

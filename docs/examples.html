@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Examples | Weft</title>
-  <meta name="description" content="Six runnable Flix projects demonstrating Weft v0.28.0, from Hello World to a full 58-table e-commerce app.">
+  <meta name="description" content="Six runnable Flix projects demonstrating Weft v0.29.0, from Hello World to a full 58-table e-commerce app.">
   <link rel="icon" type="image/png" href="favicon.png">
   <link rel="stylesheet" href="styles.css">
   <script src="site.js" defer></script>
@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.28.0</span>
+        <span class="brand-version">v0.29.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -83,8 +83,8 @@
         </tr>
         <tr>
           <td><code>examples/ecommerce</code></td>
-          <td>24 domain stores, 58 strictly verified SQLite tables, SSR + HTMX, GraphQL, JWT REST API, dual-mode E2E</td>
-          <td>145</td>
+          <td>24 domain stores, 58 strictly verified PostgreSQL tables, SSR + HTMX, GraphQL, JWT REST API, live PostgreSQL E2E</td>
+          <td>146</td>
           <td>135</td>
           <td><a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener">GitHub</a></td>
         </tr>
@@ -93,27 +93,26 @@
 
     <h2 id="ecommerce">Inside <code>examples/ecommerce</code></h2>
     <p>
-      To make sure Weft holds up beyond small demos, we built a full commerce platform (<strong>Weft Electronics</strong>) using vertical slices, pooled SQLite WAL, HTMX with zero custom JavaScript, and dual-mode E2E tests.
+      To make sure Weft holds up beyond small demos, we built a full commerce platform (<strong>Weft Electronics</strong>) using vertical slices, pooled PostgreSQL, HTMX with zero custom JavaScript, and fast live-PostgreSQL E2E tests via rollback sessions.
     </p>
     <ul>
       <li><strong>Catalog &amp; Storefront:</strong> Products, variants, modifier groups, bundles, EAV spec facets, nested categories, smart and manual collections, reviews, wishlist, side-by-side compare, predictive search, digital downloads, blog, menus, policies, and a storefront password gate.</li>
       <li><strong>Pricing &amp; Checkout:</strong> Volume tier pricing, customer groups, catalog and cart price rules (BOGO, free shipping), gift cards, store credit, selling plans and subscription renewals, regional tax and cross-border duties, weight/region shipping tables, guest and member checkout, tips, and UTM tracking.</li>
       <li><strong>Payments &amp; Operations:</strong> Vendor-agnostic <code>PaymentGateway</code> effect with Stripe, Razorpay, Generic HTTP, Manual/COD, and Sandbox drivers; authorize/capture, partial refunds, invoices, shipments, credit memos, packing slips, draft orders, returns/exchanges, and multi-warehouse transfer POs.</li>
-      <li><strong>Admin, APIs &amp; Verification:</strong> RBAC and TOTP 2FA admin panel, JWT Admin REST API with Swagger UI, Storefront GraphQL API, HMAC-signed outgoing webhooks, outbox job worker, <code>DbTest.assertSchemaStrict</code> across all 58 tables, and 135 living behaviors at <code>/_behaviors</code> (all 145 tests run in ~5 seconds on Flix 0.82.2).</li>
+      <li><strong>Admin, APIs &amp; Verification:</strong> RBAC and TOTP 2FA admin panel, JWT Admin REST API with Swagger UI, Storefront GraphQL API, HMAC-signed outgoing webhooks, outbox job worker, <code>DbTest.assertSchemaStrict</code> across all 58 PostgreSQL tables, and 135 living behaviors at <code>/_behaviors</code> (all 146 tests run in ~6.6 seconds against real PostgreSQL on Flix 0.82.2).</li>
     </ul>
 
     <div class="code-card">
       <div class="code-bar"><span>Terminal</span></div>
       <pre><code>cd examples/ecommerce
-rm -rf build/behaviors &amp;&amp; flix test   # 145 tests in Pure + Real SQLite WAL mode
-E2E_MODE=pure flix test               # pure in-memory mode only
-flix run                              # serves /, /admin, /_behaviors, /_docs/swagger</code></pre>
+rm -rf build/behaviors &amp;&amp; flix test   # 146 tests against real PostgreSQL (auto-ephemeral or TEST_DATABASE_URL)
+DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/weft_commerce" flix run  # serves /, /admin, /_behaviors, /_docs/swagger</code></pre>
     </div>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.28.0 · Apache 2.0</div>
+      <div>Weft v0.29.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="rationale.html">Rationale</a>

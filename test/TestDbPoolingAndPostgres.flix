@@ -2,6 +2,9 @@ mod TestDbPoolingAndPostgres {
     use Assert.assertEq
     use Assert.assertFalse
     use Assert.assertTrue
+    use Weft.Behavior
+    use Weft.BehaviorRunner
+    use Weft.Cache
     use Weft.Db
     use Weft.Db.ConnectionPool
     use Weft.Db.Jdbc
@@ -9,9 +12,22 @@ mod TestDbPoolingAndPostgres {
     use Weft.Db.Sqlite
     use Weft.DbError
     use Weft.DbError.Kind
+    use Weft.DbTest
+    use Weft.Job
+    use Weft.JobQueue
+    use Weft.JobStore
     use Weft.Json
+    use Weft.Migration
+    use Weft.RateLimiter
+    use Weft.Response
     use Weft.Row
+    use Weft.ScheduleStore
+    use Weft.Session
+    use Weft.SessionStore
     use Weft.Sql.Dialect
+    use Weft.Sql.Insert
+    use Weft.Sql.Query
+    use Weft.Sql.Schema
     use Weft.SqlValue
 
     import java.io.{File => JFile}
@@ -19,6 +35,7 @@ mod TestDbPoolingAndPostgres {
     import java.lang.System
     import java.lang.Thread
     import java.sql.SQLException
+    import java.util.Objects
     import java.util.Properties
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.TimeUnit
@@ -345,6 +362,251 @@ mod TestDbPoolingAndPostgres {
                 Postgres.close(db);
                 Assert.fail("Expected connection failure on closed port 1")
         }
+    }
+
+    // =========================================================================
+    // 5. Live PostgreSQL Test Harness (`DbTest.withTemplatePostgres`, Rollback, Core Stores)
+    // =========================================================================
+
+    @Test
+    def testPostgresLiveTemplateMigrationsStrictSchemaAndCoreStores(): Unit \ {Assert, IO} =
+        if (not DbTest.hasPostgresTestSupport()) ()
+        else {
+            let notesDef = Schema.createTable("notes")
+                |> Schema.column(Schema.idCol("id"))
+                |> Schema.column(Schema.textCol("slug") |> Schema.notNull |> Schema.unique)
+                |> Schema.column(Schema.textCol("title") |> Schema.notNull)
+                |> Schema.column(Schema.intCol("views") |> Schema.notNull |> Schema.defaultVal(0));
+
+            let mig = Schema.toMigration(1, "create_notes", Dialect.Postgres, notesDef :: Nil, Nil);
+
+            DbTest.withTemplatePostgres("weft-core-pg-test", 4, db -> {
+                let initRes = run {
+                    let _ = Migration.runAll(mig :: Nil);
+                    SessionStore.initSchema();
+                    JobStore.initSchema();
+                    Cache.initSchema();
+                    RateLimiter.initSchema();
+                    ScheduleStore.initSchema();
+                    let _ = Insert.table("notes")
+                        |> Insert.set("slug", "seeded-note")
+                        |> Insert.set("title", "Seeded")
+                        |> Insert.set("views", 10)
+                        |> Insert.execute;
+                    ()
+                } with Postgres.runWith(db)
+                  with DbError.runToResult;
+                match initRes {
+                    case Ok(())        => ()
+                    case Err((_, msg)) => Assert.fail("Template init failed: ${msg}")
+                }
+            }, db -> {
+                let res = run {
+                    // 1. Strict schema drift check on real PostgreSQL
+                    DbTest.assertSchemaStrict(notesDef :: Nil);
+
+                    // 2. Seeded row present + insertAndGetId + unique ConstraintViolation
+                    assertEq(expected = 1i64, Query.table("notes") |> Query.count);
+                    let newId = Insert.table("notes")
+                        |> Insert.set("slug", "pg-note-2")
+                        |> Insert.set("title", "Hello PG")
+                        |> Insert.set("views", 3)
+                        |> Insert.insertAndGetId;
+                    assertTrue(newId >= 2i64);
+
+                    let dupRes = DbError.runToResult(() ->
+                        Insert.table("notes")
+                            |> Insert.set("slug", "pg-note-2")
+                            |> Insert.set("title", "Dup")
+                            |> Insert.execute
+                    );
+                    match dupRes {
+                        case Err((Kind.ConstraintViolation, _)) => ()
+                        case other => Assert.fail("Expected ConstraintViolation on PG duplicate unique slug, got: ${other}")
+                    };
+
+                    // 3. Weft core DB stores on real PostgreSQL (including FOR UPDATE SKIP LOCKED JobStore!)
+                    let job = Weft.TestEffects.runFixedClock(1735689600000i64, () ->
+                        JobStore.runWithDb(() ->
+                            JobQueue.runWithStore(() -> {
+                                let j = JobQueue.dispatch("email.send", Json.obj(("to", Json.str("ada@example.com")) :: Nil));
+                                let claimed = JobStore.claimNext("default", 1735689600000i64);
+                                assertTrue(Option.nonEmpty(claimed));
+                                let secondClaim = JobStore.claimNext("default", 1735689600000i64);
+                                assertTrue(Option.isEmpty(secondClaim));
+                                j
+                            })
+                        )
+                    );
+                    assertTrue(Job.id(job) >= 1i64);
+
+                    Cache.runWithDb(() ->
+                        Weft.TestEffects.runFixedClock(1735689600000i64, () -> {
+                            Cache.put("k1", "v1", 60000i64);
+                            assertEq(expected = Some("v1"), Cache.get("k1"))
+                        })
+                    );
+
+                    let rlDec = RateLimiter.runWithDb(() ->
+                        RateLimiter.hit("ip:1.2.3.4", 2, 60000i64, 1735689600000i64)
+                    );
+                    assertTrue(RateLimiter.isAllowed(rlDec));
+
+                    ScheduleStore.runWithDb(() -> {
+                        ScheduleStore.recordRun("cleanup", 1735689600000i64);
+                        assertEq(expected = Some(1735689600000i64), ScheduleStore.getLastRun("cleanup"))
+                    });
+
+                    SessionStore.runWithDb(() -> {
+                        let sData = Session.makeData("sess-pg-1", Map.empty(), Map.empty(), 1735689660000i64, 1735689600000i64, 1735689600000i64);
+                        SessionStore.saveSession(sData);
+                        assertTrue(Option.nonEmpty(SessionStore.loadSession("sess-pg-1", 1735689600000i64)))
+                    })
+                } with Postgres.runWith(db)
+                  with DbError.runToResult;
+                match res {
+                    case Ok(())        => ()
+                    case Err((_, msg)) => Assert.fail("Live PG test failed: ${msg}")
+                }
+            })
+        }
+
+    @Test
+    def testPostgresLiveRollbackIsolationAndSavepoints(): Unit \ {Assert, IO} =
+        if (not DbTest.hasPostgresTestSupport()) ()
+        else {
+            let itemsDef = Schema.createTable("rb_items")
+                |> Schema.column(Schema.idCol("id"))
+                |> Schema.column(Schema.textCol("name") |> Schema.notNull);
+            let mig = Schema.toMigration(1, "create_rb_items", Dialect.Postgres, itemsDef :: Nil, Nil);
+
+            let setup = db -> {
+                let r = run {
+                    let _ = Migration.runAll(mig :: Nil);
+                    let _ = Insert.table("rb_items") |> Insert.set("name", "base") |> Insert.execute;
+                    ()
+                } with Postgres.runWith(db) with DbError.runToResult;
+                match r {
+                    case Ok(())        => ()
+                    case Err((_, msg)) => Assert.fail("Rollback template setup failed: ${msg}")
+                }
+            };
+
+            // Run 1: inserts inside nested Db.transaction savepoint (committed inner + rolled-back inner)
+            DbTest.withPostgresRollback("weft-core-pg-rollback", setup, db -> {
+                let r = run {
+                    Db.transaction(() -> {
+                        let _ = Insert.table("rb_items") |> Insert.set("name", "ephemeral-1") |> Insert.execute;
+                        ()
+                    });
+                    let _ = Db.transactionResult(() -> {
+                        let _ = Insert.table("rb_items") |> Insert.set("name", "rolled-back-inner") |> Insert.execute;
+                        Err("abort inner savepoint")
+                    });
+                    assertEq(expected = 2i64, Query.table("rb_items") |> Query.count)
+                } with Postgres.runInRollbackTx(db)
+                  with DbError.runToResult;
+                match r {
+                    case Ok(())        => ()
+                    case Err((_, msg)) => Assert.fail("Rollback run 1 failed: ${msg}")
+                }
+            });
+
+            // Run 2 on the SAME shared DB: confirms Run 1's outer transaction rolled back completely!
+            DbTest.withPostgresRollback("weft-core-pg-rollback", setup, db -> {
+                let r = run {
+                    assertEq(expected = 1i64, Query.table("rb_items") |> Query.count)
+                } with Postgres.runInRollbackTx(db)
+                  with DbError.runToResult;
+                match r {
+                    case Ok(())        => ()
+                    case Err((_, msg)) => Assert.fail("Rollback run 2 failed: ${msg}")
+                }
+            })
+        }
+
+    @Test
+    def testPostgresLiveRollbackSessionSequenceResetAndErrorIsolation(): Unit \ {Assert, IO} =
+        if (not DbTest.hasPostgresTestSupport()) ()
+        else {
+            // RollbackSession: persists across multiple calls, recovers from standalone SQL errors (no 25P02!),
+            // and resets PostgreSQL sequences back to exact post-setup IDs between runs!
+            let uniqDef = Schema.createTable("rb_seq_items")
+                |> Schema.column(Schema.idCol("id"))
+                |> Schema.column(Schema.textCol("code") |> Schema.notNull |> Schema.unique);
+            let uniqMig = Schema.toMigration(1, "create_rb_seq_items", Dialect.Postgres, uniqDef :: Nil, Nil);
+            let seqSetup = db -> {
+                let r = run {
+                    let _ = Migration.runAll(uniqMig :: Nil);
+                    ()
+                } with Postgres.runWith(db) with DbError.runToResult;
+                match r {
+                    case Ok(())        => ()
+                    case Err((_, msg)) => Assert.fail("Seq template setup failed: ${msg}")
+                }
+            };
+
+            DbTest.withPostgresRollbackSession("weft-core-pg-rb-seq", seqSetup, (_db, sess) -> {
+                let r1 = run {
+                    Insert.table("rb_seq_items") |> Insert.set("code", "A") |> Insert.insertAndGetId
+                } with Postgres.runOnRollbackSession(sess) with DbError.runToResult;
+                assertEq(expected = Ok(1i64), r1);
+
+                // Standalone duplicate insert fails with ConstraintViolation WITHOUT aborting outer tx!
+                let rDup = run {
+                    Insert.table("rb_seq_items") |> Insert.set("code", "A") |> Insert.execute
+                } with Postgres.runOnRollbackSession(sess) with DbError.runToResult;
+                match rDup {
+                    case Err((Kind.ConstraintViolation, _)) => ()
+                    case other => Assert.fail("Expected ConstraintViolation, got: ${other}")
+                };
+
+                // Subsequent query on the SAME session still sees row #1 (no 25P02 aborted transaction!)
+                let r2 = run {
+                    Query.table("rb_seq_items") |> Query.count
+                } with Postgres.runOnRollbackSession(sess) with DbError.runToResult;
+                assertEq(expected = Ok(1i64), r2)
+            });
+
+            // Next test gets BOTH empty table AND sequence reset back to 1i64!
+            DbTest.withPostgresRollbackSession("weft-core-pg-rb-seq", seqSetup, (_db, sess) -> {
+                let rNext = run {
+                    assertEq(expected = 0i64, Query.table("rb_seq_items") |> Query.count);
+                    Insert.table("rb_seq_items") |> Insert.set("code", "A") |> Insert.insertAndGetId
+                } with Postgres.runOnRollbackSession(sess) with DbError.runToResult;
+                assertEq(expected = Ok(1i64), rNext)
+            })
+        }
+
+    @Test
+    def testBehaviorRunnerMakeRealSingleBackend(): Unit \ {Assert, IO} = {
+        let tmpDir = "${System.getProperty("java.io.tmpdir")}/weft-real-only-beh-${System.nanoTime()}";
+        let runner = BehaviorRunner.makeReal(sc ->
+            sc({ backend = BehaviorRunner.Backend.Real, nowMs = 1735689600000i64 }, _req -> Response.text("ok"))
+        ) |> BehaviorRunner.withDir(tmpDir);
+        runner |> BehaviorRunner.record("System", "Operator", "Real-only behavior runner records cleanly", (_ctx, app) -> {
+            let res = app(Weft.Request.get("/ping"));
+            assertEq(expected = 200, Response.statusCode(res))
+        });
+        let loaded = Behavior.loadAll(tmpDir);
+        assertEq(expected = 1, List.length(loaded));
+        match loaded {
+            case rec :: Nil =>
+                assertFalse(rec#pureRan);
+                assertTrue(rec#realRan);
+                assertTrue(rec#realPassed);
+                assertTrue(Behavior.isPassing(rec))
+            case _ => Assert.fail("Expected 1 recorded real-only behavior")
+        };
+        let d = new JFile(tmpDir);
+        let files = d.listFiles();
+        if (not Objects.isNull(files)) {
+            unsafe Read[Global] as IO {
+                Array.forEach(f -> { let _ = f.delete(); () }, files)
+            }
+        } else ();
+        let _ = d.delete();
+        ()
     }
 
 }

@@ -37,8 +37,8 @@ mod LiveServer {
     use weft::Weft.Cache
     use weft::Weft.Db
     use weft::Weft.Db.ConnectionPool
-    use weft::Weft.Db.Sqlite
-    use weft::Weft.Db.Sqlite.{Db => SqliteDb}
+    use weft::Weft.Db.Postgres
+    use weft::Weft.Db.Postgres.{Db => PostgresDb}
     use weft::Weft.DbError
     use weft::Weft.Health
     use weft::Weft.Health.DrainState
@@ -75,7 +75,7 @@ mod LiveServer {
     ///
     /// Composition boundary binding all domain stores, pluggable `PaymentGateway` drivers
     /// (Stripe / Razorpay / Generic HTTP / Manual / Sandbox), `Storage` (LocalDir / S3-R2-MinIO),
-    /// SQLite WAL, PubSub, Metrics, Tracing & Living Behavior Portal (`/_behaviors`).
+    /// pooled PostgreSQL, PubSub, Metrics, Tracing & Living Behavior Portal (`/_behaviors`).
     ///
     def runConfiguredPayment(
         cfg: StoreConfig,
@@ -184,12 +184,12 @@ mod LiveServer {
             |> Layer.provide(StaticStore.runWithDir(cfg#publicDir))
     }
 
-    pub def wireSqliteAndIo(
-        db: SqliteDb,
+    pub def wirePostgresAndIo(
+        db: PostgresDb,
         app: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}]
     ): App[IO] =
         app
-            |> Layer.provide(Sqlite.runWith(db))
+            |> Layer.provide(Postgres.runWith(db))
             |> Layer.provide(DbError.runToHttpErrorSafe)
             |> Layer.provide(HttpError.runAsHtml)
             |> Layer.provide(Random.runWithSecureRandom)
@@ -230,7 +230,7 @@ mod LiveServer {
 
     pub def behaviorPortalUi(): BehaviorUi =
         BehaviorUi.make("Weft Electronics", "1.0.0")
-            |> BehaviorUi.withSubtitle("Every behavior below is derived directly from live dual-mode E2E tests (Pure In-Memory + Real SQLite WAL).")
+            |> BehaviorUi.withSubtitle("Every behavior below is derived directly from live E2E tests against PostgreSQL.")
             |> BehaviorUi.withRouter(AdminApiFeature.routes("docs-schema-only"))
             |> BehaviorUi.withStepHumanizer(humanizeStorefrontStep)
             |> BehaviorUi.withNavLink("Storefront", "/")
@@ -238,7 +238,7 @@ mod LiveServer {
 
     pub def wire(
         cfg: StoreConfig,
-        db: SqliteDb,
+        db: PostgresDb,
         jdkHttpClient: JdkHttpClient,
         metricsStore: InMemoryMetrics,
         pubsubBroker: InMemoryPubSub,
@@ -254,9 +254,9 @@ mod LiveServer {
                 |> wireOrderStoreOnly
                 |> wirePostOrderStores
                 |> wireLiveInfra(cfg, jdkHttpClient, metricsStore, pubsubBroker)
-                |> wireSqliteAndIo(db);
+                |> wirePostgresAndIo(db);
 
-        let readinessChecks = Health.empty() |> Health.checkSqlite("sqlite-wal", db);
+        let readinessChecks = Health.empty() |> Health.checkPostgres("postgres", db);
 
         let baseIoApp: App[IO] = req -> {
             let m = Request.method(req);
@@ -273,7 +273,7 @@ mod LiveServer {
 
     pub def runWorkerStep(
         cfg: StoreConfig,
-        db: SqliteDb,
+        db: PostgresDb,
         jdkHttpClient: JdkHttpClient,
         workerCfg: WorkerConfig,
         jobReg: JobRegistry[{Mailer, HttpClient, WebhookStore, Clock, JobError}]
@@ -287,7 +287,7 @@ mod LiveServer {
             step1()
         } with WebhookStore.runWithDb
           with JobStore.runWithDb
-          with Sqlite.runWith(db)
+          with Postgres.runWith(db)
           with DbError.runToResult
           with HttpClient.runWithJdkClient(jdkHttpClient)
           with Clock.runWithIO
@@ -299,7 +299,7 @@ mod LiveServer {
     }
 
     pub def runSchedulerTick(
-        db: SqliteDb,
+        db: PostgresDb,
         sched: Scheduler[{SessionStore, Cache, RateLimiter, JobStore, Clock}]
     ): List[String] \ IO = {
         let tickRes = run {
@@ -309,7 +309,7 @@ mod LiveServer {
           with Cache.runWithDb
           with RateLimiter.runWithDb
           with JobStore.runWithDb
-          with Sqlite.runWith(db)
+          with Postgres.runWith(db)
           with DbError.runToResult
           with Clock.runWithIO
           with Logger.runWithIO;
@@ -327,18 +327,15 @@ mod LiveServer {
             Health.reportToResponse(report)
         }
 
-    pub def healthResponse(db: SqliteDb): Response \ IO = {
-        let pingRes = Sqlite.ping(db);
-        let poolJson = match Sqlite.readerPoolStats(db) {
-            case Some(st) => ConnectionPool.statsToJson(st)
-            case None     => Json.nullValue()
-        };
+    pub def healthResponse(db: PostgresDb): Response \ IO = {
+        let pingRes = Postgres.ping(db);
+        let poolJson = ConnectionPool.statsToJson(Postgres.stats(db));
         match pingRes {
             case Ok(()) =>
                 Json.toResponse(Json.obj(
                     ("status", Json.str("ok")) ::
-                    ("database", Json.str("sqlite-wal")) ::
-                    ("readerPool", poolJson) ::
+                    ("database", Json.str("postgres")) ::
+                    ("pool", poolJson) ::
                     Nil
                 ))
             case Err(msg) =>
@@ -347,7 +344,7 @@ mod LiveServer {
                     Json.obj(
                         ("status", Json.str("unhealthy")) ::
                         ("error", Json.str(msg)) ::
-                        ("readerPool", poolJson) ::
+                        ("pool", poolJson) ::
                         Nil
                     )
                 )
@@ -366,7 +363,7 @@ def main(): Unit \ IO = {
     use weft::Weft.Cache;
     use weft::Weft.Crypto;
     use weft::Weft.Db.ConnectionPool;
-    use weft::Weft.Db.Sqlite;
+    use weft::Weft.Db.Postgres;
     use weft::Weft.DbError;
     use weft::Weft.Env;
     use weft::Weft.Health;
@@ -393,82 +390,86 @@ def main(): Unit \ IO = {
         case Err(msg) =>
             println("Configuration error: ${msg}")
         case Ok(()) =>
-            let sqliteCfg = Sqlite.fileConfig(cfg#dbPath)
-                |> Sqlite.withReadPoolSize(cfg#dbReadPoolSize);
-            match Sqlite.open(sqliteCfg) {
-                case Err(msg) =>
-                    println("Failed to open SQLite database '${cfg#dbPath}': ${msg}")
-                case Ok(db) =>
-                    let initRes = run {
-                        if (cfg#seedDemo) Schema.initAndSeed(Crypto.defaultPasswordIterations())
-                        else Schema.initSchemaOnly()
-                    } with Sqlite.runWith(db)
-                      with DbError.runToResult
-                      with Random.runWithSecureRandom;
+            match Postgres.fromDatabaseUrl(cfg#databaseUrl) {
+                case Err(urlErr) =>
+                    println("Invalid DATABASE_URL: ${urlErr}")
+                case Ok(pgBaseCfg) =>
+                    let pgCfg = pgBaseCfg
+                        |> Postgres.withMaxConnections(cfg#dbMaxConnections)
+                        |> Postgres.withApplicationName("weft-commerce");
+                    match Postgres.open(pgCfg) {
+                        case Err(msg) =>
+                            println("Failed to connect to PostgreSQL: ${msg}")
+                        case Ok(db) =>
+                            let initRes = run {
+                                if (cfg#seedDemo) Schema.initAndSeed(Crypto.defaultPasswordIterations())
+                                else Schema.initSchemaOnly()
+                            } with Postgres.runWith(db)
+                              with DbError.runToResult
+                              with Random.runWithSecureRandom;
 
-                    match initRes {
-                        case Err((kind, msg)) =>
-                            println("Database initialization failed (${kind}): ${msg}");
-                            Sqlite.close(db)
-                        case Ok(()) =>
-                            let metricsStore = Metrics.makeInMemory();
-                            let pubsubBroker = PubSub.makeInMemory();
-                            let drainState = Health.makeDrainState();
-                            let jdkHttpClient = HttpClient.makeJdk();
+                            match initRes {
+                                case Err((kind, msg)) =>
+                                    println("Database initialization failed (${kind}): ${msg}");
+                                    Postgres.close(db)
+                                case Ok(()) =>
+                                    let metricsStore = Metrics.makeInMemory();
+                                    let pubsubBroker = PubSub.makeInMemory();
+                                    let drainState = Health.makeDrainState();
+                                    let jdkHttpClient = HttpClient.makeJdk();
 
-                            let jobReg = ShopApp.jobRegistry(cfg#baseUrl);
-                            let workerCfg = JobWorker.defaultConfig() |> JobWorker.withConcurrency(2);
-                            let workerHandle = JobWorker.startBackground(workerCfg, () ->
-                                LiveServer.runWorkerStep(cfg, db, jdkHttpClient, workerCfg, jobReg)
-                            );
+                                    let jobReg = ShopApp.jobRegistry(cfg#baseUrl);
+                                    let workerCfg = JobWorker.defaultConfig() |> JobWorker.withConcurrency(2);
+                                    let workerHandle = JobWorker.startBackground(workerCfg, () ->
+                                        LiveServer.runWorkerStep(cfg, db, jdkHttpClient, workerCfg, jobReg)
+                                    );
 
-                            let sched = ShopApp.maintenanceScheduler();
-                            let schedulerHandle = Scheduler.startBackground(60000i64, () ->
-                                LiveServer.runSchedulerTick(db, sched)
-                            );
+                                    let sched = ShopApp.maintenanceScheduler();
+                                    let schedulerHandle = Scheduler.startBackground(60000i64, () ->
+                                        LiveServer.runSchedulerTick(db, sched)
+                                    );
 
-                            let app = ShopApp.buildWithBaseUrl(cfg#sessionSecret, Crypto.defaultPasswordIterations(), cfg#baseUrl);
-                            let ioApp = LiveServer.wire(cfg, db, jdkHttpClient, metricsStore, pubsubBroker, drainState, app);
-                            let srvCfg = ServerConfig.local(cfg#port)
-                                |> ServerConfig.withReadTimeoutMs(15000i64)
-                                |> ServerConfig.withHandlerTimeoutMs(30000i64)
-                                |> ServerConfig.withShutdownGraceSeconds(5);
+                                    let app = ShopApp.buildWithBaseUrl(cfg#sessionSecret, Crypto.defaultPasswordIterations(), cfg#baseUrl);
+                                    let ioApp = LiveServer.wire(cfg, db, jdkHttpClient, metricsStore, pubsubBroker, drainState, app);
+                                    let srvCfg = ServerConfig.local(cfg#port)
+                                        |> ServerConfig.withReadTimeoutMs(15000i64)
+                                        |> ServerConfig.withHandlerTimeoutMs(30000i64)
+                                        |> ServerConfig.withShutdownGraceSeconds(5);
 
-                            let poolDesc = match Sqlite.readerPoolStats(db) {
-                                case Some(st) => "${ConnectionPool.statsMaxConnections(st)} WAL reader connections"
-                                case None     => "single connection"
-                            };
-                            let storageDesc = match cfg#storageBackend {
-                                case StorageBackend.LocalDir(d) => "local:${d}/"
-                                case StorageBackend.S3(_)       => "s3-compatible"
-                            };
-                            let payDesc = Config.paymentProviderLabel(cfg#paymentProvider);
+                                    let st = Postgres.stats(db);
+                                    let poolDesc = "${ConnectionPool.statsMaxConnections(st)} pooled PostgreSQL connections";
+                                    let storageDesc = match cfg#storageBackend {
+                                        case StorageBackend.LocalDir(d) => "local:${d}/"
+                                        case StorageBackend.S3(_)       => "s3-compatible"
+                                    };
+                                    let payDesc = Config.paymentProviderLabel(cfg#paymentProvider);
 
-                            println("Weft Commerce Platform (${cfg#appEnv}) at ${cfg#baseUrl}");
-                            println("  Database:    ${cfg#dbPath} (${poolDesc}) · Demo seed: ${cfg#seedDemo}");
-                            println("  Storage:     ${storageDesc} · Payments: ${payDesc}");
-                            println("  Storefront:  ${cfg#baseUrl}/  (Setup wizard at /setup when no admin exists)");
-                            println("  Track Order: ${cfg#baseUrl}/track  ·  Sitemap: ${cfg#baseUrl}/sitemap.xml");
-                            println("  Admin:       ${cfg#baseUrl}/admin");
-                            println("  Behaviors:   ${cfg#baseUrl}/_behaviors  ·  API Docs: ${cfg#baseUrl}/_docs/swagger");
+                                    println("Weft Commerce Platform (${cfg#appEnv}) at ${cfg#baseUrl}");
+                                    println("  Database:    PostgreSQL (${poolDesc}) · Demo seed: ${cfg#seedDemo}");
+                                    println("  Storage:     ${storageDesc} · Payments: ${payDesc}");
+                                    println("  Storefront:  ${cfg#baseUrl}/  (Setup wizard at /setup when no admin exists)");
+                                    println("  Track Order: ${cfg#baseUrl}/track  ·  Sitemap: ${cfg#baseUrl}/sitemap.xml");
+                                    println("  Admin:       ${cfg#baseUrl}/admin");
+                                    println("  Behaviors:   ${cfg#baseUrl}/_behaviors  ·  API Docs: ${cfg#baseUrl}/_docs/swagger");
 
-                            let shutdownHooks =
-                                (() -> Health.markDraining(drainState)) ::
-                                (() -> WorkerHandle.stop(schedulerHandle)) ::
-                                (() -> WorkerHandle.stop(workerHandle)) ::
-                                (() -> HttpClient.closeJdk(jdkHttpClient)) ::
-                                (() -> Sqlite.close(db)) ::
-                                Nil;
+                                    let shutdownHooks =
+                                        (() -> Health.markDraining(drainState)) ::
+                                        (() -> WorkerHandle.stop(schedulerHandle)) ::
+                                        (() -> WorkerHandle.stop(workerHandle)) ::
+                                        (() -> HttpClient.closeJdk(jdkHttpClient)) ::
+                                        (() -> Postgres.close(db)) ::
+                                        Nil;
 
-                            match Server.serveWithShutdown(srvCfg, shutdownHooks, ioApp) {
-                                case Ok(())   => ()
-                                case Err(msg) =>
-                                    println("Server error: ${msg}");
-                                    Health.markDraining(drainState);
-                                    WorkerHandle.stop(schedulerHandle);
-                                    WorkerHandle.stop(workerHandle);
-                                    HttpClient.closeJdk(jdkHttpClient);
-                                    Sqlite.close(db)
+                                    match Server.serveWithShutdown(srvCfg, shutdownHooks, ioApp) {
+                                        case Ok(())   => ()
+                                        case Err(msg) =>
+                                            println("Server error: ${msg}");
+                                            Health.markDraining(drainState);
+                                            WorkerHandle.stop(schedulerHandle);
+                                            WorkerHandle.stop(workerHandle);
+                                            HttpClient.closeJdk(jdkHttpClient);
+                                            Postgres.close(db)
+                                    }
                             }
                     }
             }

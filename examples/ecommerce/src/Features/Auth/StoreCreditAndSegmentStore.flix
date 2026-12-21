@@ -42,59 +42,6 @@ pub mod Features.Auth.StoreCreditAndSegmentStore {
             case _ => insights
         }
 
-    pub def runPure(f: Unit -> a \ ef): a \ (ef - StoreCreditAndSegmentStore) =
-        region rc {
-            let ledgerRef = Ref.fresh(rc, (Nil: List[StoreCreditEntry]));
-            let segsRef   = Ref.fresh(rc, Domain.defaultCustomerSegments());
-            let nextLid   = Ref.fresh(rc, 1i64);
-            let nextSid   = Ref.fresh(rc, 4i64);
-
-            def balFor(uid: Int64): Int64 \ Read[rc] =
-                match List.find(e -> e#userId == uid, Ref.get(ledgerRef)) {
-                    case Some(e) => e#balanceAfterCents
-                    case None    => 0i64
-                };
-
-            run {
-                f()
-            } with handler StoreCreditAndSegmentStore {
-                def getStoreCreditBalance(uid, k) = k(balFor(uid))
-                def listStoreCreditLedger(uid, k) = k(List.filter(e -> e#userId == uid, Ref.get(ledgerRef)))
-                def adjustStoreCredit(uid, delta, kind, note, actor, k) = {
-                    let cur = balFor(uid);
-                    let nextBal = cur + delta;
-                    if (nextBal < 0i64)
-                        k(Err("Insufficient store credit balance"))
-                    else {
-                        let id = Ref.get(nextLid);
-                        Ref.put(id + 1i64, nextLid);
-                        let entry: StoreCreditEntry = {
-                            id = id, userId = uid, deltaCents = delta, balanceAfterCents = nextBal,
-                            kind = kind, note = note, actor = actor, createdAt = "2026-01-01"
-                        };
-                        Ref.transform(xs -> entry :: xs, ledgerRef);
-                        k(Ok(entry))
-                    }
-                }
-                def listSegments(k) = k(Ref.get(segsRef))
-                def createSegment(name, code, ruleKind, ruleValue, desc, k) = {
-                    let id = Ref.get(nextSid);
-                    Ref.put(id + 1i64, nextSid);
-                    let seg: CustomerSegment = {
-                        id = id, name = name, code = code, ruleKind = ruleKind,
-                        ruleValue = ruleValue, description = desc, createdAt = "2026-01-01"
-                    };
-                    Ref.transform(xs -> List.append(xs, seg :: Nil), segsRef);
-                    k(id)
-                }
-                def deleteSegment(id, k) = {
-                    let before = List.length(Ref.get(segsRef));
-                    Ref.transform(xs -> List.filter(s -> s#id != id, xs), segsRef);
-                    k(List.length(Ref.get(segsRef)) < before)
-                }
-            }
-        }
-
     pub def runWithDb(f: Unit -> a \ ef): a \ (ef - StoreCreditAndSegmentStore) + {Db, DbError} =
         run {
             f()

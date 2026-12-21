@@ -18,6 +18,9 @@ pub mod Weft.Db.Jdbc {
     import java.sql.SQLException
     import java.sql.Statement
     import java.sql.Types
+    import java.util.concurrent.atomic.AtomicBoolean
+    import java.util.concurrent.atomic.AtomicInteger
+    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Shared, driver-agnostic JDBC execution engine powering `Weft.Db.Sqlite`,
@@ -206,6 +209,373 @@ pub mod Weft.Db.Jdbc {
             };
             result
         }
+
+    def runSingleConnAction(
+        conn: Connection,
+        connBroken: Ref[Bool, r],
+        action: Connection -> Result[(Kind, String), b] \ IO
+    ): Result[(Kind, String), b] \ {Write[r], IO} = {
+        let res = action(conn);
+        match res {
+            case Err((Kind.ConnectionFailed, _)) => Ref.put(true, connBroken)
+            case _                               => ()
+        };
+        res
+    }
+
+    ///
+    /// Runs `f` inside a single outer transaction borrowed from `pool` (`autoCommit = false`,
+    /// `depth = 1`) so every `Db.transaction` / `Db.transactionHttp` inside `f` executes as a
+    /// nested `SAVEPOINT`, and unconditionally rolls back the outer transaction when `f` exits
+    /// (whether on normal return, Flix effect abort, or JVM `Throwable`).
+    ///
+    /// Ideal for ultra-fast (<2ms) isolated database tests against real PostgreSQL/SQLite.
+    ///
+    pub def runSingleConnRollbackTx(
+        dialect: Dialect,
+        boolAsInt: Bool,
+        insertFn: (Connection, String, List[SqlValue]) -> Result[(Kind, String), Int64] \ IO,
+        pool: ConnectionPool,
+        f: Unit -> a \ ef
+    ): a \ (ef - Db) + IO =
+        match ConnectionPool.borrow(pool) {
+            case Err(borrowErr) =>
+                run {
+                    f()
+                } with handler Db {
+                    def rawDialect(k)                 = k(dialect)
+                    def rawQueryRows(_, _, k)         = k(Err(borrowErr))
+                    def rawWriteQueryRows(_, _, k)    = k(Err(borrowErr))
+                    def rawExecute(_, _, k)           = k(Err(borrowErr))
+                    def rawInsertAndGetId(_, _, k)    = k(Err(borrowErr))
+                    def rawBeginTx(k)                 = k(Err(borrowErr))
+                    def rawCommitTx(k)                = k(Err(borrowErr))
+                    def rawRollbackTx(k)              = k()
+                }
+            case Ok(conn) =>
+                match beginSavepoint(conn, 0) {
+                    case Err((k2, msg, _)) =>
+                        ConnectionPool.evict(pool, conn);
+                        let err = (k2, msg);
+                        run {
+                            f()
+                        } with handler Db {
+                            def rawDialect(k)                 = k(dialect)
+                            def rawQueryRows(_, _, k)         = k(Err(err))
+                            def rawWriteQueryRows(_, _, k)    = k(Err(err))
+                            def rawExecute(_, _, k)           = k(Err(err))
+                            def rawInsertAndGetId(_, _, k)    = k(Err(err))
+                            def rawBeginTx(k)                 = k(Err(err))
+                            def rawCommitTx(k)                = k(Err(err))
+                            def rawRollbackTx(k)              = k()
+                        }
+                    case Ok(_) =>
+                        region rc {
+                            let connBroken: Ref[Bool, rc] = Ref.fresh(rc, false);
+                            let txDepth: Ref[Int32, rc] = Ref.fresh(rc, 1);
+
+                            def cleanupOuter(): Unit \ {Read[rc], IO} = {
+                                let (_, ok) = rollbackSavepoint(conn, 1, Ref.get(connBroken));
+                                if (ok and not Ref.get(connBroken))
+                                    ConnectionPool.release(pool, conn)
+                                else
+                                    ConnectionPool.evict(pool, conn)
+                            };
+
+                            try {
+                                let out = run {
+                                    f()
+                                } with handler Db {
+                                    def rawDialect(k) =
+                                        k(dialect)
+
+                                    def rawQueryRows(sql, params, k) =
+                                        k(runSingleConnAction(conn, connBroken, c -> doQuery(boolAsInt, c, sql, params)))
+
+                                    def rawWriteQueryRows(sql, params, k) =
+                                        k(runSingleConnAction(conn, connBroken, c -> doQuery(boolAsInt, c, sql, params)))
+
+                                    def rawExecute(sql, params, k) =
+                                        k(runSingleConnAction(conn, connBroken, c -> doExecute(boolAsInt, c, sql, params)))
+
+                                    def rawInsertAndGetId(sql, params, k) =
+                                        k(runSingleConnAction(conn, connBroken, c -> insertFn(c, sql, params)))
+
+                                    def rawBeginTx(k) = {
+                                        let depth = Ref.get(txDepth);
+                                        let res = match beginSavepoint(conn, depth) {
+                                            case Ok(newDepth) =>
+                                                Ref.put(newDepth, txDepth);
+                                                Ok(())
+                                            case Err((k2, msg, broken)) =>
+                                                if (broken) Ref.put(true, connBroken) else ();
+                                                Err((k2, msg))
+                                        };
+                                        k(res)
+                                    }
+
+                                    def rawCommitTx(k) = {
+                                        let depth = Ref.get(txDepth);
+                                        let res = if (depth <= 1) {
+                                            Ok(())
+                                        } else {
+                                            match commitSavepoint(conn, depth) {
+                                                case Ok(nd) =>
+                                                    Ref.put(nd, txDepth);
+                                                    Ok(())
+                                                case Err((k2, msg, broken)) =>
+                                                    if (broken) Ref.put(true, connBroken) else ();
+                                                    Ref.put(Int32.max(1, depth - 1), txDepth);
+                                                    Err((k2, msg))
+                                            }
+                                        };
+                                        k(res)
+                                    }
+
+                                    def rawRollbackTx(k) = {
+                                        let depth = Ref.get(txDepth);
+                                        if (depth <= 1) {
+                                            ()
+                                        } else {
+                                            let (nd, ok) = rollbackSavepoint(conn, depth, Ref.get(connBroken));
+                                            if (not ok) Ref.put(true, connBroken) else ();
+                                            Ref.put(Int32.max(1, nd), txDepth)
+                                        };
+                                        k()
+                                    }
+                                };
+                                cleanupOuter();
+                                out
+                            } catch {
+                                case ex: Throwable =>
+                                    cleanupOuter();
+                                    throw ex
+                            }
+                        }
+                }
+        }
+
+    ///
+    /// Reusable pinned outer-transaction session borrowed from a `ConnectionPool`,
+    /// allowing multi-request E2E tests to share one uncommitted outer transaction across
+    /// all HTTP requests and roll back in <1ms when the test finishes.
+    ///
+    pub enum RollbackSession {
+        case RollbackSession(
+            ConnectionPool,
+            Connection,
+            ReentrantLock,
+            AtomicInteger,
+            AtomicBoolean
+        )
+    }
+
+    pub def openRollbackSession(pool: ConnectionPool): Result[(Kind, String), RollbackSession] \ IO =
+        match ConnectionPool.borrow(pool) {
+            case Err(e) => Err(e)
+            case Ok(conn) =>
+                match beginSavepoint(conn, 0) {
+                    case Err((k2, msg, _)) =>
+                        ConnectionPool.evict(pool, conn);
+                        Err((k2, msg))
+                    case Ok(_) =>
+                        Ok(RollbackSession.RollbackSession(
+                            pool,
+                            conn,
+                            new ReentrantLock(),
+                            new AtomicInteger(1),
+                            new AtomicBoolean(false)
+                        ))
+                }
+        }
+
+    pub def closeRollbackSession(
+        session: RollbackSession,
+        afterRollback: Connection -> Unit \ IO
+    ): Unit \ IO = {
+        let RollbackSession.RollbackSession(pool, conn, lock, _, broken) = session;
+        lock.lock();
+        try {
+            let isBroken = broken.get();
+            let (_, ok) = rollbackSavepoint(conn, 1, isBroken);
+            if (ok and not isBroken) {
+                let postOk = try {
+                    afterRollback(conn);
+                    true
+                } catch {
+                    case _: Throwable => false
+                };
+                if (postOk) ConnectionPool.release(pool, conn)
+                else ConnectionPool.evict(pool, conn)
+            } else {
+                ConnectionPool.evict(pool, conn)
+            };
+            lock.unlock()
+        } catch {
+            case ex: Throwable =>
+                ConnectionPool.evict(pool, conn);
+                lock.unlock();
+                throw ex
+        }
+    }
+
+    def runOnSessionStmt(
+        conn: Connection,
+        lock: ReentrantLock,
+        depthAtom: AtomicInteger,
+        brokenAtom: AtomicBoolean,
+        action: Connection -> Result[(Kind, String), b] \ IO
+    ): Result[(Kind, String), b] \ IO = {
+        lock.lock();
+        try {
+            let depth = depthAtom.get();
+            let res = if (depth == 1) {
+                // Guard standalone statements at outer depth 1 with an implicit savepoint
+                // so a constraint/query error never aborts the outer test transaction (PG 25P02).
+                let spOk = try {
+                    execRaw(conn, "SAVEPOINT _weft_stmt");
+                    true
+                } catch {
+                    case _: Throwable => false
+                };
+                let r = action(conn);
+                if (spOk) {
+                    match r {
+                        case Ok(_) =>
+                            try { execRaw(conn, "RELEASE SAVEPOINT _weft_stmt") } catch { case _: Throwable => brokenAtom.set(true) }
+                        case Err((Kind.ConnectionFailed, _)) =>
+                            brokenAtom.set(true)
+                        case Err(_) =>
+                            try {
+                                execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_stmt");
+                                execRaw(conn, "RELEASE SAVEPOINT _weft_stmt")
+                            } catch {
+                                case _: Throwable => brokenAtom.set(true)
+                            }
+                    }
+                } else {
+                    match r {
+                        case Err((Kind.ConnectionFailed, _)) => brokenAtom.set(true)
+                        case _ => ()
+                    }
+                };
+                r
+            } else {
+                let r = action(conn);
+                match r {
+                    case Err((Kind.ConnectionFailed, _)) => brokenAtom.set(true)
+                    case _ => ()
+                };
+                r
+            };
+            lock.unlock();
+            res
+        } catch {
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
+        }
+    }
+
+    ///
+    /// Handles `Weft.Db` against an open `RollbackSession`, converting every nested
+    /// `Db.transaction` / `Db.transactionHttp` into a `SAVEPOINT` while keeping standalone
+    /// statements error-isolated via an automatic statement savepoint.
+    ///
+    pub def runOnRollbackSession(
+        dialect: Dialect,
+        boolAsInt: Bool,
+        insertFn: (Connection, String, List[SqlValue]) -> Result[(Kind, String), Int64] \ IO,
+        session: RollbackSession,
+        f: Unit -> a \ ef
+    ): a \ (ef - Db) + IO = {
+        let RollbackSession.RollbackSession(_, conn, lock, depthAtom, brokenAtom) = session;
+        run {
+            f()
+        } with handler Db {
+            def rawDialect(k) =
+                k(dialect)
+
+            def rawQueryRows(sql, params, k) =
+                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doQuery(boolAsInt, c, sql, params)))
+
+            def rawWriteQueryRows(sql, params, k) =
+                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doQuery(boolAsInt, c, sql, params)))
+
+            def rawExecute(sql, params, k) =
+                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doExecute(boolAsInt, c, sql, params)))
+
+            def rawInsertAndGetId(sql, params, k) =
+                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> insertFn(c, sql, params)))
+
+            def rawBeginTx(k) = {
+                lock.lock();
+                let res = try {
+                    let d = depthAtom.get();
+                    match beginSavepoint(conn, d) {
+                        case Ok(nd) =>
+                            depthAtom.set(nd);
+                            Ok(())
+                        case Err((k2, msg, broken)) =>
+                            if (broken) brokenAtom.set(true) else ();
+                            Err((k2, msg))
+                    }
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                lock.unlock();
+                k(res)
+            }
+
+            def rawCommitTx(k) = {
+                lock.lock();
+                let res = try {
+                    let d = depthAtom.get();
+                    if (d <= 1) {
+                        Ok(())
+                    } else {
+                        match commitSavepoint(conn, d) {
+                            case Ok(nd) =>
+                                depthAtom.set(Int32.max(1, nd));
+                                Ok(())
+                            case Err((k2, msg, broken)) =>
+                                if (broken) brokenAtom.set(true) else ();
+                                depthAtom.set(Int32.max(1, d - 1));
+                                Err((k2, msg))
+                        }
+                    }
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                lock.unlock();
+                k(res)
+            }
+
+            def rawRollbackTx(k) = {
+                lock.lock();
+                try {
+                    let d = depthAtom.get();
+                    if (d <= 1) {
+                        ()
+                    } else {
+                        let (nd, ok) = rollbackSavepoint(conn, d, brokenAtom.get());
+                        if (not ok) brokenAtom.set(true) else ();
+                        depthAtom.set(Int32.max(1, nd))
+                    };
+                    lock.unlock()
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                k()
+            }
+        }
+    }
 
     // --- Shared Savepoint Transaction Primitives ---
 
