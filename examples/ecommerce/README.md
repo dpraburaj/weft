@@ -1,6 +1,6 @@
 # Weft Commerce — Full-Featured Self-Hostable E-Commerce Platform
 
-A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), full enterprise commerce engine **inspired by both Magento Community Edition and Shopify**, self-service returns/exchanges portal, merchant backoffice, JWT-authenticated Admin REST API, Storefront GraphQL API, HMAC-signed webhook engine, and **Living E2E Behavior Portal (`/_behaviors`)** built with **Flix + Weft v0.29.0 + PostgreSQL (pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **24 Focused Algebraic-Effect Domain Stores** across **58 live-verified PostgreSQL tables**.
+A self-hostable, white-label e-commerce storefront, guest & member checkout, **gateway-agnostic payment layer** (pluggable Stripe, Razorpay, Generic HTTP/BYOG, Manual/COD & Sandbox drivers), full enterprise commerce engine **inspired by both Magento Community Edition and Shopify**, self-service returns/exchanges portal, merchant backoffice, JWT-authenticated Admin REST API, Storefront GraphQL API, HMAC-signed webhook engine, and **Living E2E Behavior Portal (`/_behaviors`)** built with **Flix + Weft v0.30.0 + PostgreSQL (pooled) + HTMX (zero custom JavaScript)** using **Vertical Slice Architecture** and **24 Focused Algebraic-Effect Domain Stores** across **58 live-verified PostgreSQL tables**.
 
 ## Launch-Ready Capabilities
 
