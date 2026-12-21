@@ -186,21 +186,27 @@ pub mod Weft.Csrf {
         }
 
     def verifyOriginHeaders(req: Request): Unit \ HttpError = {
-        match Request.header("Sec-Fetch-Site", req) {
-            case Some(sfs) =>
-                let norm = String.toLowerCase(String.trim(sfs));
-                if (norm == "cross-site")
-                    HttpError.forbidden("Cross-site request blocked by Sec-Fetch-Site")
-                else ()
-            case None => ()
+        let sfsOpt = Request.header("Sec-Fetch-Site", req)
+            |> Option.map(s -> String.toLowerCase(String.trim(s)));
+        match sfsOpt {
+            case Some("cross-site") =>
+                HttpError.forbidden("Cross-site request blocked by Sec-Fetch-Site")
+            case _ => ()
         };
         match Request.header("Origin", req) {
             case None => ()
             case Some(rawOrigin) =>
                 let trimmed = String.trim(rawOrigin);
                 if (String.isEmpty(trimmed)) ()
-                else if (String.toLowerCase(trimmed) == "null")
-                    HttpError.forbidden("Null Origin header rejected")
+                else if (String.toLowerCase(trimmed) == "null") {
+                    // Browsers send `Origin: null` on same-origin form POSTs when a page uses
+                    // `Referrer-Policy: no-referrer` or a privacy extension strips the origin.
+                    // Allow it ONLY when the browser-enforced `Sec-Fetch-Site: same-origin`
+                    // header proves it is not a cross-site or sandboxed-iframe request (the
+                    // cryptographic session `_csrf` token is still strictly verified next).
+                    if (sfsOpt == Some("same-origin")) ()
+                    else HttpError.forbidden("Null Origin header rejected")
+                }
                 else
                     match Request.header("Host", req) {
                         case None => ()

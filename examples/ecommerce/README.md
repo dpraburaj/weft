@@ -61,14 +61,15 @@ examples/ecommerce/
 │       ├── Cart/                        # CartStore + Views & Feature
 │       ├── Auth/                        # UserStore + Views & Feature (Setup Wizard, Wishlist, Password Reset, Account)
 │       ├── Checkout/                    # Focused domain effects: OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore + Views, Feature & Jobs
-│       ├── Admin/                       # AdminFeature + AdminCatalogHandlers + AdminCommerceHandlers + modular Views & Jobs
+│       ├── Admin/                       # AdminFeature, AdminConsole (`Weft.Admin` at `/admin/console`), AdminCatalogHandlers, AdminCommerceHandlers & Jobs
 │       └── Api/                         # AdminApiFeature (HS256 JWT + ContractRouter) & GraphQlFeature (/_behaviors powered by Weft.BehaviorUi)
 └── test/                                # Feature-mirrored tests (1-to-1 with src/Features/, no Integration/ silo)
     ├── Support/                         # Shared test infrastructure
     │   ├── Fixtures.flix                # Test secrets, base URL, and static assets
     │   ├── DbHarness.flix               # Real PostgreSQL rollback sessions (`DbTest.withPostgresRollbackSession`) + template-cloned pooled DB (`DbTest.withTemplatePostgres`) + pure edge mocks
     │   └── E2EHarness.flix              # Live E2E behavior runner (`Weft.BehaviorRunner.makeReal`) publishing `/_behaviors`
-    ├── Admin/                           # Security/ACL/2FA, branding/analytics/CRM/webhooks, cache/indexers/Postgres health/schema
+    ├── Admin/                           # Weft.Admin Console (`/admin/console`), Security/ACL/2FA, branding/analytics/CRM/webhooks, cache/indexers/Postgres health/schema
+    │   ├── TestAdminConsole.flix
     │   ├── TestAdminSecurityAndAcl.flix
     │   ├── TestAdminSettingsAnalyticsAndCrm.flix
     │   └── TestAdminSystemAndDbHealth.flix
@@ -116,7 +117,7 @@ examples/ecommerce/
 ```bash
 cd examples/ecommerce
 
-# Run all 146 feature-mirrored tests against real PostgreSQL (auto-uses TEST_DATABASE_URL if set,
+# Run all 150 feature-mirrored tests against real PostgreSQL (auto-uses TEST_DATABASE_URL if set,
 # or auto-starts a fast ephemeral local PostgreSQL server tuned with fsync=off and rollback sessions!)
 flix test
 

@@ -195,6 +195,7 @@ mod ShopApp {
             Router.empty()
                 |> Router.merge(infraAndPublicRouter)
                 |> Router.merge(memberAndApiRouter)
+                |> Router.merge(AdminFeature.consoleRoutes(csrfCfg))
                 |> Router.scope("/admin", adminRouter);
 
         let routed: App[DomainEffects + {Cache, RateLimiter, Metrics, HttpError, Session, Random, Clock, StaticStore}] =

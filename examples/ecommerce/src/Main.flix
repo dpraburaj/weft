@@ -351,6 +351,54 @@ mod LiveServer {
         }
     }
 
+    pub def openDatabase(cfg: StoreConfig): Result[String, PostgresDb] \ IO = {
+        let tryUrl = rawUrl -> match Postgres.fromDatabaseUrl(rawUrl) {
+            case Err(urlErr) => Err("Invalid DATABASE_URL: ${urlErr}")
+            case Ok(pgBaseCfg) =>
+                let pgCfg = pgBaseCfg
+                    |> Postgres.withMaxConnections(cfg#dbMaxConnections)
+                    |> Postgres.withApplicationName("weft-commerce");
+                Postgres.open(pgCfg)
+        };
+        let tryEnsureLocalDb = (adminUrl, targetUrl) ->
+            match Postgres.fromDatabaseUrl(adminUrl) {
+                case Err(_) => tryUrl(targetUrl)
+                case Ok(adminBase) =>
+                    let adminCfg = adminBase |> Postgres.withMaxConnections(1) |> Postgres.withApplicationName("weft-commerce-init");
+                    match Postgres.open(adminCfg) {
+                        case Err(_) => tryUrl(targetUrl)
+                        case Ok(adminDb) =>
+                            let _ = run {
+                                Db.executeSql("CREATE DATABASE weft_commerce")
+                            } with Postgres.runWith(adminDb)
+                              with DbError.runToResult;
+                            Postgres.close(adminDb);
+                            tryUrl(targetUrl)
+                    }
+            };
+        match tryUrl(cfg#databaseUrl) {
+            case Ok(db) => Ok(db)
+            case Err(firstErr) =>
+                if (cfg#databaseUrlExplicit or cfg#appEnv == "production") {
+                    Err(firstErr)
+                } else {
+                    // Auto-create `weft_commerce` on local dev Postgres (macOS Homebrew `$USER` or `postgres:postgres`)
+                    let primaryAdmin = String.replace({src = "/weft_commerce"}, {dst = "/postgres"}, cfg#databaseUrl);
+                    match tryEnsureLocalDb(primaryAdmin, cfg#databaseUrl) {
+                        case Ok(db) => Ok(db)
+                        case Err(_) =>
+                            let fallbackUrl = "postgres://postgres:postgres@127.0.0.1:5432/weft_commerce";
+                            let fallbackAdmin = "postgres://postgres:postgres@127.0.0.1:5432/postgres";
+                            match tryEnsureLocalDb(fallbackAdmin, fallbackUrl) {
+                                case Ok(db) => Ok(db)
+                                case Err(_) =>
+                                    Err("${firstErr}\nHint: ensure PostgreSQL is running and pass DATABASE_URL=\"postgres://<user>@127.0.0.1:5432/weft_commerce\" (or run `createdb weft_commerce`).")
+                            }
+                    }
+                }
+        }
+    }
+
 }
 
 def main(): Unit \ IO = {
@@ -390,17 +438,10 @@ def main(): Unit \ IO = {
         case Err(msg) =>
             println("Configuration error: ${msg}")
         case Ok(()) =>
-            match Postgres.fromDatabaseUrl(cfg#databaseUrl) {
-                case Err(urlErr) =>
-                    println("Invalid DATABASE_URL: ${urlErr}")
-                case Ok(pgBaseCfg) =>
-                    let pgCfg = pgBaseCfg
-                        |> Postgres.withMaxConnections(cfg#dbMaxConnections)
-                        |> Postgres.withApplicationName("weft-commerce");
-                    match Postgres.open(pgCfg) {
-                        case Err(msg) =>
-                            println("Failed to connect to PostgreSQL: ${msg}")
-                        case Ok(db) =>
+            match LiveServer.openDatabase(cfg) {
+                case Err(msg) =>
+                    println("Failed to connect to PostgreSQL: ${msg}")
+                case Ok(db) =>
                             let initRes = run {
                                 if (cfg#seedDemo) Schema.initAndSeed(Crypto.defaultPasswordIterations())
                                 else Schema.initSchemaOnly()
@@ -449,7 +490,7 @@ def main(): Unit \ IO = {
                                     println("  Storage:     ${storageDesc} · Payments: ${payDesc}");
                                     println("  Storefront:  ${cfg#baseUrl}/  (Setup wizard at /setup when no admin exists)");
                                     println("  Track Order: ${cfg#baseUrl}/track  ·  Sitemap: ${cfg#baseUrl}/sitemap.xml");
-                                    println("  Admin:       ${cfg#baseUrl}/admin");
+                                    println("  Admin:       ${cfg#baseUrl}/admin  ·  Weft.Admin Console: ${cfg#baseUrl}/admin/console");
                                     println("  Behaviors:   ${cfg#baseUrl}/_behaviors  ·  API Docs: ${cfg#baseUrl}/_docs/swagger");
 
                                     let shutdownHooks =
@@ -472,6 +513,5 @@ def main(): Unit \ IO = {
                                     }
                             }
                     }
-            }
     }
 }

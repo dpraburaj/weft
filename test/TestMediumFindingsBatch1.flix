@@ -231,6 +231,25 @@ mod TestMediumFindingsBatch1 {
             );
             assertEq(expected = Status.forbidden(), Response.status(rCross));
 
+            // Null Origin without Sec-Fetch-Site: same-origin is rejected
+            let rNullNoSfs = app(
+                Request.post("/act")
+                    |> Request.withCookie("weft_session", sidCookie)
+                    |> Request.withHeader("X-CSRF-Token", tok1)
+                    |> Request.withHeader("Origin", "null")
+            );
+            assertEq(expected = Status.forbidden(), Response.status(rNullNoSfs));
+
+            // Null Origin with browser-enforced Sec-Fetch-Site: same-origin + valid CSRF token succeeds
+            let rNullSameOrigin = app(
+                Request.post("/act")
+                    |> Request.withCookie("weft_session", sidCookie)
+                    |> Request.withHeader("X-CSRF-Token", tok1)
+                    |> Request.withHeader("Origin", "null")
+                    |> Request.withHeader("Sec-Fetch-Site", "same-origin")
+            );
+            assertEq(expected = Status.ok(), Response.status(rNullSameOrigin));
+
             // Same-origin Origin vs Host:443 succeeds
             let rSame = app(
                 Request.post("/act")

@@ -52,6 +52,7 @@ mod Features.Admin.AdminViews {
                 }),
                 div(Vector#{
                     cls("admin-head-actions"),
+                    a(Vector#{ cls("admin-btn-ghost"), href("/admin/console"), text("Admin Console") }),
                     a(Vector#{ cls("admin-btn-ghost"), href("/admin/analytics"), text("Analytics") }),
                     a(Vector#{ cls("admin-btn-ghost"), href("/admin/shipping"), text("Shipping & Tax") }),
                     a(Vector#{ cls("admin-btn-primary"), href("/admin/products/new"), text("Add product") })

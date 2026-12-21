@@ -30,6 +30,7 @@ pub mod Shared.Config {
         port              = Int32,
         baseUrl           = String,
         databaseUrl       = String,
+        databaseUrlExplicit = Bool,
         dbMaxConnections  = Int32,
         sessionSecret     = String,
         publicDir         = String,
@@ -46,7 +47,19 @@ pub mod Shared.Config {
         let appEnv = Env.getOrDefault("APP_ENV", "development") |> String.toLowerCase |> String.trim;
         let port = Env.getIntOrDefault("PORT", 8080);
         let baseUrl = Env.getOrDefault("BASE_URL", "http://127.0.0.1:${port}");
-        let databaseUrl = Env.getOrDefault("DATABASE_URL", "postgres://postgres:postgres@127.0.0.1:5432/weft_commerce");
+        let nonEmpty = key -> Env.get(key) |> Option.filter(s -> not String.isEmpty(String.trim(s)));
+        let (databaseUrl, databaseUrlExplicit) = match nonEmpty("DATABASE_URL") {
+            case Some(u) => (u, true)
+            case None =>
+                let pgUser = match nonEmpty("PGUSER") {
+                    case Some(u) => u
+                    case None => match nonEmpty("USER") {
+                        case Some(u) => u
+                        case None    => "postgres"
+                    }
+                };
+                ("postgres://${pgUser}@127.0.0.1:5432/weft_commerce", false)
+        };
         let maxConns = Env.getIntOrDefault("DB_MAX_CONNECTIONS", 10);
         let sessionSecret = Env.getOrDefault("SESSION_SECRET", defaultDevSecret());
         let publicDir = Env.getOrDefault("PUBLIC_DIR", "public");
@@ -119,11 +132,12 @@ pub mod Shared.Config {
         };
 
         {
-            appEnv            = appEnv,
-            port              = port,
-            baseUrl           = baseUrl,
-            databaseUrl       = databaseUrl,
-            dbMaxConnections  = maxConns,
+            appEnv              = appEnv,
+            port                = port,
+            baseUrl             = baseUrl,
+            databaseUrl         = databaseUrl,
+            databaseUrlExplicit = databaseUrlExplicit,
+            dbMaxConnections    = maxConns,
             sessionSecret     = sessionSecret,
             publicDir         = publicDir,
             seedDemo          = seedDemo,

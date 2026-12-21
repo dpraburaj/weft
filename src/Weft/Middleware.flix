@@ -243,7 +243,7 @@ pub mod Weft.Middleware {
         app(req)
             |> Response.withHeader("X-Content-Type-Options", "nosniff")
             |> Response.withHeader("X-Frame-Options", "DENY")
-            |> Response.withHeader("Referrer-Policy", "no-referrer")
+            |> Response.withHeader("Referrer-Policy", "strict-origin-when-cross-origin")
 
     ///
     /// Attaches hardened production security headers including optional HSTS, optional CSP,

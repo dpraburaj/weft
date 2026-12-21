@@ -2,6 +2,7 @@ pub mod Features.Admin.AdminFeature {
     use Features.Admin.AdminCatalogHandlers
     use Features.Admin.AdminCommerceHandlers
     use Features.Admin.AdminCommerceOpsHandlers
+    use Features.Admin.AdminConsole
     use Features.Admin.AdminExpansionHandlers
     use Features.Admin.AdminParityHandlers
     use Features.Admin.AdminSecurityStore
@@ -103,8 +104,18 @@ pub mod Features.Admin.AdminFeature {
         withCsrf |> Router.withMiddleware(Auth.sessionOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
     }
 
+    pub def consoleRoutes(
+        csrfCfg: CsrfConfig
+    ): Router[{Req, HttpError, Session, Random, CatalogStore, InventoryStore, StoreSettingsStore, OrderStore, UserStore, AdminSecurityStore}] =
+        AdminConsole.routes()
+            |> Router.withMiddleware(enforceAdminAclMiddleware)
+            |> Router.withMiddleware(Auth.guardRole("admin"))
+            |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg))
+            |> Router.withMiddleware(Auth.sessionOrRedirect("/login", Features.Auth.loadPrincipalByIdStr))
+
     def requiredPermissionForAdminPath(path: String): Option[String] = {
-        let p = String.stripPrefix({substr = "/admin"}, path) |> Option.getWithDefault(path);
+        let p0 = String.stripPrefix({substr = "/admin"}, path) |> Option.getWithDefault(path);
+        let p = String.stripPrefix({substr = "/console"}, p0) |> Option.getWithDefault(p0);
         if (String.startsWith({prefix = "/products"}, p) or
             String.startsWith({prefix = "/variants"}, p) or
             String.startsWith({prefix = "/categories"}, p) or
@@ -149,6 +160,7 @@ pub mod Features.Admin.AdminFeature {
         else if (String.startsWith({prefix = "/security"}, p) or
                  String.startsWith({prefix = "/2fa"}, p) or
                  String.startsWith({prefix = "/system"}, p) or
+                 String.startsWith({prefix = "/activity"}, p) or
                  String.startsWith({prefix = "/webhooks"}, p))
             Some("system")
         else

@@ -119,6 +119,7 @@ mod Tests.Payments.CardAuthorizationAndDrivers {
         let baseCfg = {
             appEnv = "production", port = 8080, baseUrl = "https://shop.example.com",
             databaseUrl = "postgres://postgres:postgres@127.0.0.1:5432/weft_commerce",
+            databaseUrlExplicit = true,
             dbMaxConnections = 10,
             sessionSecret = "prod-random-secret-at-least-32-chars-ok",
             publicDir = "public", seedDemo = false,
