@@ -68,7 +68,17 @@ pub mod Weft.Codec.Form {
     /// and accumulating all field errors via `Weft.Validate`.
     ///
     pub def decodeFormMap(codec: Codec[a], formMap: Map[String, String]): Result[ValidationErrors, a] = {
-        let j = formMapToJson(Codec.fields(codec), formMap);
+        let multi = Map.map(v -> v :: Nil, formMap);
+        decodeFormMultiMap(codec, multi)
+    }
+
+    ///
+    /// Decodes and validates a multi-value HTML form or query `Map[String, List[String]]`
+    /// against `codec`, supporting repeated keys for `Codec.list(...)` fields and last-value-wins
+    /// for scalar fields (compatible with checkbox hidden-input fallback pairs).
+    ///
+    pub def decodeFormMultiMap(codec: Codec[a], formMap: Map[String, List[String]]): Result[ValidationErrors, a] = {
+        let j = formMultiMapToJson(Codec.fields(codec), formMap);
         Codec.decode(codec, j)
     }
 
@@ -82,47 +92,106 @@ pub mod Weft.Codec.Form {
             case Err(errs) => ValidationError.fail(errs)
         }
 
-    ///
-    /// Parses a raw `application/x-www-form-urlencoded` body and validates it against `codec`
-    /// (`422 Unprocessable Entity` via `ValidationError` on failure).
-    ///
-    pub def decodeFormStringOrFail(codec: Codec[a], rawFormBody: String): a \ ValidationError =
-        match decodeFormMap(codec, Url.parseQuery(rawFormBody)) {
+    pub def decodeFormMultiMapOrFail(codec: Codec[a], formMap: Map[String, List[String]]): a \ ValidationError =
+        match decodeFormMultiMap(codec, formMap) {
             case Ok(v)     => v
             case Err(errs) => ValidationError.fail(errs)
         }
 
     ///
+    /// Parses a raw `application/x-www-form-urlencoded` body (preserving repeated keys for list fields)
+    /// and validates it against `codec` (`422 Unprocessable Entity` via `ValidationError` on failure).
+    ///
+    pub def decodeFormStringOrFail(codec: Codec[a], rawFormBody: String): a \ ValidationError =
+        decodeFormMultiMapOrFail(codec, Url.parseQueryAll(rawFormBody))
+
+    ///
     /// Synthesizes invalid `application/x-www-form-urlencoded` payloads from `codec`'s
-    /// negative boundary cases (skipping structural JSON-only cases such as non-object root arrays
-    /// or type mismatches on `String` fields where form values are always strings).
+    /// negative boundary cases, verifying each synthesized form payload is genuinely
+    /// rejected by `decodeFormMultiMap` (preventing false positives such as `agree=yes`
+    /// for booleans or empty strings on optional fields) and adding explicit invalid
+    /// boolean form tokens where applicable.
     ///
     pub def invalidFormExamples(codec: Codec[a]): List[(String, String)] = {
-        let fMap = Codec.fields(codec)
+        let fieldMetas = Codec.fields(codec);
+        let fMap = fieldMetas
             |> List.map(fm -> (Codec.fieldName(fm), fm))
             |> List.toMap;
-        Codec.invalidExamples(codec)
+        let fromJsonInvalids = Codec.invalidExamples(codec)
             |> List.filterMap(match (label, badJson) ->
                 if (String.contains({substr = "expected string,"}, label))
                     None
                 else
                     match jsonToFormPairsWithMeta(fMap, badJson) {
-                        case Some(pairs) => Some((label, Url.encodeQuery(pairs)))
-                        case None        => None
+                        case Some(pairs) =>
+                            let encoded = Url.encodeQuery(pairs);
+                            match decodeFormMultiMap(codec, Url.parseQueryAll(encoded)) {
+                                case Err(_) => Some((label, encoded))
+                                case Ok(_)  => None
+                            }
+                        case None => None
                     }
-            )
+            );
+        // Boolean fields' JSON invalid example ("yes") coerces to true in HTML forms,
+        // so add a genuinely invalid form boolean token ("not-a-boolean") per boolean field.
+        let basePairsOpt = jsonToFormPairs(Codec.example(codec));
+        let boolFormInvalids = match basePairsOpt {
+            case None => Nil
+            case Some(basePairs) =>
+                fieldMetas |> List.filterMap(fm -> {
+                    let FieldMeta.FieldMeta(f) = fm;
+                    match unwrapSchema(f#schema) {
+                        case Schema.Prim("boolean", _) =>
+                            let patched = List.filter(match (k, _) -> k != f#name, basePairs);
+                            let encoded = Url.encodeQuery(List.append(patched, (f#name, "not-a-boolean") :: Nil));
+                            match decodeFormMultiMap(codec, Url.parseQueryAll(encoded)) {
+                                case Err(_) => Some(("field '${f#name}': invalid form boolean", encoded))
+                                case Ok(_)  => None
+                            }
+                        case _ => None
+                    }
+                })
+        };
+        List.append(fromJsonInvalids, boolFormInvalids)
     }
 
     // --- Internal Form <-> JSON Coercion Helpers ---
 
-    def formMapToJson(fieldsMeta: List[FieldMeta], formMap: Map[String, String]): Json = {
+    def unwrapSchema(sc: Schema): Schema = match sc {
+        case Schema.Annotated(inner, _) => unwrapSchema(inner)
+        case Schema.Nullable(inner)     => unwrapSchema(inner)
+        case other                      => other
+    }
+
+    def unwrapAnnotated(sc: Schema): Schema = match sc {
+        case Schema.Annotated(inner, _) => unwrapAnnotated(inner)
+        case other                      => other
+    }
+
+    def formMultiMapToJson(fieldsMeta: List[FieldMeta], formMap: Map[String, List[String]]): Json = {
         let pairs = List.filterMap(fm -> {
             let FieldMeta.FieldMeta(f) = fm;
             match Map.get(f#name, formMap) {
-                case None => None
-                case Some(rawVal) =>
-                    let coerced = coerceFormField(f#schema, f#required, rawVal);
-                    Some((f#name, coerced))
+                case None      => None
+                case Some(Nil) => None
+                case Some(rawVals) =>
+                    match unwrapAnnotated(f#schema) {
+                        case Schema.ArrayOf(itemSc) =>
+                            let coercedElems = List.map(v -> coerceFormField(itemSc, true, v), rawVals);
+                            Some((f#name, Json.arr(coercedElems)))
+                        case Schema.Nullable(innerSc) =>
+                            match unwrapAnnotated(innerSc) {
+                                case Schema.ArrayOf(itemSc) =>
+                                    let coercedElems = List.map(v -> coerceFormField(itemSc, true, v), rawVals);
+                                    Some((f#name, Json.arr(coercedElems)))
+                                case _ =>
+                                    let lastVal = Option.getWithDefault("", List.last(rawVals));
+                                    Some((f#name, coerceFormField(f#schema, f#required, lastVal)))
+                            }
+                        case _ =>
+                            let lastVal = Option.getWithDefault("", List.last(rawVals));
+                            Some((f#name, coerceFormField(f#schema, f#required, lastVal)))
+                    }
             }
         }, fieldsMeta);
         Json.obj(pairs)
@@ -130,7 +199,7 @@ pub mod Weft.Codec.Form {
 
     def coerceFormField(sc: Schema, isRequired: Bool, rawVal: String): Json = {
         let trimmed = String.trim(rawVal);
-        match sc {
+        match unwrapAnnotated(sc) {
             case Schema.Nullable(inner) =>
                 if (String.isEmpty(trimmed)) Json.nullValue()
                 else coerceFormField(inner, false, rawVal)
@@ -143,8 +212,8 @@ pub mod Weft.Codec.Form {
             case Schema.Prim("number", _) =>
                 if ((not isRequired) and String.isEmpty(trimmed)) Json.nullValue()
                 else match Float64.fromString(trimmed) {
-                    case Some(d) => Json.float(d)
-                    case None    => Json.str(rawVal)
+                    case Some(d) if not Float64.isNan(d) and not Float64.isInfinite(d) => Json.float(d)
+                    case _ => Json.str(rawVal)
                 }
             case Schema.Prim("boolean", _) =>
                 let lower = String.toLowerCase(trimmed);
@@ -158,21 +227,29 @@ pub mod Weft.Codec.Form {
         }
     }
 
+    def jsonValueToFormPairs(k: String, v: Json): List[(String, String)] = match v {
+        case Json.JArray(elems) =>
+            List.filterMap(elem -> jsonScalarToString(elem) |> Option.map(s -> (k, s)), elems)
+        case _ =>
+            match jsonScalarToString(v) {
+                case Some(s) => (k, s) :: Nil
+                case None    => Nil
+            }
+    }
+
     def jsonToFormPairs(j: Json): Option[List[(String, String)]] = match j {
         case Json.JObject(m) =>
-            let pairs = Map.toList(m) |> List.filterMap(match (k, v) ->
-                jsonScalarToString(v) |> Option.map(s -> (k, s))
-            );
+            let pairs = Map.toList(m) |> List.flatMap(match (k, v) -> jsonValueToFormPairs(k, v));
             Some(pairs)
         case _ => None
     }
 
     def jsonToFormPairsWithMeta(fMap: Map[String, FieldMeta], j: Json): Option[List[(String, String)]] = match j {
         case Json.JObject(m) =>
-            let pairs = Map.toList(m) |> List.filterMap(match (k, v) ->
+            let pairs = Map.toList(m) |> List.flatMap(match (k, v) ->
                 match (Map.get(k, fMap), v) {
-                    case (Some(fm), Json.JNull) if Codec.fieldRequired(fm) => None
-                    case _ => jsonScalarToString(v) |> Option.map(s -> (k, s))
+                    case (Some(fm), Json.JNull) if Codec.fieldRequired(fm) => Nil
+                    case _ => jsonValueToFormPairs(k, v)
                 }
             );
             Some(pairs)

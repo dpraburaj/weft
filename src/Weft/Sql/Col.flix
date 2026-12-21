@@ -150,10 +150,16 @@ pub mod Weft.Sql.Col {
     // --- Compile-Time Type-Checked Predicates (`Expr`) ---
 
     pub def eq(col: Col[t], v: t): Expr =
-        Expr.eq(sqlRef(col), write(col, v))
+        match write(col, v) {
+            case SqlValue.SqlNull => Expr.isNull(sqlRef(col))
+            case sv               => Expr.eq(sqlRef(col), sv)
+        }
 
     pub def neq(col: Col[t], v: t): Expr =
-        Expr.neq(sqlRef(col), write(col, v))
+        match write(col, v) {
+            case SqlValue.SqlNull => Expr.isNotNull(sqlRef(col))
+            case sv               => Expr.neq(sqlRef(col), sv)
+        }
 
     pub def lt(col: Col[t], v: t): Expr =
         Expr.lt(sqlRef(col), write(col, v))

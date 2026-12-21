@@ -477,11 +477,11 @@ pub mod Weft.Storage {
         }
 
     def deleteLocalFile(root: Path, cleanRel: String): Result[(Kind, String), Bool] \ IO =
-        match SafeFs.resolveReadableUnder(root, cleanRel) {
+        match SafeFs.resolveDeletableUnder(root, cleanRel) {
             case None => Ok(false)
-            case Some(real) =>
+            case Some(target) =>
                 try {
-                    Ok(Files.deleteIfExists(real))
+                    Ok(Files.deleteIfExists(target))
                 } catch {
                     case ex: Exception =>
                         Err((Kind.IoError, exMessage("Failed to delete file", ex)))
@@ -646,25 +646,57 @@ pub mod Weft.Storage {
                     curAcc
                 else {
                     let child = unsafe Read[Global] as IO { Array.get(i, children) };
+                    let childPath = child.toPath();
                     let childName = child.getName();
                     let relPath = if (String.isEmpty(relDir)) childName else "${relDir}/${childName}";
-                    let nextAcc = if (child.isDirectory()) {
+                    let isSymlink = Files.isSymbolicLink(childPath);
+                    let nextAcc = if (isSymlink) {
+                        // Never follow symlinked directories (prevents cycles & root escapes);
+                        // skip broken or external symlinks safely without aborting list().
+                        try {
+                            region rc {
+                                let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                                if (Files.isRegularFile(childPath, linkOpts) and matchesPrefix(cleanPrefix, relPath)) {
+                                    let real = childPath.toRealPath(linkOpts);
+                                    if (real.startsWith(root)) {
+                                        let info = makeStoredFile(
+                                            relPath,
+                                            Files.size(real),
+                                            Mime.fromPath(relPath),
+                                            Files.getLastModifiedTime(real, linkOpts).toMillis()
+                                        );
+                                        info :: curAcc
+                                    } else {
+                                        curAcc
+                                    }
+                                } else {
+                                    curAcc
+                                }
+                            }
+                        } catch {
+                            case _: Exception => curAcc
+                        }
+                    } else if (child.isDirectory()) {
                         walkLocal(root, child, relPath, cleanPrefix, curAcc)
                     } else if (child.isFile() and matchesPrefix(cleanPrefix, relPath)) {
-                        region rc {
-                            let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
-                            let real = child.toPath().toRealPath(linkOpts);
-                            if (real.startsWith(root)) {
-                                let info = makeStoredFile(
-                                    relPath,
-                                    child.length(),
-                                    Mime.fromPath(relPath),
-                                    child.lastModified()
-                                );
-                                info :: curAcc
-                            } else {
-                                curAcc
+                        try {
+                            region rc {
+                                let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                                let real = childPath.toRealPath(linkOpts);
+                                if (real.startsWith(root)) {
+                                    let info = makeStoredFile(
+                                        relPath,
+                                        child.length(),
+                                        Mime.fromPath(relPath),
+                                        child.lastModified()
+                                    );
+                                    info :: curAcc
+                                } else {
+                                    curAcc
+                                }
                             }
+                        } catch {
+                            case _: Exception => curAcc
                         }
                     } else {
                         curAcc

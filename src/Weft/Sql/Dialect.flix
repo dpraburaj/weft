@@ -42,13 +42,15 @@ pub mod Weft.Sql.Dialect {
     pub def postgres(): Dialect = Dialect.Postgres
 
     ///
-    /// Safely quotes a SQL identifier using ANSI double quotes, escaping embedded `"` as `""`.
+    /// Safely quotes a SQL identifier using ANSI double quotes, stripping NUL bytes and
+    /// escaping embedded `"` as `""`.
     /// Qualified identifiers like `"u.email"` are quoted per segment (`"u"."email"`).
     ///
     pub def quoteIdent(ident: String): String =
         String.splitOn({substr = "."}, ident)
             |> List.map(seg -> {
-                let escaped = String.replace({src = "\""}, {dst = "\"\""}, seg);
+                let noNul = String.replace({src = "\u0000"}, {dst = ""}, seg);
+                let escaped = String.replace({src = "\""}, {dst = "\"\""}, noNul);
                 "\"${escaped}\""
             })
             |> String.intercalate(".")
@@ -133,17 +135,29 @@ pub mod Weft.Sql.Dialect {
     ///
     /// Formats a `SqlValue` as a SQL literal string (used by `toDebugSql` and `Schema` defaults).
     ///
-    pub def formatLiteral(v: SqlValue): String = match v {
+    pub def formatLiteral(v: SqlValue): String =
+        formatLiteralWith(Dialect.Standard, v)
+
+    ///
+    /// Dialect-aware SQL literal formatting (e.g., PostgreSQL `E'\\x...'::bytea` for blobs,
+    /// `NULL` for non-finite `Float64`).
+    ///
+    pub def formatLiteralWith(dialect: Dialect, v: SqlValue): String = match v {
         case SqlValue.SqlNull     => "NULL"
         case SqlValue.SqlInt(i)   => "${i}"
         case SqlValue.SqlInt64(i) => "${i}"
-        case SqlValue.SqlFloat(f) => "${f}"
+        case SqlValue.SqlFloat(f) =>
+            if (Float64.isNan(f) or Float64.isInfinite(f)) "NULL" else "${f}"
         case SqlValue.SqlBool(b)  => if (b) "TRUE" else "FALSE"
         case SqlValue.SqlText(s)  =>
             let escaped = String.replace({src = "'"}, {dst = "''"}, s);
             "'${escaped}'"
         case SqlValue.SqlBlob(bs) =>
-            "X'${Weft.Crypto.hexEncode(bs)}'"
+            let hex = Weft.Crypto.hexEncode(bs);
+            match dialect {
+                case Dialect.Postgres => "E'\\\\x${hex}'::bytea"
+                case _                => "X'${hex}'"
+            }
     }
 
     def rewriteNumberedPlaceholders(sql: String): String = region rc {
@@ -157,44 +171,133 @@ pub mod Weft.Sql.Dialect {
 
     ///
     /// Single comment- and quote-aware scanner replacing unquoted `?` placeholders
-    /// (skips `'...'`, `"..."`, `-- ...`, and `/* ... */`).
+    /// (skips `'...'`, `E'...'` escapes, `"..."`, `$tag$...$tag$`, `-- ...`, and nested `/* ... */`).
     ///
     def replacePlaceholders(sql: String, onPlaceholder: Unit -> String \ ef): String \ ef = region rc {
         let sb = StringBuilder.empty(rc);
         let len = String.length(sql);
-        def loop(i: Int32, mode: Int32): Unit \ ef + Write[rc] =
+        def isIdentChar(c: Char): Bool =
+            (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
+        def isTagStart(c: Char): Bool =
+            (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_';
+        def matchDollarTag(idx: Int32): Option[String] =
+            if (idx >= len or String.charAt(idx, sql) != '$') None
+            else if (idx + 1 < len and String.charAt(idx + 1, sql) == '$') Some("$$")
+            else if (idx + 1 < len and isTagStart(String.charAt(idx + 1, sql))) {
+                def scan(j: Int32): Option[String] =
+                    if (j >= len) None
+                    else {
+                        let ch = String.charAt(j, sql);
+                        if (ch == '$') Some(String.slice({start = idx}, {end = j + 1}, sql))
+                        else if (isIdentChar(ch)) scan(j + 1)
+                        else None
+                    };
+                scan(idx + 2)
+            } else None;
+        def startsWithAt(idx: Int32, needle: String): Bool = {
+            let nLen = String.length(needle);
+            if (idx + nLen > len) false
+            else String.slice({start = idx}, {end = idx + nLen}, sql) == needle
+        };
+        def loop(
+            i: Int32,
+            mode: Int32,
+            escapeSingle: Bool,
+            blockDepth: Int32,
+            dollarTag: Option[String]
+        ): Unit \ ef + Write[rc] =
             if (i >= len) ()
-            else {
-                let ch = String.charAt(i, sql);
-                let nextCh = if (i + 1 < len) Some(String.charAt(i + 1, sql)) else None;
-                match mode {
-                    case 1 => // inside '...'
-                        StringBuilder.append(ch, sb);
-                        if (ch == '\'' and nextCh == Some('\'')) { StringBuilder.append('\'', sb); loop(i + 2, 1) }
-                        else if (ch == '\'') loop(i + 1, 0)
-                        else loop(i + 1, 1)
-                    case 2 => // inside "..."
-                        StringBuilder.append(ch, sb);
-                        if (ch == '"' and nextCh == Some('"')) { StringBuilder.append('"', sb); loop(i + 2, 2) }
-                        else if (ch == '"') loop(i + 1, 0)
-                        else loop(i + 1, 2)
-                    case 3 => // inside -- line comment
-                        StringBuilder.append(ch, sb);
-                        if (ch == '\n') loop(i + 1, 0) else loop(i + 1, 3)
-                    case 4 => // inside /* block comment */
-                        StringBuilder.append(ch, sb);
-                        if (ch == '*' and nextCh == Some('/')) { StringBuilder.append('/', sb); loop(i + 2, 0) }
-                        else loop(i + 1, 4)
-                    case _ =>
-                        if (ch == '\'') { StringBuilder.append(ch, sb); loop(i + 1, 1) }
-                        else if (ch == '"') { StringBuilder.append(ch, sb); loop(i + 1, 2) }
-                        else if (ch == '-' and nextCh == Some('-')) { StringBuilder.appendString("--", sb); loop(i + 2, 3) }
-                        else if (ch == '/' and nextCh == Some('*')) { StringBuilder.appendString("/*", sb); loop(i + 2, 4) }
-                        else if (ch == '?') { StringBuilder.appendString(onPlaceholder(), sb); loop(i + 1, 0) }
-                        else { StringBuilder.append(ch, sb); loop(i + 1, 0) }
-                }
+            else match dollarTag {
+                case Some(tag) =>
+                    if (startsWithAt(i, tag)) {
+                        StringBuilder.appendString(tag, sb);
+                        loop(i + String.length(tag), 0, false, 0, None)
+                    } else {
+                        StringBuilder.append(String.charAt(i, sql), sb);
+                        loop(i + 1, 0, false, 0, Some(tag))
+                    }
+                case None =>
+                    let ch = String.charAt(i, sql);
+                    let nextCh = if (i + 1 < len) Some(String.charAt(i + 1, sql)) else None;
+                    match mode {
+                        case 1 => // inside '...' or E'...'
+                            if (escapeSingle and ch == '\\' and i + 1 < len) {
+                                StringBuilder.append(ch, sb);
+                                StringBuilder.append(String.charAt(i + 1, sql), sb);
+                                loop(i + 2, 1, true, 0, None)
+                            } else if (ch == '\'' and nextCh == Some('\'')) {
+                                StringBuilder.appendString("''", sb);
+                                loop(i + 2, 1, escapeSingle, 0, None)
+                            } else if (ch == '\'') {
+                                StringBuilder.append(ch, sb);
+                                loop(i + 1, 0, false, 0, None)
+                            } else {
+                                StringBuilder.append(ch, sb);
+                                loop(i + 1, 1, escapeSingle, 0, None)
+                            }
+                        case 2 => // inside "..."
+                            StringBuilder.append(ch, sb);
+                            if (ch == '"' and nextCh == Some('"')) { StringBuilder.append('"', sb); loop(i + 2, 2, false, 0, None) }
+                            else if (ch == '"') loop(i + 1, 0, false, 0, None)
+                            else loop(i + 1, 2, false, 0, None)
+                        case 3 => // inside -- line comment
+                            StringBuilder.append(ch, sb);
+                            if (ch == '\n') loop(i + 1, 0, false, 0, None) else loop(i + 1, 3, false, 0, None)
+                        case 4 => // inside /* nested block comment */
+                            if (ch == '/' and nextCh == Some('*')) {
+                                StringBuilder.appendString("/*", sb);
+                                loop(i + 2, 4, false, blockDepth + 1, None)
+                            } else if (ch == '*' and nextCh == Some('/')) {
+                                StringBuilder.appendString("*/", sb);
+                                if (blockDepth <= 1) loop(i + 2, 0, false, 0, None)
+                                else loop(i + 2, 4, false, blockDepth - 1, None)
+                            } else {
+                                StringBuilder.append(ch, sb);
+                                loop(i + 1, 4, false, blockDepth, None)
+                            }
+                        case _ =>
+                            if ((ch == 'E' or ch == 'e') and nextCh == Some('\'') and
+                                (i == 0 or not isIdentChar(String.charAt(i - 1, sql)))) {
+                                StringBuilder.append(ch, sb);
+                                StringBuilder.append('\'', sb);
+                                loop(i + 2, 1, true, 0, None)
+                            } else if (ch == '\'') {
+                                StringBuilder.append(ch, sb);
+                                loop(i + 1, 1, false, 0, None)
+                            } else if (ch == '"') {
+                                StringBuilder.append(ch, sb);
+                                loop(i + 1, 2, false, 0, None)
+                            } else if (ch == '-' and nextCh == Some('-')) {
+                                StringBuilder.appendString("--", sb);
+                                loop(i + 2, 3, false, 0, None)
+                            } else if (ch == '/' and nextCh == Some('*')) {
+                                StringBuilder.appendString("/*", sb);
+                                loop(i + 2, 4, false, 1, None)
+                            } else if (ch == '$') {
+                                match matchDollarTag(i) {
+                                    case Some(tag) =>
+                                        StringBuilder.appendString(tag, sb);
+                                        loop(i + String.length(tag), 0, false, 0, Some(tag))
+                                    case None =>
+                                        StringBuilder.append(ch, sb);
+                                        loop(i + 1, 0, false, 0, None)
+                                }
+                            } else if (ch == '?') {
+                                // Leave PostgreSQL JSONB ?| and ?& operators intact
+                                if (nextCh == Some('|') or nextCh == Some('&')) {
+                                    StringBuilder.append(ch, sb);
+                                    loop(i + 1, 0, false, 0, None)
+                                } else {
+                                    StringBuilder.appendString(onPlaceholder(), sb);
+                                    loop(i + 1, 0, false, 0, None)
+                                }
+                            } else {
+                                StringBuilder.append(ch, sb);
+                                loop(i + 1, 0, false, 0, None)
+                            }
+                    }
             };
-        loop(0, 0);
+        loop(0, 0, false, 0, None);
         StringBuilder.toString(sb)
     }
 

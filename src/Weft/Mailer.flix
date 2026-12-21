@@ -120,8 +120,10 @@ pub mod Weft.Mailer {
     // --- Development Log Driver ---
 
     ///
-    /// Development `Mailer` handler (like Laravel's `log` mail driver) that logs every
-    /// outgoing email via `Logger.info` without sending real network requests.
+    /// Development `Mailer` handler (like Laravel's `log` mail driver) that logs email
+    /// metadata via `Logger.info` without sending real network requests.
+    /// Redacts message body contents (logging byte counts instead) so OTPs, magic links,
+    /// and password reset tokens are never leaked into logs.
     ///
     pub def runLogging(f: Unit -> a \ ef): a \ (ef - Mailer) + Logger =
         region rc {
@@ -130,60 +132,83 @@ pub mod Weft.Mailer {
                 f()
             } with handler Mailer {
                 def rawSend(email, k) = {
-                    let id = Ref.get(nextId);
-                    Ref.put(id + 1, nextId);
-                    let toStr = String.intercalate(", ", Email.to(email));
-                    let preview = match (Email.textBody(email), Email.htmlBody(email)) {
-                        case (Some(t), _) => t
-                        case (None, Some(h)) => h
-                        case (None, None) => "(empty body)"
-                    };
-                    Logger.info("[Mail #log-${id}] From: ${Email.sender(email)} | To: ${toStr} | Subject: ${Email.subject(email)} | Body: ${preview}");
-                    k(Ok("log-${id}"))
+                    match Email.validate(email) {
+                        case Err(errMsg) => k(Err(errMsg))
+                        case Ok(_) =>
+                            let id = Ref.get(nextId);
+                            Ref.put(id + 1, nextId);
+                            let toStr = String.intercalate(", ", Email.to(email));
+                            let textLen = Option.map(String.length, Email.textBody(email)) |> Option.getWithDefault(0);
+                            let htmlLen = Option.map(String.length, Email.htmlBody(email)) |> Option.getWithDefault(0);
+                            Logger.info("[Mail #log-${id}] From: ${Email.sender(email)} | To: ${toStr} | Subject: ${Email.subject(email)} | Body: [redacted: text=${textLen} chars, html=${htmlLen} chars]");
+                            k(Ok("log-${id}"))
+                    }
                 }
             }
         }
 
     // --- HTTP API Providers (built on `Weft.HttpClient`) ---
 
+    def sanitizeUpstreamErrorBody(raw: String): String = {
+        let singleLine = raw
+            |> String.replace({src = "\r"}, {dst = " "})
+            |> String.replace({src = "\n"}, {dst = " "})
+            |> String.trim;
+        if (String.length(singleLine) <= 160) singleLine
+        else String.sliceLeft({end = 160}, singleLine) + "..."
+    }
+
     ///
     /// Generic HTTP API `Mailer` driver built on `Weft.HttpClient`.
-    /// Sends `POST <endpoint>` with `Authorization: Bearer <apiKey>` and JSON encoded by `encode`.
-    /// Extracts `"id"` from a JSON response body if present.
+    /// Validates `endpoint` (`http://`/`https://`) and `email` headers before sending,
+    /// and truncates/sanitizes upstream error bodies so raw provider responses never leak unboundedly.
     ///
     pub def runWithHttpApi(
         endpoint: String,
         apiKey: String,
         encode: Email -> Json \ ef2,
         f: Unit -> a \ ef1
-    ): a \ (ef1 - Mailer) + ef2 + HttpClient =
+    ): a \ (ef1 - Mailer) + ef2 + HttpClient = {
+        let cleanEndpoint = String.trim(endpoint);
+        let lowerEp = String.toLowerCase(cleanEndpoint);
+        let validEndpoint =
+            (String.startsWith({prefix = "https://"}, lowerEp) or String.startsWith({prefix = "http://"}, lowerEp)) and
+            not String.exists(c -> c == '\r' or c == '\n' or c == ' ' or c == '\u0000', cleanEndpoint);
         run {
             f()
         } with handler Mailer {
             def rawSend(email, k) = {
-                let payload = encode(email);
-                let req = HttpClient.postJsonReq(endpoint, payload)
-                    |> HttpClient.withBearer(apiKey);
-                let res = match HttpClient.send(req) {
-                    case Err(errMsg) =>
-                        Err("Mail HTTP transport error: ${errMsg}")
-                    case Ok(resp) =>
-                        if (HttpClient.resIsSuccess(resp)) {
-                            let msgId = match HttpClient.resParseJson(resp) {
-                                case Ok(j) =>
-                                    Option.flatMap(Json.asString, Json.getField("id", j))
-                                        |> Option.getWithDefault("http-ok")
-                                case Err(_) =>
-                                    "http-ok"
-                            };
-                            Ok(msgId)
-                        } else {
-                            Err("Mail API returned HTTP ${HttpClient.resStatus(resp)}: ${HttpClient.resBody(resp)}")
-                        }
-                };
-                k(res)
+                if (not validEndpoint) {
+                    k(Err("Invalid mail API endpoint URL"))
+                } else match Email.validate(email) {
+                    case Err(errMsg) => k(Err(errMsg))
+                    case Ok(_) =>
+                        let payload = encode(email);
+                        let req = HttpClient.postJsonReq(cleanEndpoint, payload)
+                            |> HttpClient.withBearer(apiKey);
+                        let res = match HttpClient.send(req) {
+                            case Err(errMsg) =>
+                                Err("Mail HTTP transport error: ${errMsg}")
+                            case Ok(resp) =>
+                                if (HttpClient.resIsSuccess(resp)) {
+                                    let msgId = match HttpClient.resParseJson(resp) {
+                                        case Ok(j) =>
+                                            Option.flatMap(Json.asString, Json.getField("id", j))
+                                                |> Option.getWithDefault("http-ok")
+                                        case Err(_) =>
+                                            "http-ok"
+                                    };
+                                    Ok(msgId)
+                                } else {
+                                    let safeDetail = sanitizeUpstreamErrorBody(HttpClient.resBody(resp));
+                                    Err("Mail API returned HTTP ${HttpClient.resStatus(resp)}: ${safeDetail}")
+                                }
+                        };
+                        k(res)
+                }
             }
         }
+    }
 
     ///
     /// Ready-to-use Resend (`https://api.resend.com/emails`) `Mailer` driver built on `HttpClient`.

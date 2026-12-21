@@ -23,6 +23,7 @@ pub mod Weft.Validate {
     ///
     pub eff Validate {
         def addError(field: String, message: String): Unit
+        def hasFieldError(field: String): Bool
     }
 
     // --- Handlers ---
@@ -41,6 +42,8 @@ pub mod Weft.Validate {
                     Ref.transform(e -> ValidationError.add(field, msg, e), errsRef);
                     k()
                 }
+                def hasFieldError(field, k) =
+                    k(ValidationError.hasField(field, Ref.get(errsRef)))
             };
             (value, Ref.get(errsRef))
         }
@@ -194,22 +197,30 @@ pub mod Weft.Validate {
         }
 
     pub def minInt(field: String, min: Int32, n: Int32): Int32 \ Validate = {
-        if (n < min) Validate.addError(field, "Must be at least ${min}") else ();
+        if (n < min and not (n == 0 and Validate.hasFieldError(field)))
+            Validate.addError(field, "Must be at least ${min}")
+        else ();
         n
     }
 
     pub def maxInt(field: String, max: Int32, n: Int32): Int32 \ Validate = {
-        if (n > max) Validate.addError(field, "Must be at most ${max}") else ();
+        if (n > max and not (n == 0 and Validate.hasFieldError(field)))
+            Validate.addError(field, "Must be at most ${max}")
+        else ();
         n
     }
 
     pub def minInt64(field: String, min: Int64, n: Int64): Int64 \ Validate = {
-        if (n < min) Validate.addError(field, "Must be at least ${min}") else ();
+        if (n < min and not (n == 0i64 and Validate.hasFieldError(field)))
+            Validate.addError(field, "Must be at least ${min}")
+        else ();
         n
     }
 
     pub def maxInt64(field: String, max: Int64, n: Int64): Int64 \ Validate = {
-        if (n > max) Validate.addError(field, "Must be at most ${max}") else ();
+        if (n > max and not (n == 0i64 and Validate.hasFieldError(field)))
+            Validate.addError(field, "Must be at most ${max}")
+        else ();
         n
     }
 

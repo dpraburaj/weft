@@ -77,9 +77,9 @@ pub mod Weft.Jwt {
     pub def subject(c: JwtClaims): Option[String]    = claimString("sub", c)
     pub def issuer(c: JwtClaims): Option[String]     = claimString("iss", c)
     pub def audience(c: JwtClaims): Option[String]   = extractAudience(rawJson(c))
-    pub def expiresAt(c: JwtClaims): Option[Int64]   = Option.flatMap(Json.asInt64, Json.getField("exp", rawJson(c)))
-    pub def notBefore(c: JwtClaims): Option[Int64]   = Option.flatMap(Json.asInt64, Json.getField("nbf", rawJson(c)))
-    pub def issuedAt(c: JwtClaims): Option[Int64]    = Option.flatMap(Json.asInt64, Json.getField("iat", rawJson(c)))
+    pub def expiresAt(c: JwtClaims): Option[Int64]   = extractNumericClaimInt64("exp", rawJson(c))
+    pub def notBefore(c: JwtClaims): Option[Int64]   = extractNumericClaimInt64("nbf", rawJson(c))
+    pub def issuedAt(c: JwtClaims): Option[Int64]    = extractNumericClaimInt64("iat", rawJson(c))
     pub def jwtId(c: JwtClaims): Option[String]      = claimString("jti", c)
     pub def rawJson(c: JwtClaims): Json              = let JwtClaims.JwtClaims(raw) = c; raw
 
@@ -240,23 +240,34 @@ pub mod Weft.Jwt {
 
     ///
     /// Parses a JWKS JSON object (`{"keys": [...]}`) into a `Map[kid, PublicKey]`
-    /// supporting RSA (`kty: "RSA"`) and Ed25519 (`kty: "OKP"`, `crv: "Ed25519"`) public keys.
+    /// supporting RSA (`kty: "RSA"`, `>= 2048`-bit modulus, odd `e >= 3`) and Ed25519
+    /// (`kty: "OKP"`, `crv: "Ed25519"`) signature verification keys.
+    ///
+    /// Rejects duplicate `kid` entries and skips non-signing keys (`use != "sig"`,
+    /// `key_ops` without `"verify"`, or mismatched `alg`).
     ///
     pub def parseJwks(jwksJson: Json): Result[String, Map[String, PublicKey]] =
         match Option.flatMap(Json.asArray, Json.getField("keys", jwksJson)) {
             case None => Err("JWKS payload missing 'keys' array")
             case Some(keyObjs) =>
-                let parsed = List.foldLeft((acc, kJson) -> {
-                    match Option.flatMap(Json.asString, Json.getField("kid", kJson)) {
-                        case None => acc
-                        case Some(kid) =>
-                            match parseSingleJwk(kJson) {
-                                case Some(pubKey) => Map.insert(kid, pubKey, acc)
-                                case None         => acc
+                def step(rem: List[Json], acc: Map[String, PublicKey]): Result[String, Map[String, PublicKey]] =
+                    match rem {
+                        case Nil => Ok(acc)
+                        case kJson :: rest =>
+                            match Option.flatMap(Json.asString, Json.getField("kid", kJson)) {
+                                case None => step(rest, acc)
+                                case Some(kid) =>
+                                    match parseSingleJwk(kJson) {
+                                        case None => step(rest, acc)
+                                        case Some(pubKey) =>
+                                            if (Map.memberOf(kid, acc))
+                                                Err("Duplicate JWKS key id '${kid}'")
+                                            else
+                                                step(rest, Map.insert(kid, pubKey, acc))
+                                    }
                             }
-                    }
-                }, Map.empty(), keyObjs);
-                Ok(parsed)
+                    };
+                step(keyObjs, Map.empty())
         }
 
     ///
@@ -288,9 +299,15 @@ pub mod Weft.Jwt {
         }
 
     ///
+    /// Default minimum cooldown (30 seconds) between unknown-`kid` JWKS force-refetches for
+    /// the same `jwksUrl`, preventing unauthenticated cache-busting DoS against the IdP.
+    ///
+    pub def defaultJwksRefetchCooldownMs(): Int64 = 30000i64
+
+    ///
     /// Verifies a JWT against a remote JWKS URL (e.g. Auth0, Clerk, Cognito, Keycloak),
-    /// caching the fetched JWKS JSON in `Weft.Cache` for `cacheTtlMs` milliseconds and
-    /// automatically performing one cache-busting refetch if an unknown `kid` is encountered.
+    /// caching validated JWKS JSON in `Weft.Cache` for `cacheTtlMs` milliseconds and
+    /// performing at most one unknown-`kid` refetch per `defaultJwksRefetchCooldownMs()` (30s).
     ///
     /// 100% pure-testable with `HttpClient.runMock` + `Cache.runPure`!
     ///
@@ -299,38 +316,88 @@ pub mod Weft.Jwt {
         cacheTtlMs: Int64,
         validation: JwtValidation,
         token: String
+    ): Result[String, JwtClaims] \ {HttpClient, Cache, Clock} =
+        verifyWithJwksUrlWithCooldown(jwksUrl, cacheTtlMs, defaultJwksRefetchCooldownMs(), validation, token)
+
+    ///
+    /// Like `verifyWithJwksUrl`, with an explicit `refetchCooldownMs` rate-limiting unknown-`kid`
+    /// force-refetches.
+    ///
+    pub def verifyWithJwksUrlWithCooldown(
+        jwksUrl: String,
+        cacheTtlMs: Int64,
+        refetchCooldownMs: Int64,
+        validation: JwtValidation,
+        token: String
     ): Result[String, JwtClaims] \ {HttpClient, Cache, Clock} = {
         let cacheKey = "_weft_jwks:${jwksUrl}";
+        let cooldownKey = "_weft_jwks_cooldown:${jwksUrl}";
+        let lockKey = "_weft_jwks_lock:${jwksUrl}";
+        let safeTtl = Int64.max(1000i64, cacheTtlMs);
+        let safeCooldown = Int64.max(0i64, Int64.min(refetchCooldownMs, safeTtl));
+
+        def fetchAndValidate(): Result[String, Map[String, PublicKey]] \ {HttpClient, Cache, Clock} =
+            match HttpClient.send(HttpClient.getReq(jwksUrl)) {
+                case Err(e) => Err("Failed to fetch JWKS from ${jwksUrl}: ${e}")
+                case Ok(resp) =>
+                    if (not HttpClient.resIsSuccess(resp))
+                        Err("JWKS endpoint returned HTTP ${HttpClient.resStatus(resp)}")
+                    else
+                        match HttpClient.resParseJson(resp) {
+                            case Err(e) => Err("Invalid JWKS JSON: ${e}")
+                            case Ok(j) =>
+                                // Validate JWKS payload BEFORE caching so invalid/error bodies never poison the cache
+                                match parseJwks(j) {
+                                    case Err(e) => Err(e)
+                                    case Ok(parsedKeys) =>
+                                        Cache.putJson(cacheKey, j, safeTtl);
+                                        Ok(parsedKeys)
+                                }
+                        }
+            };
+
         def loadKeys(forceRefresh: Bool): Result[String, Map[String, PublicKey]] \ {HttpClient, Cache, Clock} = {
             let cachedOpt = if (forceRefresh) None else Cache.getJson(cacheKey);
             match cachedOpt {
                 case Some(j) => parseJwks(j)
                 case None =>
-                    match HttpClient.send(HttpClient.getReq(jwksUrl)) {
-                        case Err(e) => Err("Failed to fetch JWKS from ${jwksUrl}: ${e}")
-                        case Ok(resp) =>
-                            if (not HttpClient.resIsSuccess(resp))
-                                Err("JWKS endpoint returned HTTP ${HttpClient.resStatus(resp)}")
-                            else
-                                match HttpClient.resParseJson(resp) {
-                                    case Err(e) => Err("Invalid JWKS JSON: ${e}")
-                                    case Ok(j) =>
-                                        Cache.putJson(cacheKey, j, Int64.max(1000i64, cacheTtlMs));
-                                        parseJwks(j)
-                                }
+                    let lockOwner = "jwks-${Clock.now()}";
+                    if (Cache.tryLock(lockKey, lockOwner, 10000i64)) {
+                        // Double-check cache after acquiring single-flight lock (non-forced path)
+                        let out = match if (forceRefresh) None else Cache.getJson(cacheKey) {
+                            case Some(j) => parseJwks(j)
+                            case None    => fetchAndValidate()
+                        };
+                        let _ = Cache.unlock(lockKey, lockOwner);
+                        out
+                    } else {
+                        // Another worker is already refreshing; use cached keys if present or fetch directly
+                        match Cache.getJson(cacheKey) {
+                            case Some(j) if not forceRefresh => parseJwks(j)
+                            case _                           => fetchAndValidate()
+                        }
                     }
             }
         };
+
         match loadKeys(false) {
             case Err(e) => Err(e)
             case Ok(keys) =>
                 match verifyWithJwksMap(keys, validation, token) {
                     case Ok(c) => Ok(c)
                     case Err(msg) if String.startsWith({prefix = "Unknown JWKS key id"}, msg) =>
-                        // Key rotation: refetch JWKS once on unknown kid
-                        match loadKeys(true) {
-                            case Err(e)       => Err(e)
-                            case Ok(newKeys)  => verifyWithJwksMap(newKeys, validation, token)
+                        // Key rotation: refetch at most once per cooldown window to prevent unknown-kid DoS
+                        let onCooldown = safeCooldown > 0i64 and Option.nonEmpty(Cache.get(cooldownKey));
+                        if (onCooldown)
+                            Err(msg)
+                        else {
+                            if (safeCooldown > 0i64)
+                                Cache.put(cooldownKey, "1", safeCooldown)
+                            else ();
+                            match loadKeys(true) {
+                                case Err(e)      => Err(e)
+                                case Ok(newKeys) => verifyWithJwksMap(newKeys, validation, token)
+                            }
                         }
                     case Err(e) => Err(e)
                 }
@@ -339,16 +406,36 @@ pub mod Weft.Jwt {
 
     // --- Internal JWK & Claim Helpers ---
 
+    def jwkUsageAllowed(expectedAlg: String, kJson: Json): Bool = {
+        let useOk = match Json.getField("use", kJson) {
+            case None                    => true
+            case Some(Json.JString("sig")) => true
+            case _                       => false
+        };
+        let opsOk = match Json.getField("key_ops", kJson) {
+            case None => true
+            case Some(Json.JArray(ops)) =>
+                List.exists(op -> Json.asString(op) == Some("verify"), ops)
+            case _ => false
+        };
+        let algOk = match Json.getField("alg", kJson) {
+            case None                       => true
+            case Some(Json.JString(a))      => a == expectedAlg
+            case _                          => false
+        };
+        useOk and opsOk and algOk
+    }
+
     def parseSingleJwk(kJson: Json): Option[PublicKey] =
         match Option.flatMap(Json.asString, Json.getField("kty", kJson)) {
-            case Some("RSA") =>
+            case Some("RSA") if jwkUsageAllowed("RS256", kJson) =>
                 match (
                     Option.flatMap(Json.asString, Json.getField("n", kJson)),
                     Option.flatMap(Json.asString, Json.getField("e", kJson))
                 ) {
                     case (Some(nB64), Some(eB64)) =>
                         match (Crypto.base64UrlDecode(nB64), Crypto.base64UrlDecode(eB64)) {
-                            case (Ok(nBytes), Ok(eBytes)) =>
+                            case (Ok(nBytes), Ok(eBytes)) if not Vector.isEmpty(nBytes) and not Vector.isEmpty(eBytes) =>
                                 try {
                                     region rc {
                                         let nArr = Vector.toArray(rc, nBytes);
@@ -356,8 +443,16 @@ pub mod Weft.Jwt {
                                         unsafe IO {
                                             let modulus = new BigInteger(1, nArr);
                                             let exponent = new BigInteger(1, eArr);
-                                            let spec = new RSAPublicKeySpec(modulus, exponent);
-                                            Some(KeyFactory.getInstance("RSA").generatePublic(spec))
+                                            let strongModulus = modulus.bitLength() >= 2048;
+                                            let validExponent =
+                                                exponent.compareTo(BigInteger.valueOf(3i64)) >= 0 and
+                                                exponent.testBit(0);
+                                            if (strongModulus and validExponent) {
+                                                let spec = new RSAPublicKeySpec(modulus, exponent);
+                                                Some(KeyFactory.getInstance("RSA").generatePublic(spec))
+                                            } else {
+                                                None
+                                            }
                                         }
                                     }
                                 } catch {
@@ -367,7 +462,7 @@ pub mod Weft.Jwt {
                         }
                     case _ => None
                 }
-            case Some("OKP") =>
+            case Some("OKP") if jwkUsageAllowed("EdDSA", kJson) =>
                 match (
                     Option.flatMap(Json.asString, Json.getField("crv", kJson)),
                     Option.flatMap(Json.asString, Json.getField("x", kJson))
@@ -410,53 +505,95 @@ pub mod Weft.Jwt {
         let parts = String.splitOn({substr = "."}, String.trim(token));
         match parts {
             case hB64 :: pB64 :: sB64 :: Nil =>
-                match (Crypto.base64UrlDecode(hB64), Crypto.base64UrlDecode(pB64), Crypto.base64UrlDecode(sB64)) {
+                match (
+                    Crypto.base64UrlDecodeStrict(hB64),
+                    Crypto.base64UrlDecodeStrict(pB64),
+                    Crypto.base64UrlDecodeStrict(sB64)
+                ) {
                     case (Ok(hBytes), Ok(pBytes), Ok(sBytes)) =>
                         match (Json.parse(Body.utf8String(hBytes)), Json.parse(Body.utf8String(pBytes))) {
                             case (Ok(hdr), Ok(payload)) =>
-                                Ok((hdr, payload, "${hB64}.${pB64}", sBytes))
+                                match (hdr, payload) {
+                                    case (Json.JObject(_), Json.JObject(_)) =>
+                                        // RFC 7515 §4.1.11: reject any unsupported critical header extensions
+                                        if (Option.nonEmpty(Json.getField("crit", hdr)))
+                                            Err("Unsupported critical JWT header extension(s) in 'crit'")
+                                        else
+                                            Ok((hdr, payload, "${hB64}.${pB64}", sBytes))
+                                    case (Json.JObject(_), _) =>
+                                        Err("JWT payload must be a JSON object")
+                                    case _ =>
+                                        Err("JWT header must be a JSON object")
+                                }
                             case (Err(e), _) => Err("Invalid JWT header JSON: ${e}")
                             case (_, Err(e)) => Err("Invalid JWT payload JSON: ${e}")
                         }
-                    case _ => Err("Malformed JWT Base64URL encoding")
+                    case (Err(e), _, _) => Err("Malformed JWT header Base64URL: ${e}")
+                    case (_, Err(e), _) => Err("Malformed JWT payload Base64URL: ${e}")
+                    case (_, _, Err(e)) => Err("Malformed JWT signature Base64URL: ${e}")
                 }
             case _ => Err("JWT must have 3 dot-separated segments")
         }
     }
 
+    def parseNumericDateClaim(field: String, payload: Json): Result[String, Option[Float64]] =
+        match Json.getField(field, payload) {
+            case None => Ok(None)
+            case Some(Json.JInt(n)) => Ok(Some(Int64.toFloat64(n)))
+            case Some(Json.JFloat(f)) if not Float64.isNan(f) and not Float64.isInfinite(f) => Ok(Some(f))
+            case Some(_) => Err("Malformed JWT '${field}' claim (expected RFC 7519 NumericDate)")
+        }
+
+    def extractNumericClaimInt64(field: String, payload: Json): Option[Int64] =
+        match Json.getField(field, payload) {
+            case Some(Json.JInt(n)) => Some(n)
+            case Some(Json.JFloat(f)) if not Float64.isNan(f) and not Float64.isInfinite(f) =>
+                Float64.tryToInt64(f)
+            case _ => None
+        }
+
     def validateClaims(v: JwtValidation, payload: Json, nowSec: Int64): Result[String, JwtClaims] = {
         let JwtValidation.JwtValidation(cfg) = v;
-        let issOpt = Option.flatMap(Json.asString, Json.getField("iss", payload));
-        let expOpt = Option.flatMap(Json.asInt64, Json.getField("exp", payload));
-        let nbfOpt = Option.flatMap(Json.asInt64, Json.getField("nbf", payload));
+        let nowF = Int64.toFloat64(nowSec);
+        let skewF = Int64.toFloat64(cfg#clockSkewSeconds);
+        match (
+            parseNumericDateClaim("exp", payload),
+            parseNumericDateClaim("nbf", payload),
+            parseNumericDateClaim("iat", payload)
+        ) {
+            case (Err(e), _, _) => Err(e)
+            case (_, Err(e), _) => Err(e)
+            case (_, _, Err(e)) => Err(e)
+            case (Ok(expOpt), Ok(nbfOpt), Ok(_)) =>
+                let issOpt = Option.flatMap(Json.asString, Json.getField("iss", payload));
+                let expOk = match expOpt {
+                    case None      => not cfg#requireExpiration
+                    case Some(exp) => nowF <= (exp + skewF)
+                };
+                let nbfOk = match nbfOpt {
+                    case None      => true
+                    case Some(nbf) => (nowF + skewF) >= nbf
+                };
+                let issOk = match cfg#expectedIssuer {
+                    case None      => true
+                    case Some(exp) => issOpt == Some(exp)
+                };
+                let audOk = match cfg#expectedAudience {
+                    case None      => true
+                    case Some(exp) => audienceMatches(exp, payload)
+                };
 
-        let expOk = match expOpt {
-            case None => not cfg#requireExpiration
-            case Some(exp) => nowSec <= (exp + cfg#clockSkewSeconds)
-        };
-        let nbfOk = match nbfOpt {
-            case None => true
-            case Some(nbf) => (nowSec + cfg#clockSkewSeconds) >= nbf
-        };
-        let issOk = match cfg#expectedIssuer {
-            case None      => true
-            case Some(exp) => issOpt == Some(exp)
-        };
-        let audOk = match cfg#expectedAudience {
-            case None      => true
-            case Some(exp) => audienceMatches(exp, payload)
-        };
-
-        if (not expOk)
-            Err("JWT has expired or is missing required 'exp' claim")
-        else if (not nbfOk)
-            Err("JWT is not yet valid ('nbf' in the future)")
-        else if (not issOk)
-            Err("JWT issuer mismatch")
-        else if (not audOk)
-            Err("JWT audience mismatch")
-        else
-            Ok(JwtClaims.JwtClaims(payload))
+                if (not expOk)
+                    Err("JWT has expired or is missing required 'exp' claim")
+                else if (not nbfOk)
+                    Err("JWT is not yet valid ('nbf' in the future)")
+                else if (not issOk)
+                    Err("JWT issuer mismatch")
+                else if (not audOk)
+                    Err("JWT audience mismatch")
+                else
+                    Ok(JwtClaims.JwtClaims(payload))
+        }
     }
 
     def extractAudience(payload: Json): Option[String] =

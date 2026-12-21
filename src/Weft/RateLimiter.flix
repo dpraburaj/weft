@@ -6,7 +6,6 @@ pub mod Weft.RateLimiter {
     use Weft.DbError
     use Weft.Handler
     use Weft.HttpError
-    use Weft.Internal.SyncCell
     use Weft.Json
     use Weft.Migration
     use Weft.RateLimiter
@@ -19,6 +18,15 @@ pub mod Weft.RateLimiter {
     use Weft.Row
     use Weft.SqlValue
     use Weft.Status
+
+    import java.lang.{Long => JLong}
+    import java.lang.{Object => JObject}
+    import java.lang.Throwable
+    import java.util.Comparator
+    import java.util.Objects
+    import java.util.PriorityQueue
+    import java.util.concurrent.ConcurrentHashMap
+    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Algebraic effect for fixed-window rate limiting and throttling.
@@ -39,10 +47,16 @@ pub mod Weft.RateLimiter {
 
     ///
     /// Thread-safe concurrent in-memory rate limiter store for virtual-thread servers.
-    /// Stores `(hitCount, windowResetAtMs)` per scoped key.
+    /// Backed by a `ConcurrentHashMap` for O(1) lookups and a lazy min-heap (`PriorityQueue`)
+    /// for O(log N) expiry eviction without O(N) full-map scans under the write lock.
     ///
     pub enum Memory {
-        case Memory(Int32, SyncCell[Map[String, (Int32, Int64)]])
+        case Memory({
+            maxEntries = Int32,
+            buckets    = ConcurrentHashMap[String, JObject],
+            expiryHeap = PriorityQueue[JObject],
+            writeLock  = ReentrantLock
+        })
     }
 
     ///
@@ -348,7 +362,16 @@ pub mod Weft.RateLimiter {
             }
         }
 
-    // --- 2. Thread-Safe Concurrent In-Memory Backend ---
+    // --- 2. Thread-Safe O(1)/O(log N) Concurrent In-Memory Backend ---
+
+    def makeResetComparator(): Comparator[JObject] \ IO =
+        new Comparator[JObject] {
+            def compare(_this: Comparator[JObject], a: JObject, b: JObject): Int32 = {
+                let (resetA, _): (Int64, String) = unchecked_cast(a as (Int64, String));
+                let (resetB, _): (Int64, String) = unchecked_cast(b as (Int64, String));
+                JLong.compare(resetA, resetB)
+            }
+        }
 
     ///
     /// Creates a thread-safe bounded in-memory rate limiter store (default capacity: 100,000 buckets)
@@ -359,23 +382,211 @@ pub mod Weft.RateLimiter {
 
     ///
     /// Creates a thread-safe in-memory rate limiter store bounded to at most `maxEntries` buckets,
-    /// automatically pruning expired windows and evicting the earliest-resetting bucket when full.
+    /// pruning expired windows and evicting in O(log N) while preferring unblocked buckets over
+    /// active lockouts.
     ///
     pub def makeInMemoryWithCapacity(maxEntries: Int32): Memory \ IO =
-        Memory.Memory(Int32.max(1, maxEntries), SyncCell.make(Map.empty()))
+        Memory.Memory({
+            maxEntries = Int32.max(1, maxEntries),
+            buckets    = new ConcurrentHashMap(),
+            expiryHeap = new PriorityQueue(64, makeResetComparator()),
+            writeLock  = new ReentrantLock()
+        })
+
+    def evictRateBucketLocked(
+        nowMs: Int64,
+        maxEntries: Int32,
+        buckets: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        // 1. Drain expired entries from the top of the min-heap in O(log N) each
+        def popExpired(): Unit \ IO = {
+            let head = heap.peek();
+            if (Objects.isNull(head)) ()
+            else {
+                let (resetMs, key): (Int64, String) = unchecked_cast(head as (Int64, String));
+                let curRaw = buckets.get(key);
+                if (Objects.isNull(curRaw)) {
+                    let _ = heap.poll();
+                    popExpired()
+                } else {
+                    let (_, curReset, _): (Int32, Int64, Bool) = unchecked_cast(curRaw as (Int32, Int64, Bool));
+                    if (curReset != resetMs) {
+                        let _ = heap.poll();
+                        popExpired()
+                    } else if (nowMs >= resetMs) {
+                        let _ = heap.poll();
+                        let _ = buckets.remove(key, curRaw);
+                        popExpired()
+                    } else ()
+                }
+            }
+        };
+        popExpired();
+
+        // 2. If still at capacity, probe up to 8 earliest-expiring live entries so we prefer
+        //    evicting an unblocked bucket before an actively blocked lockout bucket.
+        if (buckets.size() >= maxEntries) {
+            def probe(rem: Int32, deferredBlocked: List[JObject]): Unit \ IO = {
+                let top = heap.poll();
+                if (Objects.isNull(top)) {
+                    // Fallback: evict the earliest blocked entry if all candidates were blocked
+                    match List.reverse(deferredBlocked) {
+                        case firstBlocked :: restBlocked =>
+                            let (_, bKey): (Int64, String) = unchecked_cast(firstBlocked as (Int64, String));
+                            let _ = buckets.remove(bKey);
+                            List.forEach(item -> { let _ = heap.offer(item); () }, restBlocked)
+                        case Nil => ()
+                    }
+                } else {
+                    let (resetMs, key): (Int64, String) = unchecked_cast(top as (Int64, String));
+                    let curRaw = buckets.get(key);
+                    if (Objects.isNull(curRaw)) {
+                        probe(rem, deferredBlocked)
+                    } else {
+                        let (_, curReset, isBlocked): (Int32, Int64, Bool) = unchecked_cast(curRaw as (Int32, Int64, Bool));
+                        if (curReset != resetMs) {
+                            probe(rem, deferredBlocked)
+                        } else if (not isBlocked or rem <= 0) {
+                            let _ = buckets.remove(key, curRaw);
+                            List.forEach(item -> { let _ = heap.offer(item); () }, deferredBlocked)
+                        } else {
+                            probe(rem - 1, top :: deferredBlocked)
+                        }
+                    }
+                }
+            };
+            probe(8, Nil)
+        } else ()
+    }
+
+    def maybeCompactRateHeapLocked(
+        maxEntries: Int32,
+        buckets: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        let limit = Int32.max(128, maxEntries * 2 + 64);
+        if (heap.size() > limit) {
+            heap.clear();
+            let iter = buckets.entrySet().iterator();
+            def loop(): Unit \ IO =
+                if (iter.hasNext()) {
+                    let e = iter.next();
+                    let k = e.getKey();
+                    let (_, curReset, _): (Int32, Int64, Bool) = unchecked_cast(e.getValue() as (Int32, Int64, Bool));
+                    let pair: (Int64, String) = (curReset, k);
+                    let _ = heap.offer(unchecked_cast(pair as JObject));
+                    loop()
+                } else ();
+            loop()
+        } else ()
+    }
 
     ///
     /// Handles `RateLimiter` against a shared thread-safe `RateLimiter.Memory`.
     ///
     pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - RateLimiter) + IO = {
-        let Memory.Memory(maxEntries, cell) = store;
+        let Memory.Memory(m) = store;
+        let maxEntries = m#maxEntries;
+        let buckets = m#buckets;
+        let heap = m#expiryHeap;
+        let lock = m#writeLock;
         run {
             f()
         } with handler RateLimiter {
-            def hit(key, maxReqs, winMs, nowMs, k)  = k(SyncCell.modify(cell, m -> stepHit(Some(maxEntries), key, maxReqs, winMs, nowMs, m)))
-            def peek(key, maxReqs, winMs, nowMs, k) = k(SyncCell.read(cell, m -> stepPeek(key, maxReqs, winMs, nowMs, m)))
-            def reset(key, k)                       = k(SyncCell.modify(cell, m -> stepReset(key, m)))
-            def pruneExpired(nowMs, k)              = k(SyncCell.modify(cell, m -> stepPruneExpired(nowMs, m)))
+            def hit(key, maxReqs, winMs, nowMs, k) = {
+                lock.lock();
+                let decision = try {
+                    let existingRaw = buckets.get(key);
+                    let existingOpt = if (Objects.isNull(existingRaw)) {
+                        None
+                    } else {
+                        let (h, r, _): (Int32, Int64, Bool) = unchecked_cast(existingRaw as (Int32, Int64, Bool));
+                        Some((h, r))
+                    };
+                    let (dec, (nextHits, nextReset)) = evalHit(existingOpt, maxReqs, winMs, nowMs);
+                    if (Option.isEmpty(existingOpt) and buckets.size() >= maxEntries)
+                        evictRateBucketLocked(nowMs, maxEntries, buckets, heap)
+                    else ();
+                    let isBlockedNow = nextHits >= Int32.max(1, maxReqs);
+                    let stored: (Int32, Int64, Bool) = (nextHits, nextReset, isBlockedNow);
+                    let _ = buckets.put(key, unchecked_cast(stored as JObject));
+                    let heapChanged = match existingOpt {
+                        case Some((_, oldReset)) => oldReset != nextReset
+                        case None                => true
+                    };
+                    if (heapChanged) {
+                        let pair: (Int64, String) = (nextReset, key);
+                        let _ = heap.offer(unchecked_cast(pair as JObject));
+                        maybeCompactRateHeapLocked(maxEntries, buckets, heap)
+                    } else ();
+                    dec
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                lock.unlock();
+                k(decision)
+            }
+            def peek(key, maxReqs, winMs, nowMs, k) = {
+                let raw = buckets.get(key);
+                let existingOpt = if (Objects.isNull(raw)) {
+                    None
+                } else {
+                    let (h, r, _): (Int32, Int64, Bool) = unchecked_cast(raw as (Int32, Int64, Bool));
+                    Some((h, r))
+                };
+                k(evalPeek(existingOpt, maxReqs, winMs, nowMs))
+            }
+            def reset(key, k) = {
+                lock.lock();
+                try {
+                    let _ = buckets.remove(key);
+                    lock.unlock()
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                k()
+            }
+            def pruneExpired(nowMs, k) = {
+                lock.lock();
+                let pruned = try {
+                    def loop(count: Int32): Int32 \ IO = {
+                        let head = heap.peek();
+                        if (Objects.isNull(head)) count
+                        else {
+                            let (resetMs, key): (Int64, String) = unchecked_cast(head as (Int64, String));
+                            let curRaw = buckets.get(key);
+                            if (Objects.isNull(curRaw)) {
+                                let _ = heap.poll();
+                                loop(count)
+                            } else {
+                                let (_, curReset, _): (Int32, Int64, Bool) = unchecked_cast(curRaw as (Int32, Int64, Bool));
+                                if (curReset != resetMs) {
+                                    let _ = heap.poll();
+                                    loop(count)
+                                } else if (nowMs >= resetMs) {
+                                    let _ = heap.poll();
+                                    let removed = buckets.remove(key, curRaw);
+                                    loop(if (removed) count + 1 else count)
+                                } else {
+                                    count
+                                }
+                            }
+                        }
+                    };
+                    loop(0)
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                lock.unlock();
+                k(pruned)
+            }
         }
     }
 

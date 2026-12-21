@@ -26,6 +26,8 @@ mod TestP2MainstreamParity {
     use Weft.Random
     use Weft.RateLimiter
     use Weft.Redis
+    use Weft.Redis.Protocol
+    use Weft.Redis.Protocol.RespLimits
     use Weft.Redis.RespValue
     use Weft.Req
     use Weft.Request
@@ -48,11 +50,17 @@ mod TestP2MainstreamParity {
 
     import java.util.Objects
     import java.io.BufferedInputStream
+    import java.io.ByteArrayInputStream
+    import java.io.{File => JFile}
+    import java.io.FileInputStream
     import java.lang.CharSequence
     import java.lang.Exception
     import java.lang.{Object => JObject}
+    import java.lang.ProcessBuilder
     import java.lang.Runnable
+    import java.lang.System
     import java.lang.Thread
+    import java.lang.Throwable
     import java.math.BigInteger
     import java.net.ServerSocket
     import java.net.Socket
@@ -61,6 +69,8 @@ mod TestP2MainstreamParity {
     import java.net.http.{WebSocket => JWebSocket}
     import java.net.http.{WebSocket$Listener => JWsListener}
     import java.security.KeyPairGenerator
+    import java.security.KeyStore
+    import java.security.SecureRandom
     import java.security.interfaces.RSAPublicKey
     import java.util.concurrent.CompletableFuture
     import java.util.concurrent.CompletionStage
@@ -68,6 +78,15 @@ mod TestP2MainstreamParity {
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
+    import java.util.concurrent.atomic.AtomicInteger
+    import java.util.concurrent.atomic.AtomicReference
+    import javax.net.ssl.ExtendedSSLSession
+    import javax.net.ssl.KeyManagerFactory
+    import javax.net.ssl.SNIHostName
+    import javax.net.ssl.SSLContext
+    import javax.net.ssl.SSLServerSocket
+    import javax.net.ssl.SSLSocket
+    import javax.net.ssl.TrustManagerFactory
 
     // =========================================================================
     // 1. Compiled Radix Trie Router Precedence & Scale
@@ -641,9 +660,13 @@ mod TestP2MainstreamParity {
                                     match rest {
                                         case k :: v :: tail =>
                                             let isNx = List.exists(t -> String.toUpperCase(t) == "NX", tail);
+                                            let isXx = List.exists(t -> String.toUpperCase(t) == "XX", tail);
                                             if (isNx) {
                                                 let prev = kv.putIfAbsent(k, v);
                                                 if (Objects.isNull(prev)) sendRaw("+OK\r\n") else sendRaw("$-1\r\n")
+                                            } else if (isXx) {
+                                                let prev = kv.replace(k, v);
+                                                if (Objects.isNull(prev)) sendRaw("$-1\r\n") else sendRaw("+OK\r\n")
                                             } else {
                                                 let _ = kv.put(k, v);
                                                 sendRaw("+OK\r\n")
@@ -776,6 +799,298 @@ mod TestP2MainstreamParity {
                 Redis.close(redis);
                 running.set(false);
                 try { mockServer.close() } catch { case _: Exception => () }
+        }
+    }
+
+    def respFromString(raw: String): Result[String, RespValue] \ IO =
+        respFromStringWith(Protocol.defaultLimits(), raw)
+
+    def respFromStringWith(limits: RespLimits, raw: String): Result[String, RespValue] \ IO = region rc {
+        let bs = Vector.toArray(rc, Body.utf8Bytes(raw));
+        let bin = new BufferedInputStream(new ByteArrayInputStream(bs));
+        Protocol.readRespWithLimits(limits, bin)
+    }
+
+    @Test
+    def testRedisResp2HardeningAndPoolPermitRecovery(): Unit \ {Assert, IO} = {
+        // 1. Trailing CRLF after bulk payload must be present and strictly \r\n
+        assertTrue(respFromString("$3\r\nabc\r\n") == Ok(RespValue.BulkString("abc")));
+        assertTrue(Result.isErr(respFromString("$3\r\nabc")));
+        assertTrue(Result.isErr(respFromString("$3\r\nabc\r")));
+        assertTrue(Result.isErr(respFromString("$3\r\nabcXY")));
+
+        // 2. Only -1 is Null; invalid negative or leading-plus lengths are rejected
+        assertTrue(respFromString("$-1\r\n") == Ok(RespValue.Null));
+        assertTrue(respFromString("*-1\r\n") == Ok(RespValue.Null));
+        assertTrue(Result.isErr(respFromString("$-2\r\n")));
+        assertTrue(Result.isErr(respFromString("*-5\r\n")));
+        assertTrue(Result.isErr(respFromString("$+3\r\nabc\r\n")));
+        assertTrue(Result.isErr(respFromString("*+1\r\n+OK\r\n")));
+
+        // 3. Unbounded allocation & recursion protections
+        // Huge declared bulk length rejected immediately (no OOM)
+        assertTrue(Result.isErr(respFromString("$2000000000\r\n")));
+        // Spoofed length under maxBulkBytes followed by EOF reads in small chunks without OOM
+        assertTrue(Result.isErr(respFromString("$50000000\r\nabc")));
+        // Deeply nested arrays capped by maxDepth (no StackOverflowError)
+        let deepNested = String.repeat(70, "*1\r\n") + "+OK\r\n";
+        assertTrue(Result.isErr(respFromString(deepNested)));
+        // Array length capped by maxArrayLength
+        assertTrue(Result.isErr(respFromString("*100001\r\n")));
+        // Total nested element budget stops wide+deep amplification
+        let tightLimits = Protocol.defaultLimits() |> Protocol.withMaxArrayLength(6) |> Protocol.withMaxDepth(16);
+        let wideNested = "*2\r\n*2\r\n*2\r\n+a\r\n+b\r\n*2\r\n+c\r\n+d\r\n*2\r\n+e\r\n+f\r\n";
+        assertTrue(Result.isErr(respFromStringWith(tightLimits, wideNested)));
+        // Overlong line capped by maxLineBytes
+        let smallLineLimits = Protocol.defaultLimits() |> Protocol.withMaxLineBytes(16);
+        assertTrue(Result.isErr(respFromStringWith(smallLineLimits, "+" + String.repeat(32, "x") + "\r\n")));
+
+        // 4. Live pooled client with maxConnections = 1 discards corrupt/oversized reply connections
+        //    and releases its semaphore permit so subsequent requests succeed cleanly.
+        let ss = new ServerSocket(0);
+        let port = ss.getLocalPort();
+        let reqNum = new AtomicInteger(0);
+        let running = new AtomicBoolean(true);
+        let _ = Thread.ofVirtual().start(new Runnable {
+            def $run(_r: Runnable): Unit \ IO = {
+                def loop(): Unit \ IO =
+                    if (running.get()) {
+                        try {
+                            let sock = ss.accept();
+                            let _ = Thread.ofVirtual().start(new Runnable {
+                                def $run(_c: Runnable): Unit \ IO = {
+                                    try {
+                                        let bin = new BufferedInputStream(sock.getInputStream());
+                                        let out = sock.getOutputStream();
+                                        def send(s: String): Unit \ IO = {
+                                            region rc { out.write(Vector.toArray(rc, Body.utf8Bytes(s))) };
+                                            out.flush()
+                                        };
+                                        def connLoop(): Unit \ IO =
+                                            match Protocol.readResp(bin) {
+                                                case Err(_) => ()
+                                                case Ok(_) =>
+                                                    let n = reqNum.incrementAndGet();
+                                                    if (n == 1) {
+                                                        send("+PONG\r\n");
+                                                        connLoop()
+                                                    } else if (n == 2) {
+                                                        // Bad trailing bytes after bulk payload
+                                                        send("$3\r\nabcXY")
+                                                    } else if (n == 3) {
+                                                        // Oversized bulk frame
+                                                        send("$2000000000\r\n")
+                                                    } else {
+                                                        send("+PONG\r\n");
+                                                        connLoop()
+                                                    }
+                                            };
+                                        connLoop();
+                                        sock.close()
+                                    } catch {
+                                        case _: Exception => try { sock.close() } catch { case _: Exception => () }
+                                    }
+                                }
+                            });
+                            loop()
+                        } catch {
+                            case _: Exception => ()
+                        }
+                    } else ();
+                loop()
+            }
+        });
+        try {
+            let cfg = Redis.local(port) |> Redis.withMaxConnections(1) |> Redis.withTimeouts(1000, 1000);
+            match Redis.open(cfg) {
+                case Err(e) => Assert.fail("Expected initial open PING to succeed: ${e}")
+                case Ok(client) =>
+                    // Command #2 gets corrupt bulk trailer -> Err, conn discarded, permit released
+                    assertTrue(Result.isErr(Redis.get(client, "k1")));
+                    // Command #3 gets oversized bulk frame -> Err, conn discarded, permit released
+                    assertTrue(Result.isErr(Redis.get(client, "k2")));
+                    // Command #4 succeeds on a fresh connection, proving no permit leak or stream desync
+                    assertEq(expected = Ok(()), Redis.ping(client));
+                    Redis.close(client)
+            }
+        } catch {
+            case ex: Throwable =>
+                running.set(false);
+                try { ss.close() } catch { case _: Throwable => () };
+                throw ex
+        };
+        running.set(false);
+        try { ss.close() } catch { case _: Throwable => () }
+    }
+
+    def generatePkcs12WithSan(cn: String, sanExt: String, p12File: JFile, pass: String): Unit \ {Assert, IO} = {
+        let keytoolBin = "${System.getProperty("java.home")}/bin/keytool";
+        let exitCode = region rc {
+            let cmd: Array[String, rc] = Array#{
+                keytoolBin, "-genkeypair", "-alias", "redis",
+                "-keyalg", "RSA", "-keysize", "2048",
+                "-storetype", "PKCS12",
+                "-keystore", p12File.getAbsolutePath(),
+                "-storepass", pass,
+                "-keypass", pass,
+                "-validity", "1",
+                "-dname", "CN=${cn}",
+                "-ext", sanExt
+            } @ rc;
+            let proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            proc.waitFor()
+        };
+        assertEq(expected = 0, exitCode)
+    }
+
+    def buildSelfSignedSslContext(p12File: JFile, pass: String): SSLContext \ IO = {
+        let ks = KeyStore.getInstance("PKCS12");
+        let fis = new FileInputStream(p12File);
+        let ctx = try {
+            region rc {
+                let passChars = String.toArray(rc, pass);
+                ks.load(fis, passChars);
+                let kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+                kmf.init(ks, passChars);
+                let tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                tmf.init(ks);
+                let c = SSLContext.getInstance("TLS");
+                c.init(kmf.getKeyManagers(), tmf.getTrustManagers(), new SecureRandom());
+                c
+            }
+        } catch {
+            case ex: Throwable =>
+                try { fis.close() } catch { case _: Throwable => () };
+                throw ex
+        };
+        try { fis.close() } catch { case _: Throwable => () };
+        ctx
+    }
+
+    def startMockTlsRedisServer(ctx: SSLContext): (SSLServerSocket, AtomicBoolean, AtomicReference[String]) \ IO = {
+        let ssf = ctx.getServerSocketFactory();
+        let ss: SSLServerSocket = unchecked_cast(ssf.createServerSocket(0) as SSLServerSocket);
+        let running = new AtomicBoolean(true);
+        let observedSni = new AtomicReference("");
+        let _ = Thread.ofVirtual().start(new Runnable {
+            def $run(_r: Runnable): Unit \ IO = {
+                def acceptLoop(): Unit \ IO =
+                    if (running.get()) {
+                        try {
+                            let sock = ss.accept();
+                            let _ = Thread.ofVirtual().start(new Runnable {
+                                def $run(_c: Runnable): Unit \ IO = {
+                                    try {
+                                        let sslSock: SSLSocket = unchecked_cast(sock as SSLSocket);
+                                        sslSock.startHandshake();
+                                        let sess = sslSock.getSession();
+                                        try {
+                                            let extSess: ExtendedSSLSession = unchecked_cast(sess as ExtendedSSLSession);
+                                            let names = extSess.getRequestedServerNames();
+                                            if (not Objects.isNull(names) and names.size() > 0) {
+                                                let first: SNIHostName = unchecked_cast(names.get(0) as SNIHostName);
+                                                observedSni.set(first.getAsciiName())
+                                            } else ()
+                                        } catch {
+                                            case _: Throwable => ()
+                                        };
+                                        let bin = new BufferedInputStream(sock.getInputStream());
+                                        let out = sock.getOutputStream();
+                                        match Protocol.readResp(bin) {
+                                            case Ok(_) =>
+                                                region rc { out.write(Vector.toArray(rc, Body.utf8Bytes("+PONG\r\n"))) };
+                                                out.flush()
+                                            case Err(_) => ()
+                                        };
+                                        sock.close()
+                                    } catch {
+                                        case _: Throwable => try { sock.close() } catch { case _: Throwable => () }
+                                    }
+                                }
+                            });
+                            acceptLoop()
+                        } catch {
+                            case _: Throwable => ()
+                        }
+                    } else ();
+                acceptLoop()
+            }
+        });
+        (ss, running, observedSni)
+    }
+
+    @Test
+    def testRedisTlsHostnameVerificationAndSni(): Unit \ {Assert, IO} = {
+        let tmpDir = System.getProperty("java.io.tmpdir");
+        let stamp = System.nanoTime();
+        let wrongP12 = new JFile(tmpDir, "weft-redis-wrong-${stamp}.p12");
+        let goodP12 = new JFile(tmpDir, "weft-redis-good-${stamp}.p12");
+        let pass = "redisp12pass";
+        def cleanup(): Unit \ IO = {
+            let _ = try { wrongP12.delete() } catch { case _: Throwable => false };
+            let _ = try { goodP12.delete() } catch { case _: Throwable => false };
+            ()
+        };
+        try {
+            // 1. Trusted CA cert issued for wrong.example MUST be rejected when connecting to 127.0.0.1 or localhost
+            generatePkcs12WithSan("wrong.example", "SAN=DNS:wrong.example", wrongP12, pass);
+            let wrongCtx = buildSelfSignedSslContext(wrongP12, pass);
+            let (wrongServer, wrongRunning, _) = startMockTlsRedisServer(wrongCtx);
+            let wrongPort = wrongServer.getLocalPort();
+            try {
+                let badIpCfg = Redis.make("127.0.0.1", wrongPort)
+                    |> Redis.withSslContext(wrongCtx)
+                    |> Redis.withTimeouts(2000, 2000);
+                assertTrue(Result.isErr(Redis.open(badIpCfg)));
+
+                let badHostCfg = Redis.make("localhost", wrongPort)
+                    |> Redis.withSslContext(wrongCtx)
+                    |> Redis.withTimeouts(2000, 2000);
+                assertTrue(Result.isErr(Redis.open(badHostCfg)))
+            } catch {
+                case ex: Throwable =>
+                    wrongRunning.set(false);
+                    try { wrongServer.close() } catch { case _: Throwable => () };
+                    throw ex
+            };
+            wrongRunning.set(false);
+            try { wrongServer.close() } catch { case _: Throwable => () };
+
+            // 2. Matching SAN cert (IP:127.0.0.1 + DNS:localhost) succeeds and sends SNI for hostname
+            generatePkcs12WithSan("localhost", "SAN=IP:127.0.0.1,DNS:localhost", goodP12, pass);
+            let goodCtx = buildSelfSignedSslContext(goodP12, pass);
+            let (goodServer, goodRunning, observedSni) = startMockTlsRedisServer(goodCtx);
+            let goodPort = goodServer.getLocalPort();
+            try {
+                let goodIpCfg = Redis.make("127.0.0.1", goodPort)
+                    |> Redis.withSslContext(goodCtx)
+                    |> Redis.withTimeouts(2000, 2000);
+                match Redis.open(goodIpCfg) {
+                    case Err(e) => Assert.fail("Expected TLS connection to 127.0.0.1 with matching IP SAN to succeed: ${e}")
+                    case Ok(c)  => Redis.close(c)
+                };
+
+                let goodHostCfg = Redis.make("localhost", goodPort)
+                    |> Redis.withSslContext(goodCtx)
+                    |> Redis.withTimeouts(2000, 2000);
+                match Redis.open(goodHostCfg) {
+                    case Err(e) => Assert.fail("Expected TLS connection to localhost with matching DNS SAN to succeed: ${e}")
+                    case Ok(c)  => Redis.close(c)
+                };
+                assertEq(expected = "localhost", observedSni.get())
+            } catch {
+                case ex: Throwable =>
+                    goodRunning.set(false);
+                    try { goodServer.close() } catch { case _: Throwable => () };
+                    throw ex
+            };
+            goodRunning.set(false);
+            try { goodServer.close() } catch { case _: Throwable => () };
+            cleanup()
+        } catch {
+            case ex: Throwable =>
+                cleanup();
+                throw ex
         }
     }
 

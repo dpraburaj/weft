@@ -189,12 +189,13 @@ pub mod Weft.Sql.Delete {
     }
 
     ///
-    /// Executes `d`, raising `DbError` if no `WHERE` predicate was provided (preventing
+    /// Executes `d`, raising `DbError` if no effective `WHERE` predicate was provided
+    /// (also rejecting tautologies such as `Expr.allOf(Nil)` -> `1 = 1`, preventing
     /// accidental full-table deletes).
     ///
     pub def executeSafe(d: Delete): Int32 \ {Db, DbError} = {
         let Delete.Delete(r) = d;
-        if (List.isEmpty(r#wheres))
+        if (List.isEmpty(r#wheres) or List.forAll(Expr.isTautology, r#wheres))
             DbError.raise(Kind.QueryFailed, "Refusing unfiltered DELETE on '${r#table}': add at least one WHERE predicate or use Delete.execute")
         else
             execute(d)

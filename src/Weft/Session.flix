@@ -43,6 +43,7 @@ pub mod Weft.Session {
             secret                = String,
             previousSecrets       = List[String],
             ttlSeconds            = Int32,
+            maxLifetimeSeconds    = Option[Int32],
             slidingExpiration     = Bool,
             slidingRefreshSeconds = Option[Int32],
             path                  = String,
@@ -67,6 +68,7 @@ pub mod Weft.Session {
             secret                = secret,
             previousSecrets       = Nil,
             ttlSeconds            = 604800,
+            maxLifetimeSeconds    = None,
             slidingExpiration     = false,
             slidingRefreshSeconds = None,
             path                  = "/",
@@ -80,6 +82,7 @@ pub mod Weft.Session {
     pub def secret(cfg: Config): String                = let Config.Config(r) = cfg; r#secret
     pub def previousSecrets(cfg: Config): List[String] = let Config.Config(r) = cfg; r#previousSecrets
     pub def ttlSeconds(cfg: Config): Int32             = let Config.Config(r) = cfg; r#ttlSeconds
+    pub def maxLifetimeSeconds(cfg: Config): Option[Int32] = let Config.Config(r) = cfg; r#maxLifetimeSeconds
     pub def slidingExpiration(cfg: Config): Bool       = let Config.Config(r) = cfg; r#slidingExpiration
     pub def slidingRefreshSeconds(cfg: Config): Int32 =
         let Config.Config(r) = cfg;
@@ -118,7 +121,15 @@ pub mod Weft.Session {
 
     pub def withTtlSeconds(secs: Int32, cfg: Config): Config =
         let Config.Config(r) = cfg;
-        Config.Config({ ttlSeconds = secs | r })
+        Config.Config({ ttlSeconds = Int32.max(1, secs) | r })
+
+    ///
+    /// Sets an absolute maximum session lifetime (in seconds from `createdAtMs`), even when
+    /// `slidingExpiration` is enabled, so a stolen session cannot be renewed indefinitely.
+    ///
+    pub def withMaxLifetimeSeconds(secs: Int32, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ maxLifetimeSeconds = Some(Int32.max(1, secs)) | r })
 
     ///
     /// Enables or disables sliding session expiration. When enabled, active sessions have
@@ -191,7 +202,7 @@ pub mod Weft.Session {
 
     instance ToString[Data] {
         pub def toString(s: Data): String =
-            "SessionData(id=${dataId(s)}, expiresAtMs=${dataExpiresAtMs(s)}, payload=${encodePayload(s)})"
+            "SessionData(id=<redacted>, expiresAtMs=${dataExpiresAtMs(s)}, values=${Map.size(dataValues(s))}, flashes=${Map.size(dataFlashes(s))})"
     }
 
     pub def makeData(
@@ -300,8 +311,24 @@ pub mod Weft.Session {
                 previousSecrets(cfg)
             ));
         let (loadedOpt, rotatedFromOldKey) = match incomingCookieOpt {
-            case Some((sid, needsResign)) => (SessionStore.loadSession(sid, nowMs), needsResign)
-            case None                     => (None, false)
+            case Some((sid, needsResign)) =>
+                match SessionStore.loadSession(sid, nowMs) {
+                    case None => (None, false)
+                    case Some(s) =>
+                        let exceedsAbsolute = match maxLifetimeSeconds(cfg) {
+                            case None => false
+                            case Some(maxSec) =>
+                                let maxMs = Int32.toInt64(maxSec) * 1000i64;
+                                (nowMs - dataCreatedAtMs(s)) >= maxMs
+                        };
+                        if (exceedsAbsolute) {
+                            SessionStore.deleteSession(sid);
+                            (None, false)
+                        } else {
+                            (Some(s), needsResign)
+                        }
+                }
+            case None => (None, false)
         };
 
         region rc {
@@ -370,6 +397,7 @@ pub mod Weft.Session {
                     };
                     let newId = Random.tokenBase64Url(32);
                     Ref.put(Some(newId), idRef);
+                    Ref.put(Clock.now(), createdAtRef);
                     Ref.put(true, dirtyRef);
                     Ref.put(false, destroyedRef);
                     k(newId)
@@ -431,18 +459,47 @@ pub mod Weft.Session {
                         case None      => Random.tokenBase64Url(32)
                     };
                     let saveNow = Clock.now();
+                    let createdAt = Ref.get(createdAtRef);
                     let ttlMs = Int32.toInt64(ttlSeconds(cfg)) * 1000i64;
-                    let data = makeData(
-                        finalId,
-                        Ref.get(valuesRef),
-                        Ref.get(flashesRef),
-                        saveNow + ttlMs,
-                        Ref.get(createdAtRef),
-                        saveNow
-                    );
-                    SessionStore.saveSession(data);
-                    let cookie = buildSessionCookie(cfg, finalId);
-                    Response.withCookie(cookie, res)
+                    let rawExpiresAt = saveNow + ttlMs;
+                    let clampedExpiresAt = match maxLifetimeSeconds(cfg) {
+                        case None         => rawExpiresAt
+                        case Some(maxSec) =>
+                            let absCap = createdAt + Int32.toInt64(maxSec) * 1000i64;
+                            Int64.min(rawExpiresAt, absCap)
+                    };
+                    if (clampedExpiresAt <= saveNow) {
+                        SessionStore.deleteSession(finalId);
+                        let expired = buildExpiredCookie(cfg);
+                        Response.withCookie(expired, res)
+                    } else {
+                        let data = makeData(
+                            finalId,
+                            Ref.get(valuesRef),
+                            Ref.get(flashesRef),
+                            clampedExpiresAt,
+                            createdAt,
+                            saveNow
+                        );
+                        let isUpdatingExisting = match loadedOpt {
+                            case Some(orig) => dataId(orig) == finalId
+                            case None       => false
+                        };
+                        let persisted = if (isUpdatingExisting) {
+                            // Update in-place only if still present; prevents resurrecting a concurrently destroyed/rotated session
+                            SessionStore.updateSession(data)
+                        } else {
+                            SessionStore.saveSession(data);
+                            true
+                        };
+                        if (persisted) {
+                            let remSecs = Int64.clampToInt32(min = 1, max = ttlSeconds(cfg), (clampedExpiresAt - saveNow + 999i64) / 1000i64);
+                            let cookie = buildSessionCookieWithMaxAge(cfg, finalId, remSecs);
+                            Response.withCookie(cookie, res)
+                        } else {
+                            res
+                        }
+                    }
                 } else if (rotatedFromOldKey) {
                     // Transparently re-sign cookie with primary secret without rewriting the store
                     match Ref.get(idRef) {
@@ -522,10 +579,13 @@ pub mod Weft.Session {
 
     // --- Internal Cookie Builders ---
 
-    def buildSessionCookie(cfg: Config, sessionId: String): Cookie = {
+    def buildSessionCookie(cfg: Config, sessionId: String): Cookie =
+        buildSessionCookieWithMaxAge(cfg, sessionId, ttlSeconds(cfg))
+
+    def buildSessionCookieWithMaxAge(cfg: Config, sessionId: String, maxAgeSecs: Int32): Cookie = {
         let c0 = Cookie.makeSigned(secret(cfg), cookieName(cfg), sessionId)
             |> Cookie.withPath(path(cfg))
-            |> Cookie.withMaxAge(ttlSeconds(cfg))
+            |> Cookie.withMaxAge(Int32.max(1, maxAgeSecs))
             |> Cookie.withHttpOnly(httpOnly(cfg))
             |> Cookie.withSecure(secure(cfg))
             |> Cookie.withSameSite(sameSite(cfg));

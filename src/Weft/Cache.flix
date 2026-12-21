@@ -4,14 +4,19 @@ pub mod Weft.Cache {
     use Weft.Cache.Memory
     use Weft.Db
     use Weft.DbError
-    use Weft.Internal.SyncCell
     use Weft.Json
     use Weft.Migration
     use Weft.Random
     use Weft.Row
     use Weft.SqlValue
 
+    import java.lang.{Object => JObject}
     import java.lang.Throwable
+    import java.util.Comparator
+    import java.util.Objects
+    import java.util.PriorityQueue
+    import java.util.concurrent.ConcurrentHashMap
+    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Algebraic effect for key-value caching with TTLs, `remember` compute-on-miss,
@@ -25,6 +30,7 @@ pub mod Weft.Cache {
     pub eff Cache {
         def getRaw(key: String, nowMs: Int64): Option[String]
         def putRaw(key: String, value: String, expiresAtMs: Option[Int64]): Unit
+        def pullRaw(key: String, nowMs: Int64): Option[String]
         def forget(key: String): Unit
         def clear(): Unit
         def pruneExpired(nowMs: Int64): Int32
@@ -34,13 +40,24 @@ pub mod Weft.Cache {
 
     ///
     /// Thread-safe concurrent in-memory cache and lock store for virtual-thread servers.
+    /// Backed by `ConcurrentHashMap` (O(1) lock-free reads) + lazy min-heaps for O(log N)
+    /// earliest-expiry eviction across both cache entries and distributed locks.
     ///
     pub enum Memory {
-        case Memory(
-            Int32,
-            SyncCell[(Map[String, (String, Option[Int64])], Map[String, (String, Int64)])]
-        )
+        case Memory({
+            maxEntries = Int32,
+            entries    = ConcurrentHashMap[String, JObject],
+            entryHeap  = PriorityQueue[JObject],
+            locks      = ConcurrentHashMap[String, JObject],
+            lockHeap   = PriorityQueue[JObject],
+            writeLock  = ReentrantLock
+        })
     }
+
+    def saturatingAddInt64(a: Int64, b: Int64): Int64 =
+        if (b > 0i64 and a > Int64.maxValue() - b) Int64.maxValue()
+        else if (b < 0i64 and a < Int64.minValue() - b) Int64.minValue()
+        else a + b
 
     // --- Ergonomic String / JSON Helpers ---
 
@@ -60,7 +77,7 @@ pub mod Weft.Cache {
     /// Stores `value` under `key` for `ttlMs` milliseconds.
     ///
     pub def put(key: String, value: String, ttlMs: Int64): Unit \ {Cache, Clock} = {
-        let expiresAt = Clock.now() + Int64.max(1i64, ttlMs);
+        let expiresAt = saturatingAddInt64(Clock.now(), Int64.max(1i64, ttlMs));
         Cache.putRaw(key, value, Some(expiresAt))
     }
 
@@ -71,13 +88,11 @@ pub mod Weft.Cache {
         Cache.putRaw(key, value, None)
 
     ///
-    /// Retrieves and immediately removes `key` from the cache (like Laravel's `Cache::pull`).
+    /// Atomically retrieves and immediately removes `key` from the cache (like Laravel's `Cache::pull`).
+    /// Safe for single-use tokens, OTPs, and magic links under concurrency.
     ///
-    pub def pull(key: String): Option[String] \ {Cache, Clock} = {
-        let v = get(key);
-        if (Option.nonEmpty(v)) Cache.forget(key) else ();
-        v
-    }
+    pub def pull(key: String): Option[String] \ {Cache, Clock} =
+        Cache.pullRaw(key, Clock.now())
 
     ///
     /// Returns the cached value for `key` if present, otherwise computes it via `compute`,
@@ -143,7 +158,7 @@ pub mod Weft.Cache {
     ///
     pub def tryLock(name: String, owner: String, ttlMs: Int64): Bool \ {Cache, Clock} = {
         let now = Clock.now();
-        Cache.acquireLock(name, owner, now + Int64.max(1i64, ttlMs), now)
+        Cache.acquireLock(name, owner, saturatingAddInt64(now, Int64.max(1i64, ttlMs)), now)
     }
 
     ///
@@ -258,6 +273,17 @@ pub mod Weft.Cache {
         }
     }
 
+    def stepPullRaw(key: String, nowMs: Int64, state: CacheState): (Option[String], CacheState) = {
+        let (entries, locks) = state;
+        match Map.get(key, entries) {
+            case None => (None, state)
+            case Some((v, expOpt)) =>
+                let nextState = (Map.remove(key, entries), locks);
+                if (isExpiredOpt(nowMs, expOpt)) (None, nextState)
+                else (Some(v), nextState)
+        }
+    }
+
     def stepPutRaw(
         maxEntriesOpt: Option[Int32],
         key: String,
@@ -331,6 +357,7 @@ pub mod Weft.Cache {
             } with handler Cache {
                 def getRaw(key, nowMs, k)                 = k(modifyRef(stateRef, s -> stepGetRaw(key, nowMs, s)))
                 def putRaw(key, value, expOpt, k)         = k(modifyRef(stateRef, s -> stepPutRaw(None, key, value, expOpt, s)))
+                def pullRaw(key, nowMs, k)                = k(modifyRef(stateRef, s -> stepPullRaw(key, nowMs, s)))
                 def forget(key, k)                        = k(modifyRef(stateRef, s -> stepForget(key, s)))
                 def clear(k)                              = k(modifyRef(stateRef, stepClear))
                 def pruneExpired(nowMs, k)                = k(modifyRef(stateRef, s -> stepPruneExpired(nowMs, s)))
@@ -341,6 +368,147 @@ pub mod Weft.Cache {
 
     // --- 2. Thread-Safe Concurrent In-Memory Backend ---
 
+    def makeExpiryHeap(): PriorityQueue[JObject] \ IO = {
+        let cmp = new Comparator[JObject] {
+            def compare(_this: Comparator[JObject], a: JObject, b: JObject): Int32 = {
+                let (expA, _): (Int64, String) = unchecked_cast(a as (Int64, String));
+                let (expB, _): (Int64, String) = unchecked_cast(b as (Int64, String));
+                if (expA < expB) -1 else if (expA > expB) 1 else 0
+            }
+        };
+        new PriorityQueue(16, cmp)
+    }
+
+    def expirySortKey(expOpt: Option[Int64]): Int64 = match expOpt {
+        case Some(exp) => exp
+        case None      => Int64.maxValue()
+    }
+
+    def evictEntriesLocked(
+        maxEntries: Int32,
+        entries: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        def loop(): Unit \ IO =
+            if (entries.size() < maxEntries) ()
+            else {
+                let top = heap.poll();
+                if (Objects.isNull(top)) ()
+                else {
+                    let (expKey, k): (Int64, String) = unchecked_cast(top as (Int64, String));
+                    let curRaw = entries.get(k);
+                    if (Objects.isNull(curRaw)) {
+                        loop()
+                    } else {
+                        let (_, curExpOpt): (String, Option[Int64]) = unchecked_cast(curRaw as (String, Option[Int64]));
+                        if (expirySortKey(curExpOpt) != expKey) {
+                            loop()
+                        } else {
+                            let _ = entries.remove(k, curRaw);
+                            loop()
+                        }
+                    }
+                }
+            };
+        loop()
+    }
+
+    def compactEntryHeapLocked(
+        maxEntries: Int32,
+        entries: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        let limit = Int32.max(128, maxEntries * 2 + 64);
+        if (heap.size() > limit) {
+            heap.clear();
+            let iter = entries.entrySet().iterator();
+            def loop(): Unit \ IO =
+                if (iter.hasNext()) {
+                    let e = iter.next();
+                    let k = e.getKey();
+                    let (_, expOpt): (String, Option[Int64]) = unchecked_cast(e.getValue() as (String, Option[Int64]));
+                    let pair: (Int64, String) = (expirySortKey(expOpt), k);
+                    let _ = heap.offer(unchecked_cast(pair as JObject));
+                    loop()
+                } else ();
+            loop()
+        } else ()
+    }
+
+    def evictLocksLocked(
+        maxLocks: Int32,
+        nowMs: Int64,
+        locks: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        def popExpired(): Unit \ IO = {
+            let top = heap.peek();
+            if (Objects.isNull(top)) ()
+            else {
+                let (exp, name): (Int64, String) = unchecked_cast(top as (Int64, String));
+                let curRaw = locks.get(name);
+                if (Objects.isNull(curRaw)) {
+                    let _ = heap.poll();
+                    popExpired()
+                } else {
+                    let (_, curExp): (String, Int64) = unchecked_cast(curRaw as (String, Int64));
+                    if (curExp != exp) {
+                        let _ = heap.poll();
+                        popExpired()
+                    } else if (exp <= nowMs) {
+                        let _ = heap.poll();
+                        let _ = locks.remove(name, curRaw);
+                        popExpired()
+                    } else ()
+                }
+            }
+        };
+        popExpired();
+        def evictOldest(): Unit \ IO =
+            if (locks.size() < maxLocks) ()
+            else {
+                let top = heap.poll();
+                if (Objects.isNull(top)) ()
+                else {
+                    let (exp, name): (Int64, String) = unchecked_cast(top as (Int64, String));
+                    let curRaw = locks.get(name);
+                    if (Objects.isNull(curRaw)) {
+                        evictOldest()
+                    } else {
+                        let (_, curExp): (String, Int64) = unchecked_cast(curRaw as (String, Int64));
+                        if (curExp != exp) evictOldest()
+                        else {
+                            let _ = locks.remove(name, curRaw);
+                            evictOldest()
+                        }
+                    }
+                }
+            };
+        evictOldest()
+    }
+
+    def compactLockHeapLocked(
+        maxLocks: Int32,
+        locks: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        let limit = Int32.max(128, maxLocks * 2 + 64);
+        if (heap.size() > limit) {
+            heap.clear();
+            let iter = locks.entrySet().iterator();
+            def loop(): Unit \ IO =
+                if (iter.hasNext()) {
+                    let e = iter.next();
+                    let name = e.getKey();
+                    let (_, exp): (String, Int64) = unchecked_cast(e.getValue() as (String, Int64));
+                    let pair: (Int64, String) = (exp, name);
+                    let _ = heap.offer(unchecked_cast(pair as JObject));
+                    loop()
+                } else ();
+            loop()
+        } else ()
+    }
+
     ///
     /// Creates a new thread-safe bounded `Cache.Memory` (default capacity: 100,000 entries)
     /// for virtual-thread servers.
@@ -349,27 +517,191 @@ pub mod Weft.Cache {
         makeInMemoryWithCapacity(100000)
 
     ///
-    /// Creates a thread-safe `Cache.Memory` bounded to at most `maxEntries` cached keys,
-    /// pruning expired keys and evicting an entry when capacity is reached.
+    /// Creates a thread-safe `Cache.Memory` bounded to at most `maxEntries` cached keys
+    /// (and `maxEntries` lock entries), evicting earliest-expiring keys in O(log N) when full.
     ///
     pub def makeInMemoryWithCapacity(maxEntries: Int32): Memory \ IO =
-        Memory.Memory(Int32.max(1, maxEntries), SyncCell.make((Map.empty(), Map.empty())))
+        Memory.Memory({
+            maxEntries = Int32.max(1, maxEntries),
+            entries    = new ConcurrentHashMap(),
+            entryHeap  = makeExpiryHeap(),
+            locks      = new ConcurrentHashMap(),
+            lockHeap   = makeExpiryHeap(),
+            writeLock  = new ReentrantLock()
+        })
 
     ///
     /// Handles `Cache` against a shared thread-safe `Cache.Memory`.
     ///
     pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - Cache) + IO = {
-        let Memory.Memory(maxEntries, cell) = store;
+        let Memory.Memory(m) = store;
+        let maxEntries = m#maxEntries;
+        let entries = m#entries;
+        let entryHeap = m#entryHeap;
+        let locks = m#locks;
+        let lockHeap = m#lockHeap;
+        let writeLock = m#writeLock;
         run {
             f()
         } with handler Cache {
-            def getRaw(key, nowMs, k)                 = k(SyncCell.modify(cell, s -> stepGetRaw(key, nowMs, s)))
-            def putRaw(key, value, expOpt, k)         = k(SyncCell.modify(cell, s -> stepPutRaw(Some(maxEntries), key, value, expOpt, s)))
-            def forget(key, k)                        = k(SyncCell.modify(cell, s -> stepForget(key, s)))
-            def clear(k)                              = k(SyncCell.modify(cell, stepClear))
-            def pruneExpired(nowMs, k)                = k(SyncCell.modify(cell, s -> stepPruneExpired(nowMs, s)))
-            def acquireLock(name, owner, exp, now, k) = k(SyncCell.modify(cell, s -> stepAcquireLock(name, owner, exp, now, s)))
-            def releaseLock(name, owner, k)           = k(SyncCell.modify(cell, s -> stepReleaseLock(name, owner, s)))
+            def getRaw(key, nowMs, k) = {
+                let raw = entries.get(key);
+                let res = if (Objects.isNull(raw)) {
+                    None
+                } else {
+                    let (v, expOpt): (String, Option[Int64]) = unchecked_cast(raw as (String, Option[Int64]));
+                    if (isExpiredOpt(nowMs, expOpt)) {
+                        let _ = entries.remove(key, raw);
+                        None
+                    } else {
+                        Some(v)
+                    }
+                };
+                k(res)
+            }
+            def putRaw(key, value, expOpt, k) = {
+                writeLock.lock();
+                try {
+                    if (not entries.containsKey(key) and entries.size() >= maxEntries)
+                        evictEntriesLocked(maxEntries, entries, entryHeap)
+                    else ();
+                    let entry: (String, Option[Int64]) = (value, expOpt);
+                    let _ = entries.put(key, unchecked_cast(entry as JObject));
+                    let pair: (Int64, String) = (expirySortKey(expOpt), key);
+                    let _ = entryHeap.offer(unchecked_cast(pair as JObject));
+                    compactEntryHeapLocked(maxEntries, entries, entryHeap)
+                } catch {
+                    case ex: Throwable =>
+                        writeLock.unlock();
+                        throw ex
+                };
+                writeLock.unlock();
+                k()
+            }
+            def pullRaw(key, nowMs, k) = {
+                // Atomic single-step remove on ConcurrentHashMap!
+                let raw = entries.remove(key);
+                let res = if (Objects.isNull(raw)) {
+                    None
+                } else {
+                    let (v, expOpt): (String, Option[Int64]) = unchecked_cast(raw as (String, Option[Int64]));
+                    if (isExpiredOpt(nowMs, expOpt)) None else Some(v)
+                };
+                k(res)
+            }
+            def forget(key, k) = {
+                let _ = entries.remove(key);
+                k()
+            }
+            def clear(k) = {
+                writeLock.lock();
+                try {
+                    entries.clear();
+                    entryHeap.clear();
+                    locks.clear();
+                    lockHeap.clear()
+                } catch {
+                    case ex: Throwable =>
+                        writeLock.unlock();
+                        throw ex
+                };
+                writeLock.unlock();
+                k()
+            }
+            def pruneExpired(nowMs, k) = {
+                writeLock.lock();
+                let removed = try {
+                    def pruneMap(
+                        map: ConcurrentHashMap[String, JObject],
+                        heap: PriorityQueue[JObject],
+                        checkExp: JObject -> Bool
+                    ): Int32 \ IO = {
+                        def popLoop(acc: Int32): Int32 \ IO = {
+                            let top = heap.peek();
+                            if (Objects.isNull(top)) acc
+                            else {
+                                let (exp, keyStr): (Int64, String) = unchecked_cast(top as (Int64, String));
+                                if (exp > nowMs) acc
+                                else {
+                                    let _ = heap.poll();
+                                    let curRaw = map.get(keyStr);
+                                    if (not Objects.isNull(curRaw) and checkExp(curRaw)) {
+                                        let removedNow = map.remove(keyStr, curRaw);
+                                        popLoop(if (removedNow) acc + 1 else acc)
+                                    } else {
+                                        popLoop(acc)
+                                    }
+                                }
+                            }
+                        };
+                        popLoop(0)
+                    };
+                    let r1 = pruneMap(entries, entryHeap, raw -> {
+                        let (_, expOpt): (String, Option[Int64]) = unchecked_cast(raw as (String, Option[Int64]));
+                        isExpiredOpt(nowMs, expOpt)
+                    });
+                    let r2 = pruneMap(locks, lockHeap, raw -> {
+                        let (_, exp): (String, Int64) = unchecked_cast(raw as (String, Int64));
+                        nowMs >= exp
+                    });
+                    r1 + r2
+                } catch {
+                    case ex: Throwable =>
+                        writeLock.unlock();
+                        throw ex
+                };
+                writeLock.unlock();
+                k(removed)
+            }
+            def acquireLock(name, owner, exp, now, k) = {
+                writeLock.lock();
+                let acquired = try {
+                    let curRaw = locks.get(name);
+                    let blocked = if (Objects.isNull(curRaw)) false else {
+                        let (curOwner, curExp): (String, Int64) = unchecked_cast(curRaw as (String, Int64));
+                        now < curExp and curOwner != owner
+                    };
+                    if (blocked) {
+                        false
+                    } else {
+                        if (Objects.isNull(curRaw) and locks.size() >= maxEntries)
+                            evictLocksLocked(maxEntries, now, locks, lockHeap)
+                        else ();
+                        let rec: (String, Int64) = (owner, exp);
+                        let _ = locks.put(name, unchecked_cast(rec as JObject));
+                        let pair: (Int64, String) = (exp, name);
+                        let _ = lockHeap.offer(unchecked_cast(pair as JObject));
+                        compactLockHeapLocked(maxEntries, locks, lockHeap);
+                        true
+                    }
+                } catch {
+                    case ex: Throwable =>
+                        writeLock.unlock();
+                        throw ex
+                };
+                writeLock.unlock();
+                k(acquired)
+            }
+            def releaseLock(name, owner, k) = {
+                writeLock.lock();
+                let released = try {
+                    let curRaw = locks.get(name);
+                    if (Objects.isNull(curRaw)) false
+                    else {
+                        let (curOwner, _): (String, Int64) = unchecked_cast(curRaw as (String, Int64));
+                        if (curOwner == owner) {
+                            let _ = locks.remove(name, curRaw);
+                            true
+                        } else false
+                    }
+                } catch {
+                    case ex: Throwable =>
+                        writeLock.unlock();
+                        throw ex
+                };
+                writeLock.unlock();
+                k(released)
+            }
         }
     }
 
@@ -419,7 +751,10 @@ pub mod Weft.Cache {
                     case None => k(None)
                     case Some((v, expOpt)) =>
                         if (isExpiredOpt(nowMs, expOpt)) {
-                            let _ = Db.execute("DELETE FROM _weft_cache WHERE key = ?", SqlValue.text(key) :: Nil);
+                            let _ = Db.execute(
+                                "DELETE FROM _weft_cache WHERE key = ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?",
+                                SqlValue.text(key) :: SqlValue.int64(nowMs) :: Nil
+                            );
                             k(None)
                         } else {
                             k(Some(v))
@@ -433,6 +768,20 @@ pub mod Weft.Cache {
                     SqlValue.text(key) :: SqlValue.text(value) :: SqlValue.optionalInt64(expOpt) :: Nil
                 );
                 k()
+            }
+            def pullRaw(key, nowMs, k) = {
+                // Single atomic DELETE ... RETURNING supported by SQLite 3.35+ and PostgreSQL
+                let rowOpt = Db.writeQueryOneMap(
+                    "DELETE FROM _weft_cache WHERE key = ? RETURNING value, expires_at_ms",
+                    SqlValue.text(key) :: Nil,
+                    row -> (Row.requireString("value", row), Row.optionalInt64("expires_at_ms", row))
+                );
+                let out = match rowOpt {
+                    case None => None
+                    case Some((v, expOpt)) =>
+                        if (isExpiredOpt(nowMs, expOpt)) None else Some(v)
+                };
+                k(out)
             }
             def forget(key, k) = {
                 let _ = Db.execute("DELETE FROM _weft_cache WHERE key = ?", SqlValue.text(key) :: Nil);

@@ -91,6 +91,33 @@ pub mod Weft.Cookie {
         Crypto.verifySignedValueRotating(primarySecret, previousSecrets, rawValue)
 
     ///
+    /// Creates an HMAC-SHA256 signed `Cookie` bound to `name` via domain separation
+    /// (`Crypto.signValueForPurpose(secret, "cookie:${name}", value)`), preventing
+    /// cross-cookie value substitution (e.g. replaying a signed `email` cookie as `role`).
+    /// Verify with `Cookie.verifySignedForName` or `Req.signedCookie` / `Req.signedCookieScoped`.
+    ///
+    pub def makeSignedScoped(secret: String, name: String, value: String): Cookie =
+        make(name, Crypto.signValueForPurpose(secret, "cookie:${name}", value))
+
+    ///
+    /// Verifies a cookie-name-bound signed value produced by `Cookie.makeSignedScoped`.
+    ///
+    pub def verifySignedForName(secret: String, name: String, rawValue: String): Option[String] =
+        Crypto.verifySignedValueForPurpose(secret, "cookie:${name}", rawValue)
+
+    ///
+    /// Verifies a cookie-name-bound signed value against `primarySecret` and `previousSecrets`
+    /// for zero-downtime key rotation, returning `Some((value, needsResign))`.
+    ///
+    pub def verifySignedForNameRotating(
+        primarySecret: String,
+        previousSecrets: List[String],
+        name: String,
+        rawValue: String
+    ): Option[(String, Bool)] =
+        Crypto.verifySignedValueForPurposeRotating(primarySecret, previousSecrets, "cookie:${name}", rawValue)
+
+    ///
     /// Creates an expired cookie to instruct the client to delete it.
     ///
     pub def expired(name: String): Cookie =
@@ -157,7 +184,9 @@ pub mod Weft.Cookie {
             |> String.replace({src = ";"}, {dst = ""})
 
     ///
-    /// Parses an incoming `Cookie` header (`"a=1; b=2"`) into a `Map[String, String]`.
+    /// Parses an incoming `Cookie` header (`"a=1; b=2"`) into a `Map[String, String]`
+    /// using RFC 6265 first-wins semantics (more-specific path cookies come first and
+    /// cannot be overwritten by later duplicate cookie names).
     ///
     pub def parseHeader(headerVal: String): Map[String, String] =
         if (String.isEmpty(String.trim(headerVal)))
@@ -170,18 +199,19 @@ pub mod Weft.Cookie {
                         case Some(idx) =>
                             let k = String.trim(String.sliceLeft({end = idx}, trimmed));
                             let v = String.trim(String.sliceRight({start = idx + 1}, trimmed));
-                            if (String.isEmpty(k)) acc else Map.insert(k, v, acc)
+                            if (String.isEmpty(k) or Map.memberOf(k, acc)) acc
+                            else Map.insert(k, v, acc)
                         case None => acc
                     }
                 }, Map.empty())
 
     ///
     /// Parses and merges multiple incoming `Cookie` header values (per RFC 9113 HTTP/2,
-    /// clients may split cookies across multiple `cookie` header fields).
+    /// clients may split cookies across multiple `cookie` header fields) using first-wins semantics.
     ///
     pub def parseHeaders(headerVals: List[String]): Map[String, String] =
         List.foldLeft(
-            (acc, hv) -> Map.unionWith((_, v2) -> v2, acc, parseHeader(hv)),
+            (acc, hv) -> Map.unionWith((v1, _) -> v1, acc, parseHeader(hv)),
             Map.empty(),
             headerVals
         )

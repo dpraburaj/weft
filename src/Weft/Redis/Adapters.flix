@@ -24,6 +24,10 @@ pub mod Weft.Redis.Adapters {
         let lockKey = k -> "${pfx}:lock:${k}";
         let unlockScript =
             "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+        let renewScript =
+            "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
+        let pullScript =
+            "local v = redis.call('get', KEYS[1]); if v then redis.call('del', KEYS[1]) end; return v";
         run {
             f()
         } with handler Cache {
@@ -38,6 +42,23 @@ pub mod Weft.Redis.Adapters {
                     case Some(expMs) => Redis.setPxAt(client, dataKey(key), value, expMs)
                 };
                 k()
+            }
+            def pullRaw(key, _nowMs, k) = {
+                let dk = dataKey(key);
+                let out = match Redis.command(client, "EVAL" :: pullScript :: "1" :: dk :: Nil) {
+                    case Ok(RespValue.BulkString(s))   => Some(s)
+                    case Ok(RespValue.SimpleString(s)) => Some(s)
+                    case Ok(RespValue.Null)            => None
+                    case Ok(RespValue.Error(msg)) if isEvalUnsupported(msg) =>
+                        match Redis.get(client, dk) {
+                            case Ok(Some(v)) =>
+                                let _ = Redis.del(client, dk);
+                                Some(v)
+                            case _ => None
+                        }
+                    case _ => None
+                };
+                k(out)
             }
             def forget(key, k) = {
                 let _ = Redis.del(client, dataKey(key));
@@ -56,12 +77,10 @@ pub mod Weft.Redis.Adapters {
                 let acquired = match Redis.setNxPx(client, lk, owner, ttl) {
                     case Ok(true) => true
                     case Ok(false) =>
-                        // Allow lock owner to renew its own active lease
-                        match Redis.get(client, lk) {
-                            case Ok(Some(curOwner)) if curOwner == owner =>
-                                let _ = Redis.setPx(client, lk, owner, ttl);
-                                true
-                            case _ => false
+                        // Atomically renew own active lease via Lua (never GET+SET race!)
+                        match Redis.command(client, "EVAL" :: renewScript :: "1" :: lk :: owner :: "${ttl}" :: Nil) {
+                            case Ok(RespValue.Integer(n)) => n > 0i64
+                            case _                        => false
                         }
                     case Err(_) => false
                 };
@@ -71,8 +90,8 @@ pub mod Weft.Redis.Adapters {
                 let lk = lockKey(name);
                 let released = match Redis.command(client, "EVAL" :: unlockScript :: "1" :: lk :: owner :: Nil) {
                     case Ok(RespValue.Integer(n)) => n > 0i64
-                    case _ =>
-                        // Fallback if server disables EVAL
+                    case Ok(RespValue.Error(msg)) if isEvalUnsupported(msg) =>
+                        // Only fall back when Redis explicitly disables EVAL (never on timeout/IO error!)
                         match Redis.get(client, lk) {
                             case Ok(Some(cur)) if cur == owner =>
                                 match Redis.del(client, lk) {
@@ -81,6 +100,7 @@ pub mod Weft.Redis.Adapters {
                                 }
                             case _ => false
                         }
+                    case _ => false
                 };
                 k(released)
             }
@@ -117,6 +137,15 @@ pub mod Weft.Redis.Adapters {
                 let _ = Redis.setPx(client, sessKey(Session.dataId(session)), encoded, ttlMs);
                 k()
             }
+            def updateSession(session, k) = {
+                let ttlMs = Int64.max(1000i64, Session.dataExpiresAtMs(session) - Session.dataUpdatedAtMs(session));
+                let encoded = encodeSessionEnvelope(session);
+                let updated = match Redis.setPxXx(client, sessKey(Session.dataId(session)), encoded, ttlMs) {
+                    case Ok(flag) => flag
+                    case Err(_)   => false
+                };
+                k(updated)
+            }
             def deleteSession(id, k) = {
                 let _ = Redis.del(client, sessKey(id));
                 k()
@@ -137,6 +166,12 @@ pub mod Weft.Redis.Adapters {
     ): a \ (ef - RateLimiter) + IO = {
         let pfx = if (String.isEmpty(keyPrefix)) "weft" else keyPrefix;
         let rlKey = k -> "${pfx}:rl:${k}";
+        let hitScript =
+            "local c = redis.call('incr', KEYS[1]); " +
+            "if c == 1 then redis.call('pexpire', KEYS[1], ARGV[1]) end; " +
+            "local t = redis.call('pttl', KEYS[1]); " +
+            "if t < 0 then redis.call('pexpire', KEYS[1], ARGV[1]); t = tonumber(ARGV[1]) end; " +
+            "return {c, t}";
         run {
             f()
         } with handler RateLimiter {
@@ -144,9 +179,17 @@ pub mod Weft.Redis.Adapters {
                 let safeMax = Int32.max(1, maxReqs);
                 let safeWin = Int64.max(1i64, windowMs);
                 let rk = rlKey(key);
-                let decision = match Redis.incr(client, rk) {
+                let mkDecision = (hits64, ttlRem) -> {
+                    let safeTtl = Int64.max(1i64, ttlRem);
+                    let resetAt = nowMs + safeTtl;
+                    let hits = Int64.clampToInt32(min = 0, max = 2147483647, hits64);
+                    if (hits <= safeMax)
+                        RateLimiter.makeDecision(true, safeMax, safeMax - hits, resetAt, 0i64)
+                    else
+                        RateLimiter.makeDecision(false, safeMax, 0, resetAt, safeTtl)
+                };
+                let fallbackIncr = () -> match Redis.incr(client, rk) {
                     case Err(_) =>
-                        // Fail open on transient Redis outage rather than taking down traffic
                         RateLimiter.makeDecision(true, safeMax, safeMax - 1, nowMs + safeWin, 0i64)
                     case Ok(hits64) =>
                         let ttlRem = if (hits64 == 1i64) {
@@ -160,12 +203,19 @@ pub mod Weft.Redis.Adapters {
                                     safeWin
                             }
                         };
-                        let resetAt = nowMs + ttlRem;
-                        let hits = Int64.clampToInt32(min = 0, max = 2147483647, hits64);
-                        if (hits <= safeMax)
-                            RateLimiter.makeDecision(true, safeMax, safeMax - hits, resetAt, 0i64)
-                        else
-                            RateLimiter.makeDecision(false, safeMax, 0, resetAt, ttlRem)
+                        mkDecision(hits64, ttlRem)
+                };
+                let decision = match Redis.command(client, "EVAL" :: hitScript :: "1" :: rk :: "${safeWin}" :: Nil) {
+                    case Ok(RespValue.Array(RespValue.Integer(hits64) :: RespValue.Integer(ttlRem) :: Nil)) =>
+                        mkDecision(hits64, ttlRem)
+                    case Ok(RespValue.Error(msg)) if isEvalUnsupported(msg) =>
+                        fallbackIncr()
+                    case Ok(RespValue.Integer(0i64)) =>
+                        // Lightweight mock servers that stub unrecognized EVAL with :0
+                        fallbackIncr()
+                    case _ =>
+                        // Fail open on transient Redis outage rather than taking down traffic
+                        RateLimiter.makeDecision(true, safeMax, safeMax - 1, nowMs + safeWin, 0i64)
                 };
                 k(decision)
             }
@@ -211,6 +261,15 @@ pub mod Weft.Redis.Adapters {
                 }
             def subscriberCount(_topic, k) = k(0)
         }
+
+    // --- Internal Helpers ---
+
+    def isEvalUnsupported(errMsg: String): Bool = {
+        let low = String.toLowerCase(errMsg);
+        String.contains({substr = "unknown command"}, low) or
+        String.contains({substr = "not allowed"}, low) or
+        String.contains({substr = "noscript"}, low)
+    }
 
     // --- Internal Session Envelope Codec ---
 

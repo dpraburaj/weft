@@ -65,7 +65,11 @@ pub mod Weft.Json {
         case Json.JBool(true)  => StringBuilder.appendString("true", sb)
         case Json.JBool(false) => StringBuilder.appendString("false", sb)
         case Json.JInt(i)      => StringBuilder.appendString("${i}", sb)
-        case Json.JFloat(f)    => StringBuilder.appendString("${f}", sb)
+        case Json.JFloat(f)    =>
+            if (Float64.isNan(f) or Float64.isInfinite(f))
+                StringBuilder.appendString("null", sb)
+            else
+                StringBuilder.appendString("${f}", sb)
         case Json.JString(s)   => appendQuotedString(sb, s)
         case Json.JArray(xs)   =>
             StringBuilder.append('[', sb);
@@ -520,6 +524,8 @@ pub mod Weft.Json {
             let token = String.slice({start = i0}, {end = endIdx}, s);
             if (isFloat)
                 match Float64.fromString(token) {
+                    case Some(f) if Float64.isNan(f) or Float64.isInfinite(f) =>
+                        Err("Number '${token}' out of finite IEEE-754 range at position ${i0}")
                     case Some(f) => Ok((Json.JFloat(f), endIdx))
                     case None    => Err("Invalid number '${token}' at position ${i0}")
                 }
@@ -527,6 +533,8 @@ pub mod Weft.Json {
                 match Int64.fromString(token) {
                     case Some(n) => Ok((Json.JInt(n), endIdx))
                     case None    => match Float64.fromString(token) {
+                        case Some(f) if Float64.isNan(f) or Float64.isInfinite(f) =>
+                            Err("Number '${token}' out of finite IEEE-754 range at position ${i0}")
                         case Some(f) => Ok((Json.JFloat(f), endIdx))
                         case None    => Err("Invalid number '${token}' at position ${i0}")
                     }

@@ -3,9 +3,10 @@ pub mod Weft.PubSub {
     use Weft.PubSub.Memory
 
     import java.util.Objects
-    import java.lang.Exception
+    import java.lang.Throwable
     import java.util.concurrent.ConcurrentHashMap
     import java.util.concurrent.atomic.AtomicLong
+    import java.util.concurrent.locks.ReentrantLock
 
     ///
     /// Algebraic effect for real-time topic Publish/Subscribe messaging
@@ -27,7 +28,8 @@ pub mod Weft.PubSub {
     pub enum Memory {
         case Memory(
             ConcurrentHashMap[String, ConcurrentHashMap[String, String -> Unit \ IO]],
-            AtomicLong
+            AtomicLong,
+            ReentrantLock
         )
     }
 
@@ -62,59 +64,69 @@ pub mod Weft.PubSub {
     /// Creates a thread-safe concurrent in-memory `PubSub.Memory` topic broker.
     ///
     pub def makeInMemory(): Memory \ IO =
-        Memory.Memory(new ConcurrentHashMap(), new AtomicLong(0i64))
+        Memory.Memory(new ConcurrentHashMap(), new AtomicLong(0i64), new ReentrantLock())
 
     type alias SubMap   = ConcurrentHashMap[String, String -> Unit \ IO]
     type alias TopicMap = ConcurrentHashMap[String, SubMap]
 
     def topicsOf(broker: Memory): TopicMap = {
-        let Memory.Memory(topics, _) = broker;
+        let Memory.Memory(topics, _, _) = broker;
         topics
-    }
-
-    def getOrCreateTopic(topics: TopicMap, topic: String): SubMap \ IO = {
-        let existing = topics.get(topic);
-        if (not Objects.isNull(existing))
-            existing
-        else {
-            let fresh = new ConcurrentHashMap();
-            let prev = topics.putIfAbsent(topic, fresh);
-            if (Objects.isNull(prev)) fresh else prev
-        }
     }
 
     ///
     /// Subscribes `listener` to `topic`, returning a unique subscription ID to pass to `unsubscribe`.
+    /// Atomically coordinates topic creation with `unsubscribe` empty-topic GC.
     ///
     pub def subscribe(
         broker: Memory,
         topic: String,
         listener: String -> Unit \ IO
     ): String \ IO = {
-        let Memory.Memory(topics, nextId) = broker;
+        let Memory.Memory(topics, nextId, lock) = broker;
         let subId = "sub-${nextId.incrementAndGet()}";
-        let subs = getOrCreateTopic(topics, topic);
-        let _ = subs.put(subId, listener);
-        subId
+        lock.lock();
+        try {
+            let existing = topics.get(topic);
+            let subs = if (not Objects.isNull(existing)) {
+                existing
+            } else {
+                let fresh = new ConcurrentHashMap();
+                let _ = topics.put(topic, fresh);
+                fresh
+            };
+            let _ = subs.put(subId, listener);
+            lock.unlock();
+            subId
+        } catch {
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
+        }
     }
 
     ///
-    /// Removes subscription `subId` from `topic`, garbage-collecting empty topic maps
-    /// so dynamic per-entity topics do not leak heap memory.
+    /// Removes subscription `subId` from `topic`, atomically garbage-collecting empty topic maps
+    /// so dynamic per-entity topics do not leak heap memory or race with concurrent `subscribe`.
     ///
     pub def unsubscribe(broker: Memory, topic: String, subId: String): Unit \ IO = {
-        let topics = topicsOf(broker);
-        let subs = topics.get(topic);
-        if (not Objects.isNull(subs)) {
-            let _ = subs.remove(subId);
-            if (subs.isEmpty()) {
-                let removed = topics.remove(topic, subs);
-                if (removed and not subs.isEmpty()) {
-                    let prev = topics.putIfAbsent(topic, subs);
-                    if (not Objects.isNull(prev)) prev.putAll(subs) else ()
+        let Memory.Memory(topics, _, lock) = broker;
+        lock.lock();
+        try {
+            let subs = topics.get(topic);
+            if (not Objects.isNull(subs)) {
+                let _ = subs.remove(subId);
+                if (subs.isEmpty()) {
+                    let _ = topics.remove(topic);
+                    ()
                 } else ()
-            } else ()
-        } else ()
+            } else ();
+            lock.unlock()
+        } catch {
+            case ex: Throwable =>
+                lock.unlock();
+                throw ex
+        }
     }
 
     ///
@@ -135,7 +147,7 @@ pub mod Weft.PubSub {
                         listener(message);
                         true
                     } catch {
-                        case _: Exception => false
+                        case _: Throwable => false
                     };
                     loop(if (ok) delivered + 1 else delivered)
                 } else {

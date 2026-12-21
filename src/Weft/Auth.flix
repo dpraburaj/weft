@@ -1,9 +1,11 @@
 pub mod Weft.Auth {
     use Weft.Auth
     use Weft.Auth.Principal
+    use Weft.Csrf
     use Weft.Handler
     use Weft.HttpError
     use Weft.OptionalAuth
+    use Weft.Random
     use Weft.Req
     use Weft.Response
     use Weft.Session
@@ -68,6 +70,16 @@ pub mod Weft.Auth {
     pub def loginSession(uid: String): Unit \ Session = {
         let _ = Session.regenerate();
         Session.put(sessionUserIdKey(), uid)
+    }
+
+    ///
+    /// Logs a user into the current `Session`, rotating BOTH the session ID and the active
+    /// CSRF synchronizer token to prevent pre-login CSRF token fixation.
+    ///
+    pub def loginSessionWithCsrfRotation(uid: String): Unit \ {Session, Random} = {
+        loginSession(uid);
+        let _ = Csrf.rotateToken();
+        ()
     }
 
     ///

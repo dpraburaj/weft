@@ -209,8 +209,8 @@ pub mod Support.DbHarness {
     def queryInt(db: SqliteDb, sql: String, params: List[SqlValue], fallback: Int32): Int32 \ IO = {
         let res = run {
             Db.queryOne(sql, params) |> Option.map(r -> {
-                let Row.Row(m) = r;
-                match Map.valuesOf(m) {
+                let Row.Row(_, vals) = r;
+                match vals {
                     case SqlValue.SqlInt(n) :: _   => n
                     case SqlValue.SqlInt64(n) :: _ => Int64.clampToInt32(min = -2147483648, max = 2147483647, n)
                     case _ => fallback
@@ -223,8 +223,8 @@ pub mod Support.DbHarness {
     def queryInt64(db: SqliteDb, sql: String, params: List[SqlValue], fallback: Int64): Int64 \ IO = {
         let res = run {
             Db.queryOne(sql, params) |> Option.map(r -> {
-                let Row.Row(m) = r;
-                match Map.valuesOf(m) {
+                let Row.Row(_, vals) = r;
+                match vals {
                     case SqlValue.SqlInt64(n) :: _ => n
                     case SqlValue.SqlInt(n) :: _   => Int32.toInt64(n)
                     case _ => fallback
@@ -237,8 +237,8 @@ pub mod Support.DbHarness {
     def queryStr(db: SqliteDb, sql: String, params: List[SqlValue], fallback: String): String \ IO = {
         let res = run {
             Db.queryOne(sql, params) |> Option.map(r -> {
-                let Row.Row(m) = r;
-                match Map.valuesOf(m) {
+                let Row.Row(_, vals) = r;
+                match vals {
                     case SqlValue.SqlText(s) :: _ => s
                     case _ => fallback
                 }

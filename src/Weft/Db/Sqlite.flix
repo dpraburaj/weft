@@ -105,18 +105,26 @@ pub mod Weft.Db.Sqlite {
     /// read-only `ConnectionPool` (`PRAGMA query_only = ON`) so concurrent virtual threads
     /// run `SELECT` queries in parallel without blocking on the writer lock.
     ///
+    def isMemoryOrTempUrl(jdbcUrl: String): Bool = {
+        let low = String.toLowerCase(String.trim(jdbcUrl));
+        low == "jdbc:sqlite:" or
+        String.contains({substr = ":memory:"}, low) or
+        String.contains({substr = "mode=memory"}, low)
+    }
+
     pub def open(cfg: Config): Result[String, Db] \ IO = {
         let Config.Config(c) = cfg;
-        match openRawConnection(c#jdbcUrl, c#foreignKeys, c#busyTimeoutMs, c#walMode, false) {
+        let isMemory = isMemoryOrTempUrl(c#jdbcUrl);
+        let wantWal = c#walMode and not isMemory;
+        match openRawConnection(c#jdbcUrl, c#foreignKeys, c#busyTimeoutMs, wantWal, false) {
             case Err(msg) => Err(msg)
-            case Ok(writerConn) =>
-                let isMemory = String.contains({substr = ":memory:"}, c#jdbcUrl);
-                if (c#walMode and c#readPoolSize > 0 and not isMemory) {
+            case Ok((writerConn, walActive)) =>
+                if (walActive and c#readPoolSize > 0 and not isMemory) {
                     let poolCfg = ConnectionPool.config(c#readPoolSize)
                         |> ConnectionPool.withMinIdle(Int32.min(2, c#readPoolSize))
                         |> ConnectionPool.withValidationTimeoutSec(0);
                     match ConnectionPool.open(poolCfg, () ->
-                        openRawConnection(c#jdbcUrl, c#foreignKeys, c#busyTimeoutMs, false, true)
+                        Result.map(fst, openRawConnection(c#jdbcUrl, c#foreignKeys, c#busyTimeoutMs, false, true))
                     ) {
                         case Ok(readerPool) =>
                             Ok(Db.Db(new ReentrantLock(), writerConn, new AtomicInteger(0), Some(readerPool)))
@@ -246,28 +254,31 @@ pub mod Weft.Db.Sqlite {
             def setTxDepth(n: Int32): Unit \ IO =
                 txDepth.set(n);
 
-            def unlockMany(n: Int32): Unit \ IO =
-                if (n <= 0) ()
-                else {
-                    try { lock.unlock() } catch { case _: Throwable => () };
-                    unlockMany(n - 1)
-                };
-
             def finishStep(nextDepth: Int32): Unit \ {Read[rc], Write[rc], IO} = {
                 setTxDepth(nextDepth);
-                if (nextDepth == 0) Ref.put(false, inTx) else ();
-                Ref.transform(n -> Int32.max(0, n - 1), heldLocks);
+                let nextHeld = Int32.max(0, Ref.get(heldLocks) - 1);
+                Ref.put(nextHeld, heldLocks);
+                if (nextHeld == 0) Ref.put(false, inTx) else ();
                 lock.unlock()
             };
 
             def cleanupLeakedTx(): Unit \ {Read[rc], Write[rc], IO} = {
+                // Only roll back transactions/savepoints started by THIS runWith scope,
+                // preserving any outer transaction on the same thread (re-entrant runWith safety).
+                def unwind(rem: Int32): Unit \ {Read[rc], Write[rc], IO} =
+                    if (rem <= 0) ()
+                    else {
+                        let depth = getTxDepth();
+                        let (nextDepth, _) = Jdbc.rollbackSavepoint(conn, depth, false);
+                        setTxDepth(nextDepth);
+                        try { lock.unlock() } catch { case _: Throwable => () };
+                        unwind(rem - 1)
+                    };
                 let held = Ref.get(heldLocks);
                 if (held > 0) {
                     Ref.put(0, heldLocks);
                     Ref.put(false, inTx);
-                    let _ = Jdbc.rollbackSavepoint(conn, 1, false);
-                    setTxDepth(0);
-                    unlockMany(held)
+                    unwind(held)
                 } else {
                     ()
                 }
@@ -281,7 +292,8 @@ pub mod Weft.Db.Sqlite {
                         k(Dialect.Sqlite)
 
                     def rawQueryRows(sql, params, k) = {
-                        let res = match (Ref.get(inTx), readerPoolOpt) {
+                        let activeWriterTx = Ref.get(inTx) or lock.isHeldByCurrentThread();
+                        let res = match (activeWriterTx, readerPoolOpt) {
                             case (false, Some(rp)) if isReadOnlySql(sql) =>
                                 ConnectionPool.withConnection(rp, rConn -> Jdbc.doQuery(true, rConn, sql, params))
                             case _ =>
@@ -372,7 +384,7 @@ pub mod Weft.Db.Sqlite {
         busyTimeoutMs: Int32,
         enableWal: Bool,
         queryOnly: Bool
-    ): Result[String, Connection] \ IO =
+    ): Result[String, (Connection, Bool)] \ IO =
         try {
             let driver = new JDBC();
             let conn = driver.connect(jdbcUrl, new Properties());
@@ -389,16 +401,27 @@ pub mod Weft.Db.Sqlite {
                         let _ = stmt.execute("PRAGMA busy_timeout = ${busyTimeoutMs}");
                         ()
                     } else ();
-                    if (enableWal) {
-                        let _ = stmt.execute("PRAGMA journal_mode = WAL");
-                        ()
-                    } else ();
+                    let walActive = if (enableWal) {
+                        let rs = stmt.executeQuery("PRAGMA journal_mode = WAL");
+                        let mode = try {
+                            if (rs.next()) {
+                                let m = rs.getString(1);
+                                if (Objects.isNull(m)) "" else String.toLowerCase(String.trim(m))
+                            } else ""
+                        } catch {
+                            case ex: Throwable =>
+                                Jdbc.safeCloseRs(rs);
+                                throw ex
+                        };
+                        Jdbc.safeCloseRs(rs);
+                        mode == "wal"
+                    } else false;
                     if (queryOnly) {
                         let _ = stmt.execute("PRAGMA query_only = ON");
                         ()
                     } else ();
                     Jdbc.safeClose(checked_cast(stmt));
-                    Ok(conn)
+                    Ok((conn, walActive))
                 } catch {
                     case ex: SQLException =>
                         Jdbc.safeClose(checked_cast(stmt));
@@ -414,20 +437,73 @@ pub mod Weft.Db.Sqlite {
             case ex: SQLException => Err("Failed to open SQLite database (${jdbcUrl}): ${ex.getMessage()}")
         }
 
-    def isReadOnlySql(sql: String): Bool = {
-        let trimmed = String.toUpperCase(String.trim(sql));
-        if (String.startsWith({prefix = "SELECT"}, trimmed) or
-            String.startsWith({prefix = "VALUES"}, trimmed) or
-            String.startsWith({prefix = "EXPLAIN"}, trimmed)) {
+    def stripLeadingCommentsAndWs(sql: String): String = {
+        let len = String.length(sql);
+        def isWs(c: Char): Bool = c == ' ' or c == '\t' or c == '\n' or c == '\r';
+        def skipLine(i: Int32): Int32 =
+            if (i >= len) len
+            else if (String.charAt(i, sql) == '\n') i + 1
+            else skipLine(i + 1);
+        def skipBlock(i: Int32): Int32 =
+            if (i >= len) len
+            else if (String.charAt(i, sql) == '*' and i + 1 < len and String.charAt(i + 1, sql) == '/') i + 2
+            else skipBlock(i + 1);
+        def loop(i: Int32): Int32 =
+            if (i >= len) len
+            else {
+                let c = String.charAt(i, sql);
+                if (isWs(c)) loop(i + 1)
+                else if (c == '-' and i + 1 < len and String.charAt(i + 1, sql) == '-') loop(skipLine(i + 2))
+                else if (c == '/' and i + 1 < len and String.charAt(i + 1, sql) == '*') loop(skipBlock(i + 2))
+                else i
+            };
+        String.sliceRight({start = loop(0)}, sql)
+    }
+
+    def containsSqlKeyword(upperSql: String, kw: String): Bool = {
+        let len = String.length(upperSql);
+        let kwLen = String.length(kw);
+        def isIdent(c: Char): Bool =
+            (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
+        def scan(i: Int32): Bool =
+            if (i + kwLen > len) false
+            else {
+                let beforeOk = i == 0 or not isIdent(String.charAt(i - 1, upperSql));
+                let afterOk = i + kwLen == len or not isIdent(String.charAt(i + kwLen, upperSql));
+                if (beforeOk and afterOk and String.slice({start = i}, {end = i + kwLen}, upperSql) == kw)
+                    true
+                else
+                    scan(i + 1)
+            };
+        scan(0)
+    }
+
+    ///
+    /// Returns `true` when `sql` is guaranteed read-only and safe to route to the
+    /// `PRAGMA query_only = ON` WAL reader pool.
+    ///
+    pub def isReadOnlySql(sql: String): Bool = {
+        let trimmed = String.toUpperCase(stripLeadingCommentsAndWs(sql));
+        def startsWithKw(kw: String): Bool = {
+            let kwLen = String.length(kw);
+            if (String.length(trimmed) < kwLen or not String.startsWith({prefix = kw}, trimmed))
+                false
+            else if (String.length(trimmed) == kwLen)
+                true
+            else {
+                let c = String.charAt(kwLen, trimmed);
+                not ((c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_')
+            }
+        };
+        if (startsWithKw("SELECT") or startsWithKw("VALUES") or startsWithKw("EXPLAIN")) {
             true
-        } else if (String.startsWith({prefix = "WITH"}, trimmed)) {
-            not (String.contains({substr = "INSERT "}, trimmed) or
-                 String.contains({substr = "UPDATE "}, trimmed) or
-                 String.contains({substr = "DELETE "}, trimmed) or
-                 String.contains({substr = "REPLACE "}, trimmed))
-        } else if (String.startsWith({prefix = "PRAGMA"}, trimmed)) {
-            not String.contains({substr = "="}, trimmed)
+        } else if (startsWithKw("WITH")) {
+            not (containsSqlKeyword(trimmed, "INSERT") or
+                 containsSqlKeyword(trimmed, "UPDATE") or
+                 containsSqlKeyword(trimmed, "DELETE") or
+                 containsSqlKeyword(trimmed, "REPLACE"))
         } else {
+            // Route PRAGMA and all DML/DDL statements safely to the writer connection
             false
         }
     }

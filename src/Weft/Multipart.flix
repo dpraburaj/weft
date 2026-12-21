@@ -177,7 +177,7 @@ pub mod Weft.Multipart {
             let crlf2 = Body.utf8Bytes("\r\n\r\n");
             let lf2 = Body.utf8Bytes("\n\n");
 
-            match indexOfBytes(delim, rawBody, 0) {
+            match findBoundaryAt(delim, rawBody, 0, true) {
                 case None =>
                     Err("Missing opening multipart boundary '--${boundary}'")
                 case Some(firstIdx) =>
@@ -197,7 +197,7 @@ pub mod Weft.Multipart {
                         } else if (partCount >= safeMaxParts) {
                             Err("Multipart payload exceeds maximum allowed part count (${safeMaxParts})")
                         } else {
-                            let afterBreak = skipLineBreak(rawBody, pos, totalLen);
+                            let afterBreak = skipLwspAndLineBreak(rawBody, pos, totalLen);
                             match afterBreak {
                                 case None =>
                                     Err("Malformed multipart boundary delimiter at byte ${pos}")
@@ -206,7 +206,7 @@ pub mod Weft.Multipart {
                                         case None =>
                                             Err("Malformed multipart part: missing header separator")
                                         case Some((headerEnd, bodyStart)) =>
-                                            match indexOfBytes(delim, rawBody, bodyStart) {
+                                            match findBoundaryAt(delim, rawBody, bodyStart, false) {
                                                 case None =>
                                                     Err("Unterminated multipart part: missing closing boundary")
                                                 case Some(nextDelimIdx) =>
@@ -281,9 +281,10 @@ pub mod Weft.Multipart {
         fields: List[(String, String)],
         files: List[UploadedFile]
     ): Vector[Int8] = {
+        let safeBoundary = sanitizeHeaderValue(boundary);
         let fieldChunks = List.map(match (k, v) ->
             Body.utf8Bytes(
-                "--${boundary}\r\n" +
+                "--${safeBoundary}\r\n" +
                 "Content-Disposition: form-data; name=\"${escapeQuoted(k)}\"\r\n\r\n" +
                 "${v}\r\n"
             ),
@@ -291,40 +292,115 @@ pub mod Weft.Multipart {
         );
         let fileChunks = List.flatMap(f -> {
             let hdr = Body.utf8Bytes(
-                "--${boundary}\r\n" +
+                "--${safeBoundary}\r\n" +
                 "Content-Disposition: form-data; name=\"${escapeQuoted(fileFieldName(f))}\"; " +
                 "filename=\"${escapeQuoted(fileName(f))}\"\r\n" +
-                "Content-Type: ${fileContentType(f)}\r\n\r\n"
+                "Content-Type: ${sanitizeHeaderValue(fileContentType(f))}\r\n\r\n"
             );
             let crlf = Body.utf8Bytes("\r\n");
             hdr :: fileData(f) :: crlf :: Nil
         }, files);
-        let closing = Body.utf8Bytes("--${boundary}--\r\n");
+        let closing = Body.utf8Bytes("--${safeBoundary}--\r\n");
         let allChunks = List.append(List.append(fieldChunks, fileChunks), closing :: Nil);
         Vector.flatten(List.toVector(allChunks))
     }
 
     // --- Internal Binary & Header Parsing Helpers ---
 
+    ///
+    /// Linear-time O(N + M) Knuth-Morris-Pratt byte substring search, avoiding quadratic CPU DoS
+    /// on repetitive payloads with near-matching boundaries.
+    ///
     def indexOfBytes(needle: Vector[Int8], haystack: Vector[Int8], startIdx: Int32): Option[Int32] = {
         let nLen = Vector.length(needle);
         let hLen = Vector.length(haystack);
         if (nLen == 0)
-            if (startIdx <= hLen) Some(startIdx) else None
+            if (startIdx >= 0 and startIdx <= hLen) Some(startIdx) else None
         else if (startIdx < 0 or startIdx + nLen > hLen)
             None
-        else {
-            let limit = hLen - nLen;
-            def matchesAt(pos: Int32, j: Int32): Bool =
-                if (j >= nLen) true
-                else if (Vector.get(pos + j, haystack) == Vector.get(j, needle)) matchesAt(pos, j + 1)
-                else false;
-            def scan(i: Int32): Option[Int32] =
-                if (i > limit) None
-                else if (matchesAt(i, 0)) Some(i)
-                else scan(i + 1);
-            scan(startIdx)
+        else if (nLen == 1) {
+            let target = Vector.get(0, needle);
+            def scanOne(i: Int32): Option[Int32] =
+                if (i >= hLen) None
+                else if (Vector.get(i, haystack) == target) Some(i)
+                else scanOne(i + 1);
+            scanOne(startIdx)
+        } else region rc {
+            // Build KMP longest-proper-prefix-suffix (LPS) table in O(M)
+            let lps = Array.repeat(rc, nLen, 0);
+            def buildLps(i: Int32, prevLen: Int32): Unit \ {Read[rc], Write[rc]} =
+                if (i >= nLen) ()
+                else if (Vector.get(i, needle) == Vector.get(prevLen, needle)) {
+                    let nextLen = prevLen + 1;
+                    Array.put(nextLen, i, lps);
+                    buildLps(i + 1, nextLen)
+                } else if (prevLen > 0) {
+                    buildLps(i, Array.get(prevLen - 1, lps))
+                } else {
+                    Array.put(0, i, lps);
+                    buildLps(i + 1, 0)
+                };
+            buildLps(1, 0);
+
+            def kmpScan(i: Int32, j: Int32): Option[Int32] \ Read[rc] =
+                if (i >= hLen) None
+                else if (Vector.get(i, haystack) == Vector.get(j, needle)) {
+                    if (j + 1 == nLen) Some(i - j)
+                    else kmpScan(i + 1, j + 1)
+                } else if (j > 0) {
+                    kmpScan(i, Array.get(j - 1, lps))
+                } else {
+                    kmpScan(i + 1, 0)
+                };
+            kmpScan(startIdx, 0)
         }
+    }
+
+    def isValidBoundaryStart(bs: Vector[Int8], idx: Int32, allowStartOfBody: Bool): Bool =
+        if (idx == 0) allowStartOfBody
+        else Vector.get(idx - 1, bs) == 10i8
+
+    def isValidBoundaryEnd(bs: Vector[Int8], afterPos: Int32, totalLen: Int32): Bool =
+        if (afterPos + 2 <= totalLen and Vector.get(afterPos, bs) == 45i8 and Vector.get(afterPos + 1, bs) == 45i8) {
+            let tail = afterPos + 2;
+            if (tail >= totalLen) true
+            else {
+                let b = Vector.get(tail, bs);
+                b == 13i8 or b == 10i8 or b == 32i8 or b == 9i8
+            }
+        } else {
+            Option.nonEmpty(skipLwspAndLineBreak(bs, afterPos, totalLen))
+        }
+
+    def findBoundaryAt(
+        delim: Vector[Int8],
+        rawBody: Vector[Int8],
+        startIdx: Int32,
+        allowStartOfBody: Bool
+    ): Option[Int32] = {
+        let delimLen = Vector.length(delim);
+        let totalLen = Vector.length(rawBody);
+        def search(scanPos: Int32): Option[Int32] =
+            match indexOfBytes(delim, rawBody, scanPos) {
+                case None => None
+                case Some(idx) =>
+                    if (isValidBoundaryStart(rawBody, idx, allowStartOfBody) and
+                        isValidBoundaryEnd(rawBody, idx + delimLen, totalLen))
+                        Some(idx)
+                    else
+                        search(idx + 1)
+            };
+        search(startIdx)
+    }
+
+    def skipLwspAndLineBreak(bs: Vector[Int8], pos: Int32, totalLen: Int32): Option[Int32] = {
+        def skipLwsp(i: Int32): Int32 =
+            if (i < totalLen and (Vector.get(i, bs) == 32i8 or Vector.get(i, bs) == 9i8))
+                skipLwsp(i + 1)
+            else
+                i;
+        let p = skipLwsp(pos);
+        skipLineBreak(bs, p, totalLen)
     }
 
     def skipLineBreak(bs: Vector[Int8], pos: Int32, totalLen: Int32): Option[Int32] =
@@ -457,8 +533,14 @@ pub mod Weft.Multipart {
         StringBuilder.toString(sb)
     }
 
-    def escapeQuoted(s: String): String =
+    def sanitizeHeaderValue(s: String): String =
         s
+            |> String.replace({src = "\r"}, {dst = ""})
+            |> String.replace({src = "\n"}, {dst = ""})
+            |> String.replace({src = "\u0000"}, {dst = ""})
+
+    def escapeQuoted(s: String): String =
+        sanitizeHeaderValue(s)
             |> String.replace({src = "\\"}, {dst = "\\\\"})
             |> String.replace({src = "\""}, {dst = "\\\""})
 

@@ -16,6 +16,7 @@ mod TestSqlQueryBuilderAdvanced {
     use Weft.Sql.Dialect
     use Weft.Sql.Dialect.SqlType
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.CompOp
     use Weft.Sql.Expr.NullsOrder
     use Weft.Sql.Expr.SortDir
     use Weft.Sql.Func
@@ -38,6 +39,7 @@ mod TestSqlQueryBuilderAdvanced {
     def testDialectPlaceholdersQuotingAndDebugSql(): Unit \ Assert = {
         assertEq(expected = "\"users\"", Dialect.quoteIdent("users"));
         assertEq(expected = "\"u\".\"full\"\"name\"", Dialect.quoteIdent("u.full\"name"));
+        assertEq(expected = "\"u\".\"clean\"\"col\"", Dialect.quoteIdent("u.clean\u0000\"col"));
 
         // Postgres $1..$n placeholder rewriting must ignore ? inside string literals and double-quoted identifiers
         let rawSql = "SELECT \"col?\" FROM items WHERE note = 'what?' AND status = ? AND price >= ? AND tag = 'ok''?' AND id = ?";
@@ -130,7 +132,18 @@ mod TestSqlQueryBuilderAdvanced {
         );
         assertEq(expected = ("1 = 0", Nil), Expr.toSql(Expr.tupleIn("a" :: "b" :: Nil, Nil)));
         assertEq(expected = ("CAST(price AS DOUBLE PRECISION)", Nil), Expr.toSql(Expr.castAs(Dialect.Postgres, SqlType.Float, Expr.col("price"))));
-        assertEq(expected = ("jsonb_exists(meta, ?)", SqlValue.text("tags") :: Nil), Expr.toSql(Expr.jsonHasKey("meta", "tags")))
+        assertEq(expected = ("jsonb_exists(meta, ?)", SqlValue.text("tags") :: Nil), Expr.toSql(Expr.jsonHasKey("meta", "tags")));
+
+        // Quantified subqueries use typed CompOp enum (prevents SQL injection via raw op string)
+        let subq = Query.table("thresholds") |> Query.columns("limit_cents" :: Nil) |> Query.whereEq("tier", "vip");
+        assertEq(
+            expected = ("price_cents > ANY (SELECT limit_cents FROM thresholds WHERE tier = ?)", SqlValue.text("vip") :: Nil),
+            Expr.toSql(Expr.anySubquery("price_cents", CompOp.Gt, subq))
+        );
+        assertEq(
+            expected = ("sku ILIKE ALL (SELECT limit_cents FROM thresholds WHERE tier = ?)", SqlValue.text("vip") :: Nil),
+            Expr.toSql(Expr.allSubquery("sku", CompOp.Ilike, subq))
+        )
     }
 
     @Test

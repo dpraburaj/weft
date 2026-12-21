@@ -109,6 +109,64 @@ pub mod Weft.Email {
         let Email.Email(r) = e;
         Email.Email({ headers = Headers.set(name, value, r#headers) | r })
 
+    ///
+    /// Validates `e` for header-injection safety (rejecting CR/LF/NUL characters in
+    /// addresses, subject, and custom headers, as well as empty sender/recipient lists).
+    ///
+    pub def validate(e: Email): Result[String, Email] = {
+        def hasCtrl(s: String): Bool =
+            String.exists(c -> c == '\r' or c == '\n' or c == '\u0000', s);
+        def checkAddr(field: String, addr: String): Result[String, Unit] =
+            if (String.isEmpty(String.trim(addr)))
+                Err("Email ${field} address must not be empty")
+            else if (hasCtrl(addr))
+                Err("Email ${field} address contains forbidden control characters (CR/LF/NUL)")
+            else
+                Ok(());
+        def checkAddrList(field: String, xs: List[String]): Result[String, Unit] = match xs {
+            case Nil => Ok(())
+            case x :: rest =>
+                match checkAddr(field, x) {
+                    case Err(err) => Err(err)
+                    case Ok(())   => checkAddrList(field, rest)
+                }
+        };
+        def checkHeaders(hs: List[(String, String)]): Result[String, Unit] = match hs {
+            case Nil => Ok(())
+            case (k, v) :: rest =>
+                if (String.isEmpty(String.trim(k)) or hasCtrl(k) or hasCtrl(v))
+                    Err("Email header '${k}' contains forbidden control characters (CR/LF/NUL)")
+                else
+                    checkHeaders(rest)
+        };
+        if (List.isEmpty(to(e)))
+            Err("Email must have at least one 'to' recipient")
+        else if (hasCtrl(subject(e)))
+            Err("Email subject contains forbidden control characters (CR/LF/NUL)")
+        else {
+            let replyRes = match replyTo(e) {
+                case None    => Ok(())
+                case Some(r) => checkAddr("reply-to", r)
+            };
+            match (
+                checkAddr("sender", sender(e)),
+                checkAddrList("to", to(e)),
+                checkAddrList("cc", cc(e)),
+                checkAddrList("bcc", bcc(e)),
+                replyRes,
+                checkHeaders(Headers.toList(headers(e)))
+            ) {
+                case (Err(err), _, _, _, _, _) => Err(err)
+                case (_, Err(err), _, _, _, _) => Err(err)
+                case (_, _, Err(err), _, _, _) => Err(err)
+                case (_, _, _, Err(err), _, _) => Err(err)
+                case (_, _, _, _, Err(err), _) => Err(err)
+                case (_, _, _, _, _, Err(err)) => Err(err)
+                case _                         => Ok(e)
+            }
+        }
+    }
+
     // --- JSON Serialization (for JobQueue & HTTP Mail APIs) ---
 
     pub def toJson(e: Email): Json = {
@@ -151,7 +209,7 @@ pub mod Weft.Email {
                 let textOpt = Option.flatMap(Json.asString, Json.getField("text", j));
                 let htmlOpt = Option.flatMap(Json.asString, Json.getField("html", j));
                 let hdrs = decodeHeaders(j);
-                Ok(Email.Email({
+                validate(Email.Email({
                     sender   = f,
                     to       = toList,
                     cc       = ccList,

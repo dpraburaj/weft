@@ -25,10 +25,23 @@ pub mod Weft.Url {
         decodeQueryComponent(escaped)
 
     ///
-    /// Percent-encodes a string for use in URL query parameters using UTF-8.
+    /// Percent-encodes a string for use in URL query parameters using UTF-8 (`application/x-www-form-urlencoded`).
     ///
     pub def encode(s: String): String =
         URLEncoder.encode(s, StandardCharsets.UTF_8)
+
+    ///
+    /// Percent-encodes a single URL path segment per RFC 3986 using UTF-8
+    /// (encodes space as `%20`, `/` as `%2F`, `+` as `%2B`, `?` as `%3F`, `#` as `%23`,
+    /// preserving unreserved characters `A-Z`, `a-z`, `0-9`, `-`, `.`, `_`, `~`).
+    ///
+    pub def encodePathSegment(s: String): String = {
+        let formEnc = URLEncoder.encode(s, StandardCharsets.UTF_8);
+        formEnc
+            |> String.replace({src = "+"}, {dst = "%20"})
+            |> String.replace({src = "%7E"}, {dst = "~"})
+            |> String.replace({src = "*"}, {dst = "%2A"})
+    }
 
     ///
     /// Encodes a list of `(key, value)` pairs into an `application/x-www-form-urlencoded` string.

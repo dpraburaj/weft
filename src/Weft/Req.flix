@@ -44,7 +44,14 @@ pub mod Weft.Req {
     pub def cookies(): Map[String, String] \ Req               = Request.cookies(Req.request())
     pub def cookie(name: String): Option[String] \ Req         = Request.cookie(name, Req.request())
     pub def signedCookie(secret: String, name: String): Option[String] \ Req =
-        cookie(name) |> Option.flatMap(Weft.Cookie.verifySigned(secret))
+        cookie(name) |> Option.flatMap(raw ->
+            match Weft.Cookie.verifySignedForName(secret, name, raw) {
+                case Some(v) => Some(v)
+                case None    => Weft.Cookie.verifySigned(secret, raw)
+            }
+        )
+    pub def signedCookieScoped(secret: String, name: String): Option[String] \ Req =
+        cookie(name) |> Option.flatMap(Weft.Cookie.verifySignedForName(secret, name))
     pub def bearerToken(): Option[String] \ Req                = Request.bearerToken(Req.request())
     pub def remoteAddr(): Option[String] \ Req                 = Request.remoteAddr(Req.request())
     pub def clientIp(trustedProxies: List[String]): Option[String] \ Req =

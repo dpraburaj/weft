@@ -499,25 +499,40 @@ pub mod Weft.Sql.Schema {
     /// 2. Verifies every non-internal live table (ignoring `sqlite_*`, `_weft_*`, and `ignoreTables`)
     ///    is covered by `tables`, catching newly migrated tables missing a schema/codec declaration!
     ///
+    def splitSchemaQualified(rawName: String): (Option[String], String) =
+        match String.indexOfLeft({substr = "."}, rawName) {
+            case Some(idx) =>
+                let sch = String.sliceLeft({end = idx}, rawName);
+                let tbl = String.sliceRight({start = idx + 1}, rawName);
+                if (String.isEmpty(sch) or String.isEmpty(tbl)) (None, rawName)
+                else (Some(sch), tbl)
+            case None => (None, rawName)
+        }
+
+    def declaredTableBareName(t: TableDef): String = {
+        let (_, bare) = splitSchemaQualified(tableName(t));
+        String.toLowerCase(bare)
+    }
+
     pub def verifyAllStrict(tables: List[TableDef], ignoreTables: List[String]): Result[List[String], Unit] \ {Db, DbError} = {
         let colErrs = match verifyAll(tables) {
             case Ok(())    => Nil
             case Err(errs) => errs
         };
-        let declaredNames = List.map(t -> String.toLowerCase(tableName(t)), tables);
+        let declaredNames = List.flatMap(t -> String.toLowerCase(tableName(t)) :: declaredTableBareName(t) :: Nil, tables);
         let ignoredLower = List.map(String.toLowerCase, ignoreTables);
         let liveTables = match Db.dialect() {
             case Dialect.Postgres =>
                 Db.queryRows(
                     "SELECT table_name AS name FROM information_schema.tables " +
                     "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' " +
-                    "AND table_name NOT LIKE '_weft_%' ORDER BY table_name",
+                    "AND table_name NOT LIKE '\\_weft\\_%' ESCAPE '\\' ORDER BY table_name",
                     Nil
                 ) |> List.map(Row.requireString("name"))
             case _ =>
                 Db.queryRows(
                     "SELECT name FROM sqlite_master WHERE type = 'table' " +
-                    "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_weft_%' ORDER BY name",
+                    "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_weft\\_%' ESCAPE '\\' ORDER BY name",
                     Nil
                 ) |> List.map(Row.requireString("name"))
         };
@@ -531,24 +546,33 @@ pub mod Weft.Sql.Schema {
         if (List.isEmpty(allErrs)) Ok(()) else Err(allErrs)
     }
 
+    def tablePrimaryKeyCols(constraints: List[TableConstraint]): Set[String] =
+        List.foldLeft((acc, con) -> match con {
+            case TableConstraint.PrimaryKey(cols) =>
+                List.foldLeft((s, c) -> Set.insert(String.toLowerCase(c), s), acc, cols)
+            case _ => acc
+        }, Set.empty(), constraints)
+
     def diffColumns(
         tblName: String,
         dialect: Dialect,
         backendLabel: String,
         typeCompatible: (SqlType, String) -> Bool,
         expectedCols: List[ColumnDef],
+        compositePkCols: Set[String],
         liveMap: Map[String, (String, String, Bool)]
     ): Result[List[String], Unit] = {
         let drifts = expectedCols |> List.flatMap(cd -> {
             let ColumnDef.ColumnDef(c) = cd;
-            match Map.get(String.toLowerCase(c#name), liveMap) {
+            let colLow = String.toLowerCase(c#name);
+            match Map.get(colLow, liveMap) {
                 case None =>
                     "Table '${tblName}' column '${c#name}': missing in live ${backendLabel} table" :: Nil
                 case Some((displayType, matchType, liveNotNull)) =>
                     let typeErrs =
                         if (typeCompatible(c#sqlType, matchType)) Nil
                         else "Table '${tblName}' column '${c#name}': expected type compatible with ${Dialect.renderType(dialect, c#sqlType)}, found '${displayType}'" :: Nil;
-                    let expectedNonNull = c#isNotNull or c#isPrimaryKey;
+                    let expectedNonNull = c#isNotNull or c#isPrimaryKey or Set.memberOf(colLow, compositePkCols);
                     let nullErrs =
                         if (expectedNonNull == liveNotNull) Nil
                         else if (expectedNonNull)
@@ -563,8 +587,11 @@ pub mod Weft.Sql.Schema {
 
     def verifySqliteTable(table: TableDef): Result[List[String], Unit] \ {Db, DbError} = {
         let TableDef.TableDef(r) = table;
-        let quoted = Dialect.quoteIdent(r#name);
-        let pragmaRows = Db.querySql("PRAGMA table_info(${quoted})");
+        let pragmaSql = match splitSchemaQualified(r#name) {
+            case (Some(sch), tbl) => "PRAGMA ${Dialect.quoteIdent(sch)}.table_info(${Dialect.quoteIdent(tbl)})"
+            case (None, tbl)      => "PRAGMA table_info(${Dialect.quoteIdent(tbl)})"
+        };
+        let pragmaRows = Db.querySql(pragmaSql);
         if (List.isEmpty(pragmaRows))
             Err("Table '${r#name}': missing in SQLite database" :: Nil)
         else {
@@ -576,17 +603,29 @@ pub mod Weft.Sql.Schema {
                 if (String.isEmpty(colName)) acc
                 else Map.insert(String.toLowerCase(colName), (rawType, rawType, notNull or isPk), acc)
             }, Map.empty(), pragmaRows);
-            diffColumns(r#name, Dialect.Sqlite, "SQLite", sqliteTypeCompatible, List.reverse(r#columns), liveMap)
+            let pkSet = tablePrimaryKeyCols(r#constraints);
+            diffColumns(r#name, Dialect.Sqlite, "SQLite", sqliteTypeCompatible, List.reverse(r#columns), pkSet, liveMap)
         }
     }
 
     def verifyPostgresTable(table: TableDef): Result[List[String], Unit] \ {Db, DbError} = {
         let TableDef.TableDef(r) = table;
-        let sql =
-            "SELECT column_name, data_type, udt_name, is_nullable " +
-            "FROM information_schema.columns " +
-            "WHERE table_schema = current_schema() AND table_name = ?";
-        let rows = Db.queryRows(sql, SqlValue.text(r#name) :: Nil);
+        let rows = match splitSchemaQualified(r#name) {
+            case (Some(sch), tbl) =>
+                Db.queryRows(
+                    "SELECT column_name, data_type, udt_name, is_nullable " +
+                    "FROM information_schema.columns " +
+                    "WHERE LOWER(table_schema) = LOWER(?) AND LOWER(table_name) = LOWER(?)",
+                    SqlValue.text(sch) :: SqlValue.text(tbl) :: Nil
+                )
+            case (None, tbl) =>
+                Db.queryRows(
+                    "SELECT column_name, data_type, udt_name, is_nullable " +
+                    "FROM information_schema.columns " +
+                    "WHERE table_schema = current_schema() AND LOWER(table_name) = LOWER(?)",
+                    SqlValue.text(tbl) :: Nil
+                )
+        };
         if (List.isEmpty(rows))
             Err("Table '${r#name}': missing in PostgreSQL schema" :: Nil)
         else {
@@ -598,7 +637,8 @@ pub mod Weft.Sql.Schema {
                 if (String.isEmpty(colName)) acc
                 else Map.insert(String.toLowerCase(colName), (dataType, "${String.toUpperCase(dataType)} (${String.toUpperCase(udtName)})", notNull), acc)
             }, Map.empty(), rows);
-            diffColumns(r#name, Dialect.Postgres, "PostgreSQL", postgresTypeCompatible, List.reverse(r#columns), liveMap)
+            let pkSet = tablePrimaryKeyCols(r#constraints);
+            diffColumns(r#name, Dialect.Postgres, "PostgreSQL", postgresTypeCompatible, List.reverse(r#columns), pkSet, liveMap)
         }
     }
 
@@ -628,17 +668,17 @@ pub mod Weft.Sql.Schema {
         case SqlType.Custom(_)     => true
         case SqlType.Int           => String.contains({substr = "INT4"}, upperCombined) or String.contains({substr = "INTEGER"}, upperCombined) or String.contains({substr = "INT2"}, upperCombined)
         case SqlType.BigInt        => String.contains({substr = "INT8"}, upperCombined) or String.contains({substr = "BIGINT"}, upperCombined)
-        case SqlType.Float         => String.contains({substr = "FLOAT"}, upperCombined) or String.contains({substr = "DOUBLE"}, upperCombined) or String.contains({substr = "REAL"}, upperCombined) or String.contains({substr = "NUMERIC"}, upperCombined)
+        case SqlType.Float         => String.contains({substr = "FLOAT"}, upperCombined) or String.contains({substr = "DOUBLE"}, upperCombined) or String.contains({substr = "REAL"}, upperCombined)
         case SqlType.Numeric(_, _) => String.contains({substr = "NUMERIC"}, upperCombined) or String.contains({substr = "DECIMAL"}, upperCombined)
         case SqlType.Text          => String.contains({substr = "TEXT"}, upperCombined) or String.contains({substr = "CHAR"}, upperCombined)
         case SqlType.Varchar(_)    => String.contains({substr = "CHAR"}, upperCombined) or String.contains({substr = "TEXT"}, upperCombined)
         case SqlType.Boolean       => String.contains({substr = "BOOL"}, upperCombined)
         case SqlType.Blob          => String.contains({substr = "BYTEA"}, upperCombined)
-        case SqlType.Timestamp     => String.contains({substr = "TIMESTAMP"}, upperCombined)
+        case SqlType.Timestamp     => String.contains({substr = "TIMESTAMP"}, upperCombined) and not String.contains({substr = "WITH TIME ZONE"}, upperCombined) and not String.contains({substr = "TIMESTAMPTZ"}, upperCombined)
         case SqlType.TimestampTz   => String.contains({substr = "TIMESTAMPTZ"}, upperCombined) or String.contains({substr = "WITH TIME ZONE"}, upperCombined)
         case SqlType.Date          => String.contains({substr = "DATE"}, upperCombined)
-        case SqlType.Uuid          => String.contains({substr = "UUID"}, upperCombined) or String.contains({substr = "TEXT"}, upperCombined)
-        case SqlType.Json          => String.contains({substr = "JSON"}, upperCombined)
+        case SqlType.Uuid          => String.contains({substr = "UUID"}, upperCombined)
+        case SqlType.Json          => String.contains({substr = "JSON"}, upperCombined) and not String.contains({substr = "JSONB"}, upperCombined)
         case SqlType.Jsonb         => String.contains({substr = "JSONB"}, upperCombined)
     }
 

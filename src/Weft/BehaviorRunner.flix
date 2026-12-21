@@ -6,13 +6,18 @@ pub mod Weft.BehaviorRunner {
     use Weft.Request
     use Weft.Response
 
+    import java.lang.IllegalStateException
     import java.lang.{Object => JObject}
     import java.lang.Runnable
     import java.lang.System
     import java.lang.Thread
     import java.lang.Throwable
     import java.util.ArrayList
+    import java.util.Objects
     import java.util.concurrent.ArrayBlockingQueue
+    import java.util.concurrent.TimeUnit
+    import java.util.concurrent.atomic.AtomicBoolean
+    import java.util.concurrent.atomic.AtomicReference
 
     def captureAssert(f: Unit -> Unit \ {IO, Assert}): Result[RichString, Unit] \ IO =
         run {
@@ -101,6 +106,8 @@ pub mod Weft.BehaviorRunner {
     ): Unit \ {IO, Assert} = {
         let reqQ = new ArrayBlockingQueue(1);
         let resQ = new ArrayBlockingQueue(1);
+        let workerExited = new AtomicBoolean(false);
+        let workerErr: AtomicReference[JObject] = new AtomicReference();
         let task = new Runnable {
             def $run(_this: Runnable): Unit \ IO = {
                 try {
@@ -126,17 +133,49 @@ pub mod Weft.BehaviorRunner {
                     ()
                 } catch {
                     case ex: Throwable =>
-                        let errOut: Result[Throwable, Response] = Err(ex);
-                        let _ = resQ.offer(unchecked_cast(errOut as JObject));
+                        let _ = workerErr.compareAndSet(unchecked_cast(null as JObject), unchecked_cast(ex as JObject));
                         ()
-                }
+                };
+                workerExited.set(true);
+                let rawErr = workerErr.get();
+                let sentinelEx: Throwable =
+                    if (not Objects.isNull(rawErr)) unchecked_cast(rawErr as Throwable)
+                    else checked_cast(new IllegalStateException("bridgePureApp environment exited before serving request"));
+                let errOut: Result[Throwable, Response] = Err(sentinelEx);
+                let _ = resQ.offer(unchecked_cast(errOut as JObject));
+                ()
             }
         };
         let worker = Thread.ofVirtual().name("weft-e2e-pure").start(task);
+        def workerFailureEx(): Throwable \ IO = {
+            let rawErr = workerErr.get();
+            if (not Objects.isNull(rawErr)) unchecked_cast(rawErr as Throwable)
+            else checked_cast(new IllegalStateException("bridgePureApp environment exited before serving request"))
+        };
+        def enqueueReq(payload: JObject): Unit \ IO =
+            if (reqQ.offer(payload, 50i64, TimeUnit.MILLISECONDS)) ()
+            else if (workerExited.get()) throw workerFailureEx()
+            else enqueueReq(payload);
+        def awaitRes(): Result[Throwable, Response] \ IO = {
+            let polled = resQ.poll(50i64, TimeUnit.MILLISECONDS);
+            if (not Objects.isNull(polled))
+                unchecked_cast(polled as Result[Throwable, Response])
+            else if (workerExited.get()) {
+                let late = resQ.poll();
+                if (not Objects.isNull(late))
+                    unchecked_cast(late as Result[Throwable, Response])
+                else
+                    Err(workerFailureEx())
+            } else {
+                awaitRes()
+            }
+        };
         let app: App[IO] = req -> {
-            reqQ.put(unchecked_cast(Some(req) as JObject));
-            let res: Result[Throwable, Response] = unchecked_cast(resQ.take() as Result[Throwable, Response]);
-            match res {
+            if (workerExited.get()) {
+                throw workerFailureEx()
+            } else ();
+            enqueueReq(unchecked_cast(Some(req) as JObject));
+            match awaitRes() {
                 case Ok(resp) => resp
                 case Err(ex)  => throw ex
             }
@@ -148,9 +187,12 @@ pub mod Weft.BehaviorRunner {
             case ex: Throwable => Err(ex)
         };
         let stop: Option[Request] = None;
-        let _ = reqQ.offer(unchecked_cast(stop as JObject));
+        let _ = reqQ.offer(unchecked_cast(stop as JObject), 200i64, TimeUnit.MILLISECONDS);
         worker.join(1000i64);
-        if (worker.isAlive()) worker.interrupt() else ();
+        if (worker.isAlive()) {
+            worker.interrupt();
+            worker.join(200i64)
+        } else ();
         match res {
             case Err(ex)            => throw ex
             case Ok(Ok(()))         => ()
@@ -160,21 +202,38 @@ pub mod Weft.BehaviorRunner {
 
     ///
     /// Executes `scenario` against `E2E_MODE` (`pure` | `real` | `both`) without writing a behavior file.
+    /// Fails `Assert` immediately if `E2E_MODE` is set to an unrecognized value.
     ///
     pub def execute(
         scenario: (RunContext, App[IO]) -> Unit \ {IO, Assert},
         runner: DualRunner
     ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64) execute(scenario, runner)
+        executeWithMode(Behavior.configuredMode(), scenario, runner)
+
+    ///
+    /// Executes `scenario` using an explicit `modeRaw` (`""` | `"pure"` | `"real"` | `"both"`),
+    /// failing `Assert` if `modeRaw` is unrecognized.
+    ///
+    pub def executeWithMode(
+        modeRaw: String,
+        scenario: (RunContext, App[IO]) -> Unit \ {IO, Assert},
+        runner: DualRunner
+    ): Unit \ {IO, Assert} =
+        if (System.nanoTime() == 0i64) executeWithMode(modeRaw, scenario, runner)
         else {
-            let DualRunner.DualRunner(r) = runner;
-            if (Behavior.shouldRunPure()) r#runPure(scenario) else ();
-            if (Behavior.shouldRunReal()) r#runReal(scenario) else ()
+            match Behavior.parseMode(modeRaw) {
+                case Err(msg) => Assert.fail(msg)
+                case Ok(mode) =>
+                    let DualRunner.DualRunner(r) = runner;
+                    if (mode == "pure" or mode == "both") r#runPure(scenario) else ();
+                    if (mode == "real" or mode == "both") r#runReal(scenario) else ()
+            }
         }
 
     ///
     /// Primary dual-mode E2E behavior entrypoint:
     /// - Runs `scenario` against the backend(s) enabled by `E2E_MODE` (`pure` | `real` | `both`)
+    /// - Fails `Assert` immediately if `E2E_MODE` is invalid (never silently skips both backends)
     /// - Records live HTTP traces, `Behavior.action(...)` narrative steps, and `TestAssert` assertions
     /// - Writes the `BehaviorRecord` (including red failure records if an assertion fails!) to `runner#dir`
     ///
@@ -185,65 +244,82 @@ pub mod Weft.BehaviorRunner {
         scenario: (RunContext, App[IO]) -> Unit \ {IO, Assert},
         runner: DualRunner
     ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64) record(area, persona, title, scenario, runner)
+        recordWithMode(Behavior.configuredMode(), area, persona, title, scenario, runner)
+
+    ///
+    /// Like `record`, using an explicit `modeRaw` (`""` | `"pure"` | `"real"` | `"both"`).
+    ///
+    pub def recordWithMode(
+        modeRaw: String,
+        area: String,
+        persona: String,
+        title: String,
+        scenario: (RunContext, App[IO]) -> Unit \ {IO, Assert},
+        runner: DualRunner
+    ): Unit \ {IO, Assert} =
+        if (System.nanoTime() == 0i64) recordWithMode(modeRaw, area, persona, title, scenario, runner)
         else {
-            let DualRunner.DualRunner(r) = runner;
-            let runP = Behavior.shouldRunPure();
-            let runR = Behavior.shouldRunReal();
-            let pureSteps: ArrayList[JObject] = new ArrayList();
-            let realSteps: ArrayList[JObject] = new ArrayList();
+            match Behavior.parseMode(modeRaw) {
+                case Err(msg) => Assert.fail(msg)
+                case Ok(mode) =>
+                    let DualRunner.DualRunner(r) = runner;
+                    let runP = mode == "pure" or mode == "both";
+                    let runR = mode == "real" or mode == "both";
+                    let pureSteps: ArrayList[JObject] = new ArrayList();
+                    let realSteps: ArrayList[JObject] = new ArrayList();
 
-            let (pureOk, pureMs, pureErrOpt) = if (runP) {
-                let t0 = System.currentTimeMillis();
-                let outcome = captureAssert(() ->
-                    r#runPure((ctx, app) ->
-                        Behavior.withRecording(pureSteps, app, recordedApp -> scenario(ctx, recordedApp))
-                    )
-                );
-                let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
-                match outcome {
-                    case Ok(())   => (true, dt, None)
-                    case Err(msg) => (false, dt, Some(msg))
-                }
-            } else (false, 0i64, None);
+                    let (pureOk, pureMs, pureErrOpt) = if (runP) {
+                        let t0 = System.currentTimeMillis();
+                        let outcome = captureAssert(() ->
+                            r#runPure((ctx, app) ->
+                                Behavior.withRecording(pureSteps, app, recordedApp -> scenario(ctx, recordedApp))
+                            )
+                        );
+                        let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
+                        match outcome {
+                            case Ok(())   => (true, dt, None)
+                            case Err(msg) => (false, dt, Some(msg))
+                        }
+                    } else (false, 0i64, None);
 
-            let didRunReal = runR and Option.isEmpty(pureErrOpt);
-            let (realOk, realMs, realErrOpt) = if (didRunReal) {
-                let t0 = System.currentTimeMillis();
-                let outcome = captureAssert(() ->
-                    r#runReal((ctx, app) ->
-                        Behavior.withRecording(realSteps, app, recordedApp -> scenario(ctx, recordedApp))
-                    )
-                );
-                let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
-                match outcome {
-                    case Ok(())   => (true, dt, None)
-                    case Err(msg) => (false, dt, Some(msg))
-                }
-            } else (false, 0i64, None);
+                    let didRunReal = runR and Option.isEmpty(pureErrOpt);
+                    let (realOk, realMs, realErrOpt) = if (didRunReal) {
+                        let t0 = System.currentTimeMillis();
+                        let outcome = captureAssert(() ->
+                            r#runReal((ctx, app) ->
+                                Behavior.withRecording(realSteps, app, recordedApp -> scenario(ctx, recordedApp))
+                            )
+                        );
+                        let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
+                        match outcome {
+                            case Ok(())   => (true, dt, None)
+                            case Err(msg) => (false, dt, Some(msg))
+                        }
+                    } else (false, 0i64, None);
 
-            let chosenSteps = if (didRunReal) realSteps else pureSteps;
-            let rec: BehaviorRecord = {
-                id          = Behavior.slugify("${area}-${title}"),
-                area        = area,
-                persona     = persona,
-                title       = title,
-                pureRan     = runP,
-                purePassed  = pureOk,
-                pureMs      = pureMs,
-                realRan     = didRunReal,
-                realPassed  = realOk,
-                realMs      = realMs,
-                steps       = Behavior.collectSteps(chosenSteps),
-                updatedAtMs = System.currentTimeMillis()
-            };
-            Behavior.writeBehavior(r#dir, rec);
-            match pureErrOpt {
-                case Some(msg) => Assert.assert(false, msg)
-                case None =>
-                    match realErrOpt {
+                    let chosenSteps = if (didRunReal) realSteps else pureSteps;
+                    let rec: BehaviorRecord = {
+                        id          = Behavior.slugify("${area}-${title}"),
+                        area        = area,
+                        persona     = persona,
+                        title       = title,
+                        pureRan     = runP,
+                        purePassed  = pureOk,
+                        pureMs      = pureMs,
+                        realRan     = didRunReal,
+                        realPassed  = realOk,
+                        realMs      = realMs,
+                        steps       = Behavior.collectSteps(chosenSteps),
+                        updatedAtMs = System.currentTimeMillis()
+                    };
+                    Behavior.writeBehavior(r#dir, rec);
+                    match pureErrOpt {
                         case Some(msg) => Assert.assert(false, msg)
-                        case None      => ()
+                        case None =>
+                            match realErrOpt {
+                                case Some(msg) => Assert.assert(false, msg)
+                                case None      => ()
+                            }
                     }
             }
         }

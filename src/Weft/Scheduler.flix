@@ -11,7 +11,8 @@ pub mod Weft.Scheduler {
     use Weft.Server
     use Weft.WorkerHandle
 
-    import java.lang.Exception
+    import java.lang.OutOfMemoryError
+    import java.lang.Throwable
 
     ///
     /// An immutable, effect-polymorphic recurring task scheduler (inspired by Laravel's
@@ -125,17 +126,18 @@ pub mod Weft.Scheduler {
         List.foldLeft((ranAcc, t) -> {
             let tName = Schedule.taskName(t);
             let lastRun = ScheduleStore.getLastRun(tName);
-            if (Schedule.isDue(Schedule.taskSchedule(t), lastRun, nowMs)) {
-                ScheduleStore.recordRun(tName, nowMs);
+            if (Schedule.isDue(Schedule.taskSchedule(t), lastRun, nowMs) and ScheduleStore.claimRun(tName, lastRun, nowMs)) {
                 let res = try {
                     match Abort.runWithResult(() -> (Schedule.taskAction(t))()) {
                         case Ok(())      => Ok(())
                         case Err(reason) => Err("aborted: ${RichString.toString(reason)}")
                     }
                 } catch {
-                    case ex: Exception =>
+                    case oom: OutOfMemoryError =>
+                        unsafe IO { throw oom }
+                    case ex: Throwable =>
                         let msg = unsafe IO {
-                            "threw ${Server.formatThrowable(checked_cast(ex))}"
+                            "threw ${Server.formatThrowable(ex)}"
                         };
                         Err(msg)
                 };

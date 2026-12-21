@@ -298,84 +298,141 @@ pub mod Weft.Migration {
             else String.slice({start = i}, {end = i + nLen}, rawSql) == needle
         };
 
+        def isWsChar(c: Char): Bool = c == ' ' or c == '\t' or c == '\n' or c == '\r';
+
+        def skipWsFrom(i: Int32): Int32 =
+            if (i < len and isWsChar(String.charAt(i, rawSql))) skipWsFrom(i + 1) else i;
+
+        def isTxBeginAt(i: Int32): Bool = {
+            let afterBegin = skipWsFrom(i + 5);
+            if (afterBegin >= len) true
+            else if (String.charAt(afterBegin, rawSql) == ';') true
+            else
+                matchKeywordAt(afterBegin, "TRANSACTION") or
+                matchKeywordAt(afterBegin, "DEFERRED") or
+                matchKeywordAt(afterBegin, "IMMEDIATE") or
+                matchKeywordAt(afterBegin, "EXCLUSIVE") or
+                matchKeywordAt(afterBegin, "WORK")
+        };
+
+        def hasExecutableSql(chunk: String): Bool = {
+            let cLen = String.length(chunk);
+            def skipLine(j: Int32): Int32 =
+                if (j >= cLen) cLen
+                else if (String.charAt(j, chunk) == '\n') j + 1
+                else skipLine(j + 1);
+            def skipBlock(j: Int32, depth: Int32): Int32 =
+                if (j >= cLen or depth <= 0) j
+                else if (String.charAt(j, chunk) == '/' and j + 1 < cLen and String.charAt(j + 1, chunk) == '*')
+                    skipBlock(j + 2, depth + 1)
+                else if (String.charAt(j, chunk) == '*' and j + 1 < cLen and String.charAt(j + 1, chunk) == '/')
+                    skipBlock(j + 2, depth - 1)
+                else
+                    skipBlock(j + 1, depth);
+            def scan(j: Int32): Bool =
+                if (j >= cLen) false
+                else {
+                    let ch = String.charAt(j, chunk);
+                    if (isWsChar(ch)) scan(j + 1)
+                    else if (ch == '-' and j + 1 < cLen and String.charAt(j + 1, chunk) == '-') scan(skipLine(j + 2))
+                    else if (ch == '/' and j + 1 < cLen and String.charAt(j + 1, chunk) == '*') scan(skipBlock(j + 2, 1))
+                    else true
+                };
+            scan(0)
+        };
+
         def loop(
             i: Int32,
             stmtStart: Int32,
             inSingle: Bool,
+            escapeSingle: Bool,
             inDouble: Bool,
             inLineComment: Bool,
-            inBlockComment: Bool,
+            blockDepth: Int32,
             dollarTag: Option[String],
             beginDepth: Int32,
+            caseDepth: Int32,
             acc: List[String]
         ): List[String] = {
             if (i >= len) {
                 let tail = String.trim(String.slice({start = stmtStart}, {end = len}, rawSql));
-                let finalAcc = if (String.isEmpty(tail)) acc else tail :: acc;
+                let finalAcc = if (String.isEmpty(tail) or not hasExecutableSql(tail)) acc else tail :: acc;
                 List.reverse(finalAcc)
             } else {
                 match dollarTag {
                     case Some(tag) =>
                         if (startsWithAt(i, tag))
-                            loop(i + String.length(tag), stmtStart, false, false, false, false, None, beginDepth, acc)
+                            loop(i + String.length(tag), stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth, acc)
                         else
-                            loop(i + 1, stmtStart, false, false, false, false, Some(tag), beginDepth, acc)
+                            loop(i + 1, stmtStart, false, false, false, false, 0, Some(tag), beginDepth, caseDepth, acc)
                     case None =>
                         let c = String.charAt(i, rawSql);
                         if (inLineComment) {
                             if (c == '\n')
-                                loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth, acc)
                             else
-                                loop(i + 1, stmtStart, false, false, true, false, None, beginDepth, acc)
-                        } else if (inBlockComment) {
-                            if (c == '*' and i + 1 < len and String.charAt(i + 1, rawSql) == '/')
-                                loop(i + 2, stmtStart, false, false, false, false, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, false, false, false, true, 0, None, beginDepth, caseDepth, acc)
+                        } else if (blockDepth > 0) {
+                            if (c == '/' and i + 1 < len and String.charAt(i + 1, rawSql) == '*')
+                                loop(i + 2, stmtStart, false, false, false, false, blockDepth + 1, None, beginDepth, caseDepth, acc)
+                            else if (c == '*' and i + 1 < len and String.charAt(i + 1, rawSql) == '/')
+                                loop(i + 2, stmtStart, false, false, false, false, blockDepth - 1, None, beginDepth, caseDepth, acc)
                             else
-                                loop(i + 1, stmtStart, false, false, false, true, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, false, false, false, false, blockDepth, None, beginDepth, caseDepth, acc)
                         } else if (inSingle) {
-                            if (c == '\'' and i + 1 < len and String.charAt(i + 1, rawSql) == '\'')
-                                loop(i + 2, stmtStart, true, false, false, false, None, beginDepth, acc)
+                            if (escapeSingle and c == '\\' and i + 1 < len)
+                                loop(i + 2, stmtStart, true, true, false, false, 0, None, beginDepth, caseDepth, acc)
+                            else if (c == '\'' and i + 1 < len and String.charAt(i + 1, rawSql) == '\'')
+                                loop(i + 2, stmtStart, true, escapeSingle, false, false, 0, None, beginDepth, caseDepth, acc)
                             else if (c == '\'')
-                                loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth, acc)
                             else
-                                loop(i + 1, stmtStart, true, false, false, false, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, true, escapeSingle, false, false, 0, None, beginDepth, caseDepth, acc)
                         } else if (inDouble) {
                             if (c == '"' and i + 1 < len and String.charAt(i + 1, rawSql) == '"')
-                                loop(i + 2, stmtStart, false, true, false, false, None, beginDepth, acc)
+                                loop(i + 2, stmtStart, false, false, true, false, 0, None, beginDepth, caseDepth, acc)
                             else if (c == '"')
-                                loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth, acc)
                             else
-                                loop(i + 1, stmtStart, false, true, false, false, None, beginDepth, acc)
+                                loop(i + 1, stmtStart, false, false, true, false, 0, None, beginDepth, caseDepth, acc)
                         } else if (c == '-' and i + 1 < len and String.charAt(i + 1, rawSql) == '-') {
-                            loop(i + 2, stmtStart, false, false, true, false, None, beginDepth, acc)
+                            loop(i + 2, stmtStart, false, false, false, true, 0, None, beginDepth, caseDepth, acc)
                         } else if (c == '/' and i + 1 < len and String.charAt(i + 1, rawSql) == '*') {
-                            loop(i + 2, stmtStart, false, false, false, true, None, beginDepth, acc)
+                            loop(i + 2, stmtStart, false, false, false, false, 1, None, beginDepth, caseDepth, acc)
+                        } else if ((c == 'E' or c == 'e') and i + 1 < len and String.charAt(i + 1, rawSql) == '\'' and
+                                   (i == 0 or not isWordChar(String.charAt(i - 1, rawSql)))) {
+                            loop(i + 2, stmtStart, true, true, false, false, 0, None, beginDepth, caseDepth, acc)
                         } else if (c == '\'') {
-                            loop(i + 1, stmtStart, true, false, false, false, None, beginDepth, acc)
+                            loop(i + 1, stmtStart, true, false, false, false, 0, None, beginDepth, caseDepth, acc)
                         } else if (c == '"') {
-                            loop(i + 1, stmtStart, false, true, false, false, None, beginDepth, acc)
+                            loop(i + 1, stmtStart, false, false, true, false, 0, None, beginDepth, caseDepth, acc)
                         } else if (c == '$') {
                             match matchDollarTagAt(i) {
                                 case Some(tag) =>
-                                    loop(i + String.length(tag), stmtStart, false, false, false, false, Some(tag), beginDepth, acc)
+                                    loop(i + String.length(tag), stmtStart, false, false, false, false, 0, Some(tag), beginDepth, caseDepth, acc)
                                 case None =>
-                                    loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                                    loop(i + 1, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth, acc)
                             }
-                        } else if (matchKeywordAt(i, "BEGIN")) {
-                            loop(i + 5, stmtStart, false, false, false, false, None, beginDepth + 1, acc)
+                        } else if (matchKeywordAt(i, "BEGIN") and not isTxBeginAt(i)) {
+                            loop(i + 5, stmtStart, false, false, false, false, 0, None, beginDepth + 1, caseDepth, acc)
+                        } else if (beginDepth > 0 and matchKeywordAt(i, "CASE")) {
+                            loop(i + 4, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth + 1, acc)
                         } else if (beginDepth > 0 and matchKeywordAt(i, "END")) {
-                            loop(i + 3, stmtStart, false, false, false, false, None, beginDepth - 1, acc)
+                            if (caseDepth > 0)
+                                loop(i + 3, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth - 1, acc)
+                            else
+                                loop(i + 3, stmtStart, false, false, false, false, 0, None, beginDepth - 1, 0, acc)
                         } else if (c == ';' and beginDepth == 0) {
                             let chunk = String.trim(String.slice({start = stmtStart}, {end = i}, rawSql));
-                            let nextAcc = if (String.isEmpty(chunk)) acc else chunk :: acc;
-                            loop(i + 1, i + 1, false, false, false, false, None, 0, nextAcc)
+                            let nextAcc = if (String.isEmpty(chunk) or not hasExecutableSql(chunk)) acc else chunk :: acc;
+                            loop(i + 1, i + 1, false, false, false, false, 0, None, 0, 0, nextAcc)
                         } else {
-                            loop(i + 1, stmtStart, false, false, false, false, None, beginDepth, acc)
+                            loop(i + 1, stmtStart, false, false, false, false, 0, None, beginDepth, caseDepth, acc)
                         }
                 }
             }
         };
-        loop(0, 0, false, false, false, false, None, 0, Nil)
+        loop(0, 0, false, false, false, false, 0, None, 0, 0, Nil)
     }
 
 }

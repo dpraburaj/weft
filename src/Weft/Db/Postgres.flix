@@ -96,58 +96,137 @@ pub mod Weft.Db.Postgres {
     ///
     pub def fromDatabaseUrl(rawUrl: String): Result[String, Config] = {
         let trimmed = String.trim(rawUrl);
-        if (String.startsWith({prefix = "jdbc:postgresql://"}, trimmed))
+        let low = String.toLowerCase(trimmed);
+        if (String.startsWith({prefix = "jdbc:postgresql://"}, low))
             Ok(fromJdbcUrl(trimmed, "", ""))
-        else if (not String.startsWith({prefix = "postgres://"}, trimmed) and
-                 not String.startsWith({prefix = "postgresql://"}, trimmed))
-            Err("DATABASE_URL must start with postgres://, postgresql://, or jdbc:postgresql://")
-        else
-            try {
-                unsafe IO {
-                    let uri = URI.create(trimmed);
-                    let hostObj = uri.getHost();
-                    if (Objects.isNull(hostObj) or String.isEmpty(hostObj))
+        else {
+            let afterSchemeOpt =
+                if (String.startsWith({prefix = "postgres://"}, low))
+                    Some(String.sliceRight({start = 11}, trimmed))
+                else if (String.startsWith({prefix = "postgresql://"}, low))
+                    Some(String.sliceRight({start = 13}, trimmed))
+                else
+                    None;
+            match afterSchemeOpt {
+                case None =>
+                    Err("DATABASE_URL must start with postgres://, postgresql://, or jdbc:postgresql://")
+                case Some(rest0) =>
+                    // Strip any #fragment first
+                    let rest = match String.indexOfLeft({substr = "#"}, rest0) {
+                        case Some(idx) => String.sliceLeft({end = idx}, rest0)
+                        case None      => rest0
+                    };
+                    // Split authority from /path[?query]
+                    let (authority, pathAndQuery) = match String.indexOfLeft({substr = "/"}, rest) {
+                        case Some(idx) => (String.sliceLeft({end = idx}, rest), String.sliceRight({start = idx + 1}, rest))
+                        case None      => (rest, "")
+                    };
+                    let (rawDbName, queryStr) = match String.indexOfLeft({substr = "?"}, pathAndQuery) {
+                        case Some(idx) => (String.sliceLeft({end = idx}, pathAndQuery), String.sliceRight({start = idx + 1}, pathAndQuery))
+                        case None      => (pathAndQuery, "")
+                    };
+                    // Split optional userInfo@hostPort (last '@' handles unencoded '@' in edge cases, standard is single '@')
+                    let (userInfoOpt, hostPortRaw) = match String.indexOfRight({substr = "@"}, authority) {
+                        case Some(idx) => (Some(String.sliceLeft({end = idx}, authority)), String.sliceRight({start = idx + 1}, authority))
+                        case None      => (None, authority)
+                    };
+                    let (user, pass) = match userInfoOpt {
+                        case Some(ui) => parseUserInfo(ui)
+                        case None     => ("", "")
+                    };
+                    if (String.isEmpty(rawDbName))
+                        Err("Missing database name in DATABASE_URL")
+                    else if (String.isEmpty(hostPortRaw) and not String.contains({substr = "host="}, queryStr))
                         Err("Missing host in DATABASE_URL")
                     else {
-                        let rawPort = uri.getPort();
-                        let portNum = if (rawPort > 0) rawPort else 5432;
-                        let rawPath = uri.getPath();
-                        let dbName = if (Objects.isNull(rawPath)) "" else stripLeadingSlash(rawPath);
-                        if (String.isEmpty(dbName))
-                            Err("Missing database name in DATABASE_URL")
-                        else {
-                            let userInfoObj = uri.getRawUserInfo();
-                            let (user, pass) = if (Objects.isNull(userInfoObj))
-                                ("", "")
-                            else
-                                parseUserInfo(userInfoObj);
-                            let rawQueryObj = uri.getRawQuery();
-                            let queryStr = if (Objects.isNull(rawQueryObj)) "" else rawQueryObj;
-                            let queryParams = Url.parseQuery(queryStr);
-                            let sslOpt = Map.get("sslmode", queryParams);
-                            let jdbc = if (String.isEmpty(queryStr))
-                                "jdbc:postgresql://${hostObj}:${portNum}/${dbName}"
-                            else
-                                "jdbc:postgresql://${hostObj}:${portNum}/${dbName}?${queryStr}";
-                            let cfg = Config.Config({
-                                jdbcUrl           = jdbc,
-                                username          = user,
-                                password          = pass,
-                                sslMode           = sslOpt,
-                                applicationName   = "weft",
-                                connectTimeoutSec = 10,
-                                poolConfig        = ConnectionPool.defaultConfig()
-                            });
-                            Ok(cfg)
+                        match normalizeHostPort(hostPortRaw) {
+                            case Err(e) => Err(e)
+                            case Ok(normHostPort) =>
+                                // Keep rawDbName percent-encoded in JDBC URL (never decode %3F into '?' -> prevents JDBC param injection!)
+                                let queryParams = Url.parseQuery(queryStr);
+                                let sslOpt = Map.get("sslmode", queryParams);
+                                let jdbc = if (String.isEmpty(queryStr))
+                                    "jdbc:postgresql://${normHostPort}/${rawDbName}"
+                                else
+                                    "jdbc:postgresql://${normHostPort}/${rawDbName}?${queryStr}";
+                                Ok(Config.Config({
+                                    jdbcUrl           = jdbc,
+                                    username          = user,
+                                    password          = pass,
+                                    sslMode           = sslOpt,
+                                    applicationName   = "weft",
+                                    connectTimeoutSec = 10,
+                                    poolConfig        = ConnectionPool.defaultConfig()
+                                }))
                         }
                     }
-                }
-            } catch {
-                case ex: Exception =>
-                    let rawMsg = ex.getMessage();
-                    Err("Invalid DATABASE_URL: ${if (Objects.isNull(rawMsg)) "malformed URI" else rawMsg}")
             }
+        }
     }
+
+    def normalizeHostPort(raw: String): Result[String, String] =
+        if (String.isEmpty(raw))
+            Ok("")
+        else if (String.contains({substr = ","}, raw)) {
+            // Multi-host PostgreSQL HA URL (host1:5432,host2:5432) — preserve verbatim if no whitespace/injection
+            if (String.contains({substr = " "}, raw) or String.contains({substr = "?"}, raw))
+                Err("Invalid host list in DATABASE_URL")
+            else
+                Ok(raw)
+        } else if (String.startsWith({prefix = "["}, raw)) {
+            // Bracketed IPv6 literal ([::1] or [::1]:5433)
+            match String.indexOfLeft({substr = "]"}, raw) {
+                case None => Err("Malformed IPv6 host in DATABASE_URL")
+                case Some(endIdx) =>
+                    let hostPart = String.slice({start = 0}, {end = endIdx + 1}, raw);
+                    let tail = String.sliceRight({start = endIdx + 1}, raw);
+                    if (String.isEmpty(tail)) Ok("${hostPart}:5432")
+                    else if (String.startsWith({prefix = ":"}, tail)) {
+                        match Int32.fromString(String.sliceRight({start = 1}, tail)) {
+                            case Some(p) if p > 0 and p <= 65535 => Ok("${hostPart}:${p}")
+                            case _ => Err("Invalid port in DATABASE_URL")
+                        }
+                    } else Err("Malformed IPv6 host:port in DATABASE_URL")
+            }
+        } else {
+            match String.indexOfRight({substr = ":"}, raw) {
+                case None =>
+                    Ok("${raw}:5432")
+                case Some(idx) =>
+                    let h = String.sliceLeft({end = idx}, raw);
+                    let pStr = String.sliceRight({start = idx + 1}, raw);
+                    if (String.isEmpty(h))
+                        Err("Missing host in DATABASE_URL")
+                    else match Int32.fromString(pStr) {
+                        case Some(p) if p > 0 and p <= 65535 => Ok("${h}:${p}")
+                        case _ => Err("Invalid port '${pStr}' in DATABASE_URL")
+                    }
+            }
+        }
+
+    ///
+    /// Replaces or removes any query parameter matching `paramName` (case-insensitive) in `jdbcUrl`
+    /// so explicit builder calls (`withSslMode`, `withApplicationName`, `withConnectTimeoutSec`)
+    /// are never silently overridden by URL query parameters in `org.postgresql.Driver`.
+    ///
+    def stripJdbcQueryParam(paramName: String, url: String): String =
+        match String.indexOfLeft({substr = "?"}, url) {
+            case None => url
+            case Some(qIdx) =>
+                let base = String.sliceLeft({end = qIdx}, url);
+                let qs = String.sliceRight({start = qIdx + 1}, url);
+                let targetLow = String.toLowerCase(paramName);
+                let kept = String.splitOn({substr = "&"}, qs)
+                    |> List.filter(part -> {
+                        let k = match String.indexOfLeft({substr = "="}, part) {
+                            case Some(eqIdx) => String.sliceLeft({end = eqIdx}, part)
+                            case None        => part
+                        };
+                        not String.isEmpty(part) and String.toLowerCase(k) != targetLow
+                    });
+                if (List.isEmpty(kept)) base
+                else "${base}?" + String.intercalate("&", kept)
+        }
 
     pub def jdbcUrl(cfg: Config): String          = let Config.Config(r) = cfg; r#jdbcUrl
     pub def username(cfg: Config): String         = let Config.Config(r) = cfg; r#username
@@ -172,15 +251,18 @@ pub mod Weft.Db.Postgres {
 
     pub def withSslMode(mode: String, cfg: Config): Config =
         let Config.Config(r) = cfg;
-        Config.Config({ sslMode = Some(mode) | r })
+        let cleanUrl = stripJdbcQueryParam("sslmode", r#jdbcUrl);
+        Config.Config({ jdbcUrl = cleanUrl, sslMode = Some(mode) | r })
 
     pub def withApplicationName(name: String, cfg: Config): Config =
         let Config.Config(r) = cfg;
-        Config.Config({ applicationName = name | r })
+        let cleanUrl = stripJdbcQueryParam("ApplicationName", r#jdbcUrl);
+        Config.Config({ jdbcUrl = cleanUrl, applicationName = name | r })
 
     pub def withConnectTimeoutSec(secs: Int32, cfg: Config): Config =
         let Config.Config(r) = cfg;
-        Config.Config({ connectTimeoutSec = Int32.max(1, secs) | r })
+        let cleanUrl = stripJdbcQueryParam("connectTimeout", r#jdbcUrl);
+        Config.Config({ jdbcUrl = cleanUrl, connectTimeoutSec = Int32.max(1, secs) | r })
 
     ///
     /// Opens a pooled PostgreSQL database using `org.postgresql.Driver` and
@@ -265,12 +347,6 @@ pub mod Weft.Db.Postgres {
     }
 
     // --- Internal Driver Connection Factory & URL Parsing Helpers ---
-
-    def stripLeadingSlash(s: String): String =
-        match String.stripPrefix({substr = "/"}, s) {
-            case Some(rest) => rest
-            case None       => s
-        }
 
     def parseUserInfo(raw: String): (String, String) =
         match String.indexOfLeft({substr = ":"}, raw) {

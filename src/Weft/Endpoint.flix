@@ -115,7 +115,7 @@ pub mod Weft.Endpoint {
             requestSchema          = None,
             sampleUrl              = None,
             sampleRequestBody      = None,
-            responseStatus         = Status.ok(),
+            responseStatus         = Status.noContent(),
             responseMediaType      = None,
             responseSchema         = None,
             verifyContractResponse = _ -> Ok(()),
@@ -556,13 +556,13 @@ pub mod Weft.Endpoint {
     pub def errorResponse(status: Status, desc: String, ep: Endpoint[inp, out]): Endpoint[inp, out] =
         mapMeta(m -> {
             let EndpointMeta.EndpointMeta(r) = m;
-            EndpointMeta.EndpointMeta({ errors = addErrorIfAbsent(status, desc, None, r#errors) | r })
+            EndpointMeta.EndpointMeta({ errors = upsertError(status, desc, None, r#errors) | r })
         }, ep)
 
     pub def errorJsonResponse(status: Status, desc: String, codec: Codec[e], ep: Endpoint[inp, out]): Endpoint[inp, out] =
         mapMeta(m -> {
             let EndpointMeta.EndpointMeta(r) = m;
-            EndpointMeta.EndpointMeta({ errors = addErrorIfAbsent(status, desc, Some(Codec.schema(codec)), r#errors) | r })
+            EndpointMeta.EndpointMeta({ errors = upsertError(status, desc, Some(Codec.schema(codec)), r#errors) | r })
         }, ep)
 
     pub def invariant(rule: String, ep: Endpoint[inp, out]): Endpoint[inp, out] =
@@ -616,7 +616,7 @@ pub mod Weft.Endpoint {
         let resolved = List.map(seg ->
             if (String.startsWith({prefix = ":"}, seg)) {
                 let pName = String.sliceRight({start = 1}, seg);
-                Map.getWithDefault(pName, "1", paramMap)
+                Url.encodePathSegment(Map.getWithDefault(pName, "1", paramMap))
             } else seg
         , segs);
         let joined = String.intercalate("/", resolved);
@@ -888,6 +888,12 @@ pub mod Weft.Endpoint {
         let code = Status.code(status);
         if (List.exists(e -> Status.code(errorStatus(e)) == code, xs)) xs
         else List.append(xs, ErrorSpec.ErrorSpec({ status = status, description = desc, schema = sc }) :: Nil)
+    }
+
+    def upsertError(status: Status, desc: String, sc: Option[Schema], xs: List[ErrorSpec]): List[ErrorSpec] = {
+        let code = Status.code(status);
+        let filtered = List.filter(e -> Status.code(errorStatus(e)) != code, xs);
+        List.append(filtered, ErrorSpec.ErrorSpec({ status = status, description = desc, schema = sc }) :: Nil)
     }
 
     def paramName(p: Param): String = {

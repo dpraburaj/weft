@@ -5,6 +5,7 @@ pub mod Weft.Behavior {
     use Weft.Request
     use Weft.Response
     use Weft.Status
+    use Weft.Url
 
     import java.util.Objects
     import java.io.{File => JFile}
@@ -93,8 +94,41 @@ pub mod Weft.Behavior {
     pub def configuredMode(): String \ IO = {
         let raw = System.getenv("E2E_MODE");
         if (Objects.isNull(raw)) "both"
-        else String.toLowerCase(String.trim(raw))
+        else {
+            let trimmed = String.toLowerCase(String.trim(raw));
+            if (String.isEmpty(trimmed)) "both" else trimmed
+        }
     }
+
+    ///
+    /// Validates an `E2E_MODE` string (`""` / `"both"` / `"pure"` / `"real"`), returning
+    /// `Err(...)` for unrecognized values so typos cannot silently skip all E2E tests.
+    ///
+    pub def parseMode(raw: String): Result[String, String] = {
+        let norm = String.toLowerCase(String.trim(raw));
+        if (String.isEmpty(norm) or norm == "both") Ok("both")
+        else if (norm == "pure") Ok("pure")
+        else if (norm == "real") Ok("real")
+        else Err("Invalid E2E_MODE '${raw}': expected 'pure', 'real', or 'both'")
+    }
+
+    ///
+    /// Validates the active `E2E_MODE` environment variable.
+    ///
+    pub def validateConfiguredMode(): Result[String, String] \ IO =
+        parseMode(configuredMode())
+
+    ///
+    /// Returns the validated `E2E_MODE` (`"pure"`, `"real"`, or `"both"`), failing `Assert`
+    /// immediately if `E2E_MODE` contains an unrecognized value.
+    ///
+    pub def requireConfiguredMode(): String \ {IO, Assert} =
+        match validateConfiguredMode() {
+            case Ok(m)    => m
+            case Err(msg) =>
+                Assert.fail(msg);
+                "both"
+        }
 
     pub def shouldRunPure(): Bool \ IO = {
         let m = configuredMode();
@@ -104,6 +138,141 @@ pub mod Weft.Behavior {
     pub def shouldRunReal(): Bool \ IO = {
         let m = configuredMode();
         m == "real" or m == "both"
+    }
+
+    ///
+    /// Returns `true` when `key` represents a secret, credential, token, cookie, or CSRF field
+    /// whose value must be redacted in persisted behavior payloads and UI previews.
+    ///
+    pub def isSensitiveKey(key: String): Bool = {
+        let lower = String.toLowerCase(String.trim(key));
+        lower == "pwd" or
+        lower == "pin" or
+        lower == "ssn" or
+        lower == "auth" or
+        lower == "sid" or
+        lower == "pass" or
+        String.contains({substr = "password"}, lower) or
+        String.contains({substr = "passwd"}, lower) or
+        String.contains({substr = "secret"}, lower) or
+        String.contains({substr = "token"}, lower) or
+        String.contains({substr = "api_key"}, lower) or
+        String.contains({substr = "apikey"}, lower) or
+        String.contains({substr = "api-key"}, lower) or
+        String.contains({substr = "authorization"}, lower) or
+        String.contains({substr = "cookie"}, lower) or
+        String.contains({substr = "cvv"}, lower) or
+        String.contains({substr = "cvc"}, lower) or
+        String.contains({substr = "otp"}, lower) or
+        String.contains({substr = "totp"}, lower) or
+        String.contains({substr = "private_key"}, lower) or
+        String.contains({substr = "privatekey"}, lower) or
+        String.contains({substr = "private-key"}, lower) or
+        String.contains({substr = "credential"}, lower) or
+        String.contains({substr = "session_id"}, lower) or
+        String.contains({substr = "sessionid"}, lower) or
+        String.contains({substr = "csrf"}, lower)
+    }
+
+    ///
+    /// Redacts sensitive parameter values in a URL query string or `application/x-www-form-urlencoded` body.
+    ///
+    pub def redactQueryString(rawQuery: String): String =
+        if (String.isEmpty(rawQuery)) ""
+        else
+            String.splitOn({substr = "&"}, rawQuery)
+                |> List.map(part ->
+                    match String.indexOfLeft({substr = "="}, part) {
+                        case None => part
+                        case Some(eqIdx) =>
+                            let rawK = String.sliceLeft({end = eqIdx}, part);
+                            let decodedK = Url.decodeQueryComponent(rawK);
+                            if (isSensitiveKey(decodedK)) "${rawK}=[REDACTED]"
+                            else part
+                    }
+                )
+                |> String.intercalate("&")
+
+    def redactJsonValue(j: Json): Json = match j {
+        case Json.JObject(m) =>
+            Json.JObject(Map.mapWithKey((k, v) ->
+                if (isSensitiveKey(k)) Json.str("[REDACTED]")
+                else redactJsonValue(v)
+            , m))
+        case Json.JArray(xs) =>
+            Json.JArray(List.map(redactJsonValue, xs))
+        case other => other
+    }
+
+    def redactMultipartPayload(raw: String): String = {
+        let marker = "Content-Disposition:";
+        if (not String.contains({substr = marker}, raw)) raw
+        else {
+            let segments = String.splitOn({substr = marker}, raw);
+            match segments {
+                case Nil => raw
+                case head :: parts =>
+                    let cleanParts = List.map(part -> {
+                        let nameMarker = "name=\"";
+                        match String.indexOfLeft({substr = nameMarker}, part) {
+                            case None => part
+                            case Some(ni) =>
+                                let afterN = String.drop(ni + String.length(nameMarker), part);
+                                match String.indexOfLeft({substr = "\""}, afterN) {
+                                    case None => part
+                                    case Some(ne) =>
+                                        let fieldName = String.sliceLeft({end = ne}, afterN);
+                                        if (not isSensitiveKey(fieldName)) part
+                                        else {
+                                            let sep = if (String.contains({substr = "\r\n\r\n"}, part)) "\r\n\r\n" else "\n\n";
+                                            match String.indexOfLeft({substr = sep}, part) {
+                                                case None => part
+                                                case Some(bi) =>
+                                                    let hdrs = String.sliceLeft({end = bi + String.length(sep)}, part);
+                                                    let bodyRest = String.drop(bi + String.length(sep), part);
+                                                    let lineSep = if (sep == "\r\n\r\n") "\r\n--" else "\n--";
+                                                    match String.indexOfLeft({substr = lineSep}, bodyRest) {
+                                                        case Some(endIdx) =>
+                                                            hdrs + "[REDACTED]" + String.drop(endIdx, bodyRest)
+                                                        case None =>
+                                                            hdrs + "[REDACTED]"
+                                                    }
+                                            }
+                                        }
+                                }
+                        }
+                    }, parts);
+                    head + String.intercalate("", List.map(p -> "${marker}${p}", cleanParts))
+            }
+        }
+    }
+
+    ///
+    /// Redacts sensitive field values (passwords, secrets, tokens, API keys, CSRF tokens, OTPs, CVVs, etc.)
+    /// from JSON, URL-encoded form, and multipart HTTP payloads before persisting or displaying them.
+    ///
+    pub def redactPayload(contentType: String, raw: String): String = {
+        let trimmed = String.trim(raw);
+        if (String.isEmpty(trimmed)) raw
+        else {
+            let ct = String.toLowerCase(contentType);
+            if (String.contains({substr = "json"}, ct) or String.startsWith({prefix = "{"}, trimmed) or String.startsWith({prefix = "["}, trimmed)) {
+                match Json.parse(trimmed) {
+                    case Ok(j)  => Json.encode(redactJsonValue(j))
+                    case Err(_) => raw
+                }
+            } else if (String.contains({substr = "multipart/"}, ct) or (String.startsWith({prefix = "--"}, trimmed) and String.contains({substr = "Content-Disposition:"}, raw))) {
+                redactMultipartPayload(raw)
+            } else if (String.contains({substr = "application/x-www-form-urlencoded"}, ct)) {
+                redactQueryString(raw)
+            } else if (not String.startsWith({prefix = "<"}, trimmed) and not String.contains({substr = "\n"}, trimmed) and String.contains({substr = "="}, trimmed)) {
+                let parts = String.splitOn({substr = "&"}, trimmed);
+                let looksForm = List.forAll(p -> String.contains({substr = "="}, p) and not String.contains({substr = " "}, p), parts);
+                if (looksForm) redactQueryString(trimmed) else raw
+            } else {
+                raw
+            }
+        }
     }
 
     ///
@@ -241,17 +410,17 @@ pub mod Weft.Behavior {
             let t0 = System.currentTimeMillis();
             let resp = inner(req);
             let dt = Int64.max(0i64, System.currentTimeMillis() - t0);
-            let rawQ = Request.rawQuery(req);
+            let rawQ = redactQueryString(Request.rawQuery(req));
             let fullPath = if (String.isEmpty(rawQ)) Request.path(req) else "${Request.path(req)}?${rawQ}";
             let reqCt = Request.header("Content-Type", req) |> Option.getWithDefault("");
             let reqBodyStr =
                 if (isBinaryContentType(reqCt)) "[binary ${reqCt}]"
-                else truncateBody(1500, Request.body(req));
+                else truncateBody(1500, redactPayload(reqCt, Request.body(req)));
             let resCt = Response.header("Content-Type", resp) |> Option.getWithDefault("");
             let resLoc = Response.header("Location", resp) |> Option.getWithDefault("");
             let resBodyStr =
                 if (isBinaryContentType(resCt)) "[binary ${resCt}]"
-                else truncateBody(2400, Response.body(resp));
+                else truncateBody(2400, redactPayload(resCt, Response.body(resp)));
             let st: BehaviorStep = {
                 stage          = currentStageIO(stageStack),
                 method         = "${Request.method(req)}",
@@ -421,8 +590,9 @@ pub mod Weft.Behavior {
         if (System.nanoTime() == 0i64)
             recordDualInDir(dir, area, persona, title, runPure, runReal, scenario)
         else {
-            let doPure = shouldRunPure();
-            let doReal = shouldRunReal();
+            let mode = requireConfiguredMode();
+            let doPure = mode == "pure" or mode == "both";
+            let doReal = mode == "real" or mode == "both";
             let stepsList: ArrayList[JObject] = new ArrayList();
             let pureMs = if (doPure) {
                 let t0 = System.currentTimeMillis();
@@ -563,7 +733,9 @@ pub mod Weft.Behavior {
     }
 
     pub def isPassing(r: BehaviorRecord): Bool =
-        (not r#pureRan or r#purePassed) and (not r#realRan or r#realPassed)
+        (r#pureRan or r#realRan) and
+        (not r#pureRan or r#purePassed) and
+        (not r#realRan or r#realPassed)
 
     ///
     /// Writes a single `BehaviorRecord` to `<dir>/<slug>.json` (race-free under parallel `flix test`).
@@ -646,15 +818,38 @@ pub mod Weft.Behavior {
         )
     }
 
+    def escapeMdInline(s: String): String =
+        s
+            |> String.replace({src = "\r\n"}, {dst = " "})
+            |> String.replace({src = "\r"}, {dst = " "})
+            |> String.replace({src = "\n"}, {dst = " "})
+            |> String.replace({src = "&"}, {dst = "&amp;"})
+            |> String.replace({src = "<"}, {dst = "&lt;"})
+            |> String.replace({src = ">"}, {dst = "&gt;"})
+
+    def escapeMdCode(s: String): String = {
+        let singleLine = s
+            |> String.replace({src = "\r\n"}, {dst = " "})
+            |> String.replace({src = "\r"}, {dst = " "})
+            |> String.replace({src = "\n"}, {dst = " "});
+        if (String.contains({substr = "`"}, singleLine)) {
+            let safe = String.replace({src = "``"}, {dst = "` `"}, singleLine);
+            "`` ${safe} ``"
+        } else {
+            "`${singleLine}`"
+        }
+    }
+
     ///
     /// Renders a PR-diffable Markdown living specification directly from verified E2E records,
-    /// including plain-English narrative stages and `✓` verified assertions.
+    /// including plain-English narrative stages and `✓` verified assertions, escaping raw HTML,
+    /// newlines, and inline code spans safely.
     ///
     pub def renderMarkdown(title: String, records: List[BehaviorRecord]): String = {
         let total = List.length(records);
         let passing = List.count(isPassing, records);
         let areas = distinctStrings(List.map(r -> r#area, records));
-        let header = "# ${title} — Living E2E Behavior Specification\n\n" +
+        let header = "# ${escapeMdInline(title)} — Living E2E Behavior Specification\n\n" +
             "- **Verified Behaviors:** ${passing} / ${total}\n" +
             "- **Source of Truth:** Automated End-to-End Test Suite (`Weft.Behavior`)\n\n";
         let sections = List.map(area -> {
@@ -663,18 +858,18 @@ pub mod Weft.Behavior {
                 let pBadge = if (r#pureRan) (if (r#purePassed) "Pure ✓ (${r#pureMs}ms)" else "Pure ✗") else "Pure —";
                 let rBadge = if (r#realRan) (if (r#realPassed) "Real ✓ (${r#realMs}ms)" else "Real ✗") else "Real —";
                 let stepList = List.map(st -> {
-                    let stagePrefix = if (String.isEmpty(st#stage)) "" else "**${st#stage}** — ";
-                    let locPart = if (String.isEmpty(st#resLocation)) "" else " → `${st#resLocation}`";
-                    let baseLine = "  - ${stagePrefix}`${st#method} ${st#path}` → **${st#status}**${locPart} (${st#durationMs}ms)";
+                    let stagePrefix = if (String.isEmpty(st#stage)) "" else "**${escapeMdInline(st#stage)}** — ";
+                    let locPart = if (String.isEmpty(st#resLocation)) "" else " → ${escapeMdCode(st#resLocation)}";
+                    let baseLine = "  - ${stagePrefix}${escapeMdCode("${st#method} ${st#path}")} → **${st#status}**${locPart} (${st#durationMs}ms)";
                     if (List.isEmpty(st#assertions)) baseLine
                     else {
-                        let checks = List.map(a -> "    - ✓ ${a}", st#assertions) |> String.intercalate("\n");
+                        let checks = List.map(a -> "    - ✓ ${escapeMdInline(a)}", st#assertions) |> String.intercalate("\n");
                         "${baseLine}\n${checks}"
                     }
                 }, r#steps) |> String.intercalate("\n");
-                "### ${r#title}\n- **Persona:** ${r#persona} · **Verification:** ${pBadge} · ${rBadge} · **Behavior ID:** `${r#id}`\n${stepList}\n"
+                "### ${escapeMdInline(r#title)}\n- **Persona:** ${escapeMdInline(r#persona)} · **Verification:** ${pBadge} · ${rBadge} · **Behavior ID:** ${escapeMdCode(r#id)}\n${stepList}\n"
             }, items) |> String.intercalate("\n");
-            "## ${area} (${List.length(items)})\n\n${rows}\n"
+            "## ${escapeMdInline(area)} (${List.length(items)})\n\n${rows}\n"
         }, areas) |> String.intercalate("\n");
         header + sections
     }

@@ -21,6 +21,7 @@ pub mod Weft.Internal.TlsLoader {
     import java.security.spec.PKCS8EncodedKeySpec
     import java.util.Base64
     import java.util.Objects
+    import java.util.concurrent.ConcurrentHashMap
     import java.util.concurrent.atomic.AtomicLong
     import java.util.concurrent.atomic.AtomicReference
     import java.util.concurrent.locks.ReentrantLock
@@ -52,6 +53,27 @@ pub mod Weft.Internal.TlsLoader {
         );
         let stampFn = () -> filesStamp(path :: Nil);
         buildManagedSslContext(path, reloadCheckIntervalMs, logReloadEvents, stampFn, loader)
+    }
+
+    ///
+    /// Builds a hot-reloading `X509ExtendedKeyManager` backed by PEM cert/key files.
+    ///
+    pub def buildPemKeyManager(
+        certPath: String,
+        keyPath: String,
+        reloadCheckIntervalMs: Option[Int64],
+        logReloadEvents: Bool
+    ): Result[String, X509ExtendedKeyManager] \ IO = {
+        let loader = () -> loadPemX509KeyManager(certPath, keyPath);
+        let stampFn = () -> filesStamp(certPath :: keyPath :: Nil);
+        match loader() {
+            case Err(msg) => Err("TLS configuration error (${certPath}): ${msg}")
+            case Ok(initialKm) =>
+                match reloadCheckIntervalMs {
+                    case None             => Ok(initialKm)
+                    case Some(intervalMs) => Ok(makeReloadingKeyManager(certPath, intervalMs, logReloadEvents, initialKm, stampFn, loader))
+                }
+        }
     }
 
     ///
@@ -112,27 +134,42 @@ pub mod Weft.Internal.TlsLoader {
         stampFn: Unit -> String \ IO,
         loader: Unit -> Result[String, X509ExtendedKeyManager] \ IO
     ): X509ExtendedKeyManager \ IO = {
+        let genCounter = new AtomicLong(1i64);
+        let kmByGen: ConcurrentHashMap[String, X509ExtendedKeyManager] = new ConcurrentHashMap();
+        let _ = kmByGen.put("1", initialKm);
+        let currentGenRef = new AtomicReference("1");
         let kmRef = new AtomicReference(initialKm);
         let stampRef = new AtomicReference(stampFn());
-        let lastCheckRef = new AtomicLong(System.currentTimeMillis());
+        let checkIntervalNanos = Int64.max(1i64, checkIntervalMs) * 1000000i64;
+        let lastCheckNanosRef = new AtomicLong(System.nanoTime());
         let reloadLock = new ReentrantLock();
 
         def maybeReload(): Unit \ IO = {
-            let now = System.currentTimeMillis();
-            let prev = lastCheckRef.get();
-            if ((now - prev) >= checkIntervalMs) {
+            let nowNanos = System.nanoTime();
+            let prevNanos = lastCheckNanosRef.get();
+            if ((nowNanos - prevNanos) >= checkIntervalNanos) {
                 if (reloadLock.tryLock()) {
                     try {
-                        let now2 = System.currentTimeMillis();
-                        if ((now2 - lastCheckRef.get()) >= checkIntervalMs) {
-                            lastCheckRef.set(now2);
+                        let now2 = System.nanoTime();
+                        if ((now2 - lastCheckNanosRef.get()) >= checkIntervalNanos) {
+                            lastCheckNanosRef.set(now2);
                             let nextStamp = stampFn();
                             let prevStamp: String = stampRef.get();
                             if (nextStamp != prevStamp) {
                                 match loader() {
                                     case Ok(freshKm) =>
+                                        let nextGen = genCounter.incrementAndGet();
+                                        let nextGenKey = "${nextGen}";
+                                        let _ = kmByGen.put(nextGenKey, freshKm);
                                         kmRef.set(freshKm);
+                                        currentGenRef.set(nextGenKey);
                                         stampRef.set(nextStamp);
+                                        // Retain recent generations so in-flight handshakes never lose their pinned KM
+                                        let pruneBefore = nextGen - 4i64;
+                                        if (pruneBefore > 0i64) {
+                                            let _ = kmByGen.remove("${pruneBefore}");
+                                            ()
+                                        } else ();
                                         if (logReloadEvents)
                                             JulLogger.getLogger("weft.tls").info("Reloaded TLS certificate from ${label}")
                                         else ()
@@ -164,43 +201,90 @@ pub mod Weft.Internal.TlsLoader {
             } else ()
         };
 
-        def current(): X509ExtendedKeyManager \ IO = {
+        def snapshot(): (String, X509ExtendedKeyManager) \ IO = {
             maybeReload();
-            kmRef.get()
+            let gen: String = currentGenRef.get();
+            let km = kmByGen.get(gen);
+            if (Objects.isNull(km)) (gen, kmRef.get()) else (gen, km)
         };
 
+        def tagAlias(gen: String, rawAlias: String): String =
+            if (Objects.isNull(rawAlias)) rawAlias
+            else "__weft_gen_${gen}__:${rawAlias}";
+
+        def resolveAlias(keyAlias: String): (X509ExtendedKeyManager, String) \ IO =
+            if (Objects.isNull(keyAlias) or not String.startsWith({prefix = "__weft_gen_"}, keyAlias)) {
+                (kmRef.get(), keyAlias)
+            } else {
+                match String.indexOfLeft({substr = "__:"}, keyAlias) {
+                    case None => (kmRef.get(), keyAlias)
+                    case Some(sepIdx) =>
+                        let gen = String.slice({start = 11}, {end = sepIdx}, keyAlias);
+                        let innerAlias = String.sliceRight({start = sepIdx + 3}, keyAlias);
+                        let pinned = kmByGen.get(gen);
+                        if (Objects.isNull(pinned)) (kmRef.get(), innerAlias) else (pinned, innerAlias)
+                }
+            };
+
         new X509ExtendedKeyManager {
-            def getClientAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global]): Array[String, Global] \ IO =
-                current().getClientAliases(keyType, issuers)
+            def getClientAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global]): Array[String, Global] \ IO = {
+                let (_, km) = snapshot();
+                km.getClientAliases(keyType, issuers)
+            }
 
-            def chooseClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, Global], issuers: Array[JPrincipal, Global], socket: Socket): String \ IO =
-                current().chooseClientAlias(keyType, issuers, socket)
+            def chooseClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, Global], issuers: Array[JPrincipal, Global], socket: Socket): String \ IO = {
+                let (gen, km) = snapshot();
+                tagAlias(gen, km.chooseClientAlias(keyType, issuers, socket))
+            }
 
-            def chooseEngineClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, Global], issuers: Array[JPrincipal, Global], engine: SSLEngine): String \ IO =
-                current().chooseEngineClientAlias(keyType, issuers, engine)
+            def chooseEngineClientAlias(_this: X509ExtendedKeyManager, keyType: Array[String, Global], issuers: Array[JPrincipal, Global], engine: SSLEngine): String \ IO = {
+                let (gen, km) = snapshot();
+                tagAlias(gen, km.chooseEngineClientAlias(keyType, issuers, engine))
+            }
 
-            def getServerAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global]): Array[String, Global] \ IO =
-                current().getServerAliases(keyType, issuers)
+            def getServerAliases(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global]): Array[String, Global] \ IO = {
+                let (_, km) = snapshot();
+                km.getServerAliases(keyType, issuers)
+            }
 
-            def chooseServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global], socket: Socket): String \ IO =
-                current().chooseServerAlias(keyType, issuers, socket)
+            def chooseServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global], socket: Socket): String \ IO = {
+                let (gen, km) = snapshot();
+                tagAlias(gen, km.chooseServerAlias(keyType, issuers, socket))
+            }
 
-            def chooseEngineServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global], engine: SSLEngine): String \ IO =
-                current().chooseEngineServerAlias(keyType, issuers, engine)
+            def chooseEngineServerAlias(_this: X509ExtendedKeyManager, keyType: String, issuers: Array[JPrincipal, Global], engine: SSLEngine): String \ IO = {
+                let (gen, km) = snapshot();
+                tagAlias(gen, km.chooseEngineServerAlias(keyType, issuers, engine))
+            }
 
-            def getCertificateChain(_this: X509ExtendedKeyManager, keyAlias: String): Array[X509Certificate, Global] \ IO =
-                current().getCertificateChain(keyAlias)
+            def getCertificateChain(_this: X509ExtendedKeyManager, keyAlias: String): Array[X509Certificate, Global] \ IO = {
+                let (km, inner) = resolveAlias(keyAlias);
+                km.getCertificateChain(inner)
+            }
 
-            def getPrivateKey(_this: X509ExtendedKeyManager, keyAlias: String): PrivateKey \ IO =
-                current().getPrivateKey(keyAlias)
+            def getPrivateKey(_this: X509ExtendedKeyManager, keyAlias: String): PrivateKey \ IO = {
+                let (km, inner) = resolveAlias(keyAlias);
+                km.getPrivateKey(inner)
+            }
         }
     }
 
     def filesStamp(paths: List[String]): String \ IO =
         paths
             |> List.map(p -> {
-                let f = new JFile(p);
-                "${f.lastModified()}:${f.length()}"
+                try {
+                    region rc {
+                        let emptyParts: Array[String, rc] = Array#{} @ rc;
+                        let pathObj = Paths.get(p, emptyParts);
+                        let bytes = Files.readAllBytes(pathObj);
+                        let hex = Weft.Crypto.hexEncode(Weft.Crypto.sha256(unsafe Read[Global] as IO { Array.toVector(bytes) }));
+                        "${Array.length(bytes)}:${hex}"
+                    }
+                } catch {
+                    case _: Exception =>
+                        let f = new JFile(p);
+                        "${f.lastModified()}:${f.length()}"
+                }
             })
             |> String.intercalate("|")
 

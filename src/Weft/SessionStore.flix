@@ -2,7 +2,6 @@ pub mod Weft.SessionStore {
     use Weft.Db
     use Weft.DbError
     use Weft.DbError.Kind
-    use Weft.Internal.SyncCell
     use Weft.Migration
     use Weft.Row
     use Weft.Session
@@ -11,6 +10,15 @@ pub mod Weft.SessionStore {
     use Weft.SessionStore.Memory
     use Weft.SqlValue
 
+    import java.lang.{Long => JLong}
+    import java.lang.{Object => JObject}
+    import java.lang.Throwable
+    import java.util.Comparator
+    import java.util.Objects
+    import java.util.PriorityQueue
+    import java.util.concurrent.ConcurrentHashMap
+    import java.util.concurrent.locks.ReentrantLock
+
     ///
     /// Pluggable session storage backend effect (`SessionStore.runPure`,
     /// `SessionStore.runInMemory`, or `SessionStore.runWithDb` + `Sqlite.runWith`).
@@ -18,18 +26,26 @@ pub mod Weft.SessionStore {
     pub eff SessionStore {
         def loadSession(id: String, nowMs: Int64): Option[Data]
         def saveSession(session: Data): Unit
+        def updateSession(session: Data): Bool
         def deleteSession(id: String): Unit
         def pruneExpired(nowMs: Int64): Int32
     }
 
     ///
     /// Thread-safe concurrent in-memory session store handle for virtual-thread servers.
+    /// Uses a `ConcurrentHashMap` for O(1) lookups paired with a lazy min-heap (`PriorityQueue`)
+    /// for O(log N) expiry eviction without O(N) full-map scans under the lock.
     ///
     pub enum Memory {
-        case Memory(Int32, SyncCell[Map[String, Data]])
+        case Memory({
+            maxEntries = Int32,
+            entries    = ConcurrentHashMap[String, JObject],
+            expiryHeap = PriorityQueue[JObject],
+            writeLock  = ReentrantLock
+        })
     }
 
-    // --- Shared Pure In-Memory State Machine ---
+    // --- Shared Pure In-Memory State Machine (for `runPure`) ---
 
     type alias SessionMap = Map[String, Data]
 
@@ -66,6 +82,14 @@ pub mod Weft.SessionStore {
         ((), Map.insert(sid, session, prepared))
     }
 
+    def stepUpdateSession(session: Data, m: SessionMap): (Bool, SessionMap) = {
+        let sid = Session.dataId(session);
+        if (Map.memberOf(sid, m))
+            (true, Map.insert(sid, session, m))
+        else
+            (false, m)
+    }
+
     def stepDeleteSession(id: String, m: SessionMap): (Unit, SessionMap) =
         ((), Map.remove(id, m))
 
@@ -94,12 +118,22 @@ pub mod Weft.SessionStore {
             } with handler SessionStore {
                 def loadSession(id, nowMs, k) = k(modifyRef(store, m -> stepLoadSession(id, nowMs, m)))
                 def saveSession(session, k)   = k(modifyRef(store, m -> stepSaveSession(None, session, m)))
+                def updateSession(session, k) = k(modifyRef(store, m -> stepUpdateSession(session, m)))
                 def deleteSession(id, k)      = k(modifyRef(store, m -> stepDeleteSession(id, m)))
                 def pruneExpired(nowMs, k)    = k(modifyRef(store, m -> stepPruneExpired(nowMs, m)))
             }
         }
 
-    // --- 2. Thread-Safe Concurrent In-Memory Backend ---
+    // --- 2. Thread-Safe O(1)/O(log N) Concurrent In-Memory Backend ---
+
+    def makeExpiryComparator(): Comparator[JObject] \ IO =
+        new Comparator[JObject] {
+            def compare(_this: Comparator[JObject], a: JObject, b: JObject): Int32 = {
+                let (expA, _): (Int64, String) = unchecked_cast(a as (Int64, String));
+                let (expB, _): (Int64, String) = unchecked_cast(b as (Int64, String));
+                JLong.compare(expA, expB)
+            }
+        }
 
     ///
     /// Creates a new thread-safe bounded in-memory session store (default capacity: 100,000 sessions)
@@ -110,27 +144,214 @@ pub mod Weft.SessionStore {
 
     ///
     /// Creates a thread-safe in-memory session store bounded to at most `maxEntries` sessions,
-    /// pruning expired entries and evicting the earliest-expiring session when full.
+    /// pruning expired entries and evicting the earliest-expiring session in O(log N) when full.
     ///
     pub def makeInMemoryWithCapacity(maxEntries: Int32): Memory \ IO =
-        Memory.Memory(Int32.max(1, maxEntries), SyncCell.make(Map.empty()))
+        Memory.Memory({
+            maxEntries = Int32.max(1, maxEntries),
+            entries    = new ConcurrentHashMap(),
+            expiryHeap = new PriorityQueue(64, makeExpiryComparator()),
+            writeLock  = new ReentrantLock()
+        })
+
+    def evictOneExpiredOrOldestLocked(
+        nowMs: Int64,
+        maxEntries: Int32,
+        entries: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        // First drop expired entries from the top of the min-heap in O(log N) each
+        def popExpired(): Unit \ IO = {
+            let head = heap.peek();
+            if (Objects.isNull(head)) ()
+            else {
+                let (exp, sid): (Int64, String) = unchecked_cast(head as (Int64, String));
+                let curRaw = entries.get(sid);
+                if (Objects.isNull(curRaw)) {
+                    let _ = heap.poll();
+                    popExpired()
+                } else {
+                    let cur: Data = unchecked_cast(curRaw as Data);
+                    if (Session.dataExpiresAtMs(cur) != exp) {
+                        // Stale heap entry from an earlier update
+                        let _ = heap.poll();
+                        popExpired()
+                    } else if (exp <= nowMs) {
+                        let _ = heap.poll();
+                        let _ = entries.remove(sid, curRaw);
+                        popExpired()
+                    } else ()
+                }
+            }
+        };
+        popExpired();
+
+        // If still at/over capacity, evict the single earliest-expiring live entry in O(log N)
+        def evictEarliest(): Unit \ IO =
+            if (entries.size() < maxEntries) ()
+            else {
+                let top = heap.poll();
+                if (Objects.isNull(top)) ()
+                else {
+                    let (exp, sid): (Int64, String) = unchecked_cast(top as (Int64, String));
+                    let curRaw = entries.get(sid);
+                    if (Objects.isNull(curRaw)) {
+                        evictEarliest()
+                    } else {
+                        let cur: Data = unchecked_cast(curRaw as Data);
+                        if (Session.dataExpiresAtMs(cur) != exp) {
+                            evictEarliest()
+                        } else {
+                            let _ = entries.remove(sid, curRaw);
+                            evictEarliest()
+                        }
+                    }
+                }
+            };
+        evictEarliest()
+    }
+
+    def maybeCompactHeapLocked(
+        maxEntries: Int32,
+        entries: ConcurrentHashMap[String, JObject],
+        heap: PriorityQueue[JObject]
+    ): Unit \ IO = {
+        let limit = Int32.max(128, maxEntries * 2 + 64);
+        if (heap.size() > limit) {
+            heap.clear();
+            let iter = entries.entrySet().iterator();
+            def loop(): Unit \ IO =
+                if (iter.hasNext()) {
+                    let e = iter.next();
+                    let sid = e.getKey();
+                    let cur: Data = unchecked_cast(e.getValue() as Data);
+                    let pair: (Int64, String) = (Session.dataExpiresAtMs(cur), sid);
+                    let _ = heap.offer(unchecked_cast(pair as JObject));
+                    loop()
+                } else ();
+            loop()
+        } else ()
+    }
 
     ///
     /// Handles `SessionStore` against a shared thread-safe `SessionStore.Memory`.
     ///
     pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - SessionStore) + IO = {
-        let Memory.Memory(maxEntries, cell) = store;
+        let Memory.Memory(m) = store;
+        let maxEntries = m#maxEntries;
+        let entries = m#entries;
+        let heap = m#expiryHeap;
+        let lock = m#writeLock;
         run {
             f()
         } with handler SessionStore {
-            def loadSession(id, nowMs, k) = k(SyncCell.modify(cell, m -> stepLoadSession(id, nowMs, m)))
-            def saveSession(session, k)   = k(SyncCell.modify(cell, m -> stepSaveSession(Some(maxEntries), session, m)))
-            def deleteSession(id, k)      = k(SyncCell.modify(cell, m -> stepDeleteSession(id, m)))
-            def pruneExpired(nowMs, k)    = k(SyncCell.modify(cell, m -> stepPruneExpired(nowMs, m)))
+            def loadSession(id, nowMs, k) = {
+                let raw = entries.get(id);
+                let out = if (Objects.isNull(raw)) {
+                    None
+                } else {
+                    let s: Data = unchecked_cast(raw as Data);
+                    if (Session.dataIsExpired(nowMs, s)) {
+                        let _ = entries.remove(id, raw);
+                        None
+                    } else {
+                        Some(s)
+                    }
+                };
+                k(out)
+            }
+            def saveSession(session, k) = {
+                let sid = Session.dataId(session);
+                lock.lock();
+                try {
+                    if (not entries.containsKey(sid) and entries.size() >= maxEntries)
+                        evictOneExpiredOrOldestLocked(Session.dataUpdatedAtMs(session), maxEntries, entries, heap)
+                    else ();
+                    let _ = entries.put(sid, unchecked_cast(session as JObject));
+                    let pair: (Int64, String) = (Session.dataExpiresAtMs(session), sid);
+                    let _ = heap.offer(unchecked_cast(pair as JObject));
+                    maybeCompactHeapLocked(maxEntries, entries, heap);
+                    lock.unlock()
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                k()
+            }
+            def updateSession(session, k) = {
+                let sid = Session.dataId(session);
+                lock.lock();
+                let updated = try {
+                    if (entries.containsKey(sid)) {
+                        let _ = entries.put(sid, unchecked_cast(session as JObject));
+                        let pair: (Int64, String) = (Session.dataExpiresAtMs(session), sid);
+                        let _ = heap.offer(unchecked_cast(pair as JObject));
+                        maybeCompactHeapLocked(maxEntries, entries, heap);
+                        true
+                    } else {
+                        false
+                    }
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                lock.unlock();
+                k(updated)
+            }
+            def deleteSession(id, k) = {
+                lock.lock();
+                try {
+                    let _ = entries.remove(id);
+                    lock.unlock()
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                k()
+            }
+            def pruneExpired(nowMs, k) = {
+                lock.lock();
+                let pruned = try {
+                    def loop(count: Int32): Int32 \ IO = {
+                        let head = heap.peek();
+                        if (Objects.isNull(head)) count
+                        else {
+                            let (exp, sid): (Int64, String) = unchecked_cast(head as (Int64, String));
+                            let curRaw = entries.get(sid);
+                            if (Objects.isNull(curRaw)) {
+                                let _ = heap.poll();
+                                loop(count)
+                            } else {
+                                let cur: Data = unchecked_cast(curRaw as Data);
+                                if (Session.dataExpiresAtMs(cur) != exp) {
+                                    let _ = heap.poll();
+                                    loop(count)
+                                } else if (exp <= nowMs) {
+                                    let _ = heap.poll();
+                                    let removed = entries.remove(sid, curRaw);
+                                    loop(if (removed) count + 1 else count)
+                                } else {
+                                    count
+                                }
+                            }
+                        }
+                    };
+                    loop(0)
+                } catch {
+                    case ex: Throwable =>
+                        lock.unlock();
+                        throw ex
+                };
+                lock.unlock();
+                k(pruned)
+            }
         }
     }
 
-    // --- 3. Driver-Agnostic SQL Backend (SQLite & Future DBs) ---
+    // --- 3. Driver-Agnostic SQL Backend (SQLite & PostgreSQL) ---
 
     ///
     /// Schema migration creating the `_weft_sessions` table and expiration index.
@@ -199,6 +420,18 @@ pub mod Weft.SessionStore {
                     Nil
                 );
                 k()
+            }
+            def updateSession(session, k) = {
+                let payload = Session.encodePayload(session);
+                let affected = Db.execute(
+                    "UPDATE _weft_sessions SET payload = ?, expires_at_ms = ?, updated_at_ms = ? WHERE id = ?",
+                    SqlValue.text(payload) ::
+                    SqlValue.int64(Session.dataExpiresAtMs(session)) ::
+                    SqlValue.int64(Session.dataUpdatedAtMs(session)) ::
+                    SqlValue.text(Session.dataId(session)) ::
+                    Nil
+                );
+                k(affected > 0)
             }
             def deleteSession(id, k) = {
                 let _ = Db.execute("DELETE FROM _weft_sessions WHERE id = ?", SqlValue.text(id) :: Nil);

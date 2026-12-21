@@ -247,12 +247,13 @@ pub mod Weft.Sql.Update {
     }
 
     ///
-    /// Executes `u`, raising `DbError` if no `WHERE` predicate was provided (preventing
+    /// Executes `u`, raising `DbError` if no effective `WHERE` predicate was provided
+    /// (also rejecting tautologies such as `Expr.allOf(Nil)` -> `1 = 1`, preventing
     /// accidental full-table updates).
     ///
     pub def executeSafe(u: Update): Int32 \ {Db, DbError} = {
         let Update.Update(r) = u;
-        if (List.isEmpty(r#wheres))
+        if (List.isEmpty(r#wheres) or List.forAll(Expr.isTautology, r#wheres))
             DbError.raise(Kind.QueryFailed, "Refusing unfiltered UPDATE on '${r#table}': add at least one WHERE predicate or use Update.execute")
         else
             execute(u)

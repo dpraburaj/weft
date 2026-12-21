@@ -3,6 +3,7 @@ pub mod Weft.BehaviorUi {
     use Weft.Behavior
     use Weft.Behavior.{BehaviorRecord, BehaviorStep}
     use Weft.BehaviorUi
+    use Weft.Crypto
     use Weft.Endpoint
     use Weft.Endpoint.EndpointMeta
     use Weft.Json
@@ -11,6 +12,7 @@ pub mod Weft.BehaviorUi {
     use Weft.Request
     use Weft.Response
     use Weft.Router
+    use Weft.Status
     use Weft.Url
     use Weft.View
 
@@ -32,7 +34,8 @@ pub mod Weft.BehaviorUi {
             behaviorsDir  = String,
             endpoints     = List[EndpointMeta],
             navLinks      = List[(String, String)],
-            stepHumanizer = (String, String) -> Option[String]
+            stepHumanizer = (String, String) -> Option[String],
+            guard         = Request -> Option[Response]
         })
     }
 
@@ -57,7 +60,8 @@ pub mod Weft.BehaviorUi {
             behaviorsDir  = Behavior.defaultDir(),
             endpoints     = Nil,
             navLinks      = Nil,
-            stepHumanizer = (_, _) -> None
+            stepHumanizer = (_, _) -> None,
+            guard         = _ -> None
         })
 
     pub def withSubtitle(subtitle: String, ui: BehaviorUi): BehaviorUi = {
@@ -102,6 +106,36 @@ pub mod Weft.BehaviorUi {
         BehaviorUi.BehaviorUi({ stepHumanizer = humanizer | r })
     }
 
+    ///
+    /// Attaches an authentication/authorization guard enforced on all portal and docs routes
+    /// (`/_behaviors`, `/_behaviors/report.json`, `/_behaviors/spec.md`, `/_docs/openapi.json`,
+    /// `/_docs/swagger`). Return `Some(resp)` to deny access, or `None` to allow.
+    /// Does not affect requests passed through to `inner`.
+    ///
+    pub def withGuard(guard: Request -> Option[Response], ui: BehaviorUi): BehaviorUi = {
+        let BehaviorUi.BehaviorUi(r) = ui;
+        BehaviorUi.BehaviorUi({ guard = guard | r })
+    }
+
+    ///
+    /// Protects all portal and docs routes with a constant-time `Authorization: Bearer <token>` check.
+    /// Empty tokens always deny with `401 Unauthorized`.
+    ///
+    pub def withBearerToken(token: String, ui: BehaviorUi): BehaviorUi =
+        withGuard(req -> {
+            let unauthorized = Response.text("Unauthorized")
+                |> Response.withStatus(Status.unauthorized())
+                |> Response.withHeader("WWW-Authenticate", "Bearer");
+            if (String.isEmpty(token)) Some(unauthorized)
+            else match Request.header("Authorization", req) {
+                case Some(authHdr) if String.startsWith({prefix = "Bearer "}, authHdr) =>
+                    let supplied = String.drop(7, authHdr);
+                    if (Crypto.constantTimeEq(token, supplied)) None
+                    else Some(unauthorized)
+                case _ => Some(unauthorized)
+            }
+        }, ui)
+
     // =========================================================================
     // App Wrapper (`/_behaviors`, `/_behaviors/spec.md`, `/_behaviors/report.json`, `/_docs/*`)
     // =========================================================================
@@ -117,30 +151,44 @@ pub mod Weft.BehaviorUi {
         req -> {
             let m = Request.method(req);
             let p = Request.path(req);
-            if (m == Method.Get and (p == base or p == "${base}/")) {
-                let records = Behavior.loadAll(r#behaviorsDir);
-                let qp = Request.queryParams(req);
-                let areaFilter = Map.get("area", qp) |> Option.getWithDefault("") |> String.trim;
-                let personaFilter = Map.get("persona", qp) |> Option.getWithDefault("") |> String.trim;
-                let searchFilter = Map.get("q", qp) |> Option.getWithDefault("") |> String.trim;
-                View.toResponse(renderPage(ui, records, areaFilter, personaFilter, searchFilter))
-                    |> Response.withHeader("Cache-Control", "no-cache")
-            } else if (m == Method.Get and p == "${base}/report.json") {
-                let records = Behavior.loadAll(r#behaviorsDir);
-                Json.toResponse(Behavior.reportJson(r#title, records))
-                    |> Response.withHeader("Cache-Control", "no-cache")
-            } else if (m == Method.Get and p == "${base}/spec.md") {
-                let records = Behavior.loadAll(r#behaviorsDir);
-                Response.text(Behavior.renderMarkdown(r#title, records))
-                    |> Response.withHeader("Content-Type", "text/markdown; charset=utf-8")
-                    |> Response.withHeader("Cache-Control", "no-cache")
-            } else if (m == Method.Get and p == "${docs}/openapi.json") {
-                Response.jsonString(oaJsonStr)
-                    |> Response.withHeader("Cache-Control", "no-cache")
-            } else if (m == Method.Get and p == "${docs}/swagger") {
-                View.toResponse(swaggerDoc)
-            } else {
+            let isPortalRoute =
+                m == Method.Get and (
+                    p == base or p == "${base}/" or
+                    p == "${base}/report.json" or
+                    p == "${base}/spec.md" or
+                    p == "${docs}/openapi.json" or
+                    p == "${docs}/swagger"
+                );
+            if (not isPortalRoute) {
                 inner(req)
+            } else {
+                match r#guard(req) {
+                    case Some(denied) => denied
+                    case None =>
+                        if (p == base or p == "${base}/") {
+                            let records = Behavior.loadAll(r#behaviorsDir);
+                            let qp = Request.queryParams(req);
+                            let areaFilter = Map.get("area", qp) |> Option.getWithDefault("") |> String.trim;
+                            let personaFilter = Map.get("persona", qp) |> Option.getWithDefault("") |> String.trim;
+                            let searchFilter = Map.get("q", qp) |> Option.getWithDefault("") |> String.trim;
+                            View.toResponse(renderPage(ui, records, areaFilter, personaFilter, searchFilter))
+                                |> Response.withHeader("Cache-Control", "no-cache")
+                        } else if (p == "${base}/report.json") {
+                            let records = Behavior.loadAll(r#behaviorsDir);
+                            Json.toResponse(Behavior.reportJson(r#title, records))
+                                |> Response.withHeader("Cache-Control", "no-cache")
+                        } else if (p == "${base}/spec.md") {
+                            let records = Behavior.loadAll(r#behaviorsDir);
+                            Response.text(Behavior.renderMarkdown(r#title, records))
+                                |> Response.withHeader("Content-Type", "text/markdown; charset=utf-8")
+                                |> Response.withHeader("Cache-Control", "no-cache")
+                        } else if (p == "${docs}/openapi.json") {
+                            Response.jsonString(oaJsonStr)
+                                |> Response.withHeader("Cache-Control", "no-cache")
+                        } else {
+                            View.toResponse(swaggerDoc)
+                        }
+                }
             }
         }
     }
@@ -636,7 +684,7 @@ pub mod Weft.BehaviorUi {
                 View.when(hasReq, View.div(Vector#{
                     View.cls("payload-pane"),
                     View.div(Vector#{ View.cls("payload-label"), View.text("Request Body") }),
-                    View.pre(Vector#{ View.code(Vector#{ View.text(st#reqBody) }) })
+                    View.pre(Vector#{ View.code(Vector#{ View.text(Behavior.redactPayload("", st#reqBody)) }) })
                 })),
                 View.when(hasLoc or hasRes, View.div(Vector#{
                     View.cls("payload-pane"),
@@ -648,7 +696,7 @@ pub mod Weft.BehaviorUi {
                         View.cls("payload-loc"),
                         View.text("Location: ${st#resLocation}")
                     })),
-                    View.when(hasRes, View.pre(Vector#{ View.code(Vector#{ View.text(st#resBody) }) }))
+                    View.when(hasRes, View.pre(Vector#{ View.code(Vector#{ View.text(Behavior.redactPayload(st#resContentType, st#resBody)) }) }))
                 }))
             })
         })
@@ -741,10 +789,8 @@ pub mod Weft.BehaviorUi {
         lower == "_csrf" or lower == "csrf" or lower == "return_to"
     }
 
-    def isSensitiveInputKey(k: String): Bool = {
-        let lower = String.toLowerCase(k);
-        String.contains({substr = "password"}, lower) or lower == "secret"
-    }
+    def isSensitiveInputKey(k: String): Bool =
+        Behavior.isSensitiveKey(k)
 
     def trimInputVal(v: String): String =
         if (String.length(v) <= 48) v
@@ -764,24 +810,47 @@ pub mod Weft.BehaviorUi {
             )
             |> List.take(6)
 
+    def isGraphQlEnvelope(m: Map[String, Json]): Bool =
+        match Map.get("query", m) {
+            case Some(Json.JString(q)) =>
+                let t = String.trim(q);
+                let looksGql =
+                    String.startsWith({prefix = "{"}, t) or
+                    String.startsWith({prefix = "query "}, t) or
+                    String.startsWith({prefix = "query{"}, t) or
+                    String.startsWith({prefix = "mutation "}, t) or
+                    String.startsWith({prefix = "mutation{"}, t) or
+                    String.startsWith({prefix = "subscription "}, t);
+                let onlyGqlKeys = Map.toList(m) |> List.forAll(match (k, _) ->
+                    k == "query" or k == "variables" or k == "operationName"
+                );
+                looksGql and onlyGqlKeys
+            case _ => false
+        }
+
     def parseJsonInputPairs(raw: String): List[(String, String)] =
         match Json.parse(raw) {
             case Ok(Json.JObject(m)) =>
-                match Map.get("query", m) {
-                    case Some(Json.JString(q)) => ("query", trimInputVal(String.trim(q))) :: Nil
-                    case _ =>
-                        Map.toList(m)
-                            |> List.filterMap(match (k, v) ->
-                                if (isHiddenInputKey(k)) None
-                                else if (isSensitiveInputKey(k)) Some((k, "••••"))
-                                else match v {
-                                    case Json.JString(s) if not String.isEmpty(s) => Some((k, trimInputVal(s)))
-                                    case Json.JInt(n)                             => Some((k, "${n}"))
-                                    case Json.JBool(b)                            => Some((k, if (b) "true" else "false"))
-                                    case _                                        => None
-                                }
-                            )
-                            |> List.take(6)
+                if (isGraphQlEnvelope(m)) {
+                    match Map.get("query", m) {
+                        case Some(Json.JString(q)) => ("query", trimInputVal(String.trim(q))) :: Nil
+                        case _                     => Nil
+                    }
+                } else {
+                    Map.toList(m)
+                        |> List.filterMap(match (k, v) ->
+                            if (isHiddenInputKey(k)) None
+                            else if (isSensitiveInputKey(k)) Some((k, "••••"))
+                            else match v {
+                                case Json.JString(s) if not String.isEmpty(s) => Some((k, trimInputVal(s)))
+                                case Json.JInt(n)                             => Some((k, "${n}"))
+                                case Json.JFloat(f)                           => Some((k, "${f}"))
+                                case Json.JBool(b)                            => Some((k, if (b) "true" else "false"))
+                                case Json.JNull                               => Some((k, "null"))
+                                case _                                        => None
+                            }
+                        )
+                        |> List.take(6)
                 }
             case _ => Nil
         }
@@ -850,7 +919,11 @@ pub mod Weft.BehaviorUi {
 
     def normalizePath(p: String): String = {
         let trimmed = String.trim(p);
-        let withLeading = if (String.startsWith({prefix = "/"}, trimmed)) trimmed else "/${trimmed}";
+        def stripLeadingSlashes(s: String): String =
+            if (String.startsWith({prefix = "/"}, s)) stripLeadingSlashes(String.drop(1, s))
+            else s;
+        let clean = stripLeadingSlashes(trimmed);
+        let withLeading = "/${clean}";
         if (String.length(withLeading) > 1 and String.endsWith({suffix = "/"}, withLeading))
             String.dropRight(1, withLeading)
         else withLeading

@@ -19,6 +19,7 @@ pub mod Weft.ScheduleStore {
     pub eff ScheduleStore {
         def getLastRun(taskName: String): Option[Int64]
         def recordRun(taskName: String, ranAtMs: Int64): Unit
+        def claimRun(taskName: String, expectedLastRun: Option[Int64], ranAtMs: Int64): Bool
         def clearTask(taskName: String): Unit
     }
 
@@ -35,6 +36,7 @@ pub mod Weft.ScheduleStore {
     def runWithState(
         read: (Map[String, Int64] -> Option[Int64]) -> Option[Int64] \ efRead,
         modify: (Map[String, Int64] -> (Unit, Map[String, Int64])) -> Unit \ efMod,
+        modifyBool: (Map[String, Int64] -> (Bool, Map[String, Int64])) -> Bool \ efMod,
         f: Unit -> a \ ef
     ): a \ (ef - ScheduleStore) + efRead + efMod =
         run {
@@ -42,6 +44,12 @@ pub mod Weft.ScheduleStore {
         } with handler ScheduleStore {
             def getLastRun(name, k)       = k(read(m -> Map.get(name, m)))
             def recordRun(name, ranAt, k) = k(modify(m -> ((), Map.insert(name, ranAt, m))))
+            def claimRun(name, expectedOpt, ranAt, k) = k(modifyBool(m ->
+                if (Map.get(name, m) == expectedOpt)
+                    (true, Map.insert(name, ranAt, m))
+                else
+                    (false, m)
+            ))
             def clearTask(name, k)        = k(modify(m -> ((), Map.remove(name, m))))
         }
 
@@ -52,6 +60,11 @@ pub mod Weft.ScheduleStore {
             let store = Ref.fresh(rc, Map.empty());
             runWithState(
                 g -> g(Ref.get(store)),
+                g -> {
+                    let (r, next) = g(Ref.get(store));
+                    Ref.put(next, store);
+                    r
+                },
                 g -> {
                     let (r, next) = g(Ref.get(store));
                     Ref.put(next, store);
@@ -68,7 +81,12 @@ pub mod Weft.ScheduleStore {
 
     pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - ScheduleStore) + IO = {
         let Memory.Memory(cell) = store;
-        runWithState(g -> SyncCell.read(cell, g), g -> SyncCell.modify(cell, g), f)
+        runWithState(
+            g -> SyncCell.read(cell, g),
+            g -> SyncCell.modify(cell, g),
+            g -> SyncCell.modify(cell, g),
+            f
+        )
     }
 
     // --- 3. Driver-Agnostic SQL Backend ---
@@ -115,6 +133,25 @@ pub mod Weft.ScheduleStore {
                     SqlValue.text(name) :: SqlValue.int64(ranAtMs) :: Nil
                 );
                 k()
+            }
+            def claimRun(name, expectedOpt, ranAtMs, k) = {
+                let claimed = match expectedOpt {
+                    case None =>
+                        let affected = Db.execute(
+                            "INSERT INTO _weft_schedules (task_name, last_run_at_ms) VALUES (?, ?) " +
+                            "ON CONFLICT(task_name) DO NOTHING",
+                            SqlValue.text(name) :: SqlValue.int64(ranAtMs) :: Nil
+                        );
+                        affected > 0
+                    case Some(prevMs) =>
+                        let affected = Db.execute(
+                            "UPDATE _weft_schedules SET last_run_at_ms = ? " +
+                            "WHERE task_name = ? AND last_run_at_ms = ?",
+                            SqlValue.int64(ranAtMs) :: SqlValue.text(name) :: SqlValue.int64(prevMs) :: Nil
+                        );
+                        affected > 0
+                };
+                k(claimed)
             }
             def clearTask(name, k) = {
                 let _ = Db.execute(

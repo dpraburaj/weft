@@ -55,11 +55,15 @@ pub mod Weft.S3Storage {
             pathStyle       = true
         })
 
-    pub def aws(regionName: String, bucket: String, accessKeyId: String, secretAccessKey: String): S3Config =
-        make("https://s3.${regionName}.amazonaws.com", regionName, bucket, accessKeyId, secretAccessKey)
+    pub def aws(regionName: String, bucket: String, accessKeyId: String, secretAccessKey: String): S3Config = {
+        let safeRegion = sanitizeHostLabel(regionName);
+        make("https://s3.${safeRegion}.amazonaws.com", safeRegion, bucket, accessKeyId, secretAccessKey)
+    }
 
-    pub def r2(accountId: String, bucket: String, accessKeyId: String, secretAccessKey: String): S3Config =
-        make("https://${accountId}.r2.cloudflarestorage.com", "auto", bucket, accessKeyId, secretAccessKey)
+    pub def r2(accountId: String, bucket: String, accessKeyId: String, secretAccessKey: String): S3Config = {
+        let safeAcct = sanitizeHostLabel(accountId);
+        make("https://${safeAcct}.r2.cloudflarestorage.com", "auto", bucket, accessKeyId, secretAccessKey)
+    }
 
     pub def minio(endpoint: String, bucket: String, accessKeyId: String, secretAccessKey: String): S3Config =
         make(endpoint, "us-east-1", bucket, accessKeyId, secretAccessKey)
@@ -167,20 +171,36 @@ pub mod Weft.S3Storage {
                 match Storage.sanitizePrefix(prefix) {
                     case Err(msg) => k(Err((Kind.InvalidPath, msg)))
                     case Ok(cleanPrefix) =>
-                        let qParams = if (String.isEmpty(cleanPrefix))
-                            ("list-type", "2") :: Nil
-                        else
-                            ("list-type", "2") :: ("prefix", cleanPrefix) :: Nil;
-                        let req = signRequest(cfg, Method.Get, None, qParams, Nil, Vector.empty(), Clock.now());
-                        let res = match HttpClient.send(req) {
-                            case Err(e) => Err((Kind.IoError, "S3 ListObjectsV2 failed: ${e}"))
-                            case Ok(resp) =>
-                                if (HttpClient.resIsSuccess(resp))
-                                    Ok(parseListObjectsV2Xml(HttpClient.resBody(resp)))
-                                else
-                                    Err(classifyS3Status("LIST", cleanPrefix, resp))
-                        };
-                        k(res)
+                        def fetchPages(tokenOpt: Option[String], remainingPages: Int32, acc: List[StoredFile]): Result[(Kind, String), List[StoredFile]] \ {HttpClient, Clock} =
+                            if (remainingPages <= 0)
+                                Ok(List.sortBy(Storage.filePath, acc))
+                            else {
+                                let q0 = ("list-type", "2") :: Nil;
+                                let q1 = if (String.isEmpty(cleanPrefix)) q0 else ("prefix", cleanPrefix) :: q0;
+                                let qParams = match tokenOpt {
+                                    case Some(tok) => ("continuation-token", tok) :: q1
+                                    case None      => q1
+                                };
+                                let req = signRequest(cfg, Method.Get, None, qParams, Nil, Vector.empty(), Clock.now());
+                                match HttpClient.send(req) {
+                                    case Err(e) => Err((Kind.IoError, "S3 ListObjectsV2 failed: ${e}"))
+                                    case Ok(resp) =>
+                                        if (HttpClient.resIsSuccess(resp)) {
+                                            let body = HttpClient.resBody(resp);
+                                            let (pageItems, nextTokOpt) = parseListObjectsV2PageXml(body);
+                                            let nextAcc = List.append(pageItems, acc);
+                                            match nextTokOpt {
+                                                case Some(nextTok) if not String.isEmpty(nextTok) =>
+                                                    fetchPages(Some(nextTok), remainingPages - 1, nextAcc)
+                                                case _ =>
+                                                    Ok(List.sortBy(Storage.filePath, nextAcc))
+                                            }
+                                        } else {
+                                            Err(classifyS3Status("LIST", cleanPrefix, resp))
+                                        }
+                                }
+                            };
+                        k(fetchPages(None, 1000, Nil))
                 }
         }
 
@@ -201,6 +221,8 @@ pub mod Weft.S3Storage {
 
     ///
     /// Pure deterministic SigV4 presigned URL generator taking explicit `nowMs`.
+    /// Validates `objectKey` via `Storage.sanitizePath` to prevent bucket/key traversal;
+    /// returns `""` on invalid keys (prefer `presignUrlResult` when explicit `Result` handling is desired).
     ///
     pub def presignUrl(
         cfg: S3Config,
@@ -208,32 +230,47 @@ pub mod Weft.S3Storage {
         objectKey: String,
         expiresInSeconds: Int64,
         nowMs: Int64
-    ): String = {
+    ): String =
+        match presignUrlResult(cfg, method, objectKey, expiresInSeconds, nowMs) {
+            case Ok(url) => url
+            case Err(_)  => ""
+        }
+
+    ///
+    /// Validated SigV4 presigned URL generator that returns `Err` for invalid/traversal `objectKey`s.
+    ///
+    pub def presignUrlResult(
+        cfg: S3Config,
+        method: Method,
+        objectKey: String,
+        expiresInSeconds: Int64,
+        nowMs: Int64
+    ): Result[String, String] = {
         let S3Config.S3Config(c) = cfg;
         let safeExp = Int64.min(604800i64, Int64.max(1i64, expiresInSeconds));
-        let cleanKey = match Storage.sanitizePath(objectKey) {
-            case Ok(p)  => p
-            case Err(_) => objectKey
-        };
-        let (baseOrigin, hostHeader, canonicalUri) = resolveEndpointAndPath(cfg, Some(cleanKey));
-        let (amzDate, scope, signingKey) = buildSigV4Context(cfg, nowMs);
-        let baseParams =
-            ("X-Amz-Algorithm",     "AWS4-HMAC-SHA256") ::
-            ("X-Amz-Credential",    "${c#accessKeyId}/${scope}") ::
-            ("X-Amz-Date",          amzDate) ::
-            ("X-Amz-Expires",       "${safeExp}") ::
-            ("X-Amz-SignedHeaders", "host") ::
-            Nil;
-        let allParams = match c#sessionToken {
-            case Some(tok) => ("X-Amz-Security-Token", tok) :: baseParams
-            case None      => baseParams
-        };
-        let canonicalQs = buildCanonicalQuery(allParams);
-        let signature = computeSigV4Signature(
-            amzDate, scope, signingKey, method, canonicalUri, canonicalQs,
-            "host:${hostHeader}\n", "host", "UNSIGNED-PAYLOAD"
-        );
-        "${baseOrigin}${canonicalUri}?${canonicalQs}&X-Amz-Signature=${signature}"
+        match Storage.sanitizePath(objectKey) {
+            case Err(msg) => Err(msg)
+            case Ok(cleanKey) =>
+                let (baseOrigin, hostHeader, canonicalUri) = resolveEndpointAndPath(cfg, Some(cleanKey));
+                let (amzDate, scope, signingKey) = buildSigV4Context(cfg, nowMs);
+                let baseParams =
+                    ("X-Amz-Algorithm",     "AWS4-HMAC-SHA256") ::
+                    ("X-Amz-Credential",    "${c#accessKeyId}/${scope}") ::
+                    ("X-Amz-Date",          amzDate) ::
+                    ("X-Amz-Expires",       "${safeExp}") ::
+                    ("X-Amz-SignedHeaders", "host") ::
+                    Nil;
+                let allParams = match c#sessionToken {
+                    case Some(tok) => ("X-Amz-Security-Token", tok) :: baseParams
+                    case None      => baseParams
+                };
+                let canonicalQs = buildCanonicalQuery(allParams);
+                let signature = computeSigV4Signature(
+                    amzDate, scope, signingKey, method, canonicalUri, canonicalQs,
+                    "host:${hostHeader}\n", "host", "UNSIGNED-PAYLOAD"
+                );
+                Ok("${baseOrigin}${canonicalUri}?${canonicalQs}&X-Amz-Signature=${signature}")
+        }
     }
 
     // --- AWS SigV4 Request Signer ---
@@ -261,12 +298,15 @@ pub mod Weft.S3Storage {
             case Some(tok) => ("x-amz-security-token", tok) :: baseSignHeaders
             case None      => baseSignHeaders
         };
-        let normalizedExtra = List.map(match (k, v) -> (String.toLowerCase(String.trim(k)), String.trim(v)), extraHeaders);
-        let allSignHeaders = List.append(withToken, normalizedExtra) |> List.sortBy(fst);
-        let canonicalHeaders = allSignHeaders
+        let normalizedExtra = List.map(
+            match (k, v) -> (String.toLowerCase(String.trim(k)), canonicalizeHeaderValue(v)),
+            extraHeaders
+        );
+        let mergedHeaders = mergeSignHeaders(List.append(withToken, normalizedExtra));
+        let canonicalHeaders = mergedHeaders
             |> List.map(match (k, v) -> "${k}:${v}\n")
             |> String.intercalate("");
-        let signedHeaders = allSignHeaders
+        let signedHeaders = mergedHeaders
             |> List.map(fst)
             |> String.intercalate(";");
         let canonicalQs = buildCanonicalQuery(queryParams);
@@ -336,35 +376,91 @@ pub mod Weft.S3Storage {
     def hmacSha256Raw(keyBytes: Vector[Int8], message: String): Vector[Int8] =
         Crypto.hmacSha256Bytes(keyBytes, Body.utf8Bytes(message))
 
+    def sanitizeHostLabel(raw: String): String = region rc {
+        let sb = StringBuilder.empty(rc);
+        let len = String.length(raw);
+        def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
+            if (i >= len) ()
+            else {
+                let c = String.charAt(i, raw);
+                let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+                         (c >= '0' and c <= '9') or c == '-';
+                if (ok) StringBuilder.append(c, sb) else ();
+                loop(i + 1)
+            };
+        loop(0);
+        StringBuilder.toString(sb)
+    }
+
+    def canonicalizeHeaderValue(raw: String): String = region rc {
+        let trimmed = String.trim(raw);
+        let sb = StringBuilder.empty(rc);
+        let len = String.length(trimmed);
+        def loop(i: Int32, prevSpace: Bool): Unit \ {Read[rc], Write[rc]} =
+            if (i >= len) ()
+            else {
+                let c = String.charAt(i, trimmed);
+                if (c == '\r' or c == '\n' or c == '\u0000') {
+                    loop(i + 1, prevSpace)
+                } else if (c == ' ' or c == '\t') {
+                    if (prevSpace) loop(i + 1, true)
+                    else { StringBuilder.append(' ', sb); loop(i + 1, true) }
+                } else {
+                    StringBuilder.append(c, sb);
+                    loop(i + 1, false)
+                }
+            };
+        loop(0, false);
+        StringBuilder.toString(sb)
+    }
+
+    def mergeSignHeaders(hdrs: List[(String, String)]): List[(String, String)] = {
+        let grouped = List.foldLeft((acc, pair) -> {
+            let (k, v) = pair;
+            let prev = Map.getWithDefault(k, Nil, acc);
+            Map.insert(k, List.append(prev, v :: Nil), acc)
+        }, Map.empty(), hdrs);
+        Map.toList(grouped)
+            |> List.map(match (k, vs) -> (k, String.intercalate(",", vs)))
+            |> List.sortBy(fst)
+    }
+
     def resolveEndpointAndPath(cfg: S3Config, objectKeyOpt: Option[String]): (String, String, String) = {
         let S3Config.S3Config(c) = cfg;
-        let (scheme, rawHost, port) = unsafe IO {
+        let (scheme, rawHost, port, basePath) = unsafe IO {
             let u = URI.create(c#endpoint);
-            let s = u.getScheme();
-            let h = u.getHost();
+            let sObj = u.getScheme();
+            let hObj = u.getHost();
             let p = u.getPort();
-            (if (Objects.isNull(s)) "https" else s, if (Objects.isNull(h)) "localhost" else h, p)
+            let pathObj = u.getRawPath();
+            let s = if (Objects.isNull(sObj)) "https" else String.toLowerCase(sObj);
+            let safeScheme = if (s == "http" or s == "https") s else "https";
+            let h = if (Objects.isNull(hObj)) "localhost" else hObj;
+            let bp = if (Objects.isNull(pathObj)) "" else stripTrailingSlash(pathObj);
+            (safeScheme, h, p, bp)
         };
         let effectiveHost = if (c#pathStyle) rawHost else "${c#bucket}.${rawHost}";
-        let hostHeader = if (port > 0) "${effectiveHost}:${port}" else effectiveHost;
+        let isDefaultPort = (scheme == "https" and port == 443) or (scheme == "http" and port == 80);
+        let hostHeader = if (port > 0 and not isDefaultPort) "${effectiveHost}:${port}" else effectiveHost;
         let baseOrigin = "${scheme}://${hostHeader}";
         let encodedKey = match objectKeyOpt {
             case None      => ""
             case Some(key) => encodeS3Path(key)
         };
-        let canonicalUri = if (c#pathStyle) {
+        let rawUri = if (c#pathStyle) {
             let bEnc = uriEncodeSegment(c#bucket);
             if (String.isEmpty(encodedKey)) "/${bEnc}" else "/${bEnc}/${encodedKey}"
         } else {
             if (String.isEmpty(encodedKey)) "/" else "/${encodedKey}"
         };
+        let canonicalUri = if (String.isEmpty(basePath)) rawUri else "${basePath}${rawUri}";
         (baseOrigin, hostHeader, canonicalUri)
     }
 
     def buildCanonicalQuery(params: List[(String, String)]): String =
         params
             |> List.map(match (k, v) -> (uriEncodeSegment(k), uriEncodeSegment(v)))
-            |> List.sortBy(match (k, v) -> "${k}=${v}")
+            |> List.sortBy(pair -> pair)
             |> List.map(match (k, v) -> "${k}=${v}")
             |> String.intercalate("&")
 
@@ -404,7 +500,10 @@ pub mod Weft.S3Storage {
     /// Parses `<Contents><Key>...</Key><Size>...</Size></Contents>` items from an S3
     /// `ListObjectsV2` XML response.
     ///
-    pub def parseListObjectsV2Xml(xml: String): List[StoredFile] = {
+    pub def parseListObjectsV2Xml(xml: String): List[StoredFile] =
+        fst(parseListObjectsV2PageXml(xml))
+
+    def parseListObjectsV2PageXml(xml: String): (List[StoredFile], Option[String]) = {
         def extractTag(tag: String, chunk: String): Option[String] = {
             let open = "<${tag}>";
             let close = "</${tag}>";
@@ -438,16 +537,82 @@ pub mod Weft.S3Storage {
                             loop(tail, nextAcc)
                     }
             };
-        loop(xml, Nil)
+        let items = loop(xml, Nil);
+        let isTruncated = match extractTag("IsTruncated", xml) {
+            case Some(v) => String.toLowerCase(String.trim(v)) == "true"
+            case None    => false
+        };
+        let nextTokOpt = if (isTruncated) extractTag("NextContinuationToken", xml) else None;
+        (items, nextTokOpt)
     }
 
     def unescapeXml(s: String): String =
-        s
-            |> String.replace({src = "&amp;"}, {dst = "&"})
+        unescapeNumericXmlEntities(s)
             |> String.replace({src = "&lt;"}, {dst = "<"})
             |> String.replace({src = "&gt;"}, {dst = ">"})
             |> String.replace({src = "&quot;"}, {dst = "\""})
             |> String.replace({src = "&apos;"}, {dst = "'"})
+            |> String.replace({src = "&amp;"}, {dst = "&"})
+
+    def unescapeNumericXmlEntities(s: String): String =
+        if (not String.contains({substr = "&#"}, s)) s
+        else region rc {
+            let sb = StringBuilder.empty(rc);
+            let len = String.length(s);
+            def parseDec(str: String): Option[Int32] = Int32.fromString(str);
+            def parseHex(str: String): Option[Int32] = {
+                let n = String.length(str);
+                if (n <= 0 or n > 6) None
+                else {
+                    def lp(i: Int32, acc: Int32): Option[Int32] =
+                        if (i >= n) Some(acc)
+                        else {
+                            let c = String.charAt(i, str);
+                            let cp = Char.toBmpCodePoint(c);
+                            let dOpt =
+                                if (cp >= 48 and cp <= 57) Some(cp - 48)
+                                else if (cp >= 97 and cp <= 102) Some(10 + cp - 97)
+                                else if (cp >= 65 and cp <= 70) Some(10 + cp - 65)
+                                else None;
+                            match dOpt {
+                                case Some(d) => lp(i + 1, acc * 16 + d)
+                                case None    => None
+                            }
+                        };
+                    lp(0, 0)
+                }
+            };
+            def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
+                if (i >= len) ()
+                else if (i + 2 < len and String.charAt(i, s) == '&' and String.charAt(i + 1, s) == '#') {
+                    let rest = String.sliceRight({start = i + 2}, s);
+                    match String.indexOfLeft({substr = ";"}, rest) {
+                        case Some(semi) if semi > 0 and semi <= 8 =>
+                            let numStr = String.sliceLeft({end = semi}, rest);
+                            let cpOpt =
+                                if (String.startsWith({prefix = "x"}, numStr) or String.startsWith({prefix = "X"}, numStr))
+                                    parseHex(String.sliceRight({start = 1}, numStr))
+                                else
+                                    parseDec(numStr);
+                            match cpOpt {
+                                case Some(cp) if cp > 0 and cp <= 0x10FFFF =>
+                                    StringBuilder.appendCodePoint(cp, sb);
+                                    loop(i + 2 + semi + 1)
+                                case _ =>
+                                    StringBuilder.append('&', sb);
+                                    loop(i + 1)
+                            }
+                        case _ =>
+                            StringBuilder.append('&', sb);
+                            loop(i + 1)
+                    }
+                } else {
+                    StringBuilder.append(String.charAt(i, s), sb);
+                    loop(i + 1)
+                };
+            loop(0);
+            StringBuilder.toString(sb)
+        }
 
     def stripTrailingSlash(s: String): String =
         match String.stripSuffix({substr = "/"}, s) {

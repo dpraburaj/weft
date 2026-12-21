@@ -12,12 +12,14 @@ pub mod Weft.Schedule {
     pub enum Schedule {
         case EveryMs(Int64)
         case Cron({
-            expr       = String,
-            minutes    = Set[Int32],
-            hours      = Set[Int32],
-            daysOfMonth = Set[Int32],
-            months     = Set[Int32],
-            daysOfWeek = Set[Int32]
+            expr          = String,
+            minutes       = Set[Int32],
+            hours         = Set[Int32],
+            daysOfMonth   = Set[Int32],
+            months        = Set[Int32],
+            daysOfWeek    = Set[Int32],
+            domRestricted = Bool,
+            dowRestricted = Bool
         })
     }
 
@@ -41,7 +43,9 @@ pub mod Weft.Schedule {
                 x#hours == y#hours and
                 x#daysOfMonth == y#daysOfMonth and
                 x#months == y#months and
-                x#daysOfWeek == y#daysOfWeek
+                x#daysOfWeek == y#daysOfWeek and
+                x#domRestricted == y#domRestricted and
+                x#dowRestricted == y#dowRestricted
             case _ => false
         }
     }
@@ -94,12 +98,14 @@ pub mod Weft.Schedule {
     pub def hourlyAt(minute: Int32): Schedule = {
         let m = clampInt(0, 59, minute);
         Schedule.Cron({
-            expr        = "${m} * * * *",
-            minutes     = Set.singleton(m),
-            hours       = fullRange(0, 23),
-            daysOfMonth = fullRange(1, 31),
-            months      = fullRange(1, 12),
-            daysOfWeek  = fullRange(0, 6)
+            expr          = "${m} * * * *",
+            minutes       = Set.singleton(m),
+            hours         = fullRange(0, 23),
+            daysOfMonth   = fullRange(1, 31),
+            months        = fullRange(1, 12),
+            daysOfWeek    = fullRange(0, 6),
+            domRestricted = false,
+            dowRestricted = false
         })
     }
 
@@ -110,12 +116,14 @@ pub mod Weft.Schedule {
         let h = clampInt(0, 23, hour);
         let m = clampInt(0, 59, minute);
         Schedule.Cron({
-            expr        = "${m} ${h} * * *",
-            minutes     = Set.singleton(m),
-            hours       = Set.singleton(h),
-            daysOfMonth = fullRange(1, 31),
-            months      = fullRange(1, 12),
-            daysOfWeek  = fullRange(0, 6)
+            expr          = "${m} ${h} * * *",
+            minutes       = Set.singleton(m),
+            hours         = Set.singleton(h),
+            daysOfMonth   = fullRange(1, 31),
+            months        = fullRange(1, 12),
+            daysOfWeek    = fullRange(0, 6),
+            domRestricted = false,
+            dowRestricted = false
         })
     }
 
@@ -127,12 +135,14 @@ pub mod Weft.Schedule {
         let h = clampInt(0, 23, hour);
         let m = clampInt(0, 59, minute);
         Schedule.Cron({
-            expr        = "${m} ${h} * * ${dow}",
-            minutes     = Set.singleton(m),
-            hours       = Set.singleton(h),
-            daysOfMonth = fullRange(1, 31),
-            months      = fullRange(1, 12),
-            daysOfWeek  = Set.singleton(dow)
+            expr          = "${m} ${h} * * ${dow}",
+            minutes       = Set.singleton(m),
+            hours         = Set.singleton(h),
+            daysOfMonth   = fullRange(1, 31),
+            months        = fullRange(1, 12),
+            daysOfWeek    = Set.singleton(dow),
+            domRestricted = false,
+            dowRestricted = true
         })
     }
 
@@ -155,13 +165,18 @@ pub mod Weft.Schedule {
                 ) yield {
                     // Normalize cron Sunday=7 -> 0
                     let dows = Set.map(d -> if (d == 7) 0 else d, rawDows);
+                    // Vixie/POSIX cron: a DOM/DOW field is unrestricted when it starts with '*'
+                    let domRestr = not String.startsWith({prefix = "*"}, domStr);
+                    let dowRestr = not String.startsWith({prefix = "*"}, dowStr);
                     Schedule.Cron({
-                        expr        = String.intercalate(" ", parts),
-                        minutes     = mins,
-                        hours       = hrs,
-                        daysOfMonth = doms,
-                        months      = mons,
-                        daysOfWeek  = dows
+                        expr          = String.intercalate(" ", parts),
+                        minutes       = mins,
+                        hours         = hrs,
+                        daysOfMonth   = doms,
+                        months        = mons,
+                        daysOfWeek    = dows,
+                        domRestricted = domRestr,
+                        dowRestricted = dowRestr
                     })
                 }
             case _ =>
@@ -200,21 +215,27 @@ pub mod Weft.Schedule {
 
     def matchesCronUtc(
         c: {
-            expr        = String,
-            minutes     = Set[Int32],
-            hours       = Set[Int32],
-            daysOfMonth = Set[Int32],
-            months      = Set[Int32],
-            daysOfWeek  = Set[Int32]
+            expr          = String,
+            minutes       = Set[Int32],
+            hours         = Set[Int32],
+            daysOfMonth   = Set[Int32],
+            months        = Set[Int32],
+            daysOfWeek    = Set[Int32],
+            domRestricted = Bool,
+            dowRestricted = Bool
         },
         nowMs: Int64
     ): Bool = {
         let (minute, hour, dom, month, dow) = utcParts(nowMs);
+        let domMatch = Set.memberOf(dom, c#daysOfMonth);
+        let dowMatch = Set.memberOf(dow, c#daysOfWeek);
+        let dayMatch =
+            if (c#domRestricted and c#dowRestricted) domMatch or dowMatch
+            else domMatch and dowMatch;
         Set.memberOf(minute, c#minutes) and
         Set.memberOf(hour, c#hours) and
-        Set.memberOf(dom, c#daysOfMonth) and
         Set.memberOf(month, c#months) and
-        Set.memberOf(dow, c#daysOfWeek)
+        dayMatch
     }
 
     ///
@@ -291,7 +312,11 @@ pub mod Weft.Schedule {
     def steppedRange(lo: Int32, hi: Int32, step: Int32): Set[Int32] = {
         def loop(cur: Int32, acc: Set[Int32]): Set[Int32] =
             if (cur > hi) acc
-            else loop(cur + step, Set.insert(cur, acc));
+            else {
+                let nextAcc = Set.insert(cur, acc);
+                if (step > hi - cur) nextAcc
+                else loop(cur + step, nextAcc)
+            };
         loop(lo, Set.empty())
     }
 

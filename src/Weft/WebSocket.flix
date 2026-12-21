@@ -6,6 +6,10 @@ pub mod Weft.WebSocket {
     use Weft.WebSocket.WsMessage
     use Weft.WebSocket.WsSession
 
+    import java.lang.Exception
+    import java.net.URI
+    import java.util.Objects
+
     ///
     /// Immutable router for WebSocket upgrade endpoints (`:param` and `*wildcard` patterns),
     /// mounted alongside regular HTTP routes via `Server.startWithWebSockets`.
@@ -158,6 +162,94 @@ pub mod Weft.WebSocket {
     pub def isEmpty(ws: WebSocket): Bool =
         let WebSocket.WebSocket(entries) = ws;
         List.isEmpty(entries)
+
+    ///
+    /// Validates a WebSocket handshake's `Origin` header to defend against Cross-Site WebSocket
+    /// Hijacking (CSWSH):
+    /// - Requests with no `Origin` header (non-browser native/CLI clients) are allowed.
+    /// - When `allowedOriginsOpt` is `Some(allowed)`: allows `"*"` or any normalized exact origin
+    ///   match (scheme + host + effective port).
+    /// - When `allowedOriginsOpt` is `None` (default same-origin policy): requires the `Origin`
+    ///   header's host and port to match the request's `Host` header.
+    ///
+    pub def isOriginAllowed(
+        allowedOriginsOpt: Option[List[String]],
+        hostHeaderOpt: Option[String],
+        originHeaderOpt: Option[String]
+    ): Bool =
+        match originHeaderOpt {
+            case None => true
+            case Some(rawOrigin) =>
+                let origin = String.trim(rawOrigin);
+                if (String.isEmpty(origin) or String.toLowerCase(origin) == "null")
+                    false
+                else
+                    match allowedOriginsOpt {
+                        case Some(allowed) =>
+                            let lowOrigin = String.toLowerCase(origin);
+                            List.exists(entry -> {
+                                let clean = String.toLowerCase(String.trim(entry));
+                                clean == "*" or clean == lowOrigin
+                            }, allowed)
+                        case None =>
+                            match (extractOriginAuthority(origin), hostHeaderOpt) {
+                                case (Some((origScheme, origHost, origPortOpt)), Some(rawHost)) =>
+                                    match parseHostAuthority(String.trim(rawHost), origScheme) {
+                                        case Some((reqHost, reqPort)) =>
+                                            let origPort = Option.getWithDefault(defaultPortForScheme(origScheme), origPortOpt);
+                                            origHost == reqHost and origPort == reqPort
+                                        case None => false
+                                    }
+                                case _ => false
+                            }
+                    }
+        }
+
+    def defaultPortForScheme(scheme: String): Int32 =
+        if (scheme == "https" or scheme == "wss") 443 else 80
+
+    def extractOriginAuthority(origin: String): Option[(String, String, Option[Int32])] =
+        try {
+            unsafe IO {
+                let u = URI.create(origin);
+                let schemeObj = u.getScheme();
+                let hostObj = u.getHost();
+                if (Objects.isNull(schemeObj) or Objects.isNull(hostObj))
+                    None
+                else {
+                    let scheme = String.toLowerCase(schemeObj);
+                    if (scheme != "http" and scheme != "https" and scheme != "ws" and scheme != "wss")
+                        None
+                    else {
+                        let host = String.toLowerCase(hostObj);
+                        let p = u.getPort();
+                        Some((scheme, host, if (p > 0) Some(p) else None))
+                    }
+                }
+            }
+        } catch {
+            case _: Exception => None
+        }
+
+    def parseHostAuthority(hostHdr: String, scheme: String): Option[(String, Int32)] =
+        if (String.isEmpty(hostHdr))
+            None
+        else
+            try {
+                unsafe IO {
+                    let u = URI.create("${scheme}://${hostHdr}");
+                    let hostObj = u.getHost();
+                    if (Objects.isNull(hostObj) or String.isEmpty(hostObj))
+                        None
+                    else {
+                        let p = u.getPort();
+                        let effPort = if (p > 0) p else defaultPortForScheme(scheme);
+                        Some((String.toLowerCase(hostObj), effPort))
+                    }
+                }
+            } catch {
+                case _: Exception => None
+            }
 
     ///
     /// Matches a request path against `ws`, returning `Some((handler, extractedParams))` on match.

@@ -4,6 +4,7 @@ pub mod Weft.WorkerHandle {
 
     import java.lang.Exception
     import java.lang.InterruptedException
+    import java.lang.OutOfMemoryError
     import java.lang.Runnable
     import java.lang.System
     import java.lang.Thread
@@ -70,14 +71,18 @@ pub mod Weft.WorkerHandle {
             let outcome = try {
                 Ok(step())
             } catch {
+                case oom: OutOfMemoryError =>
+                    let msg = Server.formatThrowable(checked_cast(oom));
+                    JulLogger.getLogger(loggerName).severe("${label} fatal OOM: ${msg}");
+                    throw oom
                 case ex: Exception =>
                     let msg = Server.formatThrowable(checked_cast(ex));
                     JulLogger.getLogger(loggerName).warning("${label} loop error: ${msg}");
                     Err(())
                 case ex: Throwable =>
                     let msg = Server.formatThrowable(ex);
-                    JulLogger.getLogger(loggerName).severe("${label} fatal error: ${msg}");
-                    throw ex
+                    JulLogger.getLogger(loggerName).severe("${label} loop throwable (continuing with backoff): ${msg}");
+                    Err(())
             };
             let (didWork, nextErrors) = match outcome {
                 case Ok(w)   => (w, 0)
@@ -176,11 +181,11 @@ pub mod Weft.WorkerHandle {
     }
 
     ///
-    /// Returns `true` if the worker pool has not been stopped.
+    /// Returns `true` if the worker pool has not been stopped and at least one worker thread is still alive.
     ///
     pub def isRunning(h: WorkerHandle): Bool \ IO =
         let WorkerHandle.WorkerHandle(running, _, _) = h;
-        running.get()
+        running.get() and activeThreadCount(h) > 0
 
     ///
     /// Returns the number of worker threads that are still alive.

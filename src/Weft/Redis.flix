@@ -4,6 +4,7 @@ pub mod Weft.Redis {
     use Weft.RateLimiter
     use Weft.Redis.Adapters
     use Weft.Redis.Protocol
+    use Weft.Redis.Protocol.RespLimits
     use Weft.Redis.RedisClient
     use Weft.Redis.RedisConfig
     use Weft.Redis.RespValue
@@ -13,16 +14,23 @@ pub mod Weft.Redis {
     import java.io.BufferedInputStream
     import java.io.OutputStream
     import java.lang.Exception
+    import java.lang.IllegalArgumentException
     import java.lang.InterruptedException
+    import java.lang.Thread
+    import java.lang.Throwable
     import java.net.InetSocketAddress
     import java.net.Socket
-    import java.net.URI
+    import java.util.Collections
     import java.util.Objects
     import java.util.concurrent.LinkedBlockingDeque
     import java.util.concurrent.Semaphore
     import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
-    import javax.net.ssl.SSLSocketFactory
+    import java.util.concurrent.atomic.AtomicReference
+    import javax.net.ssl.SNIHostName
+    import javax.net.ssl.SNIServerName
+    import javax.net.ssl.SSLContext
+    import javax.net.ssl.SSLSocket
 
     ///
     /// Configuration for connecting to Redis / Valkey / KeyDB / Dragonfly.
@@ -35,9 +43,11 @@ pub mod Weft.Redis {
             password         = Option[String],
             database         = Int32,
             tls              = Bool,
+            sslContext       = Option[SSLContext],
             connectTimeoutMs = Int32,
             readTimeoutMs    = Int32,
-            maxConnections   = Int32
+            maxConnections   = Int32,
+            respLimits       = RespLimits
         })
     }
 
@@ -67,9 +77,11 @@ pub mod Weft.Redis {
             password         = None,
             database         = 0,
             tls              = false,
+            sslContext       = None,
             connectTimeoutMs = 5000,
             readTimeoutMs    = 5000,
-            maxConnections   = 16
+            maxConnections   = 16,
+            respLimits       = Protocol.defaultLimits()
         })
 
     pub def make(host: String, port: Int32): RedisConfig =
@@ -78,60 +90,119 @@ pub mod Weft.Redis {
 
     ///
     /// Parses a standard `redis://[user:pass@]host[:port][/db]` or `rediss://...` URL.
+    /// Supports underscore container hostnames, IPv6 literals, and strictly validates
+    /// host, port, credentials, and database index (never silently falling back to localhost or DB 0).
     ///
-    pub def fromUrl(rawUrl: String): Result[String, RedisConfig] =
-        try {
-            unsafe IO {
-                let u = URI.create(String.trim(rawUrl));
-                let schemeObj = u.getScheme();
-                let scheme = if (Objects.isNull(schemeObj)) "" else String.toLowerCase(schemeObj);
-                if (scheme != "redis" and scheme != "rediss")
-                    Err("Redis URL must start with redis:// or rediss://")
-                else {
-                    let hostObj = u.getHost();
-                    let host = if (Objects.isNull(hostObj) or String.isEmpty(hostObj)) "127.0.0.1" else hostObj;
-                    let p = u.getPort();
-                    let port = if (p > 0) p else 6379;
-                    let userInfoObj = u.getRawUserInfo();
-                    let (userOpt, passOpt) = if (Objects.isNull(userInfoObj) or String.isEmpty(userInfoObj)) {
-                        (None, None)
-                    } else {
-                        match String.indexOfLeft({substr = ":"}, userInfoObj) {
-                            case Some(idx) =>
-                                let rawU = Url.decodePathSegment(String.sliceLeft({end = idx}, userInfoObj));
-                                let rawP = Url.decodePathSegment(String.sliceRight({start = idx + 1}, userInfoObj));
-                                (if (String.isEmpty(rawU)) None else Some(rawU), if (String.isEmpty(rawP)) None else Some(rawP))
+    pub def fromUrl(rawUrl: String): Result[String, RedisConfig] = {
+        let trimmed = String.trim(rawUrl);
+        let lower = String.toLowerCase(trimmed);
+        let (tlsRes, restAfterScheme) =
+            if (String.startsWith({prefix = "rediss://"}, lower))
+                (Ok(true), String.sliceRight({start = 9}, trimmed))
+            else if (String.startsWith({prefix = "redis://"}, lower))
+                (Ok(false), String.sliceRight({start = 8}, trimmed))
+            else
+                (Err("Redis URL must start with redis:// or rediss://"), "");
+        match tlsRes {
+            case Err(msg) => Err(msg)
+            case Ok(isTls) =>
+                let withoutQuery = match String.indexOfLeft({substr = "?"}, restAfterScheme) {
+                    case Some(q) => String.sliceLeft({end = q}, restAfterScheme)
+                    case None    => restAfterScheme
+                };
+                let withoutFrag = match String.indexOfLeft({substr = "#"}, withoutQuery) {
+                    case Some(h) => String.sliceLeft({end = h}, withoutQuery)
+                    case None    => withoutQuery
+                };
+                let (authority, pathPart) = match String.indexOfLeft({substr = "/"}, withoutFrag) {
+                    case Some(sl) => (String.sliceLeft({end = sl}, withoutFrag), String.sliceRight({start = sl + 1}, withoutFrag))
+                    case None     => (withoutFrag, "")
+                };
+                let (userInfoOpt, hostPortRaw) = match String.indexOfRight({substr = "@"}, authority) {
+                    case Some(at) => (Some(String.sliceLeft({end = at}, authority)), String.sliceRight({start = at + 1}, authority))
+                    case None     => (None, authority)
+                };
+                let credsRes = match userInfoOpt {
+                    case None => Ok((None, None))
+                    case Some(ui) if String.isEmpty(ui) => Ok((None, None))
+                    case Some(ui) =>
+                        match String.indexOfLeft({substr = ":"}, ui) {
+                            case Some(colon) =>
+                                let rawU = Url.decodePathSegment(String.sliceLeft({end = colon}, ui));
+                                let rawP = Url.decodePathSegment(String.sliceRight({start = colon + 1}, ui));
+                                if (not String.isEmpty(rawU) and String.isEmpty(rawP))
+                                    Err("Redis URL specifies username '${rawU}' with an empty password")
+                                else
+                                    Ok((
+                                        if (String.isEmpty(rawU)) None else Some(rawU),
+                                        if (String.isEmpty(rawP)) None else Some(rawP)
+                                    ))
                             case None =>
-                                (None, Some(Url.decodePathSegment(userInfoObj)))
+                                Ok((None, Some(Url.decodePathSegment(ui))))
                         }
-                    };
-                    let pathObj = u.getPath();
-                    let db = if (Objects.isNull(pathObj) or String.isEmpty(pathObj) or pathObj == "/") {
-                        0
-                    } else {
-                        let stripped = match String.stripPrefix({substr = "/"}, pathObj) {
-                            case Some(rest) => rest
-                            case None       => pathObj
-                        };
-                        Option.getWithDefault(0, Int32.fromString(stripped))
-                    };
-                    Ok(RedisConfig.RedisConfig({
-                        host             = host,
-                        port             = port,
-                        username         = userOpt,
-                        password         = passOpt,
-                        database         = Int32.max(0, db),
-                        tls              = scheme == "rediss",
-                        connectTimeoutMs = 5000,
-                        readTimeoutMs    = 5000,
-                        maxConnections   = 16
-                    }))
+                };
+                let hostPortRes = parseRedisHostPort(hostPortRaw);
+                let dbRes = if (String.isEmpty(pathPart)) {
+                    Ok(0)
+                } else {
+                    match Int32.fromString(pathPart) {
+                        case Some(n) if n >= 0 => Ok(n)
+                        case _                 => Err("Invalid Redis database index '${pathPart}'")
+                    }
+                };
+                match (credsRes, hostPortRes, dbRes) {
+                    case (Err(e), _, _) => Err(e)
+                    case (_, Err(e), _) => Err(e)
+                    case (_, _, Err(e)) => Err(e)
+                    case (Ok((userOpt, passOpt)), Ok((host, port)), Ok(db)) =>
+                        Ok(RedisConfig.RedisConfig({
+                            host             = host,
+                            port             = port,
+                            username         = userOpt,
+                            password         = passOpt,
+                            database         = db,
+                            tls              = isTls,
+                            sslContext       = None,
+                            connectTimeoutMs = 5000,
+                            readTimeoutMs    = 5000,
+                            maxConnections   = 16,
+                            respLimits       = Protocol.defaultLimits()
+                        }))
                 }
+        }
+    }
+
+    def parseRedisHostPort(raw: String): Result[String, (String, Int32)] =
+        if (String.isEmpty(raw))
+            Err("Missing host in Redis URL")
+        else if (String.startsWith({prefix = "["}, raw)) {
+            match String.indexOfLeft({substr = "]"}, raw) {
+                case None => Err("Malformed IPv6 host in Redis URL")
+                case Some(endIdx) =>
+                    let host = String.slice({start = 1}, {end = endIdx}, raw);
+                    let tail = String.sliceRight({start = endIdx + 1}, raw);
+                    if (String.isEmpty(host)) Err("Empty IPv6 host in Redis URL")
+                    else if (String.isEmpty(tail)) Ok((host, 6379))
+                    else if (String.startsWith({prefix = ":"}, tail)) {
+                        match Int32.fromString(String.sliceRight({start = 1}, tail)) {
+                            case Some(p) if p > 0 and p <= 65535 => Ok((host, p))
+                            case _ => Err("Invalid port in Redis URL")
+                        }
+                    } else Err("Malformed IPv6 host:port in Redis URL")
             }
-        } catch {
-            case ex: Exception =>
-                let raw = ex.getMessage();
-                Err("Invalid Redis URL: ${if (Objects.isNull(raw)) "parse error" else raw}")
+        } else {
+            match String.indexOfRight({substr = ":"}, raw) {
+                case None => Ok((raw, 6379))
+                case Some(idx) =>
+                    let host = String.sliceLeft({end = idx}, raw);
+                    let pStr = String.sliceRight({start = idx + 1}, raw);
+                    if (String.isEmpty(host))
+                        Err("Missing host in Redis URL")
+                    else match Int32.fromString(pStr) {
+                        case Some(p) if p > 0 and p <= 65535 => Ok((host, p))
+                        case _ => Err("Invalid port '${pStr}' in Redis URL")
+                    }
+            }
         }
 
     pub def withPassword(pass: String, cfg: RedisConfig): RedisConfig =
@@ -149,6 +220,22 @@ pub mod Weft.Redis {
     pub def withTls(flag: Bool, cfg: RedisConfig): RedisConfig =
         let RedisConfig.RedisConfig(r) = cfg;
         RedisConfig.RedisConfig({ tls = flag | r })
+
+    ///
+    /// Enables TLS using a custom `javax.net.ssl.SSLContext` (for private CAs, mTLS,
+    /// or test trust stores). Hostname verification (`"HTTPS"`) and SNI remain enforced.
+    ///
+    pub def withSslContext(ctx: SSLContext, cfg: RedisConfig): RedisConfig =
+        let RedisConfig.RedisConfig(r) = cfg;
+        RedisConfig.RedisConfig({ tls = true, sslContext = Some(ctx) | r })
+
+    ///
+    /// Overrides the defensive RESP2 frame limits (line length, bulk payload size,
+    /// array length, and nesting depth) for replies read by this client.
+    ///
+    pub def withRespLimits(limits: RespLimits, cfg: RedisConfig): RedisConfig =
+        let RedisConfig.RedisConfig(r) = cfg;
+        RedisConfig.RedisConfig({ respLimits = limits | r })
 
     pub def withMaxConnections(n: Int32, cfg: RedisConfig): RedisConfig =
         let RedisConfig.RedisConfig(r) = cfg;
@@ -171,10 +258,16 @@ pub mod Weft.Redis {
         Protocol.encodeCommand(args)
 
     ///
-    /// Reads and decodes one RESP2 value from `inStream`.
+    /// Reads and decodes one RESP2 value from `inStream` using `Protocol.defaultLimits()`.
     ///
     pub def readResp(inStream: BufferedInputStream): Result[String, RespValue] \ IO =
         Protocol.readResp(inStream)
+
+    ///
+    /// Reads and decodes one RESP2 value from `inStream` enforcing custom `RespLimits`.
+    ///
+    pub def readRespWithLimits(limits: RespLimits, inStream: BufferedInputStream): Result[String, RespValue] \ IO =
+        Protocol.readRespWithLimits(limits, inStream)
 
     // --- Connection Lifecycle & Command Execution ---
 
@@ -223,32 +316,52 @@ pub mod Weft.Redis {
             let acquired = try {
                 r#permits.tryAcquire(Int32.toInt64(c#connectTimeoutMs), TimeUnit.MILLISECONDS)
             } catch {
-                case _: InterruptedException => false
+                case _: InterruptedException =>
+                    Thread.currentThread().interrupt();
+                    false
             };
             if (not acquired)
                 Err("Timed out waiting for a pooled Redis connection")
             else {
-                let connRes = pollOrOpenConn(r#config, r#idle);
-                match connRes {
-                    case Err(e) =>
-                        r#permits.release();
-                        Err(e)
-                    case Ok(conn) =>
-                        let execRes = execOnConn(conn, args);
-                        match execRes {
-                            case Ok(respVal) =>
-                                if (r#closed.get()) closeConn(conn)
-                                else {
-                                    let _ = r#idle.offerFirst(conn);
-                                    ()
-                                };
-                                r#permits.release();
-                                Ok(respVal)
-                            case Err(e) =>
-                                closeConn(conn);
-                                r#permits.release();
-                                Err(e)
-                        }
+                let released = new AtomicBoolean(false);
+                def releaseOnce(): Unit \ IO =
+                    if (released.compareAndSet(false, true)) r#permits.release() else ();
+                try {
+                    let connRes = pollOrOpenConn(r#config, r#idle);
+                    match connRes {
+                        case Err(e) =>
+                            releaseOnce();
+                            Err(e)
+                        case Ok(conn) =>
+                            let execRes = try {
+                                execOnConn(c#respLimits, conn, args)
+                            } catch {
+                                case ex: Throwable =>
+                                    closeConn(conn);
+                                    throw ex
+                            };
+                            match execRes {
+                                case Ok(respVal) =>
+                                    if (r#closed.get()) {
+                                        closeConn(conn)
+                                    } else {
+                                        let _ = r#idle.offerFirst(conn);
+                                        if (r#closed.get() and r#idle.remove(conn))
+                                            closeConn(conn)
+                                        else ()
+                                    };
+                                    releaseOnce();
+                                    Ok(respVal)
+                                case Err(e) =>
+                                    closeConn(conn);
+                                    releaseOnce();
+                                    Err(e)
+                            }
+                    }
+                } catch {
+                    case ex: Throwable =>
+                        releaseOnce();
+                        throw ex
                 }
             }
         }
@@ -298,6 +411,19 @@ pub mod Weft.Redis {
 
     pub def setNxPx(client: RedisClient, key: String, value: String, ttlMs: Int64): Result[String, Bool] \ IO =
         match command(client, "SET" :: key :: value :: "PX" :: "${Int64.max(1i64, ttlMs)}" :: "NX" :: Nil) {
+            case Ok(RespValue.SimpleString("OK")) => Ok(true)
+            case Ok(RespValue.BulkString("OK"))   => Ok(true)
+            case Ok(RespValue.Null)               => Ok(false)
+            case Ok(RespValue.Error(e))           => Err(e)
+            case Ok(_)                            => Ok(false)
+            case Err(e)                           => Err(e)
+        }
+
+    ///
+    /// Updates `key` with TTL `ttlMs` ONLY if `key` already exists (`SET key value PX ttl XX`).
+    ///
+    pub def setPxXx(client: RedisClient, key: String, value: String, ttlMs: Int64): Result[String, Bool] \ IO =
+        match command(client, "SET" :: key :: value :: "PX" :: "${Int64.max(1i64, ttlMs)}" :: "XX" :: Nil) {
             case Ok(RespValue.SimpleString("OK")) => Ok(true)
             case Ok(RespValue.BulkString("OK"))   => Ok(true)
             case Ok(RespValue.Null)               => Ok(false)
@@ -403,31 +529,60 @@ pub mod Weft.Redis {
         }
     }
 
+    def configureTlsSocket(sslSock: SSLSocket, host: String): Unit \ IO = {
+        let params = sslSock.getSSLParameters();
+        // Enforce RFC 2818 / RFC 6125 certificate hostname (and IP SAN) verification.
+        params.setEndpointIdentificationAlgorithm("HTTPS");
+        // Explicitly send SNI for valid DNS hostnames; skip for IP literals (RFC 6066).
+        try {
+            let sni: SNIServerName = unchecked_cast(new SNIHostName(host) as SNIServerName);
+            params.setServerNames(Collections.singletonList(sni))
+        } catch {
+            case _: IllegalArgumentException => ()
+        };
+        sslSock.setSSLParameters(params)
+    }
+
+    def closeSocketQuietly(sock: Socket): Unit \ IO =
+        if (Objects.isNull(sock)) ()
+        else try { sock.close() } catch { case _: Throwable => () }
+
     def openRawConn(cfg: RedisConfig): Result[String, RedisConn] \ IO = {
         let RedisConfig.RedisConfig(c) = cfg;
+        let plainSock = new Socket();
+        let activeSock = new AtomicReference(plainSock);
         try {
+            plainSock.connect(new InetSocketAddress(c#host, c#port), c#connectTimeoutMs);
+            plainSock.setSoTimeout(c#readTimeoutMs);
+            plainSock.setTcpNoDelay(true);
             let rawSock: Socket = if (c#tls) {
-                let ssf = SSLSocketFactory.getDefault();
-                ssf.createSocket()
+                let sslCtx = match c#sslContext {
+                    case Some(ctx) => ctx
+                    case None      => SSLContext.getDefault()
+                };
+                let ssf = sslCtx.getSocketFactory();
+                let wrapped = ssf.createSocket(plainSock, c#host, c#port, true);
+                activeSock.set(wrapped);
+                let sslSock: SSLSocket = unchecked_cast(wrapped as SSLSocket);
+                configureTlsSocket(sslSock, c#host);
+                sslSock.startHandshake();
+                wrapped
             } else {
-                new Socket()
+                plainSock
             };
-            rawSock.connect(new InetSocketAddress(c#host, c#port), c#connectTimeoutMs);
-            rawSock.setSoTimeout(c#readTimeoutMs);
-            rawSock.setTcpNoDelay(true);
             let bin = new BufferedInputStream(rawSock.getInputStream());
             let out = rawSock.getOutputStream();
             let conn = RedisConn.RedisConn(rawSock, bin, out);
 
             let authRes = match (c#username, c#password) {
                 case (Some(u), Some(p)) =>
-                    match execOnConn(conn, "AUTH" :: u :: p :: Nil) {
+                    match execOnConn(c#respLimits, conn, "AUTH" :: u :: p :: Nil) {
                         case Ok(RespValue.Error(e)) => Err("Redis AUTH failed: ${e}")
                         case Ok(_)                  => Ok(())
                         case Err(e)                 => Err(e)
                     }
                 case (None, Some(p)) =>
-                    match execOnConn(conn, "AUTH" :: p :: Nil) {
+                    match execOnConn(c#respLimits, conn, "AUTH" :: p :: Nil) {
                         case Ok(RespValue.Error(e)) => Err("Redis AUTH failed: ${e}")
                         case Ok(_)                  => Ok(())
                         case Err(e)                 => Err(e)
@@ -440,7 +595,7 @@ pub mod Weft.Redis {
                     Err(e)
                 case Ok(()) =>
                     if (c#database > 0) {
-                        match execOnConn(conn, "SELECT" :: "${c#database}" :: Nil) {
+                        match execOnConn(c#respLimits, conn, "SELECT" :: "${c#database}" :: Nil) {
                             case Ok(RespValue.Error(e)) =>
                                 closeConn(conn);
                                 Err("Redis SELECT ${c#database} failed: ${e}")
@@ -455,17 +610,21 @@ pub mod Weft.Redis {
             }
         } catch {
             case ex: Exception =>
+                closeSocketQuietly(activeSock.get());
                 let raw = ex.getMessage();
                 Err("Failed to connect to Redis at ${c#host}:${c#port}: ${if (Objects.isNull(raw)) "connection error" else raw}")
+            case ex: Throwable =>
+                closeSocketQuietly(activeSock.get());
+                throw ex
         }
     }
 
-    def execOnConn(conn: RedisConn, args: List[String]): Result[String, RespValue] \ IO = {
+    def execOnConn(limits: RespLimits, conn: RedisConn, args: List[String]): Result[String, RespValue] \ IO = {
         let RedisConn.RedisConn(_, bin, out) = conn;
         try {
             Protocol.writeCommand(out, args);
             out.flush();
-            Protocol.readResp(bin)
+            Protocol.readRespWithLimits(limits, bin)
         } catch {
             case ex: Exception =>
                 let raw = ex.getMessage();
@@ -475,7 +634,7 @@ pub mod Weft.Redis {
 
     def closeConn(conn: RedisConn): Unit \ IO = {
         let RedisConn.RedisConn(sock, _, _) = conn;
-        try { sock.close() } catch { case _: Exception => () }
+        closeSocketQuietly(sock)
     }
 
 }

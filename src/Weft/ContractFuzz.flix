@@ -142,8 +142,12 @@ pub mod Weft.ContractFuzz {
                     )
             }, Endpoint.invalidMetaRequests(c#pathParams, em));
 
-            // 3. Generative valid payloads: no 5xx + output contract round-trip on declared success status
+            // 3. Generative valid payloads: no 5xx, no 400/422 rejection of own valid samples,
+            //    no undeclared 4xx / mismatched 2xx-3xx, and output contract check on declared success status.
             let expectedSuccessCode = Status.code(Endpoint.metaResponseStatus(em));
+            let declaredErrCodes = Endpoint.metaErrors(em)
+                |> List.map(e -> Status.code(Endpoint.errorStatus(e)))
+                |> List.toSet;
             List.forEach(sampleIdx -> {
                 let sSeed = Codec.mixSeed(epSeed, Int32.toInt64(sampleIdx + 100));
                 let validReq = attachAuth(Endpoint.sampleMetaRequest(sSeed, c#pathParams, em));
@@ -164,7 +168,23 @@ pub mod Weft.ContractFuzz {
                                 failures
                             )
                     }
-                else ()
+                else if (code == 400 or code == 422)
+                    Ref.transform(xs ->
+                        "${epKey} [sample #${sampleIdx + 1}]: rejected valid generated sample with HTTP ${code}. Body: ${Response.body(res)}" :: xs,
+                        failures
+                    )
+                else if (code >= 200 and code < 400)
+                    Ref.transform(xs ->
+                        "${epKey} [sample #${sampleIdx + 1}]: expected HTTP ${expectedSuccessCode}, got unexpected success/redirect HTTP ${code}" :: xs,
+                        failures
+                    )
+                else if (Set.memberOf(code, declaredErrCodes))
+                    ()
+                else
+                    Ref.transform(xs ->
+                        "${epKey} [sample #${sampleIdx + 1}]: returned undeclared HTTP ${code} (expected ${expectedSuccessCode}). Body: ${Response.body(res)}" :: xs,
+                        failures
+                    )
             }, List.range(0, c#samplesPerEndpoint))
         }, List.zipWithIndex(eps));
 

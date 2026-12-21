@@ -1,14 +1,18 @@
 pub mod Weft.OAuth2 {
     use Weft.Body
+    use Weft.Cache
     use Weft.Crypto
     use Weft.HttpClient
     use Weft.Json
+    use Weft.Jwt
+    use Weft.Jwt.JwtClaims
     use Weft.OAuth2
     use Weft.OAuth2.OAuth2Config
     use Weft.OAuth2.OAuth2Token
     use Weft.OAuth2.PkceChallenge
     use Weft.Random
     use Weft.Url
+    use Time.Clock
 
     ///
     /// OAuth 2.0 / OpenID Connect client configuration.
@@ -20,6 +24,8 @@ pub mod Weft.OAuth2 {
             authorizeUrl = String,
             tokenUrl     = String,
             userInfoUrl  = Option[String],
+            issuer       = Option[String],
+            jwksUrl      = Option[String],
             redirectUri  = String,
             scopes       = List[String]
         })
@@ -67,6 +73,8 @@ pub mod Weft.OAuth2 {
             authorizeUrl = authorizeUrl,
             tokenUrl     = tokenUrl,
             userInfoUrl  = None,
+            issuer       = None,
+            jwksUrl      = None,
             redirectUri  = redirectUri,
             scopes       = scopes
         })
@@ -74,6 +82,23 @@ pub mod Weft.OAuth2 {
     pub def withUserInfoUrl(url: String, cfg: OAuth2Config): OAuth2Config =
         let OAuth2Config.OAuth2Config(r) = cfg;
         OAuth2Config.OAuth2Config({ userInfoUrl = Some(url) | r })
+
+    ///
+    /// Configures the expected OIDC `iss` (issuer) claim for ID token verification.
+    ///
+    pub def withIssuer(iss: String, cfg: OAuth2Config): OAuth2Config =
+        let OAuth2Config.OAuth2Config(r) = cfg;
+        OAuth2Config.OAuth2Config({ issuer = Some(iss) | r })
+
+    ///
+    /// Configures the OIDC provider's JWKS endpoint URL for ID token signature verification.
+    ///
+    pub def withJwksUrl(url: String, cfg: OAuth2Config): OAuth2Config =
+        let OAuth2Config.OAuth2Config(r) = cfg;
+        OAuth2Config.OAuth2Config({ jwksUrl = Some(url) | r })
+
+    pub def issuer(cfg: OAuth2Config): Option[String]  = let OAuth2Config.OAuth2Config(r) = cfg; r#issuer
+    pub def jwksUrl(cfg: OAuth2Config): Option[String] = let OAuth2Config.OAuth2Config(r) = cfg; r#jwksUrl
 
     pub def withScopes(scopes: List[String], cfg: OAuth2Config): OAuth2Config =
         let OAuth2Config.OAuth2Config(r) = cfg;
@@ -103,7 +128,10 @@ pub mod Weft.OAuth2 {
             "https://oauth2.googleapis.com/token",
             redirectUri,
             "openid" :: "email" :: "profile" :: Nil
-        ) |> withUserInfoUrl("https://openidconnect.googleapis.com/v1/userinfo")
+        )
+            |> withUserInfoUrl("https://openidconnect.googleapis.com/v1/userinfo")
+            |> withIssuer("https://accounts.google.com")
+            |> withJwksUrl("https://www.googleapis.com/oauth2/v3/certs")
 
     // --- Accessors ---
 
@@ -135,9 +163,25 @@ pub mod Weft.OAuth2 {
     }
 
     ///
-    /// Starts an OAuth 2.0 / OIDC Authorization Code + PKCE (`S256`) flow, returning
+    /// Generates a cryptographically random OIDC `nonce` to bind an ID token to the browser session
+    /// and prevent token replay attacks.
+    ///
+    pub def generateNonce(): String \ Random =
+        Random.tokenBase64Url(24)
+
+    ///
+    /// Verifies an ID token's `nonce` claim against `expectedNonce` in constant time.
+    ///
+    pub def verifyNonce(expectedNonce: String, receivedNonce: String): Bool =
+        not String.isEmpty(expectedNonce) and Crypto.constantTimeEq(expectedNonce, receivedNonce)
+
+    ///
+    /// Starts an OAuth 2.0 Authorization Code + PKCE (`S256`) flow, returning
     /// `(authorizationUrl, state, pkce)`. Store `state` and `pkceVerifier(pkce)` in the
     /// user's `Session` and redirect the browser (`303 See Other`) to `authorizationUrl`.
+    ///
+    /// For OpenID Connect (`openid` scope) where you verify `id_token`, prefer `startOidcAuth`
+    /// which also generates and binds a replay-preventing `nonce`.
     ///
     pub def startAuth(cfg: OAuth2Config): (String, String, PkceChallenge) \ Random = {
         let state = Random.tokenBase64Url(24);
@@ -147,9 +191,34 @@ pub mod Weft.OAuth2 {
     }
 
     ///
+    /// Starts an OpenID Connect Authorization Code + PKCE (`S256`) + `nonce` flow, returning
+    /// `(authorizationUrl, state, pkce, nonce)`. Store `state`, `pkceVerifier(pkce)`, and `nonce`
+    /// in the user's `Session`, then verify the returned ID token via `OAuth2.verifyIdToken`.
+    ///
+    pub def startOidcAuth(cfg: OAuth2Config): (String, String, PkceChallenge, String) \ Random = {
+        let state = Random.tokenBase64Url(24);
+        let pkce = generatePkce();
+        let nonce = generateNonce();
+        let url = authorizationUrlWithNonce(cfg, state, Some(pkce), Some(nonce));
+        (url, state, pkce, nonce)
+    }
+
+    ///
     /// Builds the provider authorization URL with `state` and optional PKCE `S256` challenge.
     ///
-    pub def authorizationUrl(cfg: OAuth2Config, state: String, pkceOpt: Option[PkceChallenge]): String = {
+    pub def authorizationUrl(cfg: OAuth2Config, state: String, pkceOpt: Option[PkceChallenge]): String =
+        authorizationUrlWithNonce(cfg, state, pkceOpt, None)
+
+    ///
+    /// Builds the provider authorization URL with `state`, optional PKCE `S256` challenge,
+    /// and optional OIDC `nonce`.
+    ///
+    pub def authorizationUrlWithNonce(
+        cfg: OAuth2Config,
+        state: String,
+        pkceOpt: Option[PkceChallenge],
+        nonceOpt: Option[String]
+    ): String = {
         let OAuth2Config.OAuth2Config(c) = cfg;
         let baseParams =
             ("response_type", "code") ::
@@ -161,7 +230,7 @@ pub mod Weft.OAuth2 {
             baseParams
         else
             List.append(baseParams, ("scope", String.intercalate(" ", c#scopes)) :: Nil);
-        let allParams = match pkceOpt {
+        let withPkce = match pkceOpt {
             case None => withScope
             case Some(p) =>
                 List.append(
@@ -170,6 +239,10 @@ pub mod Weft.OAuth2 {
                     ("code_challenge_method", pkceMethod(p)) ::
                     Nil
                 )
+        };
+        let allParams = match nonceOpt {
+            case Some(n) if not String.isEmpty(n) => List.append(withPkce, ("nonce", n) :: Nil)
+            case _                                => withPkce
         };
         let qs = Url.encodeQuery(allParams);
         let sep = if (String.contains({substr = "?"}, c#authorizeUrl)) "&" else "?";
@@ -252,6 +325,85 @@ pub mod Weft.OAuth2 {
                             Err("OAuth2 userinfo returned HTTP ${HttpClient.resStatus(resp)}: ${HttpClient.resBody(resp)}")
                         else
                             HttpClient.resParseJson(resp)
+                }
+        }
+    }
+
+    // --- OIDC ID Token Verification ---
+
+    ///
+    /// Verifies the `id_token` inside `token` per OpenID Connect Core §3.1.3.7:
+    /// - Cryptographic signature against `cfg`'s configured `jwksUrl` (cached in `Cache` for 1 hour)
+    /// - Mandatory `exp` (and `nbf` if present)
+    /// - Exact `iss` matching `cfg`'s configured `issuer`
+    /// - `aud` containing `cfg`'s `clientId`, plus `azp == clientId` when `aud` has multiple entries
+    /// - Constant-time `nonce` verification whenever `expectedNonceOpt` is `Some(nonce)`
+    ///
+    pub def verifyIdToken(
+        cfg: OAuth2Config,
+        expectedNonceOpt: Option[String],
+        token: OAuth2Token
+    ): Result[String, JwtClaims] \ {HttpClient, Cache, Clock} =
+        verifyIdTokenWithCacheTtl(cfg, 3600000i64, expectedNonceOpt, token)
+
+    ///
+    /// Like `verifyIdToken`, with an explicit JWKS cache TTL in milliseconds.
+    ///
+    pub def verifyIdTokenWithCacheTtl(
+        cfg: OAuth2Config,
+        jwksCacheTtlMs: Int64,
+        expectedNonceOpt: Option[String],
+        token: OAuth2Token
+    ): Result[String, JwtClaims] \ {HttpClient, Cache, Clock} =
+        match idToken(token) {
+            case None      => Err("OAuth2 token response does not contain an 'id_token'")
+            case Some(raw) => verifyIdTokenStr(cfg, jwksCacheTtlMs, expectedNonceOpt, raw)
+        }
+
+    ///
+    /// Verifies a raw OIDC `id_token` JWT string against `cfg` (`jwksUrl`, `issuer`, `clientId`,
+    /// `azp` on multi-audience tokens, mandatory `exp`, and optional `expectedNonceOpt`).
+    ///
+    pub def verifyIdTokenStr(
+        cfg: OAuth2Config,
+        jwksCacheTtlMs: Int64,
+        expectedNonceOpt: Option[String],
+        rawIdToken: String
+    ): Result[String, JwtClaims] \ {HttpClient, Cache, Clock} = {
+        let OAuth2Config.OAuth2Config(c) = cfg;
+        match (c#jwksUrl, c#issuer) {
+            case (None, _) => Err("No jwksUrl configured on OAuth2Config (call OAuth2.withJwksUrl)")
+            case (_, None) => Err("No issuer configured on OAuth2Config (call OAuth2.withIssuer)")
+            case (Some(jwks), Some(iss)) =>
+                let validation = Jwt.defaultValidation()
+                    |> Jwt.withExpectedIssuer(iss)
+                    |> Jwt.withExpectedAudience(c#clientId)
+                    |> Jwt.withRequireExpiration(true);
+                match Jwt.verifyWithJwksUrl(jwks, jwksCacheTtlMs, validation, rawIdToken) {
+                    case Err(e) => Err("OIDC ID token verification failed: ${e}")
+                    case Ok(claims) =>
+                        let payload = Jwt.rawJson(claims);
+                        let azpOk = match Json.getField("aud", payload) {
+                            case Some(Json.JArray(auds)) if List.length(auds) > 1 =>
+                                Option.flatMap(Json.asString, Json.getField("azp", payload)) == Some(c#clientId)
+                            case _ =>
+                                true
+                        };
+                        if (not azpOk)
+                            Err("OIDC ID token verification failed: 'azp' claim must match client_id for multi-audience tokens")
+                        else
+                            match expectedNonceOpt {
+                                case None => Ok(claims)
+                                case Some(expectedNonce) =>
+                                    match Jwt.claimString("nonce", claims) {
+                                        case Some(receivedNonce) if verifyNonce(expectedNonce, receivedNonce) =>
+                                            Ok(claims)
+                                        case Some(_) =>
+                                            Err("OIDC ID token verification failed: 'nonce' mismatch")
+                                        case None =>
+                                            Err("OIDC ID token verification failed: missing required 'nonce' claim")
+                                    }
+                            }
                 }
         }
     }

@@ -41,14 +41,17 @@ pub mod Weft.Server {
     import java.lang.Thread
     import java.lang.Throwable
     import java.net.InetSocketAddress
+    import java.nio.ByteBuffer
     import java.nio.charset.StandardCharsets
     import java.util.concurrent.CountDownLatch
     import java.util.concurrent.ExecutorService
     import java.util.concurrent.Executors
     import java.util.concurrent.TimeUnit
+    import java.util.concurrent.atomic.AtomicBoolean
     import java.util.logging.{Level => JulLevel}
     import java.util.logging.{Logger => JulLogger}
     import org.xnio.Options
+    import org.xnio.channels.StreamSourceChannel
 
     def silenceRoutineServerLogs(): List[JulLogger] \ IO = {
         let _ = System.setProperty("jboss.log-version", "false");
@@ -205,6 +208,8 @@ pub mod Weft.Server {
                     c#handlerTimeoutMs,
                     c#exposeInternalErrors,
                     c#logServerErrors,
+                    c#maxWsMessageBytes,
+                    c#wsAllowedOrigins,
                     streamPrefixes,
                     wsRouter,
                     vExec,
@@ -330,19 +335,27 @@ pub mod Weft.Server {
     ): Result[String, Unit] \ IO = {
         let graceSecs = ServerConfig.shutdownGraceSeconds(cfg);
         let latch = new CountDownLatch(1);
+        let ran = new AtomicBoolean(false);
+        let runOnce: Unit -> Unit \ IO = () -> {
+            if (ran.compareAndSet(false, true))
+                shutdownGracefully(graceSecs, handle, onShutdown)
+            else ()
+        };
         let shutdownRunnable = new Runnable {
             def $run(_this: Runnable): Unit \ IO = {
-                shutdownGracefully(graceSecs, handle, onShutdown);
+                runOnce();
                 latch.countDown()
             }
         };
-        Runtime.getRuntime().addShutdownHook(new Thread(shutdownRunnable));
+        let hookThread = new Thread(shutdownRunnable);
+        Runtime.getRuntime().addShutdownHook(hookThread);
         try {
             latch.await();
             Ok(())
         } catch {
             case _: InterruptedException =>
-                shutdownGracefully(graceSecs, handle, onShutdown);
+                try { let _ = Runtime.getRuntime().removeShutdownHook(hookThread); () } catch { case _: Exception => () };
+                runOnce();
                 Ok(())
         }
     }
@@ -380,7 +393,12 @@ pub mod Weft.Server {
         case TimedOut
     }
 
-    def runWithTimeout(timeoutMs: Int64, action: Unit -> a \ IO): TimedOutcome[a] \ IO =
+    def runWithTimeout(
+        vExec: ExecutorService,
+        timeoutMs: Int64,
+        onTimeout: Unit -> Unit \ IO,
+        action: Unit -> a \ IO
+    ): TimedOutcome[a] \ IO =
         if (timeoutMs <= 0i64) {
             try {
                 TimedOutcome.Completed(action())
@@ -401,23 +419,31 @@ pub mod Weft.Server {
                     latch.countDown()
                 }
             };
-            let t = Thread.ofVirtual().start(worker);
-            let finished = try {
-                latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            let fut = vExec.submit(worker);
+            let waitRes: Result[Unit, Bool] = try {
+                Ok(latch.await(timeoutMs, TimeUnit.MILLISECONDS))
             } catch {
                 case _: InterruptedException =>
                     Thread.currentThread().interrupt();
-                    false
+                    Err(())
             };
-            if (finished) {
-                let resOpt = unsafe Read[Global] as IO { Ref.get(resultRef) };
-                match resOpt {
-                    case Some(out) => out
-                    case None      => TimedOutcome.Failed("Empty timeout result")
-                }
-            } else {
-                t.interrupt();
-                TimedOutcome.TimedOut
+            match waitRes {
+                case Err(()) =>
+                    let _ = fut.cancel(true);
+                    try { onTimeout() } catch { case _: Throwable => () };
+                    TimedOutcome.Failed("Request interrupted")
+                case Ok(true) =>
+                    let resOpt = unsafe Read[Global] as IO { Ref.get(resultRef) };
+                    match resOpt {
+                        case Some(out) => out
+                        case None      => TimedOutcome.Failed("Empty timeout result")
+                    }
+                case Ok(false) =>
+                    let _ = fut.cancel(true);
+                    try { onTimeout() } catch { case _: Throwable => () };
+                    // Give the interrupted worker a brief window to unwind before the exchange completes
+                    let _ = try { latch.await(50i64, TimeUnit.MILLISECONDS) } catch { case _: Throwable => false };
+                    TimedOutcome.TimedOut
             }
         }
 
@@ -429,13 +455,42 @@ pub mod Weft.Server {
         case ReadFailed(String)
     }
 
-    def matchesStreamPrefix(prefixes: List[String], rawPath: String): Bool =
+    ///
+    /// Decodes percent-encoded segments and resolves `.` / `..` dot-segments before prefix matching
+    /// so encoded paths (`/%75ploads/file`) match `/uploads` and traversals (`/uploads/../admin`)
+    /// do not bypass prefix scoping.
+    ///
+    pub def normalizeStreamPath(rawPath: String): String = {
+        let decodedSegs = Url.splitPath(rawPath);
+        let resolved = List.foldLeft((stack, seg) ->
+            if (seg == "." or String.isEmpty(seg)) stack
+            else if (seg == "..") match stack { case _ :: rest => rest case Nil => Nil }
+            else seg :: stack
+        , Nil, decodedSegs) |> List.reverse;
+        match resolved {
+            case Nil => "/"
+            case xs  => "/" + String.intercalate("/", xs)
+        }
+    }
+
+    pub def matchesStreamPrefix(prefixes: List[String], rawPath: String): Bool = {
+        let normPath = normalizeStreamPath(rawPath);
         List.exists(p -> {
-            let clean = String.trim(p);
-            clean == "*" or clean == "/" or
-            rawPath == clean or
-            String.startsWith({prefix = if (String.endsWith({suffix = "/"}, clean)) clean else "${clean}/"}, rawPath)
+            let trimmed = String.trim(p);
+            if (trimmed == "*" or trimmed == "/") true
+            else {
+                let clean = Url.normalizePath(trimmed);
+                normPath == clean or String.startsWith({prefix = "${clean}/"}, normPath)
+            }
         }, prefixes)
+    }
+
+    def hasUpgradeConnectionToken(hdrs: Headers): Bool =
+        Headers.getAll("Connection", hdrs)
+            |> List.exists(v ->
+                String.splitOn({substr = ","}, v)
+                    |> List.exists(tok -> String.toLowerCase(String.trim(tok)) == "upgrade")
+            )
 
     def makeHttpHandler(
         maxBodyBytes: Int32,
@@ -443,6 +498,8 @@ pub mod Weft.Server {
         handlerTimeoutMs: Int64,
         exposeInternalErrors: Bool,
         logErrors: Bool,
+        maxWsMessageBytes: Int64,
+        wsAllowedOrigins: Option[List[String]],
         streamPrefixes: List[String],
         wsRouter: WebSocket,
         vExec: ExecutorService,
@@ -452,21 +509,43 @@ pub mod Weft.Server {
             def handleRequest(_this: HttpHandler, exchange: HttpServerExchange): Unit \ IO = {
                 let rawPathObj = exchange.getRequestURI();
                 let rawPath = if (Objects.isNull(rawPathObj)) "/" else rawPathObj;
+                let methodStr = exchange.getRequestMethod().toString();
                 let upgradeVal = exchange.getRequestHeaders().getFirst("Upgrade");
                 let isWsUpgrade =
                     not WebSocket.isEmpty(wsRouter) and
+                    String.toUpperCase(methodStr) == "GET" and
                     not Objects.isNull(upgradeVal) and
                     String.toLowerCase(String.trim(upgradeVal)) == "websocket";
                 let wsMatchOpt = if (isWsUpgrade) WebSocket.matchRoute(rawPath, wsRouter) else None;
                 match wsMatchOpt {
                     case Some((wsHandler, wsParams)) =>
                         let flixHeaders = readHeaders(exchange.getRequestHeaders());
-                        let rawQObj = exchange.getQueryString();
-                        let rawQ = if (Objects.isNull(rawQObj)) "" else rawQObj;
-                        let queryMap = Url.parseQuery(rawQ);
-                        let cb = UndertowWs.makeWsConnectCallback(rawPath, wsParams, queryMap, flixHeaders, wsHandler, logErrors, vExec);
-                        let handshakeHandler = Handlers.websocket(cb);
-                        handshakeHandler.handleRequest(exchange)
+                        if (not hasUpgradeConnectionToken(flixHeaders)) {
+                            let _ = exchange.setStatusCode(400);
+                            let _ = exchange.endExchange();
+                            ()
+                        } else if (not WebSocket.isOriginAllowed(wsAllowedOrigins, Headers.get("Host", flixHeaders), Headers.get("Origin", flixHeaders))) {
+                            logServerWarn(logErrors, "403 Forbidden WebSocket upgrade from disallowed Origin on ${rawPath}");
+                            let _ = exchange.setStatusCode(403);
+                            let _ = exchange.endExchange();
+                            ()
+                        } else {
+                            let rawQObj = exchange.getQueryString();
+                            let rawQ = if (Objects.isNull(rawQObj)) "" else rawQObj;
+                            let queryMap = Url.parseQuery(rawQ);
+                            let cb = UndertowWs.makeWsConnectCallback(
+                                rawPath,
+                                wsParams,
+                                queryMap,
+                                flixHeaders,
+                                wsHandler,
+                                maxWsMessageBytes,
+                                logErrors,
+                                vExec
+                            );
+                            let handshakeHandler = Handlers.websocket(cb);
+                            handshakeHandler.handleRequest(exchange)
+                        }
                     case None =>
                         if (exchange.isInIoThread()) {
                             let _ = exchange.dispatch(vExec, new Runnable {
@@ -478,6 +557,7 @@ pub mod Weft.Server {
                                         exposeInternalErrors,
                                         logErrors,
                                         streamPrefixes,
+                                        vExec,
                                         dispatchApp,
                                         exchange
                                     )
@@ -491,6 +571,7 @@ pub mod Weft.Server {
                                 exposeInternalErrors,
                                 logErrors,
                                 streamPrefixes,
+                                vExec,
                                 dispatchApp,
                                 exchange
                             )
@@ -506,20 +587,32 @@ pub mod Weft.Server {
         exposeInternalErrors: Bool,
         logErrors: Bool,
         streamPrefixes: List[String],
+        vExec: ExecutorService,
         dispatchApp: (Request, Option[InputStream]) -> Response \ IO,
         exchange: HttpServerExchange
     ): Unit \ IO =
         try {
-            let _ = exchange.startBlocking();
             match readRequestWithTimeout(maxBodyBytes, readTimeoutMs, streamPrefixes, exchange) {
                 case Ok((req, streamOpt)) =>
-                    match runWithTimeout(handlerTimeoutMs, () -> dispatchApp(req, streamOpt)) {
+                    let _ = exchange.startBlocking();
+                    let closeStreamOnTimeout = () -> match streamOpt {
+                        case Some(inStream) => try { inStream.close() } catch { case _: Throwable => () }
+                        case None           => ()
+                    };
+                    match runWithTimeout(vExec, handlerTimeoutMs, closeStreamOnTimeout, () -> dispatchApp(req, streamOpt)) {
                         case TimedOutcome.Completed(res) =>
                             writeResponse(req, res, logErrors, exchange)
                         case TimedOutcome.TimedOut =>
                             logServerWarn(logErrors, "504 Gateway Timeout on ${Request.method(req)} ${Request.path(req)} after ${handlerTimeoutMs}ms");
-                            let timeoutRes = Response.text("Gateway Timeout: handler exceeded ${handlerTimeoutMs}ms")
+                            let isHttp2 = String.startsWith({prefix = "HTTP/2"}, exchange.getProtocol().toString());
+                            let baseRes = Response.text("Gateway Timeout: handler exceeded ${handlerTimeoutMs}ms")
                                 |> Response.withStatus(Status.gatewayTimeout());
+                            let timeoutRes = if (isHttp2) {
+                                baseRes
+                            } else {
+                                let _ = exchange.setPersistent(false);
+                                Response.withHeader("Connection", "close", baseRes)
+                            };
                             writeResponse(req, timeoutRes, logErrors, exchange)
                         case TimedOutcome.Failed(errMsg) =>
                             logServerError(logErrors, "500 Internal Server Error on ${Request.method(req)} ${Request.path(req)}: ${errMsg}");
@@ -532,17 +625,27 @@ pub mod Weft.Server {
                             writeResponse(req, fallback, logErrors, exchange)
                     }
                 case Err(ReadError.TooLarge(limitMsg)) =>
+                    let _ = exchange.startBlocking();
                     let tooLarge = Response.text(limitMsg)
                         |> Response.withStatus(Status.payloadTooLarge());
                     let dummyReq = Request.make(Method.parse(exchange.getRequestMethod().toString()), "/");
                     writeResponse(dummyReq, tooLarge, logErrors, exchange)
                 case Err(ReadError.ReadTimeout) =>
+                    let _ = exchange.startBlocking();
                     logServerWarn(logErrors, "408 Request Timeout reading body on ${exchange.getRequestMethod().toString()} ${exchange.getRequestURI()} after ${readTimeoutMs}ms");
-                    let timedOut = Response.text("Request Timeout: reading request body exceeded ${readTimeoutMs}ms")
+                    let isHttp2 = String.startsWith({prefix = "HTTP/2"}, exchange.getProtocol().toString());
+                    let baseRes = Response.text("Request Timeout: reading request body exceeded ${readTimeoutMs}ms")
                         |> Response.withStatus(Status.requestTimeout());
+                    let timedOut = if (isHttp2) {
+                        baseRes
+                    } else {
+                        let _ = exchange.setPersistent(false);
+                        Response.withHeader("Connection", "close", baseRes)
+                    };
                     let dummyReq = Request.make(Method.parse(exchange.getRequestMethod().toString()), "/");
                     writeResponse(dummyReq, timedOut, logErrors, exchange)
                 case Err(ReadError.ReadFailed(msg)) =>
+                    let _ = exchange.startBlocking();
                     logServerWarn(logErrors, "400 Bad Request reading body on ${exchange.getRequestMethod().toString()} ${exchange.getRequestURI()}: ${msg}");
                     let bodyMsg = if (exposeInternalErrors) "Bad Request: ${msg}" else "Bad Request";
                     let bad = Response.text(bodyMsg)
@@ -624,17 +727,21 @@ pub mod Weft.Server {
                 Ok((baseReq, None))
             } else if (not List.isEmpty(streamPrefixes) and matchesStreamPrefix(streamPrefixes, rawPath)) {
                 // Leave body unbuffered and stream lazily via `Weft.RequestStream`
+                let _ = exchange.startBlocking();
                 Ok((baseReq, Some(exchange.getInputStream())))
             } else {
-                match runWithTimeout(readTimeoutMs, () -> readBoundedBytes(exchange.getInputStream(), maxBodyBytes)) {
-                    case TimedOutcome.Completed(Ok(bodyVec)) =>
-                        if (Vector.isEmpty(bodyVec))
-                            Ok((baseReq, None))
-                        else
-                            Ok((Request.withBytes(bodyVec, baseReq), None))
-                    case TimedOutcome.Completed(Err(msg)) => Err(ReadError.TooLarge(msg))
-                    case TimedOutcome.TimedOut           => Err(ReadError.ReadTimeout)
-                    case TimedOutcome.Failed(msg)        => Err(ReadError.ReadFailed(msg))
+                let reqChan = exchange.getRequestChannel();
+                if (Objects.isNull(reqChan)) {
+                    Ok((baseReq, None))
+                } else {
+                    match readBoundedChannel(reqChan, maxBodyBytes, readTimeoutMs) {
+                        case Ok(bodyVec) =>
+                            if (Vector.isEmpty(bodyVec))
+                                Ok((baseReq, None))
+                            else
+                                Ok((Request.withBytes(bodyVec, baseReq), None))
+                        case Err(e) => Err(e)
+                    }
                 }
             }
         }
@@ -656,31 +763,70 @@ pub mod Weft.Server {
         }
     }
 
-    def readBoundedBytes(stream: InputStream, maxBodyBytes: Int32): Result[String, Vector[Int8]] \ IO =
-        if (maxBodyBytes <= 0) {
-            let all = stream.readAllBytes();
-            Ok(unsafe Read[Global] as IO { Array.toVector(all) })
-        } else {
+    def readBoundedChannel(ch: StreamSourceChannel, maxBodyBytes: Int32, readTimeoutMs: Int64): Result[ReadError, Vector[Int8]] \ IO =
+        try {
+            let hasDeadline = readTimeoutMs > 0i64;
+            let startNanos = if (hasDeadline) System.nanoTime() else 0i64;
+            let limitNanos = if (hasDeadline) readTimeoutMs * 1000000i64 else 0i64;
             region rc {
                 let out = new ByteArrayOutputStream();
-                let buf: Array[Int8, rc] = Array.repeat(rc, 8192, 0i8);
-                def loop(total: Int32): Result[String, Vector[Int8]] \ IO = {
-                    let n = stream.read(buf, 0, 8192);
+                let arr: Array[Int8, rc] = Array.repeat(rc, 8192, 0i8);
+                let buf = ByteBuffer.wrap(arr);
+                def loop(total: Int64): Result[ReadError, Vector[Int8]] \ IO = {
+                    let _ = buf.clear();
+                    let n = ch.read(buf);
                     if (n < 0) {
                         let resBytes = out.toByteArray();
                         Ok(unsafe Read[Global] as IO { Array.toVector(resBytes) })
+                    } else if (n == 0) {
+                        if (hasDeadline) {
+                            let elapsedNanos = System.nanoTime() - startNanos;
+                            let remNanos = limitNanos - elapsedNanos;
+                            if (remNanos <= 0i64)
+                                Err(ReadError.ReadTimeout)
+                            else {
+                                let remMs = Int64.max(1i64, (remNanos + 999999i64) / 1000000i64);
+                                ch.awaitReadable(remMs, TimeUnit.MILLISECONDS);
+                                let elapsedAfter = System.nanoTime() - startNanos;
+                                // Try one more read before declaring timeout in case bytes just arrived
+                                let _ = buf.clear();
+                                let n2 = ch.read(buf);
+                                if (n2 < 0) {
+                                    let resBytes = out.toByteArray();
+                                    Ok(unsafe Read[Global] as IO { Array.toVector(resBytes) })
+                                } else if (n2 > 0) {
+                                    let nextTotal = total + Int32.toInt64(n2);
+                                    if (maxBodyBytes > 0 and nextTotal > Int32.toInt64(maxBodyBytes))
+                                        Err(ReadError.TooLarge("Request body exceeds maximum allowed size of ${maxBodyBytes} bytes"))
+                                    else {
+                                        out.write(arr, 0, n2);
+                                        loop(nextTotal)
+                                    }
+                                } else if (elapsedAfter >= limitNanos) {
+                                    Err(ReadError.ReadTimeout)
+                                } else {
+                                    loop(total)
+                                }
+                            }
+                        } else {
+                            ch.awaitReadable();
+                            loop(total)
+                        }
                     } else {
-                        let nextTotal = total + n;
-                        if (nextTotal > maxBodyBytes)
-                            Err("Request body exceeds maximum allowed size of ${maxBodyBytes} bytes")
+                        let nextTotal = total + Int32.toInt64(n);
+                        if (maxBodyBytes > 0 and nextTotal > Int32.toInt64(maxBodyBytes))
+                            Err(ReadError.TooLarge("Request body exceeds maximum allowed size of ${maxBodyBytes} bytes"))
                         else {
-                            out.write(buf, 0, n);
+                            out.write(arr, 0, n);
                             loop(nextTotal)
                         }
                     }
                 };
-                loop(0)
+                loop(0i64)
             }
+        } catch {
+            case ex: Exception =>
+                Err(ReadError.ReadFailed(formatThrowable(checked_cast(ex))))
         }
 
     def readHeaders(jHeaders: HeaderMap): Headers \ IO = {

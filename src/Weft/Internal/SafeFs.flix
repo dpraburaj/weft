@@ -3,7 +3,9 @@ pub mod Weft.Internal.SafeFs {
 
     import java.util.Objects
     import java.io.FileOutputStream
+    import java.io.IOException
     import java.lang.Exception
+    import java.lang.{Object => JObject}
     import java.lang.System
     import java.lang.Throwable
     import java.nio.ByteBuffer
@@ -16,6 +18,7 @@ pub mod Weft.Internal.SafeFs {
     import java.nio.file.Paths
     import java.nio.file.StandardCopyOption
     import java.nio.file.StandardOpenOption
+    import java.nio.file.attribute.FileAttribute
 
     ///
     /// Sanitizes a relative path by rejecting null bytes, backslashes, `.` / `..` traversal
@@ -86,6 +89,45 @@ pub mod Weft.Internal.SafeFs {
                     else {
                         let real = cand.toRealPath(linkOpts);
                         if (real.startsWith(root) and Files.isReadable(real)) Some(real) else None
+                    }
+                } catch {
+                    case _: Exception => None
+                }
+            }
+
+    ///
+    /// Resolves a deletable file (or symlink itself, WITHOUT following the final symlink!)
+    /// inside canonical `root`, verifying that parent directories resolve inside `root`
+    /// and refusing to delete directories.
+    ///
+    pub def resolveDeletableUnder(root: Path, cleanRel: String): Option[Path] \ IO =
+        if (String.isEmpty(cleanRel))
+            None
+        else
+            region rc {
+                let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                let noFollow: Array[LinkOption, rc] = Array#{LinkOption.NOFOLLOW_LINKS} @ rc;
+                try {
+                    let cand = root.resolve(cleanRel).normalize();
+                    if (not cand.startsWith(root))
+                        None
+                    else {
+                        let parent = cand.getParent();
+                        let parentOk = if (Objects.isNull(parent)) {
+                            true
+                        } else if (Files.exists(parent, linkOpts)) {
+                            parent.toRealPath(linkOpts).startsWith(root)
+                        } else {
+                            false
+                        };
+                        if (not parentOk)
+                            None
+                        else if (Files.isSymbolicLink(cand))
+                            Some(cand)
+                        else if (Files.isRegularFile(cand, noFollow))
+                            Some(cand)
+                        else
+                            None
                     }
                 } catch {
                     case _: Exception => None
@@ -181,10 +223,13 @@ pub mod Weft.Internal.SafeFs {
         }
 
     ///
-    /// Creates a unique sibling temp file path in `parentDir` for atomic uploads.
+    /// Atomically creates a unique sibling temp file in `parentDir` (`O_CREAT | O_EXCL` with
+    /// OS/CSPRNG randomness) so concurrent uploads never collide on the same temp filename.
     ///
-    pub def makeTempSibling(parentDir: Path, prefix: String): Path \ IO =
-        parentDir.resolve(".${prefix}-${System.nanoTime()}.tmp")
+    pub def makeTempSibling(parentDir: Path, prefix: String): Path \ IO = region rc {
+        let attrs: Array[FileAttribute[JObject], rc] = Array#{} @ rc;
+        Files.createTempFile(parentDir, ".${prefix}-", ".tmp", attrs)
+    }
 
     ///
     /// Writes `chunk: Vector[Int8]` to `fos` without allocating intermediate `ByteArrayOutputStream`s.
@@ -208,6 +253,10 @@ pub mod Weft.Internal.SafeFs {
                 let opts: Array[OpenOption, rc] = Array#{checked_cast(StandardOpenOption.READ)} @ rc;
                 let ch = FileChannel.open(filePath, opts);
                 try {
+                    let actualSize = ch.size();
+                    if (startOffset < 0i64 or startOffset + length > actualSize) {
+                        throw new IOException("File truncated before streaming (expected ${startOffset + length} bytes, found ${actualSize})")
+                    } else ();
                     let _ = ch.position(startOffset);
                     let chunkBuf: Array[Int8, rc] = Array.repeat(rc, 16384, 0i8);
                     let bb = ByteBuffer.wrap(chunkBuf);
@@ -220,7 +269,7 @@ pub mod Weft.Internal.SafeFs {
                             let _ = bb.limit(toRead);
                             let n = ch.read(bb);
                             if (n <= 0)
-                                ()
+                                throw new IOException("Unexpected EOF while streaming file slice (${remaining} bytes remaining)")
                             else {
                                 let slice = if (n == 16384) Array.toVector(chunkBuf)
                                             else Array.toVector(Array.slice(rc, start = 0, end = n, chunkBuf));

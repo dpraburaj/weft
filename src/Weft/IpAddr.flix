@@ -42,31 +42,29 @@ pub mod Weft.IpAddr {
             case None      => s
         }
 
+    def isIpv4Mapped(bs: Vector[Int8]): Bool =
+        Vector.length(bs) == 16 and
+        Vector.get(0, bs) == 0i8 and Vector.get(1, bs) == 0i8 and
+        Vector.get(2, bs) == 0i8 and Vector.get(3, bs) == 0i8 and
+        Vector.get(4, bs) == 0i8 and Vector.get(5, bs) == 0i8 and
+        Vector.get(6, bs) == 0i8 and Vector.get(7, bs) == 0i8 and
+        Vector.get(8, bs) == 0i8 and Vector.get(9, bs) == 0i8 and
+        Vector.get(10, bs) == -1i8 and Vector.get(11, bs) == -1i8
+
     def normalizeIpBytes(bs: Vector[Int8]): Vector[Int8] =
-        if (Vector.length(bs) == 16 and
-            Vector.get(0, bs) == 0i8 and Vector.get(1, bs) == 0i8 and
-            Vector.get(2, bs) == 0i8 and Vector.get(3, bs) == 0i8 and
-            Vector.get(4, bs) == 0i8 and Vector.get(5, bs) == 0i8 and
-            Vector.get(6, bs) == 0i8 and Vector.get(7, bs) == 0i8 and
-            Vector.get(8, bs) == 0i8 and Vector.get(9, bs) == 0i8 and
-            Vector.get(10, bs) == -1i8 and Vector.get(11, bs) == -1i8)
+        if (isIpv4Mapped(bs))
             Vector#{Vector.get(12, bs), Vector.get(13, bs), Vector.get(14, bs), Vector.get(15, bs)}
         else
             bs
 
-    def matchAlignedCidr(netRaw: Vector[Int8], ipRaw: Vector[Int8], prefixLen: Int32): Bool = {
-        let net = normalizeIpBytes(netRaw);
-        let ip = normalizeIpBytes(ipRaw);
+    def matchPrefixBits(net: Vector[Int8], ip: Vector[Int8], prefixLen: Int32): Bool = {
         let len = Vector.length(net);
-        let adjustedPrefix =
-            if (Vector.length(netRaw) == 16 and len == 4 and prefixLen >= 96) prefixLen - 96
-            else prefixLen;
         let maxBits = len * 8;
-        if (Vector.length(ip) != len or adjustedPrefix < 0 or adjustedPrefix > maxBits)
+        if (Vector.length(ip) != len or prefixLen < 0 or prefixLen > maxBits)
             false
         else {
-            let fullBytes = adjustedPrefix / 8;
-            let remBits = Int32.modulo(adjustedPrefix, 8);
+            let fullBytes = prefixLen / 8;
+            let remBits = Int32.modulo(prefixLen, 8);
             def checkBytes(i: Int32): Bool =
                 if (i >= fullBytes) true
                 else if (Vector.get(i, net) != Vector.get(i, ip)) false
@@ -83,6 +81,25 @@ pub mod Weft.IpAddr {
             }
         }
     }
+
+    def matchAlignedCidr(netRaw: Vector[Int8], ipRaw: Vector[Int8], prefixLen: Int32): Bool =
+        if (Vector.length(netRaw) == 4) {
+            // IPv4 rule (e.g. 10.0.0.0/8) matches IPv4 and IPv4-mapped IPv6 (::ffff:10.x.y.z)
+            let ipNorm = normalizeIpBytes(ipRaw);
+            matchPrefixBits(netRaw, ipNorm, prefixLen)
+        } else if (Vector.length(netRaw) == 16) {
+            if (Vector.length(ipRaw) == 16) {
+                // IPv6 rule vs IPv6 address (including ::ffff:a.b.c.d): compare full 128-bit prefix
+                matchPrefixBits(netRaw, ipRaw, prefixLen)
+            } else if (Vector.length(ipRaw) == 4 and isIpv4Mapped(netRaw) and prefixLen >= 96 and prefixLen <= 128) {
+                // IPv4-mapped IPv6 rule confined to ::ffff:0:0/96 (e.g. ::ffff:10.0.0.0/104) vs IPv4
+                matchPrefixBits(normalizeIpBytes(netRaw), ipRaw, prefixLen - 96)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
 
     def parseIpBytes(s: String): Option[Vector[Int8]] =
         if (String.contains({substr = ":"}, s)) parseIpv6Bytes(s)

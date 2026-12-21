@@ -457,10 +457,29 @@ pub mod Weft.Sql.Query {
 
     // --- Compound Set Operations (`UNION`, `INTERSECT`, `EXCEPT`) ---
 
+    def hasBranchModifiers(r: QueryRec): Bool =
+        not List.isEmpty(r#ctes) or
+        not List.isEmpty(r#orderBys) or
+        Option.nonEmpty(r#limitOpt) or
+        Option.nonEmpty(r#offsetOpt) or
+        Option.nonEmpty(r#lockClause)
+
     def addCompound(op: SetOp, other: Query, q: Query): Query = {
-        let (otherSql, otherParams) = toSql(other);
+        let Query.Query(rOther) = other;
+        let (rawOtherSql, otherParams) = toSql(other);
+        let otherSql = if (hasBranchModifiers(rOther))
+            "SELECT * FROM (${rawOtherSql}) AS _weft_u"
+        else
+            rawOtherSql;
         let Query.Query(r) = q;
-        Query.Query({ compounds = (op, otherSql, otherParams) :: r#compounds | r })
+        if (hasBranchModifiers(r)) {
+            let (rawLeftSql, leftParams) = toSql(q);
+            let wrappedLeft = emptyWithSource(FromSource.Subquery(rawLeftSql, leftParams, "_weft_ul"));
+            let Query.Query(rw) = wrappedLeft;
+            Query.Query({ compounds = (op, otherSql, otherParams) :: rw#compounds | rw })
+        } else {
+            Query.Query({ compounds = (op, otherSql, otherParams) :: r#compounds | r })
+        }
     }
 
     pub def union(other: Query, q: Query): Query        = addCompound(SetOp.Union, other, q)
@@ -603,10 +622,53 @@ pub mod Weft.Sql.Query {
     }
 
     ///
-    /// Compiles `q` formatted for `dialect` (e.g. `$1, $2, ...` for `Dialect.Postgres`).
+    /// Compiles `q` for JDBC execution against `dialect` (keeps `?` bind placeholders
+    /// required by JDBC `PreparedStatement`, while adapting dialect syntax such as
+    /// SQLite's `LIMIT -1 OFFSET ?` for bare `OFFSET`).
+    ///
+    def toJdbcSql(dialect: Dialect, q: Query): (String, List[SqlValue]) = {
+        let Query.Query(r) = q;
+        match (dialect, r#limitOpt, r#offsetOpt) {
+            case (Dialect.Sqlite, None, Some(_)) =>
+                let (withSql, withParams) = Cte.renderWithClause(List.reverse(r#ctes));
+                let (coreSql, coreParams) = compileCoreSelect(r);
+                let (compSql, compParams) = List.reverse(r#compounds)
+                    |> List.map(match (op, s, p) -> Expr.raw(" ${renderSetOp(op)} ${s}", p))
+                    |> Expr.join("");
+                let (orderSql, orderParams) = List.reverse(r#orderBys)
+                    |> List.map(match (e, d, nullsOpt) -> {
+                        let (es, ep) = Expr.toSql(e);
+                        let rendered = match nullsOpt {
+                            case Some(n) => "${es} ${d} ${n}"
+                            case None    => "${es} ${d}"
+                        };
+                        Expr.raw(rendered, ep)
+                    })
+                    |> Expr.renderClause("ORDER BY", ", ");
+                let offsetParam = match r#offsetOpt {
+                    case Some(n) => SqlValue.int(n) :: Nil
+                    case None    => Nil
+                };
+                let lockSql = match r#lockClause {
+                    case Some(lc) => " ${lc}"
+                    case None     => ""
+                };
+                let fullSql = "${withSql}${coreSql}${compSql}${orderSql} LIMIT -1 OFFSET ?${lockSql}";
+                let fullParams = List.flatten(
+                    withParams :: coreParams :: compParams :: orderParams :: offsetParam :: Nil
+                );
+                (fullSql, fullParams)
+            case _ =>
+                toSql(q)
+        }
+    }
+
+    ///
+    /// Compiles `q` formatted for `dialect` (e.g. `$1, $2, ...` for `Dialect.Postgres`;
+    /// injects `LIMIT -1` before bare `OFFSET` for `Dialect.Sqlite`).
     ///
     pub def toSqlWith(dialect: Dialect, q: Query): (String, List[SqlValue]) = {
-        let (sql, params) = toSql(q);
+        let (sql, params) = toJdbcSql(dialect, q);
         (Dialect.formatPlaceholders(dialect, sql), params)
     }
 
@@ -628,10 +690,25 @@ pub mod Weft.Sql.Query {
             | r
         })
 
+    def hasAggregateExpr(e: Expr): Bool = {
+        let (rawSql, _) = Expr.toSql(e);
+        let upper = String.toUpperCase(rawSql);
+        let aggs =
+            "COUNT(" :: "SUM(" :: "AVG(" :: "MIN(" :: "MAX(" ::
+            "GROUP_CONCAT(" :: "STRING_AGG(" :: "ARRAY_AGG(" ::
+            "JSON_AGG(" :: "JSONB_AGG(" :: "BOOL_AND(" :: "BOOL_OR(" ::
+            "EVERY(" :: "TOTAL(" :: Nil;
+        List.exists(fn -> String.contains({substr = fn}, upper), aggs)
+    }
+
+    def hasAggregateColumns(cols: List[Expr]): Bool =
+        List.exists(hasAggregateExpr, cols)
+
     ///
     /// Compiles a matching `COUNT(*)` query from `q` (stripping `ORDER BY`, `LIMIT`, `OFFSET`,
-    /// and row locks). Automatically wraps `DISTINCT`, `DISTINCT ON`, `GROUP BY`, or compound
-    /// queries in a subquery so row counts remain exact, lifting any `WITH` CTEs to the outer query.
+    /// and row locks). Automatically wraps `DISTINCT`, `DISTINCT ON`, `GROUP BY`, `HAVING`,
+    /// `WINDOW`, aggregate column projections, or compound queries in a subquery so row counts
+    /// remain exact, lifting any `WITH` CTEs to the outer query.
     ///
     pub def toCountSql(q: Query): (String, List[SqlValue]) = {
         let Query.Query(r) = q;
@@ -640,7 +717,10 @@ pub mod Weft.Sql.Query {
             r#isDistinct or
             not List.isEmpty(r#distinctOn) or
             not List.isEmpty(r#groupBys) or
-            not List.isEmpty(r#compounds);
+            not List.isEmpty(r#havings) or
+            not List.isEmpty(r#windows) or
+            not List.isEmpty(r#compounds) or
+            hasAggregateColumns(r#columns);
         if (needsWrap) {
             let (innerSql, innerParams) = toSql(stripOuterModifiers(r));
             ("${withSql}SELECT COUNT(*) AS _weft_cnt FROM (${innerSql}) AS _weft_sub", List.append(withParams, innerParams))
@@ -652,12 +732,34 @@ pub mod Weft.Sql.Query {
 
     ///
     /// Compiles a fast existence probe (`SELECT 1 ... LIMIT 1`) from `q`.
+    /// Wraps in a subquery when `q` contains compound set operations, `HAVING`, `WINDOW`,
+    /// aggregate projections, `LIMIT 0`, or non-zero `OFFSET` so existence results remain exact.
     ///
-    pub def toExistsSql(q: Query): (String, List[SqlValue]) = {
+    pub def toExistsSql(q: Query): (String, List[SqlValue]) =
+        toExistsSqlFor(Dialect.Postgres, q)
+
+    def toExistsSqlFor(dialect: Dialect, q: Query): (String, List[SqlValue]) = {
         let Query.Query(r) = q;
-        if (not List.isEmpty(r#compounds)) {
+        let hasPositiveOffset = match r#offsetOpt {
+            case Some(n) => n > 0
+            case None    => false
+        };
+        let hasZeroLimit = r#limitOpt == Some(0);
+        let needsWrap =
+            not List.isEmpty(r#compounds) or
+            not List.isEmpty(r#havings) or
+            not List.isEmpty(r#windows) or
+            hasAggregateColumns(r#columns) or
+            hasPositiveOffset or
+            hasZeroLimit;
+        if (needsWrap) {
             let (withSql, withParams) = Cte.renderWithClause(List.reverse(r#ctes));
-            let (innerSql, innerParams) = toSql(stripOuterModifiers(r));
+            let innerQuery =
+                if (hasPositiveOffset or hasZeroLimit)
+                    Query.Query({ ctes = Nil, lockClause = None | r })
+                else
+                    stripOuterModifiers(r);
+            let (innerSql, innerParams) = toJdbcSql(dialect, innerQuery);
             (
                 "${withSql}SELECT 1 FROM (${innerSql}) AS _weft_exists LIMIT ?",
                 List.append(withParams, List.append(innerParams, SqlValue.int(1) :: Nil))
@@ -673,7 +775,7 @@ pub mod Weft.Sql.Query {
                 lockClause = None
                 | r
             });
-            toSql(probe)
+            toJdbcSql(dialect, probe)
         }
     }
 
@@ -747,12 +849,12 @@ pub mod Weft.Sql.Query {
     // --- Execution Helpers (`Weft.Db`) ---
 
     pub def fetchRows(q: Query): List[Row] \ {Db, DbError} = {
-        let (sql, params) = toSql(q);
+        let (sql, params) = toJdbcSql(Db.dialect(), q);
         Db.queryRows(sql, params)
     }
 
     pub def fetchAllWith(decode: Row -> a \ ef, q: Query): List[a] \ {Db, DbError} + ef = {
-        let (sql, params) = toSql(q);
+        let (sql, params) = toJdbcSql(Db.dialect(), q);
         Db.queryMap(sql, params, decode)
     }
 
@@ -762,7 +864,7 @@ pub mod Weft.Sql.Query {
             case Some(_) => q
             case None    => limit(1, q)
         };
-        let (sql, params) = toSql(q1);
+        let (sql, params) = toJdbcSql(Db.dialect(), q1);
         Db.queryOneMap(sql, params, decode)
     }
 
@@ -802,7 +904,7 @@ pub mod Weft.Sql.Query {
     }
 
     pub def exists(q: Query): Bool \ {Db, DbError} = {
-        let (sql, params) = toExistsSql(q);
+        let (sql, params) = toExistsSqlFor(Db.dialect(), q);
         Option.nonEmpty(Db.queryOne(sql, params))
     }
 
@@ -846,7 +948,7 @@ pub mod Weft.Sql.Query {
         decode: Row -> a \ ef2,
         q: Query
     ): KeysetPage[a] \ {Db, DbError} + ef1 + ef2 with ToSql[c] = {
-        let pp = Int32.max(1, perPage);
+        let pp = Int32.max(1, Int32.min(perPage, 2147483646));
         let filtered = match afterCursor {
             case None => q
             case Some(cVal) => match dir {
@@ -854,9 +956,56 @@ pub mod Weft.Sql.Query {
                 case SortDir.Desc => whereLt(orderCol, cVal, q)
             }
         };
-        let fetched = filtered
-            |> clearOrderBy
+        let Query.Query(rf) = filtered;
+        let cleanQ = Query.Query({ orderBys = Nil, offsetOpt = None | rf });
+        let fetched = cleanQ
             |> orderBy(orderCol, dir)
+            |> limit(pp + 1)
+            |> fetchAllWith(decode);
+        let hasMore = List.length(fetched) > pp;
+        let pageItems = if (hasMore) List.take(pp, fetched) else fetched;
+        let nextCur = if (hasMore) Option.map(cursorOf, List.last(pageItems)) else None;
+        Page.keyset(pageItems, pp, hasMore, nextCur)
+    }
+
+    ///
+    /// Composite keyset pagination over `(orderCol, tieCol)` using tuple comparison
+    /// `((orderCol > ?) OR (orderCol = ? AND tieCol > ?))` so rows sharing duplicate
+    /// `orderCol` values (e.g., identical timestamps) are never skipped across page boundaries.
+    ///
+    pub def keysetPaginateTieBreakWith(
+        orderCol: String,
+        tieCol: String,
+        dir: SortDir,
+        perPage: Int32,
+        afterCursor: Option[(c1, c2)],
+        cursorOf: a -> String \ ef1,
+        decode: Row -> a \ ef2,
+        q: Query
+    ): KeysetPage[a] \ {Db, DbError} + ef1 + ef2 with ToSql[c1], ToSql[c2] = {
+        let pp = Int32.max(1, Int32.min(perPage, 2147483646));
+        let filtered = match afterCursor {
+            case None => q
+            case Some((v1, v2)) =>
+                let pred = match dir {
+                    case SortDir.Asc =>
+                        Expr.or_(
+                            Expr.gt(orderCol, v1),
+                            Expr.and_(Expr.eq(orderCol, v1), Expr.gt(tieCol, v2))
+                        )
+                    case SortDir.Desc =>
+                        Expr.or_(
+                            Expr.lt(orderCol, v1),
+                            Expr.and_(Expr.eq(orderCol, v1), Expr.lt(tieCol, v2))
+                        )
+                };
+                filter(pred, q)
+        };
+        let Query.Query(rf) = filtered;
+        let cleanQ = Query.Query({ orderBys = Nil, offsetOpt = None | rf });
+        let fetched = cleanQ
+            |> orderBy(orderCol, dir)
+            |> orderBy(tieCol, dir)
             |> limit(pp + 1)
             |> fetchAllWith(decode);
         let hasMore = List.length(fetched) > pp;

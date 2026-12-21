@@ -7,15 +7,23 @@ pub mod Weft.Accept {
     /// Entries with `q <= 0.0` are excluded per RFC 9110.
     ///
     pub def parse(headerVal: String): List[(String, Float64)] = {
-        let entries = String.splitOn({substr = ","}, headerVal)
-            |> List.filterMap(parseEntry)
-            |> List.filter(match (_, q) -> q > 0.0f64);
-        entries |> List.sortBy(match (media, q) -> (0.0f64 - q, 0 - specificity(media)))
+        parseAll(headerVal)
+            |> List.filter(match (_, q) -> q > 0.0f64)
+            |> List.sortBy(match (media, q) -> (0.0f64 - q, 0 - specificity(media)))
     }
+
+    ///
+    /// Parses all entries in an `Accept` header, retaining explicit `q=0` exclusions so
+    /// negotiation can honor RFC 9110 §12.5.1 specificity before wildcard matching.
+    ///
+    def parseAll(headerVal: String): List[(String, Float64)] =
+        String.splitOn({substr = ","}, headerVal)
+            |> List.filterMap(parseEntry)
 
     ///
     /// Selects the best matching media type from `offered` given an optional `Accept` header.
     /// If `Accept` is absent or empty, returns the first offered type.
+    /// Honors explicit `q=0` exclusions (e.g. `application/json;q=0, */*;q=0.8`) before wildcard matching.
     ///
     pub def negotiate(offered: List[String], acceptHeader: Option[String]): Option[String] =
         match offered {
@@ -25,15 +33,15 @@ pub mod Weft.Accept {
                     case None => Some(first)
                     case Some(raw) if String.isEmpty(String.trim(raw)) => Some(first)
                     case Some(raw) =>
-                        let accepted = parse(raw);
-                        if (List.isEmpty(accepted))
+                        let allEntries = parseAll(raw);
+                        if (List.isEmpty(allEntries))
                             None
                         else {
                             let scored = List.filterMap(off -> {
                                 let normOff = String.toLowerCase(String.trim(off));
-                                match bestMatchScore(normOff, accepted) {
-                                    case Some((q, spec)) => Some((off, q, spec))
-                                    case None            => None
+                                match bestMatchScore(normOff, allEntries) {
+                                    case Some((q, spec)) if q > 0.0f64 => Some((off, q, spec))
+                                    case _                             => None
                                 }
                             }, offered);
                             scored
@@ -55,9 +63,9 @@ pub mod Weft.Accept {
                     case Some("text/html") =>
                         // Only treat as HTML-preferring if `text/html` or `text/*` was explicitly accepted
                         // (not merely `*/*` from curl/API clients)
-                        let parsed = parse(raw);
-                        let htmlQ = bestExactOrTypeQuality("text/html", parsed);
-                        let jsonQ = bestExactOrTypeQuality("application/json", parsed);
+                        let allEntries = parseAll(raw);
+                        let htmlQ = bestExactOrTypeQuality("text/html", allEntries);
+                        let jsonQ = bestExactOrTypeQuality("application/json", allEntries);
                         htmlQ > 0.0f64 and htmlQ >= jsonQ
                     case _ => false
                 }
@@ -108,8 +116,8 @@ pub mod Weft.Accept {
                         if (k == "q") {
                             let v = String.trim(String.sliceRight({start = idx + 1}, p));
                             match Float64.fromString(v) {
-                                case Some(q) => Float64.min(1.0f64, Float64.max(0.0f64, q))
-                                case None    => 1.0f64
+                                case Some(q) if not Float64.isNan(q) and not Float64.isInfinite(q) and q >= 0.0f64 and q <= 1.0f64 => q
+                                case _ => 0.0f64
                             }
                         } else extractQuality(rest)
                     case None => extractQuality(rest)

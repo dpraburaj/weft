@@ -2,6 +2,7 @@ pub mod Weft.Sql.Expr {
     use Weft.Sql.Dialect
     use Weft.Sql.Dialect.SqlType
     use Weft.Sql.Expr
+    use Weft.Sql.Expr.CompOp
     use Weft.Sql.Expr.NullsOrder
     use Weft.Sql.Expr.SortDir
     use Weft.Sql.Query
@@ -58,6 +59,36 @@ pub mod Weft.Sql.Expr {
     pub def nullsFirst(): NullsOrder                  = NullsOrder.NullsFirst
     pub def nullsLast(): NullsOrder                   = NullsOrder.NullsLast
     pub def nullsOrderToSql(n: NullsOrder): String    = "${n}"
+
+    ///
+    /// Typed SQL comparison operator for quantified subquery predicates (`ANY` / `ALL`).
+    /// Using a closed enum prevents SQL injection through dynamic operator strings.
+    ///
+    pub enum CompOp with Eq {
+        case Eq
+        case Neq
+        case Lt
+        case Lte
+        case Gt
+        case Gte
+        case Like
+        case Ilike
+    }
+
+    instance ToString[CompOp] {
+        pub def toString(op: CompOp): String = match op {
+            case CompOp.Eq    => "="
+            case CompOp.Neq   => "<>"
+            case CompOp.Lt    => "<"
+            case CompOp.Lte   => "<="
+            case CompOp.Gt    => ">"
+            case CompOp.Gte   => ">="
+            case CompOp.Like  => "LIKE"
+            case CompOp.Ilike => "ILIKE"
+        }
+    }
+
+    pub def compOpToSql(op: CompOp): String = "${op}"
 
     ///
     /// Returns the rendered `(sqlFragment, orderedBindParams)` pair.
@@ -479,7 +510,7 @@ pub mod Weft.Sql.Expr {
     ///
     /// Quantified subquery comparison (`col <op> ANY (SELECT ...)` — PostgreSQL).
     ///
-    pub def anySubquery(colName: String, op: String, q: Query): Expr = {
+    pub def anySubquery(colName: String, op: CompOp, q: Query): Expr = {
         let (sql, params) = Query.toSql(q);
         Expr.Expr("${colName} ${op} ANY (${sql})", params)
     }
@@ -487,7 +518,7 @@ pub mod Weft.Sql.Expr {
     ///
     /// Quantified subquery comparison (`col <op> ALL (SELECT ...)` — PostgreSQL).
     ///
-    pub def allSubquery(colName: String, op: String, q: Query): Expr = {
+    pub def allSubquery(colName: String, op: CompOp, q: Query): Expr = {
         let (sql, params) = Query.toSql(q);
         Expr.Expr("${colName} ${op} ALL (${sql})", params)
     }
@@ -540,6 +571,49 @@ pub mod Weft.Sql.Expr {
             let wrapped = List.map(e -> { let Expr.Expr(s, p) = e; Expr.Expr("(${s})", p) }, many);
             let (sql, params) = join(" ${op} ", wrapped);
             Expr.Expr(sql, params)
+    }
+
+    ///
+    /// Returns `true` when `e` is a trivial unfiltered tautology (such as `Expr.allOf(Nil)` ->
+    /// `1 = 1`, `TRUE`, `1=1`, or empty SQL with no bind parameters) that would match every row.
+    /// Used by `Update.executeSafe` and `Delete.executeSafe`.
+    ///
+    pub def isTautology(e: Expr): Bool = {
+        let Expr.Expr(sql, params) = e;
+        if (not List.isEmpty(params)) false
+        else {
+            def stripOuterParens(s: String): String = {
+                let t = String.trim(s);
+                let n = String.length(t);
+                if (n >= 2 and String.charAt(0, t) == '(' and String.charAt(n - 1, t) == ')') {
+                    // Only strip matching outer parens (depth stays > 0 until the last char)
+                    def balanced(i: Int32, depth: Int32): Bool =
+                        if (i >= n - 1) depth == 1
+                        else {
+                            let c = String.charAt(i, t);
+                            let nextD = if (c == '(') depth + 1 else if (c == ')') depth - 1 else depth;
+                            if (nextD <= 0) false else balanced(i + 1, nextD)
+                        };
+                    if (balanced(1, 1)) stripOuterParens(String.slice({start = 1}, {end = n - 1}, t))
+                    else t
+                } else t
+            };
+            def collapseSpaces(s: String): String =
+                String.words(s) |> String.intercalate(" ");
+            def checkTaut(raw: String): Bool = {
+                let inner = stripOuterParens(raw) |> collapseSpaces |> String.toUpperCase;
+                let noSpaces = String.replace({src = " "}, {dst = ""}, inner);
+                if (String.isEmpty(noSpaces) or noSpaces == "1=1" or noSpaces == "TRUE")
+                    true
+                else if (String.contains({substr = " AND "}, inner)) {
+                    let parts = String.splitOn({substr = " AND "}, inner);
+                    not List.isEmpty(parts) and List.forAll(checkTaut, parts)
+                } else {
+                    false
+                }
+            };
+            checkTaut(sql)
+        }
     }
 
     ///

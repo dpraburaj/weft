@@ -145,8 +145,12 @@ pub mod Weft.Tracing {
         let trimmed = String.toLowerCase(String.trim(raw));
         let parts = String.splitOn({substr = "-"}, trimmed);
         match parts {
-            case ver :: tid :: sid :: flg :: _ =>
-                if (isValidHex(2, ver) and ver != "ff" and
+            case ver :: tid :: sid :: flg :: extra =>
+                let extraOk =
+                    if (ver == "00") List.isEmpty(extra)
+                    else not List.exists(String.isEmpty, extra);
+                if (extraOk and
+                    isValidHex(2, ver) and ver != "ff" and
                     isValidHex(32, tid) and not isAllZero(tid) and
                     isValidHex(16, sid) and not isAllZero(sid) and
                     isValidHex(2, flg))
@@ -331,20 +335,22 @@ pub mod Weft.Tracing {
         statusOk: Bool,
         errorMessage: Option[String]
     ): Unit \ {Tracing, Clock} = {
-        let endMs = Clock.now();
-        let span = makeSpan(
-            name,
-            kind,
-            traceId(childCtx),
-            spanId(childCtx),
-            parentSpanId,
-            startMs,
-            endMs,
-            statusOk,
-            errorMessage,
-            List.toMap(attributes)
-        );
-        Tracing.recordSpan(span)
+        if (isSampled(childCtx)) {
+            let endMs = Clock.now();
+            let span = makeSpan(
+                name,
+                kind,
+                traceId(childCtx),
+                spanId(childCtx),
+                parentSpanId,
+                startMs,
+                endMs,
+                statusOk,
+                errorMessage,
+                List.toMap(attributes)
+            );
+            Tracing.recordSpan(span)
+        } else ()
     }
 
     def rethrow(ex: Throwable): a =
@@ -564,30 +570,31 @@ pub mod Weft.Tracing {
         let pathStr = Request.path(req);
         let startMs = Clock.now();
 
-        def emitServerSpan(code: Int32, isOk: Bool, errOpt: Option[String]): Unit \ {Tracing, Clock} = {
-            let endMs = Clock.now();
-            let baseAttrs =
-                ("http.method", methodStr) ::
-                ("http.target", pathStr) ::
-                ("http.status_code", "${code}") ::
-                Nil;
-            let attrs = match Request.header("X-Request-Id", tracedReq) {
-                case Some(rid) => ("request.id", rid) :: baseAttrs
-                case None      => baseAttrs
-            };
-            Tracing.recordSpan(makeSpan(
-                "HTTP ${methodStr} ${pathStr}",
-                "server",
-                traceId(spanCtx),
-                spanId(spanCtx),
-                parentSpanId,
-                startMs,
-                endMs,
-                isOk,
-                errOpt,
-                List.toMap(attrs)
-            ))
-        };
+        def emitServerSpan(code: Int32, isOk: Bool, errOpt: Option[String]): Unit \ {Tracing, Clock} =
+            if (isSampled(spanCtx)) {
+                let endMs = Clock.now();
+                let baseAttrs =
+                    ("http.method", methodStr) ::
+                    ("http.target", pathStr) ::
+                    ("http.status_code", "${code}") ::
+                    Nil;
+                let attrs = match Request.header("X-Request-Id", tracedReq) {
+                    case Some(rid) => ("request.id", rid) :: baseAttrs
+                    case None      => baseAttrs
+                };
+                Tracing.recordSpan(makeSpan(
+                    "HTTP ${methodStr} ${pathStr}",
+                    "server",
+                    traceId(spanCtx),
+                    spanId(spanCtx),
+                    parentSpanId,
+                    startMs,
+                    endMs,
+                    isOk,
+                    errOpt,
+                    List.toMap(attrs)
+                ))
+            } else ();
 
         let res = try {
             withContext(spanCtx, () -> app(tracedReq))

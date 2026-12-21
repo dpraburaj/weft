@@ -190,19 +190,33 @@ pub mod Weft.Response {
 
     ///
     /// Appends `headerToken` to the `Vary` response header if not already present (case-insensitive)
-    /// and not already `*`.
+    /// across ALL existing `Vary` header lines and not already `*`.
     ///
     pub def appendVary(headerToken: String, res: Response): Response = {
-        let lowerTarget = String.toLowerCase(headerToken);
-        match header("Vary", res) {
-            case None => withHeader("Vary", headerToken, res)
-            case Some(existing) =>
-                let already = String.splitOn({substr = ","}, existing)
-                    |> List.exists(tok -> {
-                        let t = String.toLowerCase(String.trim(tok));
-                        t == lowerTarget or t == "*"
-                    });
-                if (already) res else withHeader("Vary", "${existing}, ${headerToken}", res)
+        let trimmedTarget = String.trim(headerToken);
+        if (String.isEmpty(trimmedTarget)) res
+        else {
+            let lowerTarget = String.toLowerCase(trimmedTarget);
+            let existingLines = Headers.getAll("Vary", headers(res));
+            if (List.isEmpty(existingLines)) {
+                withHeader("Vary", trimmedTarget, res)
+            } else {
+                let allTokens = existingLines
+                    |> List.flatMap(line -> String.splitOn({substr = ","}, line))
+                    |> List.map(String.trim)
+                    |> List.filter(t -> not String.isEmpty(t));
+                let already = List.exists(tok -> {
+                    let t = String.toLowerCase(tok);
+                    t == lowerTarget or t == "*"
+                }, allTokens);
+                if (already) res
+                else {
+                    let merged =
+                        if (List.isEmpty(allTokens)) trimmedTarget
+                        else String.intercalate(", ", List.append(allTokens, trimmedTarget :: Nil));
+                    withHeader("Vary", merged, res)
+                }
+            }
         }
     }
 

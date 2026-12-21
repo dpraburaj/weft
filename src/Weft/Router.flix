@@ -1,5 +1,6 @@
 pub mod Weft.Router {
     use Weft.App
+    use Weft.Body
     use Weft.Codec.SchemaMeta
     use Weft.Endpoint
     use Weft.Endpoint.EndpointMeta
@@ -62,7 +63,7 @@ pub mod Weft.Router {
     pub def route(method: Method, pattern: String, h: Unit -> a \ ef1, router: Router[ef2]): Router[ef1 + ef2] with IntoResponse[a] = {
         let normalized = Url.normalizePath(pattern);
         let autoMeta = if (String.contains({substr = "*"}, normalized)) None
-                       else Some(Endpoint.meta(Endpoint.make(method, normalized)));
+                       else Some(Endpoint.meta(Endpoint.make(method, normalized) |> Endpoint.rawResponse(Status.ok())));
         addEntry(Some(method), normalized, autoMeta, () -> IntoResponse.intoResponse(h()), router)
     }
 
@@ -140,8 +141,8 @@ pub mod Weft.Router {
     pub def merge(other: Router[ef2], base: Router[ef1]): Router[ef1 + ef2] =
         let Router.Router(revBase) = base;
         let Router.Router(revOther) = other;
-        let wBase = List.map(widenRoute, revBase);
-        let wOther = List.map(widenRoute, revOther);
+        let wBase: List[Route[ef1 + ef2]] = unchecked_cast(revBase as List[Route[ef1 + ef2]]);
+        let wOther: List[Route[ef1 + ef2]] = unchecked_cast(revOther as List[Route[ef1 + ef2]]);
         Router.Router(List.append(wOther, wBase))
 
     ///
@@ -149,8 +150,7 @@ pub mod Weft.Router {
     /// passing heterogeneous sub-routers into homogeneous `Router.concat`.
     ///
     pub def widen(router: Router[ef1]): Router[ef1 + ef2] =
-        let Router.Router(rs) = router;
-        Router.Router(List.map(widenRoute, rs))
+        unchecked_cast(router as Router[ef1 + ef2])
 
     ///
     /// Concatenates a list of homogeneous routers (`List[Router[ef]] -> Router[ef]`) in order
@@ -250,7 +250,7 @@ pub mod Weft.Router {
         case TrieNode({
             literals  = Map[String, TrieNode[ef]],
             params    = List[(String, TrieNode[ef])],
-            wildcards = List[(String, Option[Method], Handler[ef])],
+            wildcards = List[(String, List[PathSegment], Option[Method], Handler[ef])],
             handlers  = List[(Option[Method], Handler[ef])]
         })
     }
@@ -273,8 +273,8 @@ pub mod Weft.Router {
         match segs {
             case Nil =>
                 TrieNode.TrieNode({ handlers = List.append(n#handlers, (mOpt, h) :: Nil) | n })
-            case PathSegment.Wildcard(name) :: Nil =>
-                TrieNode.TrieNode({ wildcards = List.append(n#wildcards, (name, mOpt, h) :: Nil) | n })
+            case PathSegment.Wildcard(name) :: suffixSegs =>
+                TrieNode.TrieNode({ wildcards = List.append(n#wildcards, (name, suffixSegs, mOpt, h) :: Nil) | n })
             case PathSegment.Literal(lit) :: rest =>
                 let child = Map.getWithDefault(lit, emptyNode(), n#literals);
                 let updated = insertIntoTrie(rest, mOpt, h, child);
@@ -292,8 +292,6 @@ pub mod Weft.Router {
                                 updateParam(tail, found, (k, child) :: acc)
                     };
                 TrieNode.TrieNode({ params = updateParam(n#params, false, Nil) | n })
-            case PathSegment.Wildcard(name) :: _ =>
-                TrieNode.TrieNode({ wildcards = List.append(n#wildcards, (name, mOpt, h) :: Nil) | n })
         }
     }
 
@@ -343,7 +341,12 @@ pub mod Weft.Router {
                         checked_ecast(h())
                     } with Res.runCollecting
                       with Req.runWith(matchedReq);
-                    Response.withBody("", res)
+                    let withLen =
+                        if (Option.isEmpty(Response.header("Content-Length", res)) and not Response.isStream(res))
+                            Response.withHeader("Content-Length", "${Body.byteLength(Response.bodyValue(res))}", res)
+                        else
+                            res;
+                    Response.withBodyValue(Body.empty(), withLen)
                 case MatchOutcome.WrongMethod(allowed) =>
                     let withHead = if (List.memberOf(Method.Get, allowed) and not List.memberOf(Method.Head, allowed))
                         List.append(allowed, Method.Head :: Nil)
@@ -373,13 +376,9 @@ pub mod Weft.Router {
     ): Router[ef1 + ef2] =
         let Router.Router(existing) = router;
         let segs = compilePattern(normalized);
-        let newRoute: Route[ef1 + ef2] = Route.Route(m, normalized, segs, metaOpt, () -> checked_ecast(h()));
-        let widened = List.map(widenRoute, existing);
+        let newRoute: Route[ef1 + ef2] = Route.Route(m, normalized, segs, metaOpt, unchecked_cast(h as Handler[ef1 + ef2]));
+        let widened: List[Route[ef1 + ef2]] = unchecked_cast(existing as List[Route[ef1 + ef2]]);
         Router.Router(newRoute :: widened)
-
-    def widenRoute(r: Route[ef1]): Route[ef1 + ef2] =
-        let Route.Route(m, pat, segs, metaOpt, h) = r;
-        Route.Route(m, pat, segs, metaOpt, () -> checked_ecast(h()))
 
     def compilePattern(pattern: String): List[PathSegment] =
         Url.splitPattern(pattern) |> List.map(seg -> {
@@ -442,22 +441,58 @@ pub mod Weft.Router {
         loop(hs, None, Nil)
     }
 
+    def matchSuffixSegments(
+        tailSegs: List[String],
+        suffixPat: List[PathSegment],
+        params: Map[String, String]
+    ): Option[Map[String, String]] =
+        match (tailSegs, suffixPat) {
+            case (Nil, Nil) => Some(params)
+            case (s :: sRest, PathSegment.Literal(lit) :: pRest) =>
+                if (s == lit) matchSuffixSegments(sRest, pRest, params) else None
+            case (s :: sRest, PathSegment.Param(pName) :: pRest) =>
+                matchSuffixSegments(sRest, pRest, Map.insert(pName, s, params))
+            case (rem, PathSegment.Wildcard(wName) :: Nil) =>
+                let nextP = if (String.isEmpty(wName)) params else Map.insert(wName, String.intercalate("/", rem), params);
+                Some(nextP)
+            case _ => None
+        }
+
     def evalWildcards(
         reqMethod: Method,
         restSegs: List[String],
         params: Map[String, String],
-        ws: List[(String, Option[Method], Handler[ef])]
+        ws: List[(String, List[PathSegment], Option[Method], Handler[ef])]
     ): MatchOutcome[ef] = {
-        let joined = String.intercalate("/", restSegs);
+        let restLen = List.length(restSegs);
         def loop(xs, accOutcome) = match xs {
             case Nil => accOutcome
-            case (wName, mOpt, h) :: tail =>
-                let nextParams = if (String.isEmpty(wName)) params else Map.insert(wName, joined, params);
-                let out = evalHandlers(reqMethod, nextParams, (mOpt, h) :: Nil);
-                let merged = mergeOutcome(accOutcome, out);
-                match merged {
-                    case MatchOutcome.ExactMatch(_, _) => merged
-                    case _                             => loop(tail, merged)
+            case (wName, suffixSegs, mOpt, h) :: tail =>
+                let matchedParamsOpt = match suffixSegs {
+                    case Nil =>
+                        let joined = String.intercalate("/", restSegs);
+                        Some(if (String.isEmpty(wName)) params else Map.insert(wName, joined, params))
+                    case _ =>
+                        let sufLen = List.length(suffixSegs);
+                        if (restLen < sufLen)
+                            None
+                        else {
+                            let wildCount = restLen - sufLen;
+                            let wildSegs = List.take(wildCount, restSegs);
+                            let tailSegs = List.drop(wildCount, restSegs);
+                            let baseP = if (String.isEmpty(wName)) params else Map.insert(wName, String.intercalate("/", wildSegs), params);
+                            matchSuffixSegments(tailSegs, suffixSegs, baseP)
+                        }
+                };
+                match matchedParamsOpt {
+                    case None => loop(tail, accOutcome)
+                    case Some(nextParams) =>
+                        let out = evalHandlers(reqMethod, nextParams, (mOpt, h) :: Nil);
+                        let merged = mergeOutcome(accOutcome, out);
+                        match merged {
+                            case MatchOutcome.ExactMatch(_, _) => merged
+                            case _                             => loop(tail, merged)
+                        }
                 }
         };
         loop(ws, MatchOutcome.NoMatch)

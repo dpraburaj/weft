@@ -157,6 +157,7 @@ pub mod Weft.Codec {
         let Codec.Codec(base) = string();
         let nextConstraints = List.append(base#constraints, Constraint.NonEmpty :: Nil);
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("minLength", Json.int(1)) :: Nil, base#schema),
             constraints     = nextConstraints,
             example         = Json.str("sample"),
             invalidExamples = List.append(base#invalidExamples,
@@ -237,13 +238,14 @@ pub mod Weft.Codec {
             constraints     = nextConstraints,
             example         = Json.str("550e8400-e29b-41d4-a716-446655440000"),
             invalidExamples = List.append(base#invalidExamples,
-                ("invalid uuid length", Json.str("not-a-uuid")) :: Nil
+                ("invalid uuid length", Json.str("not-a-uuid")) ::
+                ("invalid uuid characters", Json.str("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz")) :: Nil
             ),
             generate        = Gen.genUuid,
             decode          = (field, j) -> match (base#decode)(field, j) {
                 case None => None
                 case Some(s) =>
-                    if (String.length(s) == 36 and String.contains({substr = "-"}, s)) Some(s)
+                    if (isValidUuid(s)) Some(s)
                     else {
                         Validate.addError(field, "Must be a valid UUID");
                         None
@@ -260,7 +262,20 @@ pub mod Weft.Codec {
             schema          = OpenApi.dateTimeSchema(),
             constraints     = nextConstraints,
             example         = Json.str("2026-01-15T10:30:00Z"),
-            generate        = Gen.genDateTime
+            invalidExamples = List.append(base#invalidExamples,
+                ("invalid date-time format", Json.str("not-a-datetime")) ::
+                ("invalid calendar date", Json.str("2026-02-30T10:00:00Z")) :: Nil
+            ),
+            generate        = Gen.genDateTime,
+            decode          = (field, j) -> match (base#decode)(field, j) {
+                case None => None
+                case Some(s) =>
+                    if (isValidIsoDateTime(s)) Some(s)
+                    else {
+                        Validate.addError(field, "Must be a valid ISO-8601 date-time (e.g. 2026-01-15T10:30:00Z)");
+                        None
+                    }
+            }
             | base
         })
     }
@@ -491,6 +506,7 @@ pub mod Weft.Codec {
             case _                                  => Json.str(Gen.genStringForConstraints(1i64, nextConstraints))
         };
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("minLength", Json.int(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodExample,
             invalidExamples = List.append(c#invalidExamples,
@@ -522,6 +538,7 @@ pub mod Weft.Codec {
             case _                                  => Json.str(Gen.genStringForConstraints(1i64, nextConstraints))
         };
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("maxLength", Json.int(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodExample,
             invalidExamples = List.append(c#invalidExamples,
@@ -552,6 +569,7 @@ pub mod Weft.Codec {
             case _                   => Json.int(min)
         };
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("minimum", Json.int(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
@@ -582,6 +600,7 @@ pub mod Weft.Codec {
             case _                   => Json.int(max)
         };
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("maximum", Json.int(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
@@ -615,6 +634,7 @@ pub mod Weft.Codec {
             case _                   => Json.int64(min)
         };
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("minimum", Json.int64(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
@@ -645,6 +665,7 @@ pub mod Weft.Codec {
             case _                   => Json.int64(max)
         };
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("maximum", Json.int64(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
@@ -673,6 +694,7 @@ pub mod Weft.Codec {
     pub def nonEmptyList(codec: Codec[List[a]]): Codec[List[a]] = {
         let Codec.Codec(c) = codec;
         Codec.Codec({
+            schema          = OpenApi.withSchemaKeywords(("minItems", Json.int(1)) :: Nil, c#schema),
             constraints     = List.append(c#constraints, Constraint.NonEmptyList :: Nil),
             invalidExamples = List.append(c#invalidExamples,
                 ("empty array", Json.arr(Nil)) :: Nil
@@ -699,7 +721,11 @@ pub mod Weft.Codec {
 
     pub def withDescription(desc: String, codec: Codec[a]): Codec[a] = {
         let Codec.Codec(c) = codec;
-        Codec.Codec({ description = Some(desc) | c })
+        Codec.Codec({
+            description = Some(desc),
+            schema      = OpenApi.withSchemaDescription(desc, c#schema)
+            | c
+        })
     }
 
     pub def withExample(sample: a, codec: Codec[a]): Codec[a] = {
@@ -772,17 +798,23 @@ pub mod Weft.Codec {
         let ObjCodec.ObjCodec(r) = acc;
         let Codec.Codec(fc) = fieldCodec;
         let idx = r#fieldCount + 1;
+        let effDesc = match descOpt {
+            case Some(d) => Some(d)
+            case None    => fc#description
+        };
+        let effSchema = match descOpt {
+            case Some(d) => OpenApi.withSchemaDescription(d, fc#schema)
+            case None    => fc#schema
+        };
         let fm = FieldMeta.FieldMeta({
             name        = fieldName,
             required    = true,
-            description = match descOpt {
-                case Some(d) => Some(d)
-                case None    => fc#description
-            },
-            schema      = fc#schema,
+            description = effDesc,
+            schema      = effSchema,
             constraints = fc#constraints,
             example     = fc#example
         });
+        let allowsNull = schemaAllowsNull(fc#schema);
         ObjCodec.ObjCodec({
             name             = r#name,
             description      = r#description,
@@ -808,7 +840,7 @@ pub mod Weft.Codec {
                             case None =>
                                 Validate.addError(fieldName, "This field is required");
                                 None
-                            case Some(Json.JNull) =>
+                            case Some(Json.JNull) if not allowsNull =>
                                 Validate.addError(fieldName, "This field is required");
                                 None
                             case Some(vJson) =>
@@ -850,14 +882,19 @@ pub mod Weft.Codec {
         let ObjCodec.ObjCodec(r) = acc;
         let Codec.Codec(fc) = fieldCodec;
         let idx = r#fieldCount + 1;
+        let effDesc = match descOpt {
+            case Some(d) => Some(d)
+            case None    => fc#description
+        };
+        let effSchema = match descOpt {
+            case Some(d) => OpenApi.withSchemaDescription(d, fc#schema)
+            case None    => fc#schema
+        };
         let fm = FieldMeta.FieldMeta({
             name        = fieldName,
             required    = false,
-            description = match descOpt {
-                case Some(d) => Some(d)
-                case None    => fc#description
-            },
-            schema      = fc#schema,
+            description = effDesc,
+            schema      = effSchema,
             constraints = fc#constraints,
             example     = fc#example
         });
@@ -909,7 +946,11 @@ pub mod Weft.Codec {
             let FieldMeta.FieldMeta(f) = fm;
             (f#name, f#schema, f#required)
         }, orderedFields);
-        let objSchema = OpenApi.objectSchema(schemaFields);
+        let baseObjSchema = OpenApi.objectSchema(schemaFields);
+        let objSchema = match r#description {
+            case Some(d) => OpenApi.withSchemaDescription(d, baseObjSchema)
+            case None    => baseObjSchema
+        };
         let encodeFieldsRev = r#encodeFieldsRev;
 
         Codec.Codec({
@@ -1002,6 +1043,16 @@ pub mod Weft.Codec {
     ///
     pub def decodeFormMapOrFail(codec: Codec[a], formMap: Map[String, String]): a \ ValidationError =
         Form.decodeFormMapOrFail(codec, formMap)
+
+    ///
+    /// Decodes and validates a multi-value HTML form or query `Map[String, List[String]]`
+    /// (supporting repeated keys for `Codec.list(...)` fields) against `codec`.
+    ///
+    pub def decodeFormMultiMap(codec: Codec[a], formMap: Map[String, List[String]]): Result[ValidationErrors, a] =
+        Form.decodeFormMultiMap(codec, formMap)
+
+    pub def decodeFormMultiMapOrFail(codec: Codec[a], formMap: Map[String, List[String]]): a \ ValidationError =
+        Form.decodeFormMultiMapOrFail(codec, formMap)
 
     ///
     /// Parses a raw `application/x-www-form-urlencoded` body and validates it against `codec`
@@ -1110,6 +1161,118 @@ pub mod Weft.Codec {
     pub def metaExample(sm: SchemaMeta): Json                 = let SchemaMeta.SchemaMeta(r) = sm; r#example
 
     // --- Internal Validation Helpers ---
+
+    def schemaAllowsNull(s: Schema): Bool = match s {
+        case Schema.Nullable(_)         => true
+        case Schema.Annotated(inner, _) => schemaAllowsNull(inner)
+        case Schema.Raw(Json.JObject(m)) if Map.isEmpty(m) => true
+        case _                          => false
+    }
+
+    def isHexChar(c: Char): Bool =
+        (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F')
+
+    def isValidUuid(s: String): Bool =
+        if (String.length(s) != 36) false
+        else {
+            def check(i: Int32): Bool =
+                if (i >= 36) true
+                else {
+                    let c = String.charAt(i, s);
+                    if (i == 8 or i == 13 or i == 18 or i == 23)
+                        if (c == '-') check(i + 1) else false
+                    else
+                        if (isHexChar(c)) check(i + 1) else false
+                };
+            check(0)
+        }
+
+    def parseFixedDigits(s: String, start: Int32, count: Int32): Option[Int32] = {
+        let len = String.length(s);
+        if (start < 0 or start + count > len) None
+        else {
+            def loop(i: Int32, acc: Int32): Option[Int32] =
+                if (i >= start + count) Some(acc)
+                else {
+                    let c = String.charAt(i, s);
+                    if (c >= '0' and c <= '9')
+                        loop(i + 1, acc * 10 + (Char.toBmpCodePoint(c) - 48))
+                    else None
+                };
+            loop(start, 0)
+        }
+    }
+
+    def isLeapYear(y: Int32): Bool =
+        (Int32.modulo(y, 4) == 0 and Int32.modulo(y, 100) != 0) or Int32.modulo(y, 400) == 0
+
+    def daysInMonth(year: Int32, month: Int32): Int32 = match month {
+        case 1  => 31
+        case 2  => if (isLeapYear(year)) 29 else 28
+        case 3  => 31
+        case 4  => 30
+        case 5  => 31
+        case 6  => 30
+        case 7  => 31
+        case 8  => 31
+        case 9  => 30
+        case 10 => 31
+        case 11 => 30
+        case 12 => 31
+        case _  => 0
+    }
+
+    ///
+    /// Validates RFC 3339 / ISO-8601 date-time strings:
+    /// `YYYY-MM-DD[T|t]HH:MM:SS(.fraction)?(Z|z|[+-]HH:MM)`.
+    ///
+    def isValidIsoDateTime(s: String): Bool = {
+        let len = String.length(s);
+        if (len < 20) false
+        else if (String.charAt(4, s) != '-' or String.charAt(7, s) != '-' or
+                 (String.charAt(10, s) != 'T' and String.charAt(10, s) != 't') or
+                 String.charAt(13, s) != ':' or String.charAt(16, s) != ':')
+            false
+        else {
+            match (
+                parseFixedDigits(s, 0, 4),
+                parseFixedDigits(s, 5, 2),
+                parseFixedDigits(s, 8, 2),
+                parseFixedDigits(s, 11, 2),
+                parseFixedDigits(s, 14, 2),
+                parseFixedDigits(s, 17, 2)
+            ) {
+                case (Some(yr), Some(mo), Some(dy), Some(hr), Some(mn), Some(sc)) =>
+                    let dateOk = mo >= 1 and mo <= 12 and dy >= 1 and dy <= daysInMonth(yr, mo);
+                    let timeOk = hr >= 0 and hr <= 23 and mn >= 0 and mn <= 59 and sc >= 0 and sc <= 60;
+                    if (not (dateOk and timeOk)) false
+                    else {
+                        // Optional fractional seconds (.d+)
+                        def skipFrac(i: Int32): Int32 =
+                            if (i < len and String.charAt(i, s) >= '0' and String.charAt(i, s) <= '9')
+                                skipFrac(i + 1)
+                            else i;
+                        let tzStart =
+                            if (19 < len and String.charAt(19, s) == '.') {
+                                let afterDigits = skipFrac(20);
+                                if (afterDigits == 20) -1 else afterDigits
+                            } else 19;
+                        if (tzStart < 0 or tzStart >= len) false
+                        else {
+                            let tzCh = String.charAt(tzStart, s);
+                            if ((tzCh == 'Z' or tzCh == 'z') and tzStart + 1 == len) true
+                            else if ((tzCh == '+' or tzCh == '-') and tzStart + 6 == len and String.charAt(tzStart + 3, s) == ':') {
+                                match (parseFixedDigits(s, tzStart + 1, 2), parseFixedDigits(s, tzStart + 4, 2)) {
+                                    case (Some(oh), Some(om)) => oh >= 0 and oh <= 23 and om >= 0 and om <= 59
+                                    case _                    => false
+                                }
+                            } else false
+                        }
+                    }
+                case _ => false
+            }
+        }
+    }
 
     def isValidEmail(s: String): Bool = {
         let hasSpace = String.exists(Char.isWhitespace, s);

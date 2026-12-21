@@ -45,11 +45,15 @@ pub mod Weft.Request {
     /// Creates a new `Request` for `method` and `rawPath` (which may include a `?query` string).
     ///
     pub def make(m: Method, rawPath: String): Request =
-        let (pathPart, rawQ) = match String.indexOfLeft({substr = "?"}, rawPath) {
+        let noFrag = match String.indexOfLeft({substr = "#"}, rawPath) {
+            case Some(hi) => String.sliceLeft({end = hi}, rawPath)
+            case None     => rawPath
+        };
+        let (pathPart, rawQ) = match String.indexOfLeft({substr = "?"}, noFrag) {
             case Some(idx) =>
-                (String.sliceLeft({end = idx}, rawPath), String.sliceRight({start = idx + 1}, rawPath))
+                (String.sliceLeft({end = idx}, noFrag), String.sliceRight({start = idx + 1}, noFrag))
             case None =>
-                (rawPath, "")
+                (noFrag, "")
         };
         let parsedAll = Url.parseQueryAll(rawQ);
         let parsedSingle = Map.map(vs -> Option.getWithDefault("", List.last(vs)), parsedAll);
@@ -216,7 +220,16 @@ pub mod Weft.Request {
         let Request.Request(r) = req;
         let nextHeaders = Headers.set(name, value, r#headers);
         let nextCookies = if (String.toLowerCase(name) == "cookie")
-            Map.unionWith((_, v2) -> v2, r#cookies, Cookie.parseHeader(value))
+            Cookie.parseHeader(value)
+        else
+            r#cookies;
+        Request.Request({ headers = nextHeaders, cookies = nextCookies | r })
+
+    pub def withoutHeader(name: String, req: Request): Request =
+        let Request.Request(r) = req;
+        let nextHeaders = Headers.remove(name, r#headers);
+        let nextCookies = if (String.toLowerCase(name) == "cookie")
+            Map.empty()
         else
             r#cookies;
         Request.Request({ headers = nextHeaders, cookies = nextCookies | r })
@@ -225,7 +238,7 @@ pub mod Weft.Request {
         let Request.Request(r) = req;
         let cookieHeaders = Headers.getAll("Cookie", h);
         let parsedCookies = if (List.isEmpty(cookieHeaders))
-            r#cookies
+            Map.empty()
         else
             Cookie.parseHeaders(cookieHeaders);
         Request.Request({ headers = h, cookies = parsedCookies | r })

@@ -298,6 +298,9 @@ pub mod Weft.FormView {
     ///
     /// Renders a `<label><input type="checkbox" ...> labelText</label>` field,
     /// treating `"true"`, `"on"`, `"1"`, and `"yes"` as checked.
+    /// Emits a preceding `<input type="hidden" name="<field>" value="false">` so unchecked
+    /// checkboxes still submit `"false"` (while checked checkboxes send `"false"` then `"true"`,
+    /// where last-value-wins yields `true`).
     ///
     pub def checkboxField(fieldName: String, labelText: String, fv: FormView[a]): View = {
         let domId = domIdFor(fieldName, fv);
@@ -308,6 +311,11 @@ pub mod Weft.FormView {
         View.div(Vector#{
             View.cls("weft-field weft-field-checkbox"),
             View.clsIf(hasErr, "has-error"),
+            View.input(Vector#{
+                View.type_("hidden"),
+                View.name(fieldName),
+                View.value("false")
+            }),
             View.label(Vector#{
                 View.for_(domId),
                 View.input(Vector#{
@@ -448,8 +456,7 @@ pub mod Weft.FormView {
         let FormView.FormView(r) = fv;
         match Map.get(fieldName, r#fieldMetas) {
             case None => false
-            case Some(FieldMeta.FieldMeta(m)) =>
-                m#required or List.exists(c -> c == Constraint.NonEmpty, m#constraints)
+            case Some(FieldMeta.FieldMeta(m)) => m#required
         }
     }
 
@@ -458,12 +465,9 @@ pub mod Weft.FormView {
         match Map.get(fieldName, r#fieldMetas) {
             case None => View.empty()
             case Some(FieldMeta.FieldMeta(m)) =>
-                let reqAttr = View.boolAttr(
-                    "required",
-                    m#required or List.exists(c -> c == Constraint.NonEmpty, m#constraints)
-                );
+                let reqAttr = View.boolAttr("required", m#required);
                 let cAttrs = m#constraints |> List.map(c -> match c {
-                    case Constraint.NonEmpty     => View.minlength(1)
+                    case Constraint.NonEmpty     => if (m#required) View.minlength(1) else View.empty()
                     case Constraint.MinLength(n) => View.minlength(n)
                     case Constraint.MaxLength(n) => View.maxlength(n)
                     case Constraint.MinInt(n)    => View.minAttr("${n}")
@@ -477,8 +481,9 @@ pub mod Weft.FormView {
     }
 
     def unwrapNullable(s: Schema): Schema = match s {
-        case Schema.Nullable(inner) => unwrapNullable(inner)
-        case other                  => other
+        case Schema.Nullable(inner)     => unwrapNullable(inner)
+        case Schema.Annotated(inner, _) => unwrapNullable(inner)
+        case other                      => other
     }
 
     def extractEnumChoices(s: Schema, cs: List[Constraint]): Option[List[String]] = {

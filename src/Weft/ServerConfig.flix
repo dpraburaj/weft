@@ -35,6 +35,8 @@ pub mod Weft.ServerConfig {
             maxHeaders           = Int32,
             logServerErrors      = Bool,
             shutdownGraceSeconds = Int32,
+            maxWsMessageBytes    = Int64,
+            wsAllowedOrigins     = Option[List[String]],
             tls                  = Option[TlsConfig]
         })
     }
@@ -47,6 +49,7 @@ pub mod Weft.ServerConfig {
     def defaultMaxHeaderSize(): Int32 = 16384
     def defaultMaxHeaders(): Int32 = 100
     def defaultShutdownGraceSeconds(): Int32 = 5
+    def defaultMaxWsMessageBytes(): Int64 = 1048576i64
 
     pub def default(): ServerConfig =
         ServerConfig.ServerConfig({
@@ -65,6 +68,8 @@ pub mod Weft.ServerConfig {
             maxHeaders           = defaultMaxHeaders(),
             logServerErrors      = true,
             shutdownGraceSeconds = defaultShutdownGraceSeconds(),
+            maxWsMessageBytes    = defaultMaxWsMessageBytes(),
+            wsAllowedOrigins     = None,
             tls                  = None
         })
 
@@ -89,6 +94,8 @@ pub mod Weft.ServerConfig {
     pub def maxHeaders(cfg: ServerConfig): Int32           = let ServerConfig.ServerConfig(r) = cfg; r#maxHeaders
     pub def logServerErrors(cfg: ServerConfig): Bool       = let ServerConfig.ServerConfig(r) = cfg; r#logServerErrors
     pub def shutdownGraceSeconds(cfg: ServerConfig): Int32 = let ServerConfig.ServerConfig(r) = cfg; r#shutdownGraceSeconds
+    pub def maxWsMessageBytes(cfg: ServerConfig): Int64    = let ServerConfig.ServerConfig(r) = cfg; r#maxWsMessageBytes
+    pub def wsAllowedOrigins(cfg: ServerConfig): Option[List[String]] = let ServerConfig.ServerConfig(r) = cfg; r#wsAllowedOrigins
     pub def tls(cfg: ServerConfig): Option[TlsConfig]      = let ServerConfig.ServerConfig(r) = cfg; r#tls
     pub def isTls(cfg: ServerConfig): Bool                 = Option.nonEmpty(tls(cfg))
 
@@ -197,6 +204,24 @@ pub mod Weft.ServerConfig {
     pub def withShutdownGraceSeconds(secs: Int32, cfg: ServerConfig): ServerConfig =
         let ServerConfig.ServerConfig(r) = cfg;
         ServerConfig.ServerConfig({ shutdownGraceSeconds = Int32.max(0, secs) | r })
+
+    ///
+    /// Sets the maximum WebSocket text/binary message payload size in bytes (default 1 MiB;
+    /// `<= 0` disables the limit).
+    ///
+    pub def withMaxWsMessageBytes(bytes: Int64, cfg: ServerConfig): ServerConfig =
+        let ServerConfig.ServerConfig(r) = cfg;
+        ServerConfig.ServerConfig({ maxWsMessageBytes = bytes | r })
+
+    ///
+    /// Sets an explicit allowlist of `Origin` headers for WebSocket upgrades (e.g.
+    /// `"https://app.example.com" :: Nil`, or `"*" :: Nil` to allow any cross-origin browser).
+    /// When unset (`None`, the default), browser `Origin` headers must match the request `Host`
+    /// header (same-origin CSWSH protection).
+    ///
+    pub def withWsAllowedOrigins(origins: List[String], cfg: ServerConfig): ServerConfig =
+        let ServerConfig.ServerConfig(r) = cfg;
+        ServerConfig.ServerConfig({ wsAllowedOrigins = Some(origins) | r })
 
     ///
     /// Enables TLS/HTTPS using `tlsCfg`.

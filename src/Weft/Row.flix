@@ -5,10 +5,18 @@ pub mod Weft.Row {
     use Weft.SqlValue
 
     ///
-    /// An immutable, materialized database row (case-insensitive column lookup).
+    /// An immutable, materialized database row (case-insensitive column lookup +
+    /// preserved column projection order for positional accessors like `firstInt64`).
     ///
-    pub enum Row with Eq {
-        case Row(Map[String, SqlValue])
+    pub enum Row {
+        case Row(Map[String, SqlValue], List[SqlValue])
+    }
+
+    instance Eq[Row] {
+        pub def eq(a: Row, b: Row): Bool =
+            let Row.Row(m1, _) = a;
+            let Row.Row(m2, _) = b;
+            m1 == m2
     }
 
     ///
@@ -23,17 +31,19 @@ pub mod Weft.Row {
         pub def fromRow(row: Row): Row \ DbError = checked_ecast(row)
     }
 
-    pub def empty(): Row = Row.Row(Map.empty())
+    pub def empty(): Row = Row.Row(Map.empty(), Nil)
 
-    pub def fromList(pairs: List[(String, SqlValue)]): Row =
+    pub def fromList(pairs: List[(String, SqlValue)]): Row = {
         let m = List.foldLeft((acc, pair) -> {
             let (k, v) = pair;
             Map.insert(String.toLowerCase(k), v, acc)
         }, Map.empty(), pairs);
-        Row.Row(m)
+        let orderedVals = List.map(snd, pairs);
+        Row.Row(m, orderedVals)
+    }
 
     pub def get(col: String, row: Row): Option[SqlValue] =
-        let Row.Row(m) = row;
+        let Row.Row(m, _) = row;
         Map.get(String.toLowerCase(col), m)
 
     pub def isNull(col: String, row: Row): Bool = match get(col, row) {
@@ -43,11 +53,12 @@ pub mod Weft.Row {
     }
 
     ///
-    /// Extracts the first column value as `Int64` (ideal for `SELECT COUNT(*)` / `SELECT MAX(id)`).
+    /// Extracts the first column value (by SQL projection order, NOT alphabetical column name)
+    /// as `Int64` (ideal for `SELECT COUNT(*)` / `SELECT MAX(id)`).
     ///
     pub def firstInt64(row: Row): Option[Int64] = {
-        let Row.Row(m) = row;
-        match Map.valuesOf(m) {
+        let Row.Row(_, orderedVals) = row;
+        match orderedVals {
             case v :: _ => Result.toOption(decodeInt64(v))
             case Nil    => None
         }

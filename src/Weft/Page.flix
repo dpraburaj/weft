@@ -90,10 +90,13 @@ pub mod Weft.Page {
         Int32.max(1, Int32.min(maxPerPage, perPage))
 
     ///
-    /// Computes the SQL `OFFSET` for a 1-based `page` and `perPage`.
+    /// Computes the SQL `OFFSET` for a 1-based `page` and `perPage` without `Int32` overflow.
     ///
-    pub def offset(page: Int32, perPage: Int32): Int32 =
-        (normalizePage(page) - 1) * Int32.max(1, perPage)
+    pub def offset(page: Int32, perPage: Int32): Int32 = {
+        let p0 = Int32.toInt64(normalizePage(page) - 1);
+        let pp = Int32.toInt64(Int32.max(1, perPage));
+        Int64.clampToInt32(min = 0, max = 2147483647, p0 * pp)
+    }
 
     ///
     /// Constructs a `Page[a]`, automatically computing `totalPages`.

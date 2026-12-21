@@ -35,6 +35,7 @@ pub mod Weft.OpenApi {
         case Nullable(Schema)
         case Ref(String)
         case Raw(Json)
+        case Annotated(Schema, List[(String, Json)])
     }
 
     ///
@@ -81,6 +82,21 @@ pub mod Weft.OpenApi {
     pub def nullableSchema(inner: Schema): Schema   = Schema.Nullable(inner)
     pub def refSchema(componentName: String): Schema = Schema.Ref(componentName)
     pub def rawSchema(j: Json): Schema              = Schema.Raw(j)
+
+    ///
+    /// Attaches JSON Schema / OpenAPI 3.1 validation or metadata keywords (such as
+    /// `"minLength"`, `"maxLength"`, `"minimum"`, `"maximum"`, `"minItems"`, `"description"`)
+    /// onto `inner`.
+    ///
+    pub def withSchemaKeywords(kws: List[(String, Json)], inner: Schema): Schema =
+        if (List.isEmpty(kws)) inner
+        else match inner {
+            case Schema.Annotated(base, prev) => Schema.Annotated(base, List.append(prev, kws))
+            case _                            => Schema.Annotated(inner, kws)
+        }
+
+    pub def withSchemaDescription(desc: String, inner: Schema): Schema =
+        withSchemaKeywords(("description", Json.str(desc)) :: Nil, inner)
 
     // --- Parameter Constructors ---
 
@@ -264,6 +280,8 @@ pub mod Weft.OpenApi {
 
     ///
     /// Renders an interactive Swagger UI HTML document pointing at `specUrl`.
+    /// Passes `specUrl` via an HTML-escaped `data-spec-url` attribute so arbitrary URL
+    /// strings can never break out of the inline `<script>` tag.
     ///
     pub def swaggerUiHtml(title: String, specUrl: String): View =
         View.pageWithHead(
@@ -273,9 +291,12 @@ pub mod Weft.OpenApi {
                 View.scriptSrc("https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js")
             }),
             View.frag(Vector#{
-                View.div(Vector#{ View.id("swagger-ui") }),
+                View.div(Vector#{
+                    View.id("swagger-ui"),
+                    View.data("spec-url", specUrl)
+                }),
                 View.raw(
-                    "<script>window.onload=function(){SwaggerUIBundle({url:${Json.encode(Json.str(specUrl))},dom_id:'#swagger-ui'});};</script>"
+                    "<script>window.onload=function(){var el=document.getElementById('swagger-ui');SwaggerUIBundle({url:el?el.getAttribute('data-spec-url'):'',dom_id:'#swagger-ui'});};</script>"
                 )
             })
         )
@@ -333,6 +354,16 @@ pub mod Weft.OpenApi {
             Json.obj(("$ref", Json.str("#/components/schemas/${name}")) :: Nil)
         case Schema.Raw(j) =>
             j
+        case Schema.Annotated(inner, kws) =>
+            match schemaToJson(inner) {
+                case Json.JObject(m) =>
+                    let merged = List.foldLeft((acc, pair) -> {
+                        let (k, v) = pair;
+                        Map.insert(k, v, acc)
+                    }, m, kws);
+                    Json.JObject(merged)
+                case other => other
+            }
     }
 
     def paramToJson(p: Param): Json = {

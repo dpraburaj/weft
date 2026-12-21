@@ -4,6 +4,7 @@ pub mod Weft.HttpClient {
     use Weft.HttpClient
     use Weft.HttpClient.ClientRequest
     use Weft.HttpClient.ClientResponse
+    use Weft.HttpClient.JdkConfig
     use Weft.HttpClient.JdkHttpClient
     use Weft.HttpClient.PendingResponse
     use Weft.HttpError
@@ -12,10 +13,13 @@ pub mod Weft.HttpClient {
     use Weft.Status
     use Weft.Url
 
+    import java.io.ByteArrayOutputStream
+    import java.io.InputStream
     import java.util.Base64
     import java.util.Objects
     import java.lang.Exception
     import java.lang.InterruptedException
+    import java.lang.{Object => JObject}
     import java.lang.Thread
     import java.lang.Throwable
     import java.net.URI
@@ -29,6 +33,7 @@ pub mod Weft.HttpClient {
     import java.time.Duration
     import java.util.concurrent.CancellationException
     import java.util.concurrent.CompletableFuture
+    import java.util.concurrent.ConcurrentHashMap
     import java.util.concurrent.ExecutionException
     import java.util.concurrent.atomic.AtomicBoolean
     import java.util.{List => JList}
@@ -61,7 +66,7 @@ pub mod Weft.HttpClient {
     ///
     pub enum PendingResponse {
         case Ready(Result[String, ClientResponse])
-        case InFlight(CompletableFuture[JHttpResponse[Array[Int8, Global]]], AtomicBoolean)
+        case InFlight(CompletableFuture[JHttpResponse[InputStream]], AtomicBoolean, Int64)
     }
 
     // --- ClientRequest & ClientResponse Types ---
@@ -335,16 +340,16 @@ pub mod Weft.HttpClient {
     /// Returns `true` if `pending` has already completed (succeeded, failed, or was cancelled).
     ///
     pub def isPendingDone(pending: PendingResponse): Bool \ IO = match pending {
-        case PendingResponse.Ready(_)        => true
-        case PendingResponse.InFlight(cf, _) => cf.isDone()
+        case PendingResponse.Ready(_)           => true
+        case PendingResponse.InFlight(cf, _, _) => cf.isDone()
     }
 
     ///
     /// Returns `true` if an `InFlight` `PendingResponse` was cancelled.
     ///
     pub def isPendingCancelled(pending: PendingResponse): Bool \ IO = match pending {
-        case PendingResponse.Ready(_)            => false
-        case PendingResponse.InFlight(cf, cFlag) => cFlag.get() or cf.isCancelled()
+        case PendingResponse.Ready(_)               => false
+        case PendingResponse.InFlight(cf, cFlag, _) => cFlag.get() or cf.isCancelled()
     }
 
     def unwrapOrBadGateway(res: Result[String, ClientResponse]): ClientResponse \ HttpError =
@@ -354,8 +359,8 @@ pub mod Weft.HttpClient {
         }
 
     def unwrapReady(pending: PendingResponse): Result[String, ClientResponse] = match pending {
-        case PendingResponse.Ready(res)      => res
-        case PendingResponse.InFlight(_, _)  => Err("Cannot await live InFlight PendingResponse in pure mock handler")
+        case PendingResponse.Ready(res)        => res
+        case PendingResponse.InFlight(_, _, _) => Err("Cannot await live InFlight PendingResponse in pure mock handler")
     }
 
     // --- Pure Test Handlers ---
@@ -405,38 +410,81 @@ pub mod Weft.HttpClient {
     // --- Production JDK 21 HttpClient Handler ---
 
     ///
-    /// Reusable, thread-safe handle wrapping a pooled JDK 21 `java.net.http.HttpClient`.
-    /// Create once at application startup with `HttpClient.makeJdk()`, pass into
-    /// `HttpClient.runWithJdkClient(client, ...)` inside your `App[IO]` wiring, and close on
-    /// shutdown with `HttpClient.closeJdk(client)` to reuse TCP/TLS connections and avoid
-    /// leaking selector threads.
+    /// Configuration for `JdkHttpClient`:
+    /// - `connectTimeoutSec`: TCP/TLS connect timeout (default `10s`)
+    /// - `followRedirects`: whether to follow 3xx redirects automatically (default `false`
+    ///   to prevent SSRF & credential leakage on redirects; opt in explicitly when needed)
+    /// - `maxResponseBytes`: maximum response body bytes buffered in memory (default `16 MiB`)
     ///
-    pub enum JdkHttpClient {
-        case JdkHttpClient(JHttpClient)
+    pub enum JdkConfig {
+        case JdkConfig({
+            connectTimeoutSec = Int64,
+            followRedirects   = Bool,
+            maxResponseBytes  = Int64
+        })
+    }
+
+    pub def defaultJdkConfig(): JdkConfig =
+        JdkConfig.JdkConfig({
+            connectTimeoutSec = 10i64,
+            followRedirects   = false,
+            maxResponseBytes  = 16777216i64
+        })
+
+    pub def withConnectTimeoutSec(secs: Int64, cfg: JdkConfig): JdkConfig = {
+        let JdkConfig.JdkConfig(r) = cfg;
+        JdkConfig.JdkConfig({ connectTimeoutSec = Int64.max(1i64, secs) | r })
+    }
+
+    pub def withFollowRedirects(enabled: Bool, cfg: JdkConfig): JdkConfig = {
+        let JdkConfig.JdkConfig(r) = cfg;
+        JdkConfig.JdkConfig({ followRedirects = enabled | r })
+    }
+
+    pub def withMaxResponseBytes(maxBytes: Int64, cfg: JdkConfig): JdkConfig = {
+        let JdkConfig.JdkConfig(r) = cfg;
+        JdkConfig.JdkConfig({ maxResponseBytes = Int64.max(1i64, maxBytes) | r })
     }
 
     ///
-    /// Creates a reusable pooled JDK 21 `JdkHttpClient` with a 10-second connect timeout.
+    /// Reusable, thread-safe handle wrapping a pooled JDK 21 `java.net.http.HttpClient`
+    /// along with its bounded response size cap.
+    ///
+    pub enum JdkHttpClient {
+        case JdkHttpClient(JHttpClient, Int64)
+    }
+
+    ///
+    /// Creates a reusable pooled JDK 21 `JdkHttpClient` using `defaultJdkConfig()`
+    /// (10s connect timeout, no automatic redirects, 16 MiB max response body).
     ///
     pub def makeJdk(): JdkHttpClient \ IO =
-        makeJdkWithTimeout(10i64)
+        makeJdkWithConfig(defaultJdkConfig())
 
     ///
     /// Creates a reusable pooled JDK 21 `JdkHttpClient` with a custom connect timeout in seconds.
     ///
-    pub def makeJdkWithTimeout(connectTimeoutSec: Int64): JdkHttpClient \ IO = {
-        let safeSecs = Int64.max(1i64, connectTimeoutSec);
+    pub def makeJdkWithTimeout(connectTimeoutSec: Int64): JdkHttpClient \ IO =
+        makeJdkWithConfig(defaultJdkConfig() |> withConnectTimeoutSec(connectTimeoutSec))
+
+    ///
+    /// Creates a reusable pooled JDK 21 `JdkHttpClient` from an explicit `JdkConfig`.
+    ///
+    pub def makeJdkWithConfig(cfg: JdkConfig): JdkHttpClient \ IO = {
+        let JdkConfig.JdkConfig(c) = cfg;
+        let safeSecs = Int64.max(1i64, c#connectTimeoutSec);
         let b0 = JHttpClient.newBuilder();
-        let b1 = b0.followRedirects(JRedirect.NORMAL);
+        let redir = if (c#followRedirects) JRedirect.NORMAL else JRedirect.NEVER;
+        let b1 = b0.followRedirects(redir);
         let b2 = b1.connectTimeout(Duration.ofSeconds(safeSecs));
-        JdkHttpClient.JdkHttpClient(b2.build())
+        JdkHttpClient.JdkHttpClient(b2.build(), Int64.max(1i64, c#maxResponseBytes))
     }
 
     ///
     /// Closes a `JdkHttpClient`, releasing its underlying connection pool and selector threads.
     ///
     pub def closeJdk(client: JdkHttpClient): Unit \ IO = {
-        let JdkHttpClient.JdkHttpClient(jClient) = client;
+        let JdkHttpClient.JdkHttpClient(jClient, _) = client;
         try {
             jClient.close()
         } catch {
@@ -448,17 +496,22 @@ pub mod Weft.HttpClient {
     /// Handles `HttpClient` against a shared, long-lived `JdkHttpClient` (recommended for
     /// production servers to reuse pooled HTTP/1.1 & HTTP/2 connections across requests).
     ///
-    /// Automatically tracks every `sendAsync` `CompletableFuture` created inside `f` and
-    /// cancels any un-awaited in-flight futures when this scope exits (on normal return,
-    /// `HttpError` handled inside `f`, or `Throwable`). Place `runWithJdkClient` *outside*
-    /// `Middleware.errorJson`/`errorHtml` so error short-circuits still trigger cancellation.
+    /// Thread-safely tracks in-flight `sendAsync` futures, removes them as soon as they are
+    /// awaited (avoiding memory retention on long-lived scopes), and cancels any remaining
+    /// un-awaited futures when this scope exits.
     ///
     pub def runWithJdkClient(client: JdkHttpClient, f: Unit -> a \ ef): a \ (ef - HttpClient) + IO = {
-        let JdkHttpClient.JdkHttpClient(jClient) = client;
-        region rc {
-            let trackedRef = Ref.fresh(rc, Nil);
-            def cancelUnawaited(): Unit \ {Read[rc], Write[rc], IO} = {
-                List.forEach(match (cf, cFlag) -> {
+        let JdkHttpClient.JdkHttpClient(jClient, maxRespBytes) = client;
+        let tracked: ConcurrentHashMap[JObject, AtomicBoolean] = new ConcurrentHashMap();
+        def cancelUnawaited(): Unit \ IO = {
+            let iter = tracked.entrySet().iterator();
+            def loop(): Unit \ IO =
+                if (iter.hasNext()) {
+                    let e = iter.next();
+                    let cfObj = e.getKey();
+                    let cFlag = e.getValue();
+                    let cf: CompletableFuture[JHttpResponse[InputStream]] =
+                        unchecked_cast(cfObj as CompletableFuture[JHttpResponse[InputStream]]);
                     try {
                         if (not cf.isDone()) {
                             cFlag.set(true);
@@ -467,34 +520,44 @@ pub mod Weft.HttpClient {
                         } else ()
                     } catch {
                         case _: Exception => ()
-                    }
-                }, Ref.get(trackedRef));
-                Ref.put(Nil, trackedRef)
-            };
-            let res = try {
-                run {
-                    f()
-                } with handler HttpClient {
-                    def send(req, k) = k(executeJdk(jClient, req))
-                    def sendAsync(req, k) = {
-                        let pending = startJdkAsync(jClient, req);
-                        match pending {
-                            case PendingResponse.InFlight(cf, cFlag) =>
-                                Ref.transform(xs -> (cf, cFlag) :: xs, trackedRef)
-                            case PendingResponse.Ready(_) => ()
-                        };
-                        k(pending)
-                    }
-                    def await(pending, k) = k(awaitJdk(pending))
+                    };
+                    loop()
+                } else ();
+            loop();
+            tracked.clear()
+        };
+        let res = try {
+            run {
+                f()
+            } with handler HttpClient {
+                def send(req, k) = k(executeJdk(jClient, maxRespBytes, req))
+                def sendAsync(req, k) = {
+                    let pending = startJdkAsync(jClient, maxRespBytes, req);
+                    match pending {
+                        case PendingResponse.InFlight(cf, cFlag, _) =>
+                            let _ = tracked.put(unchecked_cast(cf as JObject), cFlag);
+                            ()
+                        case PendingResponse.Ready(_) => ()
+                    };
+                    k(pending)
                 }
-            } catch {
-                case ex: Throwable =>
-                    cancelUnawaited();
-                    rethrow(ex)
-            };
-            cancelUnawaited();
-            res
-        }
+                def await(pending, k) = {
+                    match pending {
+                        case PendingResponse.InFlight(cf, _, _) =>
+                            let _ = tracked.remove(unchecked_cast(cf as JObject));
+                            ()
+                        case PendingResponse.Ready(_) => ()
+                    };
+                    k(awaitJdk(pending))
+                }
+            }
+        } catch {
+            case ex: Throwable =>
+                cancelUnawaited();
+                rethrow(ex)
+        };
+        cancelUnawaited();
+        res
     }
 
     ///
@@ -544,29 +607,68 @@ pub mod Weft.HttpClient {
         }
     }
 
-    def fromJdkResponse(jResp: JHttpResponse[Array[Int8, Global]]): ClientResponse \ IO = {
-        let status = jResp.statusCode();
-        let respHeaders = readJdkHeaders(jResp.headers());
-        let respArr: Array[Int8, Global] = jResp.body();
-        let respBody = Body.bytes(unsafe Read[Global] as IO { Array.toVector(respArr) });
-        makeResponse(status, respHeaders, respBody)
+    def readBoundedStream(inStream: InputStream, maxBytes: Int64): Result[String, Vector[Int8]] \ IO = {
+        if (Objects.isNull(inStream))
+            Ok(Vector.empty())
+        else {
+            let res = region rc {
+                let buf: Array[Int8, rc] = Array.repeat(rc, 8192, 0i8);
+                let out = new ByteArrayOutputStream();
+                def loop(total: Int64): Result[String, Vector[Int8]] \ {Read[rc], Write[rc], IO} = {
+                    let n = inStream.read(buf, 0, 8192);
+                    if (n < 0)
+                        Ok(unsafe Read[Global] as IO { Array.toVector(out.toByteArray()) })
+                    else {
+                        let nextTotal = total + Int32.toInt64(n);
+                        if (nextTotal > maxBytes)
+                            Err("HTTP response body exceeded limit of ${maxBytes} bytes")
+                        else {
+                            out.write(buf, 0, n);
+                            loop(nextTotal)
+                        }
+                    }
+                };
+                try {
+                    loop(0i64)
+                } catch {
+                    case ex: Exception => Err(exceptionMsg("Failed reading HTTP response body", checked_cast(ex)))
+                }
+            };
+            try { inStream.close() } catch { case _: Throwable => () };
+            res
+        }
     }
 
-    def executeJdk(client: JHttpClient, req: ClientRequest): Result[String, ClientResponse] \ IO =
+    def fromJdkResponse(maxBytes: Int64, jResp: JHttpResponse[InputStream]): Result[String, ClientResponse] \ IO = {
+        let status = jResp.statusCode();
+        let respHeaders = readJdkHeaders(jResp.headers());
+        let inStream = jResp.body();
+        match Headers.get("Content-Length", respHeaders) |> Option.flatMap(Int64.fromString) {
+            case Some(cl) if cl > maxBytes =>
+                if (not Objects.isNull(inStream)) {
+                    try { inStream.close() } catch { case _: Throwable => () }
+                } else ();
+                Err("HTTP response Content-Length (${cl}) exceeds limit of ${maxBytes} bytes")
+            case _ =>
+                Result.map(bs -> makeResponse(status, respHeaders, Body.bytes(bs)), readBoundedStream(inStream, maxBytes))
+        }
+    }
+
+    def executeJdk(client: JHttpClient, maxBytes: Int64, req: ClientRequest): Result[String, ClientResponse] \ IO =
         try {
             let jReq = buildJdkRequest(req);
-            let jResp = client.send(jReq, JBodyHandlers.ofByteArray());
-            Ok(fromJdkResponse(jResp))
+            let jResp = client.send(jReq, JBodyHandlers.ofInputStream());
+            fromJdkResponse(maxBytes, jResp)
         } catch {
             case ex: Exception =>
                 Err(exceptionMsg("HTTP client request failed", checked_cast(ex)))
         }
 
-    def startJdkAsync(client: JHttpClient, req: ClientRequest): PendingResponse \ IO =
+    def startJdkAsync(client: JHttpClient, maxBytes: Int64, req: ClientRequest): PendingResponse \ IO =
         try {
             let jReq = buildJdkRequest(req);
-            let cf = client.sendAsync(jReq, JBodyHandlers.ofByteArray());
-            PendingResponse.InFlight(cf, new AtomicBoolean(false))
+            let cf = client.sendAsync(jReq, JBodyHandlers.ofInputStream());
+            PendingResponse.InFlight(cf, new AtomicBoolean(false), maxBytes)
         } catch {
             case ex: Exception =>
                 PendingResponse.Ready(Err(exceptionMsg("HTTP client request failed", checked_cast(ex))))
@@ -575,13 +677,13 @@ pub mod Weft.HttpClient {
     def awaitJdk(pending: PendingResponse): Result[String, ClientResponse] \ IO =
         match pending {
             case PendingResponse.Ready(res) => res
-            case PendingResponse.InFlight(cf, cFlag) =>
+            case PendingResponse.InFlight(cf, cFlag, maxBytes) =>
                 if (cFlag.get())
                     Err("HTTP client request was cancelled")
                 else
                     try {
                         let jResp = cf.get();
-                        Ok(fromJdkResponse(jResp))
+                        fromJdkResponse(maxBytes, jResp)
                     } catch {
                         case ex: ExecutionException =>
                             if (cFlag.get())

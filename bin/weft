@@ -7,7 +7,7 @@ idiomatic Flix web applications powered by Weft.
 Commands:
   weft new <name> [options]   Scaffold a new Weft project (vertical | hexagonal | minimal)
   weft dev [options]          Watch .flix files, re-verify specs, and hot-restart `flix run`
-  weft spec [options]         Run executable specifications and summarize/open build/spec-report.html
+  weft spec [options]         Run executable specifications (`flix test`) and summarize build/behaviors/*.json
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.27.0"
+CLI_VERSION = "0.28.0"
 DEFAULT_FLIX_VERSION = "0.82.2"
-DEFAULT_WEFT_VERSION = "0.27.0"
+DEFAULT_WEFT_VERSION = "0.28.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -82,6 +82,21 @@ def validate_project_name(raw: str) -> str:
             f"Invalid project name '{raw}'. Use letters, digits, '-' or '_', starting with a letter."
         )
     return name
+
+
+def validate_weft_version(raw: str) -> str:
+    ver = raw.strip()
+    if (
+        not ver
+        or ".." in ver
+        or "/" in ver
+        or "\\" in ver
+        or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", ver)
+    ):
+        raise ValueError(
+            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.28.0' or '0.28.0-rc.1'."
+        )
+    return ver
 
 
 def to_display_title(name: str) -> str:
@@ -243,13 +258,13 @@ Generated with `weft new {spec.name} --arch {spec.arch} --db {spec.db} --ui {spe
 # Typecheck
 flix check
 
-# Run pure + integration tests & generate build/spec-report.html + build/SPEC.md
+# Run pure + integration tests & publish build/behaviors/*.json
 weft spec
 
 # Watch src/ & test/, re-run specs, and auto-restart server on changes
 weft dev
 
-# Or start HTTP server directly (default http://127.0.0.1:8080, specs at /_specs)
+# Or start HTTP server directly (default http://127.0.0.1:8080, portal at /_behaviors)
 flix run
 ```
 
@@ -2693,23 +2708,35 @@ def build_project_files(spec: ProjectSpec) -> Dict[str, str]:
     return files
 
 
-def vendor_local_weft(local_weft_dir: Path, target_dir: Path, version: str) -> None:
-    """Copy a local `flix build-pkg` artifact (and Maven jar cache if present) into target `lib/`."""
+def require_local_weft_artifacts(local_weft_dir: Path) -> Tuple[Path, Path]:
     fpkg = local_weft_dir / "artifact" / "package.fpkg"
     toml = local_weft_dir / "artifact" / "flix.toml"
     if not fpkg.is_file() or not toml.is_file():
         raise FileNotFoundError(
             f"Local Weft package not found at {fpkg}. Run `flix build-pkg` in {local_weft_dir} first."
         )
-    pkg_dir = target_dir / "lib" / "github" / "dpraburaj" / "weft" / version
+    return fpkg, toml
+
+
+def vendor_local_weft(local_weft_dir: Path, target_dir: Path, version: str, force: bool = False) -> None:
+    """Copy a local `flix build-pkg` artifact (and Maven jar cache if present) into target `lib/`."""
+    safe_ver = validate_weft_version(version)
+    fpkg, toml = require_local_weft_artifacts(local_weft_dir)
+    lib_root = (target_dir / "lib").resolve()
+    pkg_dir = (target_dir / "lib" / "github" / "dpraburaj" / "weft" / safe_ver).resolve()
+    if not pkg_dir.is_relative_to(lib_root):
+        raise ValueError(f"Refusing to write vendored package outside {lib_root}")
     pkg_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(fpkg, pkg_dir / f"weft-{version}.fpkg")
-    shutil.copy2(toml, pkg_dir / f"weft-{version}.toml")
+    shutil.copy2(fpkg, pkg_dir / f"weft-{safe_ver}.fpkg")
+    shutil.copy2(toml, pkg_dir / f"weft-{safe_ver}.toml")
 
     src_cache = local_weft_dir / "lib" / "cache"
     dst_cache = target_dir / "lib" / "cache"
-    if src_cache.is_dir() and not dst_cache.exists():
-        shutil.copytree(src_cache, dst_cache)
+    if src_cache.is_dir():
+        if force and dst_cache.exists():
+            shutil.rmtree(dst_cache)
+        if not dst_cache.exists():
+            shutil.copytree(src_cache, dst_cache)
 
 
 def write_project(target_dir: Path, files: Dict[str, str], force: bool) -> List[str]:
@@ -2734,31 +2761,47 @@ def write_project(target_dir: Path, files: Dict[str, str], force: bool) -> List[
 
 
 def print_spec_summary(project_dir: Path) -> bool:
-    """Parse `build/behaviors/*.json` (if present) and print a clean terminal summary."""
+    """Parse `build/behaviors/*.json` and print a clean terminal summary.
+
+    Returns False if no valid behavior records exist, any JSON file is corrupt,
+    or any behavior failed (or ran on neither backend).
+    """
     behaviors_dir = project_dir / "build" / "behaviors"
     if not behaviors_dir.is_dir():
-        print("No build/behaviors/*.json found (call Weft.Behavior.record* in your E2E @Test functions).")
-        return True
+        print(
+            "No build/behaviors/*.json found (call Weft.Behavior.record* in your E2E @Test functions).",
+            file=sys.stderr,
+        )
+        return False
 
     records = []
+    parse_errors = 0
     for p in sorted(behaviors_dir.glob("*.json")):
         try:
-            records.append(json.loads(p.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError) as err:
-            print(f"Warning: could not parse {p}: {err}", file=sys.stderr)
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("expected JSON object")
+            records.append(data)
+        except (OSError, ValueError, json.JSONDecodeError) as err:
+            parse_errors += 1
+            print(f"Error: could not parse {p}: {err}", file=sys.stderr)
 
     if not records:
-        print("No behavior records found in build/behaviors/.")
-        return True
+        print("No valid behavior records found in build/behaviors/.", file=sys.stderr)
+        return False
 
     def is_passing(rec: dict) -> bool:
-        p_ok = (not rec.get("pureRan", False)) or bool(rec.get("purePassed", False))
-        r_ok = (not rec.get("realRan", False)) or bool(rec.get("realPassed", False))
+        pure_ran = bool(rec.get("pureRan", False))
+        real_ran = bool(rec.get("realRan", False))
+        if not (pure_ran or real_ran):
+            return False
+        p_ok = (not pure_ran) or bool(rec.get("purePassed", False))
+        r_ok = (not real_ran) or bool(rec.get("realPassed", False))
         return p_ok and r_ok
 
     total = len(records)
     passing = sum(1 for r in records if is_passing(r))
-    all_passed = passing == total
+    all_passed = passing == total and parse_errors == 0
     status_badge = "PASS" if all_passed else "FAIL"
     print(f"\n[{status_badge}] Verified E2E Behaviors: {passing}/{total}")
     for r in sorted(records, key=lambda x: (x.get("area", ""), x.get("title", ""))):
@@ -2784,9 +2827,10 @@ def cmd_spec(args: argparse.Namespace) -> int:
             return proc.returncode
 
     spec_ok = print_spec_summary(project_dir)
-    report_html = project_dir / "build" / "spec-report.html"
-    if args.open and report_html.is_file():
-        webbrowser.open(report_html.resolve().as_uri())
+    if args.open:
+        portal_url = args.url
+        print(f"Opening Living Behavior Portal: {portal_url}")
+        webbrowser.open(portal_url)
     return 0 if spec_ok else 1
 
 
@@ -2838,7 +2882,7 @@ def cmd_dev(args: argparse.Namespace) -> int:
     env = os.environ.copy()
     if args.host:
         env["HOST"] = args.host
-    if args.port:
+    if args.port is not None:
         env["PORT"] = str(args.port)
 
     host_disp = env.get("HOST", "127.0.0.1")
@@ -2972,11 +3016,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_spec = sub.add_parser(
         "spec",
-        help="Run executable specifications (`flix test`) and summarize/open build/spec-report.html.",
+        help="Run executable specifications (`flix test`) and summarize build/behaviors/*.json.",
     )
     p_spec.add_argument("--dir", default=".", help="Project directory containing flix.toml (default: .)")
-    p_spec.add_argument("--no-test", action="store_true", help="Summarize existing build/spec-report.json without re-running `flix test`")
-    p_spec.add_argument("--open", action="store_true", help="Open build/spec-report.html in the default browser")
+    p_spec.add_argument("--no-test", action="store_true", help="Summarize existing build/behaviors/*.json without re-running `flix test`")
+    p_spec.add_argument("--open", action="store_true", help="Open the Living Behavior Portal (/_behaviors) in the default browser")
+    p_spec.add_argument("--url", default="http://127.0.0.1:8080/_behaviors", help="Portal URL used with --open (default: http://127.0.0.1:8080/_behaviors)")
 
     p_dev = sub.add_parser(
         "dev",
@@ -3033,7 +3078,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         else "api"
     )
 
-    weft_ver = args.weft_version or detect_repo_weft_version()
+    try:
+        weft_ver = validate_weft_version(args.weft_version or detect_repo_weft_version())
+    except ValueError as err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 2
     spec = ProjectSpec(
         name=name,
         title=to_display_title(name),
@@ -3048,10 +3097,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     files = build_project_files(spec)
 
     try:
+        if args.local_weft:
+            # Verify local package exists BEFORE writing any scaffold files into target_dir
+            require_local_weft_artifacts(Path(args.local_weft).resolve())
         written = write_project(target_dir, files, force=args.force)
         if args.local_weft:
-            vendor_local_weft(Path(args.local_weft).resolve(), target_dir, weft_ver)
-    except (FileExistsError, FileNotFoundError, OSError) as err:
+            vendor_local_weft(Path(args.local_weft).resolve(), target_dir, weft_ver, force=args.force)
+    except (FileExistsError, FileNotFoundError, ValueError, OSError) as err:
         print(f"Error: {err}", file=sys.stderr)
         return 1
 

@@ -34,6 +34,13 @@ pub mod Weft.Sql {
     ///   - `Weft.Sql.Dialect` (`Standard`, `Sqlite`, `Postgres` `$1` placeholders, `quoteIdent`, `toDebugSql`, `SqlType`)
     ///   - `Weft.Sql.Schema` (dialect-aware `CREATE TABLE`, `ALTER TABLE`, `CREATE [UNIQUE] INDEX` + reversible `Weft.Migration` bridge)
     ///
+    /// Security note: Values are always bound via parameterized `?` / `$N` placeholders,
+    /// while table, column, and alias strings are treated as trusted static SQL identifiers
+    /// (allowing qualified names and expressions such as `p.id` or `COUNT(*)`). Never pass
+    /// untrusted user input as a table, column, or alias name; use `Query.orderByWhitelisted`
+    /// for dynamic sort keys and `Dialect.quoteIdent` / `Expr.quotedCol` when quoting reserved
+    /// or mixed-case identifiers.
+    ///
 
     pub def selectFrom(tableName: String): Query    = Query.table(tableName)
     pub def selectExprs(exprs: List[Expr]): Query   = Query.selectExprs(exprs)

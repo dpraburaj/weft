@@ -9,7 +9,8 @@ pub mod Weft.JobWorker {
     use Weft.Server
     use Weft.WorkerHandle
 
-    import java.lang.Exception
+    import java.lang.OutOfMemoryError
+    import java.lang.Throwable
 
     ///
     /// Configuration for a job worker / background runner.
@@ -110,11 +111,12 @@ pub mod Weft.JobWorker {
             case None => false
             case Some(job) =>
                 let id = Job.id(job);
+                let attempt = Job.attempts(job);
                 let kind = Job.kind(job);
                 match lookup(kind, reg) {
                     case None =>
                         let msg = "No handler registered for job kind '${kind}'";
-                        JobStore.markDead(id, msg, Clock.now());
+                        let _ = JobStore.markDeadAttempt(id, attempt, msg, Clock.now());
                         Logger.fatal("Job #${id} (${kind}) dead: ${msg}");
                         true
                     case Some(handlerFn) =>
@@ -122,9 +124,11 @@ pub mod Weft.JobWorker {
                             try {
                                 Ok(handlerFn(job))
                             } catch {
-                                case ex: Exception =>
+                                case oom: OutOfMemoryError =>
+                                    unsafe IO { throw oom }
+                                case ex: Throwable =>
                                     let msg = unsafe IO {
-                                        "Unhandled ${Server.formatThrowable(checked_cast(ex))}"
+                                        "Unhandled ${Server.formatThrowable(ex)}"
                                     };
                                     Err(msg)
                             }
@@ -136,19 +140,28 @@ pub mod Weft.JobWorker {
                         let doneAt = Clock.now();
                         match execRes {
                             case Ok(()) =>
-                                JobStore.markCompleted(id, doneAt);
-                                Logger.info("Job #${id} (${kind}) completed (attempt ${Job.attempts(job)}/${Job.maxAttempts(job)})");
+                                let updated = JobStore.markCompletedAttempt(id, attempt, doneAt);
+                                if (updated)
+                                    Logger.info("Job #${id} (${kind}) completed (attempt ${attempt}/${Job.maxAttempts(job)})")
+                                else
+                                    Logger.warn("Job #${id} (${kind}) attempt ${attempt} completed after lease was reclaimed; ignoring stale update");
                                 true
                             case Err(reason) =>
-                                if (Job.attempts(job) < Job.maxAttempts(job)) {
-                                    let backoff = computeBackoff(cfgRetryBackoffMs(cfg), Job.attempts(job));
-                                    let nextRunAt = doneAt + backoff;
-                                    JobStore.markRetry(id, nextRunAt, reason, doneAt);
-                                    Logger.warn("Job #${id} (${kind}) failed attempt ${Job.attempts(job)}/${Job.maxAttempts(job)}, retrying in ${backoff}ms: ${reason}");
+                                if (attempt < Job.maxAttempts(job)) {
+                                    let backoff = computeBackoff(cfgRetryBackoffMs(cfg), attempt);
+                                    let nextRunAt = saturatingAddInt64(doneAt, backoff);
+                                    let updated = JobStore.markRetryAttempt(id, attempt, nextRunAt, reason, doneAt);
+                                    if (updated)
+                                        Logger.warn("Job #${id} (${kind}) failed attempt ${attempt}/${Job.maxAttempts(job)}, retrying in ${backoff}ms: ${reason}")
+                                    else
+                                        Logger.warn("Job #${id} (${kind}) attempt ${attempt} failed after lease was reclaimed; ignoring stale retry");
                                     true
                                 } else {
-                                    JobStore.markDead(id, reason, doneAt);
-                                    Logger.fatal("Job #${id} (${kind}) exhausted ${Job.maxAttempts(job)} attempts -> dead: ${reason}");
+                                    let updated = JobStore.markDeadAttempt(id, attempt, reason, doneAt);
+                                    if (updated)
+                                        Logger.fatal("Job #${id} (${kind}) exhausted ${Job.maxAttempts(job)} attempts -> dead: ${reason}")
+                                    else
+                                        Logger.warn("Job #${id} (${kind}) attempt ${attempt} exhausted after lease was reclaimed; ignoring stale dead-letter");
                                     true
                                 }
                         }
@@ -203,12 +216,21 @@ pub mod Weft.JobWorker {
     }
 
     ///
-    /// Exponential backoff: `baseMs * 2^(attempt - 1)` capped at 2^10x to avoid overflow.
+    /// Exponential backoff: `baseMs * 2^(attempt - 1)` capped at 2^10x with Int64 overflow saturation.
     ///
-    def computeBackoff(baseMs: Int64, attempt: Int32): Int64 =
+    pub def computeBackoff(baseMs: Int64, attempt: Int32): Int64 = {
+        let safeBase = Int64.max(0i64, baseMs);
         let exp = Int32.min(10, Int32.max(0, attempt - 1));
-        def pow2(n: Int32, acc: Int64): Int64 =
-            if (n <= 0) acc else pow2(n - 1, acc * 2i64);
-        baseMs * pow2(exp, 1i64)
+        def loop(n: Int32, acc: Int64): Int64 =
+            if (n <= 0) acc
+            else if (acc > Int64.maxValue() / 2i64) Int64.maxValue()
+            else loop(n - 1, acc * 2i64);
+        loop(exp, safeBase)
+    }
+
+    def saturatingAddInt64(a: Int64, b: Int64): Int64 =
+        if (b > 0i64 and a > Int64.maxValue() - b) Int64.maxValue()
+        else if (b < 0i64 and a < Int64.minValue() - b) Int64.minValue()
+        else a + b
 
 }

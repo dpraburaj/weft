@@ -12,9 +12,21 @@ pub mod Weft.Health {
     use Weft.Json
     use Weft.Response
     use Weft.Router
+    use Weft.Server
     use Weft.Status
 
+    import java.lang.Exception
+    import java.lang.InterruptedException
+    import java.lang.{Object => JObject}
+    import java.lang.Runnable
+    import java.lang.System
+    import java.lang.Thread
+    import java.lang.Throwable
+    import java.util.Objects
+    import java.util.concurrent.CountDownLatch
+    import java.util.concurrent.TimeUnit
     import java.util.concurrent.atomic.AtomicBoolean
+    import java.util.concurrent.atomic.AtomicReference
 
     ///
     /// An immutable, effect-polymorphic registry of readiness/dependency health checks.
@@ -105,24 +117,33 @@ pub mod Weft.Health {
     pub def outcomeDurationMs(o: CheckOutcome): Int64     = let CheckOutcome.CheckOutcome(x) = o; x#durationMs
     pub def outcomeError(o: CheckOutcome): Option[String] = let CheckOutcome.CheckOutcome(x) = o; x#error
 
-    pub def reportToJson(r: Report): Json = {
+    def serializeReportJson(includeErrors: Bool, r: Report): Json = {
         let Report.Report(x) = r;
         let statusStr =
             if (x#draining) "draining"
             else if (x#healthy) "ok"
             else "degraded";
-        let checksObj = x#checks
-            |> List.map(o -> {
+        // Failure-sticky deduplication: if duplicate check names exist, a "down" outcome
+        // can never be overwritten by an "up" outcome.
+        let merged = List.foldLeft((acc, o) -> {
+            let CheckOutcome.CheckOutcome(c) = o;
+            match Map.get(c#name, acc) {
+                case Some(CheckOutcome.CheckOutcome(prev)) if not prev#healthy and c#healthy => acc
+                case _ => Map.insert(c#name, o, acc)
+            }
+        }, Map.empty(), x#checks);
+        let checksObj = Map.toList(merged)
+            |> List.map(match (name, o) -> {
                 let CheckOutcome.CheckOutcome(c) = o;
                 let base =
                     ("status",      Json.str(if (c#healthy) "up" else "down")) ::
                     ("duration_ms", Json.int64(c#durationMs)) ::
                     Nil;
-                let withErr = match c#error {
+                let withErr = if (not includeErrors) base else match c#error {
                     case Some(msg) => ("error", Json.str(msg)) :: base
                     case None      => base
                 };
-                (c#name, Json.obj(withErr))
+                (name, Json.obj(withErr))
             })
             |> Json.obj;
         Json.obj(
@@ -131,6 +152,16 @@ pub mod Weft.Health {
             Nil
         )
     }
+
+    pub def reportToJson(r: Report): Json =
+        serializeReportJson(true, r)
+
+    ///
+    /// Renders `r` as JSON with raw internal dependency error strings omitted (safe for
+    /// unauthenticated public `/readyz` endpoints).
+    ///
+    pub def reportToPublicJson(r: Report): Json =
+        serializeReportJson(false, r)
 
     ///
     /// Renders `r` as `200 OK` JSON when healthy (and not draining), or `503 Service Unavailable`
@@ -142,6 +173,18 @@ pub mod Weft.Health {
         else
             Status.serviceUnavailable();
         Json.toResponseWithStatus(st, reportToJson(r))
+            |> Response.withHeader("Cache-Control", "no-store")
+    }
+
+    ///
+    /// Like `reportToResponse`, omitting internal error strings from the JSON body.
+    ///
+    pub def reportToPublicResponse(r: Report): Response = {
+        let st = if (reportHealthy(r) and not reportDraining(r))
+            Status.ok()
+        else
+            Status.serviceUnavailable();
+        Json.toResponseWithStatus(st, reportToPublicJson(r))
             |> Response.withHeader("Cache-Control", "no-store")
     }
 
@@ -165,7 +208,8 @@ pub mod Weft.Health {
         Health.Health(Nil)
 
     ///
-    /// Registers a named readiness check returning `Ok(())` when healthy or `Err(reason)` when unhealthy.
+    /// Registers (or replaces by `name`) a named readiness check returning `Ok(())` when healthy
+    /// or `Err(reason)` when unhealthy.
     ///
     pub def check(
         name: String,
@@ -173,7 +217,8 @@ pub mod Weft.Health {
         h: Health[ef2]
     ): Health[ef1 + ef2] = {
         let Health.Health(existing) = h;
-        let widened = List.map(match (n, f) -> (n, () -> checked_ecast(f())), existing);
+        let deduped = List.filter(match (n, _) -> n != name, existing);
+        let widened = List.map(match (n, f) -> (n, () -> checked_ecast(f())), deduped);
         let entry: (String, Unit -> Result[String, Unit] \ (ef1 + ef2)) = (name, () -> checked_ecast(probe()));
         Health.Health(List.append(widened, entry :: Nil))
     }
@@ -207,24 +252,135 @@ pub mod Weft.Health {
 
     ///
     /// Evaluates every registered check in order, measuring per-check latency with `Clock.now()`,
-    /// isolating `Abort` failures so a crashing probe reports `down` cleanly, and returning a
-    /// `Report`.
+    /// isolating `Abort` and JVM `Exception` failures so a crashing probe reports `down` cleanly,
+    /// and returning a `Report`.
     ///
     pub def evaluate(h: Health[ef]): Report \ (ef - Abort) + Clock = {
         let Health.Health(probes) = h;
         let outcomes = List.map(match (name, probe) -> {
             let startMs = Clock.now();
-            let outcomeRes = Abort.runWithResult(() -> probe());
+            let outcomeRes = try {
+                match Abort.runWithResult(() -> probe()) {
+                    case Ok(Ok(()))   => Ok(())
+                    case Ok(Err(msg)) => Err(msg)
+                    case Err(aborted) => Err("Aborted: ${RichString.toString(aborted)}")
+                }
+            } catch {
+                case ex: Exception =>
+                    let msg = unsafe IO { Server.formatThrowable(checked_cast(ex)) };
+                    Err("Exception: ${msg}")
+            };
             let durationMs = Int64.max(0i64, Clock.now() - startMs);
             match outcomeRes {
-                case Ok(Ok(()))   => makeOutcome(name, true, durationMs, None)
-                case Ok(Err(msg)) => makeOutcome(name, false, durationMs, Some(msg))
-                case Err(aborted) => makeOutcome(name, false, durationMs, Some("Aborted: ${RichString.toString(aborted)}"))
+                case Ok(())   => makeOutcome(name, true, durationMs, None)
+                case Err(msg) => makeOutcome(name, false, durationMs, Some(msg))
             }
         }, probes);
         let allHealthy = List.forAll(outcomeHealthy, outcomes);
         makeReport(allHealthy, false, outcomes)
     }
+
+    ///
+    /// Evaluates all IO health probes concurrently on virtual threads with a strict per-check
+    /// timeout (`timeoutMs`), so a single hung dependency can never stall `/readyz` indefinitely.
+    ///
+    pub def evaluateWithTimeout(timeoutMs: Int64, h: Health[IO]): Report \ IO = {
+        let Health.Health(probes) = h;
+        let safeTimeout = Int64.max(1i64, timeoutMs);
+        let launched = List.map(match (name, probe) -> {
+            let latch = new CountDownLatch(1);
+            let resultRef: AtomicReference[JObject] = new AtomicReference();
+            let startMs = System.currentTimeMillis();
+            let worker = Thread.ofVirtual().name("weft-health-${name}").start(new Runnable {
+                def $run(_this: Runnable): Unit \ IO = {
+                    let res = try {
+                        probe()
+                    } catch {
+                        case ex: Throwable =>
+                            Err("Throwable: ${Server.formatThrowable(ex)}")
+                    };
+                    let dur = Int64.max(0i64, System.currentTimeMillis() - startMs);
+                    let outcome = match res {
+                        case Ok(())   => makeOutcome(name, true, dur, None)
+                        case Err(msg) => makeOutcome(name, false, dur, Some(msg))
+                    };
+                    resultRef.set(unchecked_cast(outcome as JObject));
+                    latch.countDown()
+                }
+            });
+            (name, startMs, latch, resultRef, worker)
+        }, probes);
+        let deadline = System.currentTimeMillis() + safeTimeout;
+        let outcomes = List.map(match (name, startMs, latch, resultRef, worker) -> {
+            let rem = Int64.max(0i64, deadline - System.currentTimeMillis());
+            let done = try {
+                latch.await(rem, TimeUnit.MILLISECONDS)
+            } catch {
+                case _: InterruptedException =>
+                    Thread.currentThread().interrupt();
+                    false
+            };
+            if (done) {
+                let raw = resultRef.get();
+                if (Objects.isNull(raw))
+                    makeOutcome(name, false, Int64.max(0i64, System.currentTimeMillis() - startMs), Some("Health probe returned no result"))
+                else
+                    unchecked_cast(raw as CheckOutcome)
+            } else {
+                worker.interrupt();
+                makeOutcome(name, false, Int64.max(0i64, System.currentTimeMillis() - startMs), Some("Health probe timed out after ${safeTimeout}ms"))
+            }
+        }, launched);
+        let allHealthy = List.forAll(outcomeHealthy, outcomes);
+        makeReport(allHealthy, false, outcomes)
+    }
+
+    ///
+    /// Mounts a readiness probe that evaluates all IO checks concurrently with `timeoutMs`
+    /// and redacts raw internal error details when `publicMode` is `true`.
+    ///
+    pub def readinessRouteWithTimeout(
+        path: String,
+        timeoutMs: Int64,
+        publicMode: Bool,
+        drainStateOpt: Option[DrainState],
+        h: Health[IO]
+    ): Router[IO] =
+        Router.empty()
+            |> Router.get(path, () -> {
+                let draining = match drainStateOpt {
+                    case Some(ds) => isDraining(ds)
+                    case None     => false
+                };
+                let report = if (draining) makeReport(false, true, Nil)
+                             else evaluateWithTimeout(timeoutMs, h);
+                if (publicMode) reportToPublicResponse(report)
+                else reportToResponse(report)
+            })
+
+    ///
+    /// Mounts a public readiness probe omitting raw internal dependency error strings.
+    ///
+    pub def publicReadinessRoute(path: String, h: Health[ef]): Router[(ef - Abort) + Clock] =
+        Router.empty()
+            |> Router.get(path, () -> reportToPublicResponse(evaluate(h)))
+
+    ///
+    /// Like `publicReadinessRoute`, additionally honoring `drainState`.
+    ///
+    pub def publicReadinessRouteWithDrain(
+        path: String,
+        drainState: DrainState,
+        h: Health[ef]
+    ): Router[(ef - Abort) + {Clock, IO}] =
+        Router.empty()
+            |> Router.get(path, () -> {
+                if (isDraining(drainState)) {
+                    makeReport(false, true, Nil) |> reportToPublicResponse
+                } else {
+                    reportToPublicResponse(evaluate(h))
+                }
+            })
 
     ///
     /// Mounts a fast, zero-dependency liveness probe (e.g. `Health.livenessRoute("/healthz")`)

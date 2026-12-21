@@ -24,6 +24,9 @@ pub mod Weft.JobStore {
         def markCompleted(id: Int64, nowMs: Int64): Unit
         def markRetry(id: Int64, nextRunAtMs: Int64, error: String, nowMs: Int64): Unit
         def markDead(id: Int64, error: String, nowMs: Int64): Unit
+        def markCompletedAttempt(id: Int64, expectedAttempt: Int32, nowMs: Int64): Bool
+        def markRetryAttempt(id: Int64, expectedAttempt: Int32, nextRunAtMs: Int64, error: String, nowMs: Int64): Bool
+        def markDeadAttempt(id: Int64, expectedAttempt: Int32, error: String, nowMs: Int64): Bool
         def reclaimStale(staleBeforeMs: Int64, nowMs: Int64): Int32
         def findJob(id: Int64): Option[Job]
         def listJobs(queue: Option[String], status: Option[Status]): List[Job]
@@ -65,6 +68,21 @@ pub mod Weft.JobStore {
         ((), (nextId, updateJobInMap(id, f, jobs)))
     }
 
+    def stepUpdateJobIfAttempt(
+        id: Int64,
+        expectedAttempt: Int32,
+        f: Job -> Job,
+        state: JobMapState
+    ): (Bool, JobMapState) = {
+        let (nextId, jobs) = state;
+        match Map.get(id, jobs) {
+            case Some(j) if Job.status(j) == Status.Running and Job.attempts(j) == expectedAttempt =>
+                (true, (nextId, Map.insert(id, f(j), jobs)))
+            case _ =>
+                (false, state)
+        }
+    }
+
     def stepReclaimStale(staleBeforeMs: Int64, nowMs: Int64, state: JobMapState): (Int32, JobMapState) = {
         let (nextId, jobs) = state;
         let (nextMap, count) = reclaimStaleInMap(staleBeforeMs, nowMs, jobs);
@@ -104,6 +122,9 @@ pub mod Weft.JobStore {
                 def markCompleted(id, nowMs, k)               = k(modifyRef(stateRef, s -> stepUpdateJob(id, j -> transitionCompleted(j, nowMs), s)))
                 def markRetry(id, nextRunAtMs, err, nowMs, k) = k(modifyRef(stateRef, s -> stepUpdateJob(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), s)))
                 def markDead(id, err, nowMs, k)               = k(modifyRef(stateRef, s -> stepUpdateJob(id, j -> transitionDead(j, err, nowMs), s)))
+                def markCompletedAttempt(id, att, nowMs, k)               = k(modifyRef(stateRef, s -> stepUpdateJobIfAttempt(id, att, j -> transitionCompleted(j, nowMs), s)))
+                def markRetryAttempt(id, att, nextRunAtMs, err, nowMs, k) = k(modifyRef(stateRef, s -> stepUpdateJobIfAttempt(id, att, j -> transitionRetry(j, nextRunAtMs, err, nowMs), s)))
+                def markDeadAttempt(id, att, err, nowMs, k)               = k(modifyRef(stateRef, s -> stepUpdateJobIfAttempt(id, att, j -> transitionDead(j, err, nowMs), s)))
                 def reclaimStale(staleBeforeMs, nowMs, k)     = k(modifyRef(stateRef, s -> stepReclaimStale(staleBeforeMs, nowMs, s)))
                 def findJob(id, k)                            = k(stepFindJob(id, Ref.get(stateRef)))
                 def listJobs(qOpt, stOpt, k)                  = k(stepListJobs(qOpt, stOpt, Ref.get(stateRef)))
@@ -131,6 +152,9 @@ pub mod Weft.JobStore {
             def markCompleted(id, nowMs, k)               = k(SyncCell.modify(cell, s -> stepUpdateJob(id, j -> transitionCompleted(j, nowMs), s)))
             def markRetry(id, nextRunAtMs, err, nowMs, k) = k(SyncCell.modify(cell, s -> stepUpdateJob(id, j -> transitionRetry(j, nextRunAtMs, err, nowMs), s)))
             def markDead(id, err, nowMs, k)               = k(SyncCell.modify(cell, s -> stepUpdateJob(id, j -> transitionDead(j, err, nowMs), s)))
+            def markCompletedAttempt(id, att, nowMs, k)               = k(SyncCell.modify(cell, s -> stepUpdateJobIfAttempt(id, att, j -> transitionCompleted(j, nowMs), s)))
+            def markRetryAttempt(id, att, nextRunAtMs, err, nowMs, k) = k(SyncCell.modify(cell, s -> stepUpdateJobIfAttempt(id, att, j -> transitionRetry(j, nextRunAtMs, err, nowMs), s)))
+            def markDeadAttempt(id, att, err, nowMs, k)               = k(SyncCell.modify(cell, s -> stepUpdateJobIfAttempt(id, att, j -> transitionDead(j, err, nowMs), s)))
             def reclaimStale(staleBeforeMs, nowMs, k)     = k(SyncCell.modify(cell, s -> stepReclaimStale(staleBeforeMs, nowMs, s)))
             def findJob(id, k)                            = k(SyncCell.read(cell, s -> stepFindJob(id, s)))
             def listJobs(qOpt, stOpt, k)                  = k(SyncCell.read(cell, s -> stepListJobs(qOpt, stOpt, s)))
@@ -224,7 +248,7 @@ pub mod Weft.JobStore {
                     match existingOpt {
                         case Some(existing) => existing
                         case None =>
-                            let runAt = nowMs + Job.specDelayMs(spec);
+                            let runAt = saturatingAddInt64(nowMs, Job.specDelayMs(spec));
                             let payloadStr = Json.encode(Job.specPayload(spec));
                             let insertAttempt = DbError.runToResult(() ->
                                 Db.transaction(() ->
@@ -309,7 +333,7 @@ pub mod Weft.JobStore {
 
             def markCompleted(id, nowMs, k) = {
                 let _ = Db.execute(
-                    "UPDATE _weft_jobs SET status = 'completed', updated_at_ms = ? WHERE id = ?",
+                    "UPDATE _weft_jobs SET status = 'completed', last_error = NULL, updated_at_ms = ? WHERE id = ?",
                     SqlValue.int64(nowMs) :: SqlValue.int64(id) :: Nil
                 );
                 k()
@@ -329,6 +353,33 @@ pub mod Weft.JobStore {
                     SqlValue.text(err) :: SqlValue.int64(nowMs) :: SqlValue.int64(id) :: Nil
                 );
                 k()
+            }
+
+            def markCompletedAttempt(id, expectedAttempt, nowMs, k) = {
+                let affected = Db.execute(
+                    "UPDATE _weft_jobs SET status = 'completed', last_error = NULL, updated_at_ms = ? " +
+                    "WHERE id = ? AND status = 'running' AND attempts = ?",
+                    SqlValue.int64(nowMs) :: SqlValue.int64(id) :: SqlValue.int(expectedAttempt) :: Nil
+                );
+                k(affected > 0)
+            }
+
+            def markRetryAttempt(id, expectedAttempt, nextRunAtMs, err, nowMs, k) = {
+                let affected = Db.execute(
+                    "UPDATE _weft_jobs SET status = 'pending', run_at_ms = ?, last_error = ?, updated_at_ms = ? " +
+                    "WHERE id = ? AND status = 'running' AND attempts = ?",
+                    SqlValue.int64(nextRunAtMs) :: SqlValue.text(err) :: SqlValue.int64(nowMs) :: SqlValue.int64(id) :: SqlValue.int(expectedAttempt) :: Nil
+                );
+                k(affected > 0)
+            }
+
+            def markDeadAttempt(id, expectedAttempt, err, nowMs, k) = {
+                let affected = Db.execute(
+                    "UPDATE _weft_jobs SET status = 'dead', last_error = ?, updated_at_ms = ? " +
+                    "WHERE id = ? AND status = 'running' AND attempts = ?",
+                    SqlValue.text(err) :: SqlValue.int64(nowMs) :: SqlValue.int64(id) :: SqlValue.int(expectedAttempt) :: Nil
+                );
+                k(affected > 0)
             }
 
             def reclaimStale(staleBeforeMs, nowMs, k) = {
@@ -374,6 +425,11 @@ pub mod Weft.JobStore {
 
     // --- Shared Pure State Transitions & Row Decoder ---
 
+    def saturatingAddInt64(a: Int64, b: Int64): Int64 =
+        if (b > 0i64 and a > Int64.maxValue() - b) Int64.maxValue()
+        else if (b < 0i64 and a < Int64.minValue() - b) Int64.minValue()
+        else a + b
+
     def buildNewJob(id: Int64, spec: Spec, nowMs: Int64): Job =
         Job.Job({
             id          = id,
@@ -383,7 +439,7 @@ pub mod Weft.JobStore {
             status      = Status.Pending,
             attempts    = 0,
             maxAttempts = Job.specMaxAttempts(spec),
-            runAtMs     = nowMs + Job.specDelayMs(spec),
+            runAtMs     = saturatingAddInt64(nowMs, Job.specDelayMs(spec)),
             lastError   = None,
             uniqueKey   = Job.specUniqueKey(spec),
             createdAtMs = nowMs,
@@ -396,7 +452,7 @@ pub mod Weft.JobStore {
 
     def transitionCompleted(j: Job, nowMs: Int64): Job =
         let Job.Job(r) = j;
-        Job.Job({ status = Status.Completed, updatedAtMs = nowMs | r })
+        Job.Job({ status = Status.Completed, lastError = None, updatedAtMs = nowMs | r })
 
     def transitionRetry(j: Job, nextRunAtMs: Int64, err: String, nowMs: Int64): Job =
         let Job.Job(r) = j;

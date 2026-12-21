@@ -111,7 +111,7 @@ pub mod Weft.Env {
                         case None => acc
                         case Some(idx) =>
                             let k = String.trim(String.sliceLeft({end = idx}, line));
-                            let rawV = String.trim(String.sliceRight({start = idx + 1}, line));
+                            let rawV = String.sliceRight({start = idx + 1}, line);
                             if (String.isEmpty(k))
                                 acc
                             else
@@ -162,18 +162,72 @@ pub mod Weft.Env {
 
     // --- Internal Helpers ---
 
-    def unquoteDotEnv(v: String): String = {
+    def unquoteDotEnv(rawV: String): String = {
+        let v = String.trim(rawV);
         let len = String.length(v);
-        if (len >= 2 and String.charAt(0, v) == '"' and String.charAt(len - 1, v) == '"') {
-            String.slice({start = 1}, {end = len - 1}, v)
-                |> String.replace({src = "\\n"}, {dst = "\n"})
-                |> String.replace({src = "\\r"}, {dst = "\r"})
-                |> String.replace({src = "\\t"}, {dst = "\t"})
-                |> String.replace({src = "\\\""}, {dst = "\""})
-        } else if (len >= 2 and String.charAt(0, v) == '\'' and String.charAt(len - 1, v) == '\'') {
-            String.slice({start = 1}, {end = len - 1}, v)
-        } else {
-            v
+        if (len == 0) ""
+        else {
+            let first = String.charAt(0, v);
+            if (first == '"') {
+                // Parse double-quoted value up to matching unescaped `"` (ignoring trailing inline `#` comment)
+                region rc {
+                    let sb = StringBuilder.empty(rc);
+                    def scanDouble(i: Int32): Option[String] \ {Read[rc], Write[rc]} =
+                        if (i >= len) None
+                        else {
+                            let c = String.charAt(i, v);
+                            if (c == '"') Some(StringBuilder.toString(sb))
+                            else if (c == '\\' and i + 1 < len) {
+                                let nxt = String.charAt(i + 1, v);
+                                let decoded = match nxt {
+                                    case 'n'  => '\n'
+                                    case 'r'  => '\r'
+                                    case 't'  => '\t'
+                                    case '"'  => '"'
+                                    case '\\' => '\\'
+                                    case _    => nxt
+                                };
+                                StringBuilder.append(decoded, sb);
+                                scanDouble(i + 2)
+                            } else {
+                                StringBuilder.append(c, sb);
+                                scanDouble(i + 1)
+                            }
+                        };
+                    match scanDouble(1) {
+                        case Some(parsed) => parsed
+                        case None         => stripInlineComment(rawV)
+                    }
+                }
+            } else if (first == '\'') {
+                // Parse single-quoted literal up to matching `'` (ignoring trailing inline `#` comment)
+                match String.indexOfLeft({substr = "'"}, String.drop(1, v)) {
+                    case Some(relEnd) => String.slice({start = 1}, {end = 1 + relEnd}, v)
+                    case None         => stripInlineComment(rawV)
+                }
+            } else {
+                stripInlineComment(rawV)
+            }
+        }
+    }
+
+    def stripInlineComment(rawV: String): String = {
+        let len = String.length(rawV);
+        def findComment(i: Int32): Option[Int32] =
+            if (i >= len) None
+            else {
+                let c = String.charAt(i, rawV);
+                if (c == '#' and i > 0) {
+                    let prev = String.charAt(i - 1, rawV);
+                    if (prev == ' ' or prev == '\t') Some(i)
+                    else findComment(i + 1)
+                } else {
+                    findComment(i + 1)
+                }
+            };
+        match findComment(0) {
+            case Some(idx) => String.trim(String.sliceLeft({end = idx}, rawV))
+            case None      => String.trim(rawV)
         }
     }
 

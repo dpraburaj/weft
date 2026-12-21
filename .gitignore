@@ -9,3 +9,6 @@ crash_report_*.txt
 *.db-wal
 *.db-shm
 .DS_Store
+.nvimlog
+__pycache__/
+*.pyc

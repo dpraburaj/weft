@@ -16,6 +16,7 @@ pub mod Weft.Metrics {
     import java.lang.{Object => JObject}
     import java.lang.Throwable
     import java.util.concurrent.ConcurrentHashMap
+    import java.util.concurrent.atomic.AtomicInteger
     import java.util.concurrent.atomic.AtomicLong
     import java.util.concurrent.atomic.DoubleAdder
     import java.util.concurrent.atomic.LongAdder
@@ -45,10 +46,13 @@ pub mod Weft.Metrics {
 
     ///
     /// Thread-safe, lock-free concurrent metrics registry for virtual-thread production servers.
-    /// Backed by JDK `ConcurrentHashMap`, `DoubleAdder`, `LongAdder`, and `AtomicLong` CAS updates.
+    /// Backed by JDK `ConcurrentHashMap`, `DoubleAdder`, `LongAdder`, and `AtomicLong` CAS updates,
+    /// with a bounded series cardinality limit (`maxSeries`) to protect against label-explosion OOMs.
     ///
     pub enum Memory {
         case Memory(
+            Int32,
+            AtomicInteger,
             ConcurrentHashMap[String, ConcurrentHashMap[String, DoubleAdder]],
             ConcurrentHashMap[String, ConcurrentHashMap[String, AtomicLong]],
             ConcurrentHashMap[String, ConcurrentHashMap[String, HistEntry]]
@@ -153,14 +157,13 @@ pub mod Weft.Metrics {
 
     // --- 2. Pure Region-Scoped Handler (Zero IO!) ---
 
-    def updateNestedMap(
+    def updateNestedMapWithKey(
         name: String,
-        labels: List[(String, String)],
+        lKey: String,
         f: Option[v] -> v,
         refMap: Ref[Map[String, Map[String, v]], rc]
     ): Unit \ {Read[rc], Write[rc]} = {
         let mName = sanitizeMetricName(name);
-        let lKey = formatLabelSet(labels);
         Ref.transform(outer -> {
             let inner = Map.getWithDefault(mName, Map.empty(), outer);
             Map.insert(mName, Map.insert(lKey, f(Map.get(lKey, inner)), inner), outer)
@@ -179,22 +182,22 @@ pub mod Weft.Metrics {
                 f()
             } with handler Metrics {
                 def incCounter(name, labels, delta, k) = {
-                    if (delta >= 0.0)
-                        updateNestedMap(name, labels, v -> Option.getWithDefault(0.0, v) + delta, counters)
+                    if (not Float64.isNan(delta) and delta >= 0.0)
+                        updateNestedMapWithKey(name, formatLabelSet(labels), v -> Option.getWithDefault(0.0, v) + delta, counters)
                     else ();
                     k()
                 }
                 def setGauge(name, labels, value, k) = {
-                    updateNestedMap(name, labels, _ -> value, gauges);
+                    updateNestedMapWithKey(name, formatLabelSet(labels), _ -> value, gauges);
                     k()
                 }
                 def addGauge(name, labels, delta, k) = {
-                    updateNestedMap(name, labels, v -> Option.getWithDefault(0.0, v) + delta, gauges);
+                    updateNestedMapWithKey(name, formatLabelSet(labels), v -> Option.getWithDefault(0.0, v) + delta, gauges);
                     k()
                 }
                 def observeHistogram(name, labels, value, buckets, k) = {
                     let sortedBuckets = List.sort(buckets);
-                    updateNestedMap(name, labels, existingOpt -> {
+                    updateNestedMapWithKey(name, formatHistogramLabelSet(labels), existingOpt -> {
                         let (bCounts, sum, cnt) = match existingOpt {
                             case Some(existing) => existing
                             case None           => (List.map(b -> (b, 0i64), sortedBuckets), 0.0, 0i64)
@@ -216,10 +219,19 @@ pub mod Weft.Metrics {
     // --- 3. Lock-Free Concurrent In-Memory Registry (Production) ---
 
     ///
-    /// Creates a thread-safe, lock-free `Metrics.Memory` registry for virtual-thread servers.
+    /// Creates a thread-safe, lock-free `Metrics.Memory` registry (default cardinality cap: 10,000 series).
     ///
     pub def makeInMemory(): Memory \ IO =
+        makeInMemoryWithCapacity(10000)
+
+    ///
+    /// Creates a thread-safe, lock-free `Metrics.Memory` registry bounded to at most `maxSeries`
+    /// distinct `(metric, labelSet)` time series (existing series always continue updating).
+    ///
+    pub def makeInMemoryWithCapacity(maxSeries: Int32): Memory \ IO =
         Memory.Memory(
+            Int32.max(1, maxSeries),
+            new AtomicInteger(0),
             new ConcurrentHashMap(),
             new ConcurrentHashMap(),
             new ConcurrentHashMap()
@@ -229,46 +241,55 @@ pub mod Weft.Metrics {
     /// Handles `Metrics` against a shared lock-free `Metrics.Memory` registry.
     ///
     pub def runInMemory(store: Memory, f: Unit -> a \ ef): a \ (ef - Metrics) + IO = {
-        let Memory.Memory(countersMap, gaugesMap, histsMap) = store;
+        let Memory.Memory(maxSeries, seriesCount, countersMap, gaugesMap, histsMap) = store;
         run {
             f()
         } with handler Metrics {
             def incCounter(name, labels, delta, k) = {
-                if (delta >= 0.0) {
+                if (not Float64.isNan(delta) and delta >= 0.0) {
                     let inner = getOrCreate(countersMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                    let adder = getOrCreate(inner, formatLabelSet(labels), () -> new DoubleAdder());
-                    adder.add(delta)
+                    match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new DoubleAdder()) {
+                        case Some(adder) => adder.add(delta)
+                        case None        => ()
+                    }
                 } else ();
                 k()
             }
             def setGauge(name, labels, value, k) = {
                 let inner = getOrCreate(gaugesMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                let atom = getOrCreate(inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0)));
-                atom.set(JDouble.doubleToRawLongBits(value));
+                match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0))) {
+                    case Some(atom) => atom.set(JDouble.doubleToRawLongBits(value))
+                    case None       => ()
+                };
                 k()
             }
             def addGauge(name, labels, delta, k) = {
                 let inner = getOrCreate(gaugesMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                let atom = getOrCreate(inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0)));
-                casAddFloat64(atom, delta);
+                match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0))) {
+                    case Some(atom) => casAddFloat64(atom, delta)
+                    case None       => ()
+                };
                 k()
             }
             def observeHistogram(name, labels, value, buckets, k) = {
                 let inner = getOrCreate(histsMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                let entry = getOrCreate(inner, formatLabelSet(labels), () -> makeHistEntry(List.sort(buckets)));
-                let HistEntry.HistEntry(bounds, bAdders, sumAdder, countAdder) = entry;
-                def incBuckets(idx: Int32, bs: List[Float64]): Unit \ IO = match bs {
-                    case Nil => ()
-                    case bound :: rest =>
-                        if (value <= bound) {
-                            let adder = unsafe Read[Global] as IO { Array.get(idx, bAdders) };
-                            adder.increment()
-                        } else ();
-                        incBuckets(idx + 1, rest)
+                match getOrCreateBounded(maxSeries, seriesCount, inner, formatHistogramLabelSet(labels), () -> makeHistEntry(List.sort(buckets))) {
+                    case None => ()
+                    case Some(entry) =>
+                        let HistEntry.HistEntry(bounds, bAdders, sumAdder, countAdder) = entry;
+                        def incBuckets(idx: Int32, bs: List[Float64]): Unit \ IO = match bs {
+                            case Nil => ()
+                            case bound :: rest =>
+                                if (value <= bound) {
+                                    let adder = unsafe Read[Global] as IO { Array.get(idx, bAdders) };
+                                    adder.increment()
+                                } else ();
+                                incBuckets(idx + 1, rest)
+                        };
+                        incBuckets(0, bounds);
+                        sumAdder.add(value);
+                        countAdder.increment()
                 };
-                incBuckets(0, bounds);
-                sumAdder.add(value);
-                countAdder.increment();
                 k()
             }
             def renderPrometheus(k) = {
@@ -281,6 +302,39 @@ pub mod Weft.Metrics {
     }
 
     // --- Concurrent Registry Helpers ---
+
+    def getOrCreateBounded(
+        maxSeries: Int32,
+        seriesCount: AtomicInteger,
+        m: ConcurrentHashMap[String, v],
+        key: String,
+        mk: Unit -> v \ IO
+    ): Option[v] \ IO = {
+        let rawMap: ConcurrentHashMap[String, JObject] = unchecked_cast(m as ConcurrentHashMap[String, JObject]);
+        let existing = rawMap.get(key);
+        if (not Objects.isNull(existing))
+            Some(unchecked_cast(existing as v))
+        else {
+            def tryReserve(): Bool \ IO = {
+                let cur = seriesCount.get();
+                if (cur >= maxSeries) false
+                else if (seriesCount.compareAndSet(cur, cur + 1)) true
+                else tryReserve()
+            };
+            if (not tryReserve())
+                None
+            else {
+                let fresh = mk();
+                let prev = rawMap.putIfAbsent(key, unchecked_cast(fresh as JObject));
+                if (Objects.isNull(prev)) {
+                    Some(fresh)
+                } else {
+                    let _ = seriesCount.decrementAndGet();
+                    Some(unchecked_cast(prev as v))
+                }
+            }
+        }
+    }
 
     def getOrCreate(
         m: ConcurrentHashMap[String, v],
@@ -404,11 +458,32 @@ pub mod Weft.Metrics {
         StringBuilder.toString(sb)
     }
 
-    def formatFloat(v: Float64): String = "${v}"
+    def formatFloat(v: Float64): String =
+        if (Float64.isNan(v)) "NaN"
+        else if (v == Float64.positiveInfinity()) "+Inf"
+        else if (v == Float64.negativeInfinity()) "-Inf"
+        else "${v}"
 
     def formatLabelSet(labels: List[(String, String)]): String =
         labels
-            |> List.map(match (k, v) -> (sanitizeLabelName(k), v))
+            |> List.foldLeft((acc, pair) -> {
+                let (k, v) = pair;
+                Map.insert(sanitizeLabelName(k), v, acc)
+            }, Map.empty())
+            |> Map.toList
+            |> List.sortBy(fst)
+            |> List.map(match (k, v) -> "${k}=\"${escapeLabelValue(v)}\"")
+            |> String.intercalate(",")
+
+    def formatHistogramLabelSet(labels: List[(String, String)]): String =
+        labels
+            |> List.foldLeft((acc, pair) -> {
+                let (k, v) = pair;
+                let clean = sanitizeLabelName(k);
+                let safeName = if (clean == "le") "label_le" else clean;
+                Map.insert(safeName, v, acc)
+            }, Map.empty())
+            |> Map.toList
             |> List.sortBy(fst)
             |> List.map(match (k, v) -> "${k}=\"${escapeLabelValue(v)}\"")
             |> String.intercalate(",")

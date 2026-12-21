@@ -17,26 +17,29 @@ pub mod Weft.Csrf {
     ///
     pub enum Config {
         case Config({
-            fieldName  = String,
-            headerName = String,
-            sessionKey = String
+            fieldName   = String,
+            headerName  = String,
+            sessionKey  = String,
+            checkOrigin = Bool
         })
     }
 
     ///
     /// Sensible defaults: form field `"_csrf"`, header `"X-CSRF-Token"`,
-    /// and session key `"_weft_csrf_token"`.
+    /// session key `"_weft_csrf_token"`, and `Origin`/`Sec-Fetch-Site` validation enabled.
     ///
     pub def defaultConfig(): Config =
         Config.Config({
-            fieldName  = "_csrf",
-            headerName = "X-CSRF-Token",
-            sessionKey = "_weft_csrf_token"
+            fieldName   = "_csrf",
+            headerName  = "X-CSRF-Token",
+            sessionKey  = "_weft_csrf_token",
+            checkOrigin = true
         })
 
     pub def fieldName(cfg: Config): String  = let Config.Config(r) = cfg; r#fieldName
     pub def headerName(cfg: Config): String = let Config.Config(r) = cfg; r#headerName
     pub def sessionKey(cfg: Config): String = let Config.Config(r) = cfg; r#sessionKey
+    pub def checkOrigin(cfg: Config): Bool  = let Config.Config(r) = cfg; r#checkOrigin
 
     pub def withFieldName(name: String, cfg: Config): Config =
         let Config.Config(r) = cfg;
@@ -49,6 +52,14 @@ pub mod Weft.Csrf {
     pub def withSessionKey(key: String, cfg: Config): Config =
         let Config.Config(r) = cfg;
         Config.Config({ sessionKey = key | r })
+
+    ///
+    /// Enables or disables `Origin` / `Sec-Fetch-Site` defense-in-depth verification on
+    /// unsafe requests (enabled by default).
+    ///
+    pub def withCheckOrigin(flag: Bool, cfg: Config): Config =
+        let Config.Config(r) = cfg;
+        Config.Config({ checkOrigin = flag | r })
 
     ///
     /// Returns the active session's CSRF token using `Csrf.defaultConfig()`,
@@ -70,6 +81,31 @@ pub mod Weft.Csrf {
                 fresh
         }
     }
+
+    ///
+    /// Generates and stores a fresh CSRF token in `Session` (replacing any prior token),
+    /// recommended on login or privilege escalation.
+    ///
+    pub def rotateToken(): String \ {Session, Random} =
+        rotateTokenWith(defaultConfig())
+
+    ///
+    /// Like `rotateToken`, using a custom `Csrf.Config`.
+    ///
+    pub def rotateTokenWith(cfg: Config): String \ {Session, Random} = {
+        let fresh = Random.tokenBase64Url(32);
+        Session.put(sessionKey(cfg), fresh);
+        fresh
+    }
+
+    ///
+    /// Removes the stored CSRF token from `Session` so the next rendered form generates a fresh one.
+    ///
+    pub def clearToken(): Unit \ Session =
+        clearTokenWith(defaultConfig())
+
+    pub def clearTokenWith(cfg: Config): Unit \ Session =
+        Session.remove(sessionKey(cfg))
 
     ///
     /// Returns `<input type="hidden" name="_csrf" value="...">` for use inside a `Weft.View.form`,
@@ -138,6 +174,7 @@ pub mod Weft.Csrf {
         if (isSafeMethod(Request.method(req)))
             ()
         else {
+            if (checkOrigin(cfg)) verifyOriginHeaders(req) else ();
             let expected = Session.get(sessionKey(cfg))
                 |> HttpError.unwrapOr(Weft.Status.forbidden(), "Missing CSRF token in session");
             let submitted = extractSubmittedToken(cfg, req)
@@ -147,6 +184,72 @@ pub mod Weft.Csrf {
             else
                 HttpError.forbidden("Invalid CSRF token")
         }
+
+    def verifyOriginHeaders(req: Request): Unit \ HttpError = {
+        match Request.header("Sec-Fetch-Site", req) {
+            case Some(sfs) =>
+                let norm = String.toLowerCase(String.trim(sfs));
+                if (norm == "cross-site")
+                    HttpError.forbidden("Cross-site request blocked by Sec-Fetch-Site")
+                else ()
+            case None => ()
+        };
+        match Request.header("Origin", req) {
+            case None => ()
+            case Some(rawOrigin) =>
+                let trimmed = String.trim(rawOrigin);
+                if (String.isEmpty(trimmed)) ()
+                else if (String.toLowerCase(trimmed) == "null")
+                    HttpError.forbidden("Null Origin header rejected")
+                else
+                    match Request.header("Host", req) {
+                        case None => ()
+                        case Some(rawHost) =>
+                            let reqHost = normalizeHostPort(rawHost, None);
+                            match parseOriginHostPort(trimmed) {
+                                case Some(originHost) if originHost == reqHost => ()
+                                case _ => HttpError.forbidden("Cross-origin request rejected")
+                            }
+                    }
+        }
+    }
+
+    def parseOriginHostPort(origin: String): Option[String] = {
+        let lower = String.toLowerCase(String.trim(origin));
+        match String.stripPrefix({substr = "https://"}, lower) {
+            case Some(rest) =>
+                let auth = stripPathFromAuthority(rest);
+                if (String.isEmpty(auth)) None else Some(normalizeHostPort(auth, Some("443")))
+            case None =>
+                match String.stripPrefix({substr = "http://"}, lower) {
+                    case Some(rest) =>
+                        let auth = stripPathFromAuthority(rest);
+                        if (String.isEmpty(auth)) None else Some(normalizeHostPort(auth, Some("80")))
+                    case None => None
+                }
+        }
+    }
+
+    def stripPathFromAuthority(s: String): String =
+        match String.indexOfLeft({substr = "/"}, s) {
+            case Some(i) => String.sliceLeft({end = i}, s)
+            case None    => s
+        }
+
+    def normalizeHostPort(hostPort: String, defaultPortOpt: Option[String]): String = {
+        let lower = String.toLowerCase(String.trim(hostPort));
+        match defaultPortOpt {
+            case Some(dp) =>
+                let suffix = ":${dp}";
+                if (String.endsWith({suffix = suffix}, lower))
+                    String.dropRight(String.length(suffix), lower)
+                else lower
+            case None =>
+                if (String.endsWith({suffix = ":443"}, lower)) String.dropRight(4, lower)
+                else if (String.endsWith({suffix = ":80"}, lower)) String.dropRight(3, lower)
+                else lower
+        }
+    }
 
     // --- HTTP Middleware ---
 

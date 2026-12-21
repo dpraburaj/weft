@@ -119,26 +119,32 @@ pub mod Weft.Htmx {
     /// Progressive-enhancement helper for `GET` routes:
     /// - Returns `partialView()` as an HTML fragment when `Htmx.wantsFragment()` is `true`.
     /// - Returns `fullPage()` (`<!DOCTYPE html>...`) for full browser loads, `hx-boost`, and history restores.
+    /// - Always appends `Vary: HX-Request` so browser caches and CDNs never mix full documents with fragments.
     ///
     pub def pageOrFragment(
         fullPage: Unit -> View \ ef,
         partialView: Unit -> View \ ef
-    ): Response \ {Req} + ef =
-        if (wantsFragment())
+    ): Response \ {Req} + ef = {
+        let res = if (wantsFragment())
             fragment(partialView())
         else
-            View.toResponse(fullPage())
+            View.toResponse(fullPage());
+        Response.appendVary("HX-Request", res)
+    }
 
     ///
     /// Progressive-enhancement helper for `POST` / mutation routes:
     /// - Returns `200 OK` with `partialView` when `Htmx.wantsFragment()` is `true`.
     /// - Returns `303 See Other` (`Location: fallbackUrl`) for standard HTML form submissions.
+    /// - Always appends `Vary: HX-Request`.
     ///
-    pub def fragmentOrRedirect(partialView: View, fallbackUrl: String): Response \ Req =
-        if (wantsFragment())
+    pub def fragmentOrRedirect(partialView: View, fallbackUrl: String): Response \ Req = {
+        let res = if (wantsFragment())
             fragment(partialView)
         else
-            Response.seeOther(fallbackUrl)
+            Response.seeOther(fallbackUrl);
+        Response.appendVary("HX-Request", res)
+    }
 
     ///
     /// Client-side full-page redirect for HTMX callers (`200 OK` with `HX-Redirect: <url>`).
@@ -150,9 +156,12 @@ pub mod Weft.Htmx {
     /// Progressive-enhancement redirect that breaks out of partial HTMX targets cleanly:
     /// - Returns `200 OK` with `HX-Redirect: <url>` when `Htmx.isRequest()` is `true`.
     /// - Returns `303 See Other` (`Location: <url>`) otherwise.
+    /// - Always appends `Vary: HX-Request`.
     ///
-    pub def redirectOrSeeOther(url: String): Response \ Req =
-        if (isRequest()) redirect(url) else Response.seeOther(url)
+    pub def redirectOrSeeOther(url: String): Response \ Req = {
+        let res = if (isRequest()) redirect(url) else Response.seeOther(url);
+        Response.appendVary("HX-Request", res)
+    }
 
     ///
     /// Client-side AJAX navigation without full reload (`200 OK` with `HX-Location: <url>`).

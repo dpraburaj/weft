@@ -244,27 +244,133 @@ pub mod Weft.TestAssert {
         }
     }
 
+    enum PathStep {
+        case Field(String)
+        case Index(Int32)
+    }
+
+    def parseJsonPath(dottedPath: String): Result[String, List[PathStep]] = {
+        let len = String.length(dottedPath);
+        if (len == 0) Err("path must not be empty")
+        else {
+            def charsToStr(revChars: List[Char]): String =
+                List.reverse(revChars) |> List.map(Char.toString) |> String.intercalate("");
+            def findClose(k: Int32): Option[Int32] =
+                if (k >= len) None
+                else if (String.charAt(k, dottedPath) == ']') Some(k)
+                else findClose(k + 1);
+            def loop(i: Int32, acc: List[PathStep], cur: List[Char], expectSegment: Bool, afterBracket: Bool): Result[String, List[PathStep]] =
+                if (i >= len) {
+                    if (not List.isEmpty(cur))
+                        Ok(List.reverse(PathStep.Field(charsToStr(cur)) :: acc))
+                    else if (expectSegment)
+                        Err("empty path segment")
+                    else
+                        Ok(List.reverse(acc))
+                } else {
+                    let c = String.charAt(i, dottedPath);
+                    if (afterBracket) {
+                        if (c == '.') {
+                            if (i + 1 >= len) Err("trailing '.' in path")
+                            else loop(i + 1, acc, Nil, true, false)
+                        } else if (c == '[') {
+                            match findClose(i + 1) {
+                                case None => Err("unterminated '[' in path")
+                                case Some(closeIdx) =>
+                                    let numStr = String.slice({start = i + 1}, {end = closeIdx}, dottedPath);
+                                    match Int32.fromString(numStr) {
+                                        case Some(idx) if idx >= 0 and String.forAll(ch -> ch >= '0' and ch <= '9', numStr) =>
+                                            loop(closeIdx + 1, PathStep.Index(idx) :: acc, Nil, false, true)
+                                        case _ => Err("invalid array index '[${numStr}]'")
+                                    }
+                            }
+                        } else {
+                            Err("expected '.' or '[' after ']'")
+                        }
+                    } else if (c == '\\') {
+                        if (i + 1 >= len) Err("trailing escape '\\' in path")
+                        else loop(i + 2, acc, String.charAt(i + 1, dottedPath) :: cur, false, false)
+                    } else if (c == '.') {
+                        if (List.isEmpty(cur)) Err("empty path segment")
+                        else if (i + 1 >= len) Err("trailing '.' in path")
+                        else loop(i + 1, PathStep.Field(charsToStr(cur)) :: acc, Nil, true, false)
+                    } else if (c == '[') {
+                        let baseAcc =
+                            if (List.isEmpty(cur)) acc
+                            else PathStep.Field(charsToStr(cur)) :: acc;
+                        match findClose(i + 1) {
+                            case None => Err("unterminated '[' in path")
+                            case Some(closeIdx) =>
+                                let numStr = String.slice({start = i + 1}, {end = closeIdx}, dottedPath);
+                                match Int32.fromString(numStr) {
+                                    case Some(idx) if idx >= 0 and String.forAll(ch -> ch >= '0' and ch <= '9', numStr) =>
+                                        loop(closeIdx + 1, PathStep.Index(idx) :: baseAcc, Nil, false, true)
+                                    case _ => Err("invalid array index '[${numStr}]'")
+                                }
+                        }
+                    } else if (c == ']') {
+                        Err("unexpected ']' in path")
+                    } else {
+                        loop(i + 1, acc, c :: cur, false, false)
+                    }
+                };
+            loop(0, Nil, Nil, true, false)
+        }
+    }
+
+    def lookupArrayIndex(idx: Int32, xs: List[Json]): Option[Json] =
+        if (idx < 0) None
+        else List.drop(idx, xs) |> List.head
+
     ///
-    /// Traverses a dot-separated path (e.g. `"data.product.slug"`) inside a JSON response,
-    /// failing with a diagnostic message if any segment is missing.
+    /// Traverses a path (e.g. `"data.product.slug"`, `"items[0].id"`, `"items.0.id"`,
+    /// or escaped dots `"meta.a\\.b"`) inside a JSON response, failing with a diagnostic
+    /// message if the path syntax is invalid or any segment/index is missing.
     ///
     pub def jsonPath(dottedPath: String, res: Response): Json \ Assert = {
         let root = json(res);
-        let segs = String.splitOn({substr = "."}, dottedPath) |> List.filter(s -> not String.isEmpty(s));
-        def step(cur: Json, rem: List[String]): Option[Json] =
-            match rem {
-                case Nil       => Some(cur)
-                case k :: rest =>
-                    match Json.getField(k, cur) {
-                        case Some(next) => step(next, rest)
-                        case None       => None
-                    }
-            };
-        match step(root, segs) {
-            case Some(v) => v
-            case None =>
-                Assert.fail("Expected JSON path '${dottedPath}' to exist (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}");
+        match parseJsonPath(dottedPath) {
+            case Err(reason) =>
+                Assert.fail("Invalid JSON path '${dottedPath}': ${reason}");
                 Json.nullValue()
+            case Ok(steps) =>
+                def walk(cur: Json, rem: List[PathStep]): Option[Json] =
+                    match rem {
+                        case Nil => Some(cur)
+                        case PathStep.Index(idx) :: rest =>
+                            match cur {
+                                case Json.JArray(xs) =>
+                                    match lookupArrayIndex(idx, xs) {
+                                        case Some(next) => walk(next, rest)
+                                        case None       => None
+                                    }
+                                case _ => None
+                            }
+                        case PathStep.Field(k) :: rest =>
+                            match cur {
+                                case Json.JObject(_) =>
+                                    match Json.getField(k, cur) {
+                                        case Some(next) => walk(next, rest)
+                                        case None       => None
+                                    }
+                                case Json.JArray(xs) =>
+                                    match Int32.fromString(k) {
+                                        case Some(idx) if idx >= 0 and String.forAll(c -> c >= '0' and c <= '9', k) =>
+                                            match lookupArrayIndex(idx, xs) {
+                                                case Some(next) => walk(next, rest)
+                                                case None       => None
+                                            }
+                                        case _ => None
+                                    }
+                                case _ => None
+                            }
+                    };
+                match walk(root, steps) {
+                    case Some(v) => v
+                    case None =>
+                        Assert.fail("Expected JSON path '${dottedPath}' to exist (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}");
+                        Json.nullValue()
+                }
         }
     }
 
@@ -348,14 +454,7 @@ pub mod Weft.TestAssert {
     }
 
     def unescapeHtmlEntities(raw: String): String =
-        raw
-            |> String.replace({src = "&amp;"},  {dst = "&"})
-            |> String.replace({src = "&lt;"},   {dst = "<"})
-            |> String.replace({src = "&gt;"},   {dst = ">"})
-            |> String.replace({src = "&quot;"}, {dst = "\""})
-            |> String.replace({src = "&#39;"},  {dst = "'"})
-            |> String.replace({src = "&#x27;"}, {dst = "'"})
-            |> String.replace({src = "&nbsp;"}, {dst = " "})
+        TestClient.decodeHtmlEntities(raw)
 
     def bodyPreview(res: Response): String = {
         let raw = Response.body(res);

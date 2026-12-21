@@ -121,31 +121,37 @@ pub mod Weft.Cors {
             }
         };
 
-        let isCorsPreflight = Request.method(req) == Method.Options and (isWildcard or Option.nonEmpty(reqOriginOpt));
+        let reqMethodOpt = Request.header("Access-Control-Request-Method", req);
+        // True CORS preflight requires OPTIONS + Origin + Access-Control-Request-Method
+        // (wildcard configs also respond to bare OPTIONS without Origin for public APIs).
+        let isCorsPreflight =
+            Request.method(req) == Method.Options and (
+                (Option.nonEmpty(reqOriginOpt) and Option.nonEmpty(reqMethodOpt)) or
+                (isWildcard and Option.isEmpty(reqOriginOpt) and Option.isEmpty(reqMethodOpt))
+            );
         if (isCorsPreflight) {
             let allowAllMethods = List.exists(m -> String.trim(m) == "*", c#allowMethods);
-            let methodAllowed = match Request.header("Access-Control-Request-Method", req) {
+            let methodAllowed = match reqMethodOpt {
                 case None => true
                 case Some(reqMeth) =>
                     let upperReq = String.toUpperCase(String.trim(reqMeth));
                     allowAllMethods or List.exists(m -> String.toUpperCase(String.trim(m)) == upperReq, c#allowMethods)
             };
             let allowAllHeaders = List.exists(h -> String.trim(h) == "*", c#allowHeaders);
-            let headersAllowed = match Request.header("Access-Control-Request-Headers", req) {
-                case None => true
-                case Some(rawHdrs) =>
-                    if (allowAllHeaders)
-                        true
-                    else {
-                        let reqHdrs = String.splitOn({substr = ","}, rawHdrs)
-                            |> List.map(h -> String.toLowerCase(String.trim(h)))
-                            |> List.filter(h -> not String.isEmpty(h));
-                        List.forAll(rh ->
-                            List.exists(ah -> String.toLowerCase(String.trim(ah)) == rh, c#allowHeaders),
-                            reqHdrs
-                        )
-                    }
-            };
+            let rawReqHdrLines = Headers.getAll("Access-Control-Request-Headers", Request.headers(req));
+            let headersAllowed =
+                if (List.isEmpty(rawReqHdrLines) or allowAllHeaders)
+                    true
+                else {
+                    let reqHdrs = rawReqHdrLines
+                        |> List.flatMap(raw -> String.splitOn({substr = ","}, raw))
+                        |> List.map(h -> String.toLowerCase(String.trim(h)))
+                        |> List.filter(h -> not String.isEmpty(h));
+                    List.forAll(rh ->
+                        List.exists(ah -> String.toLowerCase(String.trim(ah)) == rh, c#allowHeaders),
+                        reqHdrs
+                    )
+                };
             let withPreflightVary = r -> {
                 let r1 = if (not isWildcard) Response.appendVary("Origin", r) else r;
                 r1

@@ -11,9 +11,15 @@ pub mod Weft.Crypto {
     import javax.crypto.spec.SecretKeySpec
 
     ///
-    /// Default PBKDF2-HMAC-SHA256 iteration count (OWASP recommendation).
+    /// Default PBKDF2-HMAC-SHA256 iteration count (OWASP 2023+ recommendation: 600,000).
     ///
-    pub def defaultPasswordIterations(): Int32 = 210000
+    pub def defaultPasswordIterations(): Int32 = 600000
+
+    ///
+    /// Maximum accepted PBKDF2 iteration count during `verifyPassword` to guard against CPU DoS
+    /// from malformed/untrusted hash strings.
+    ///
+    pub def maxPasswordIterations(): Int32 = 5000000
 
     // --- Hashing & MACs ---
 
@@ -41,7 +47,9 @@ pub mod Weft.Crypto {
     ///
     pub def hmacSha256Bytes(key: Vector[Int8], msg: Vector[Int8]): Vector[Int8] =
         region rc {
-            let keyArr = Vector.toArray(rc, key);
+            // Per RFC 2104, an empty key is zero-padded to the block size (avoiding JCA's Empty key exception)
+            let effectiveKey = if (Vector.isEmpty(key)) Vector#{0i8} else key;
+            let keyArr = Vector.toArray(rc, effectiveKey);
             let msgArr = Vector.toArray(rc, msg);
             unsafe { Read[Global], IO } {
                 let mac = Mac.getInstance("HmacSHA256");
@@ -155,11 +163,61 @@ pub mod Weft.Crypto {
                 tryPrev(previousSecrets)
         }
 
+    ///
+    /// Domain-separated HMAC-SHA256 signing: binds `value` to an explicit `purpose`
+    /// (e.g. `"cookie:role"`, `"csrf"`, `"reset-token"`) so a value signed for one
+    /// domain/purpose can never validate under a different purpose.
+    ///
+    pub def signValueForPurpose(secret: String, purpose: String, value: String): String = {
+        let sig = hmacSha256Base64Url(secret, "${String.length(purpose)}:${purpose}\u0000${value}");
+        "${value}.${sig}"
+    }
+
+    ///
+    /// Verifies a domain-separated signed value produced by `signValueForPurpose`.
+    ///
+    pub def verifySignedValueForPurpose(secret: String, purpose: String, signed: String): Option[String] =
+        match String.indexOfRight({substr = "."}, signed) {
+            case None => None
+            case Some(dotIdx) =>
+                let value = String.sliceLeft({end = dotIdx}, signed);
+                let providedSig = String.sliceRight({start = dotIdx + 1}, signed);
+                if (String.isEmpty(providedSig))
+                    None
+                else {
+                    let expectedSig = hmacSha256Base64Url(secret, "${String.length(purpose)}:${purpose}\u0000${value}");
+                    if (constantTimeEq(expectedSig, providedSig)) Some(value) else None
+                }
+        }
+
+    ///
+    /// Like `verifySignedValueRotating`, binding verification to `purpose`.
+    ///
+    pub def verifySignedValueForPurposeRotating(
+        primarySecret: String,
+        previousSecrets: List[String],
+        purpose: String,
+        signed: String
+    ): Option[(String, Bool)] =
+        match verifySignedValueForPurpose(primarySecret, purpose, signed) {
+            case Some(v) => Some((v, false))
+            case None =>
+                def tryPrev(xs: List[String]): Option[(String, Bool)] = match xs {
+                    case Nil => None
+                    case sec :: rest =>
+                        match verifySignedValueForPurpose(sec, purpose, signed) {
+                            case Some(v) => Some((v, true))
+                            case None    => tryPrev(rest)
+                        }
+                };
+                tryPrev(previousSecrets)
+        }
+
     // --- Password Hashing (PBKDF2-HMAC-SHA256) ---
 
     ///
     /// Hashes `password` using PBKDF2-HMAC-SHA256 with a 16-byte random salt and
-    /// `defaultPasswordIterations()` (210,000 iterations).
+    /// `defaultPasswordIterations()` (600,000 iterations).
     ///
     /// Returns a self-describing encoded string:
     /// `"pbkdf2_sha256$<iterations>$<saltBase64Url>$<hashBase64Url>"`.
@@ -172,7 +230,7 @@ pub mod Weft.Crypto {
     /// (useful for fast deterministic unit tests while production uses `hashPassword`).
     ///
     pub def hashPasswordWithIterations(iterations: Int32, password: String): String \ Random = {
-        let safeIters = Int32.max(1, iterations);
+        let safeIters = Int32.min(maxPasswordIterations(), Int32.max(1, iterations));
         let salt = Random.nextBytes(16);
         let derived = pbkdf2Sha256(password, salt, safeIters, 32);
         "pbkdf2_sha256\$${safeIters}\$${base64UrlEncode(salt)}\$${base64UrlEncode(derived)}"
@@ -180,13 +238,18 @@ pub mod Weft.Crypto {
 
     ///
     /// Verifies a plaintext `password` against an encoded hash from `hashPassword` in constant time.
+    /// Rejects empty salts, non-positive or excessive iteration counts (`> maxPasswordIterations()`),
+    /// and abnormal derived key lengths without throwing.
     ///
     pub def verifyPassword(password: String, encodedHash: String): Bool = {
         let parts = String.splitOn({substr = "$"}, encodedHash);
         match parts {
             case "pbkdf2_sha256" :: iterStr :: saltB64 :: hashB64 :: Nil =>
                 match (Int32.fromString(iterStr), base64UrlDecode(saltB64), base64UrlDecode(hashB64)) {
-                    case (Some(iters), Ok(salt), Ok(expectedHash)) if iters > 0 and Vector.length(expectedHash) > 0 =>
+                    case (Some(iters), Ok(salt), Ok(expectedHash))
+                        if iters > 0 and iters <= maxPasswordIterations() and
+                           Vector.length(salt) > 0 and
+                           Vector.length(expectedHash) > 0 and Vector.length(expectedHash) <= 128 =>
                         let derived = pbkdf2Sha256(password, salt, iters, Vector.length(expectedHash));
                         constantTimeEqBytes(derived, expectedHash)
                     case _ => false
@@ -228,6 +291,31 @@ pub mod Weft.Crypto {
             } catch {
                 case _: IllegalArgumentException => Err("Invalid Base64URL input")
             }
+
+    ///
+    /// Strictly decodes an unpadded canonical RFC 4648 §5 Base64URL string (as mandated by RFC 7515/7519
+    /// for JWTs): rejects `=` padding, non-Base64URL characters, invalid lengths (`len % 4 == 1`),
+    /// and non-zero trailing pad bits.
+    ///
+    pub def base64UrlDecodeStrict(s: String): Result[String, Vector[Int8]] = {
+        let len = String.length(s);
+        let isBase64UrlChar = c ->
+            (c >= 'A' and c <= 'Z') or
+            (c >= 'a' and c <= 'z') or
+            (c >= '0' and c <= '9') or
+            c == '-' or c == '_';
+        if (len == 0)
+            Ok(Vector.empty())
+        else if (Int32.modulo(len, 4) == 1 or not String.forAll(isBase64UrlChar, s))
+            Err("Invalid canonical Base64URL input")
+        else
+            match base64UrlDecode(s) {
+                case Err(e) => Err(e)
+                case Ok(bytes) =>
+                    if (base64UrlEncode(bytes) == s) Ok(bytes)
+                    else Err("Non-canonical Base64URL encoding (non-zero trailing pad bits)")
+            }
+    }
 
     ///
     /// Encodes bytes into a lowercase hexadecimal string.

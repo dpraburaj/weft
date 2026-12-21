@@ -105,11 +105,13 @@ pub mod Weft.View {
     pub def frag(nodes: Vector[View]): View = View.Frag(nodes)
     pub def fragList(nodes: List[View]): View = View.ListFrag(nodes)
 
-    pub def el(tag: String, items: Vector[View]): View = View.Elem(tag, items)
-    pub def voidEl(tag: String, items: Vector[View]): View = View.VoidElem(tag, items)
+    pub def el(tag: String, items: Vector[View]): View = View.Elem(sanitizeTagName(tag), items)
+    pub def voidEl(tag: String, items: Vector[View]): View = View.VoidElem(sanitizeTagName(tag), items)
 
-    pub def elText(tag: String, content: String): View =
-        View.Raw("<" + tag + ">" + escapeHtml(content) + "</" + tag + ">")
+    pub def elText(tag: String, content: String): View = {
+        let safeTag = sanitizeTagName(tag);
+        View.Raw("<" + safeTag + ">" + escapeHtml(content) + "</" + safeTag + ">")
+    }
 
     ///
     /// Maps `xs` to `View` nodes without allocating an intermediate `Vector`.
@@ -140,13 +142,16 @@ pub mod Weft.View {
     // --- Attributes ---
 
     pub def attr(name: String, v: String): View =
-        if (name == "class") cls(v) else View.Attr(name, Some(v))
+        if (name == "class") cls(v)
+        else if (not isValidAttrName(name)) View.Empty
+        else if (isUrlAttrName(name)) View.Attr(name, Some(sanitizeUrl(v)))
+        else View.Attr(name, Some(v))
 
     pub def attrIf(cond: Bool, name: String, v: String): View =
         if (cond) attr(name, v) else View.Empty
 
     pub def boolAttr(name: String, cond: Bool): View =
-        if (cond) View.Attr(name, None) else View.Empty
+        if (cond and isValidAttrName(name)) View.Attr(name, None) else View.Empty
 
     pub def cls(className: String): View = {
         let trimmed = String.trim(className);
@@ -322,10 +327,10 @@ pub mod Weft.View {
     pub def emText(s: String): View      = elText("em", s)
 
     pub def link(url: String, labelText: String): View =
-        View.Raw("<a href=\"" + escapeHtml(url) + "\">" + escapeHtml(labelText) + "</a>")
+        View.Raw("<a href=\"" + escapeHtml(sanitizeUrl(url)) + "\">" + escapeHtml(labelText) + "</a>")
 
     pub def img(imgSrc: String, imgAlt: String): View =
-        View.Raw("<img src=\"" + escapeHtml(imgSrc) + "\" alt=\"" + escapeHtml(imgAlt) + "\">")
+        View.Raw("<img src=\"" + escapeHtml(sanitizeUrl(imgSrc)) + "\" alt=\"" + escapeHtml(imgAlt) + "\">")
 
     pub def metaCharset(charset: String): View =
         View.Raw("<meta charset=\"" + escapeHtml(charset) + "\">")
@@ -337,13 +342,20 @@ pub mod Weft.View {
         View.Raw("<meta name=\"" + escapeHtml(metaName) + "\" content=\"" + escapeHtml(content) + "\">")
 
     pub def stylesheet(url: String): View =
-        View.Raw("<link rel=\"stylesheet\" href=\"" + escapeHtml(url) + "\">")
+        View.Raw("<link rel=\"stylesheet\" href=\"" + escapeHtml(sanitizeUrl(url)) + "\">")
 
     pub def scriptSrc(url: String): View =
-        View.Raw("<script src=\"" + escapeHtml(url) + "\" defer></script>")
+        View.Raw("<script src=\"" + escapeHtml(sanitizeUrl(url)) + "\" defer></script>")
 
     pub def inlineStyle(css: String): View =
-        View.Raw("<style>" + css + "</style>")
+        View.Raw("<style>" + escapeInlineStyle(css) + "</style>")
+
+    ///
+    /// Renders an inline `<script>` block without HTML-escaping JS operators (`<`, `&&`, `"`),
+    /// while neutralizing `</script` (case-insensitive), `<!--`, and U+2028/U+2029 breakouts.
+    ///
+    pub def inlineScript(js: String): View =
+        View.Raw("<script>" + escapeInlineScript(js) + "</script>")
 
     ///
     /// Escapes `&`, `<`, `>`, `"`, and `'` for safe HTML text and attribute rendering.
@@ -370,19 +382,79 @@ pub mod Weft.View {
         case View.Frag(items)     => renderVectorChildren(items, sb)
         case View.ListFrag(items) => renderListChildren(items, sb)
         case View.VoidElem(tag, items) =>
+            let safeTag = sanitizeTagName(tag);
             StringBuilder.append('<', sb);
-            StringBuilder.appendString(tag, sb);
+            StringBuilder.appendString(safeTag, sb);
             writeAttrs(items, sb);
             StringBuilder.append('>', sb)
         case View.Elem(tag, items) =>
+            let safeTag = sanitizeTagName(tag);
             StringBuilder.append('<', sb);
-            StringBuilder.appendString(tag, sb);
+            StringBuilder.appendString(safeTag, sb);
             writeAttrs(items, sb);
             StringBuilder.append('>', sb);
-            renderVectorChildren(items, sb);
+            if (safeTag == "script")
+                renderRawTextChildren(escapeInlineScript, items, sb)
+            else if (safeTag == "style")
+                renderRawTextChildren(escapeInlineStyle, items, sb)
+            else
+                renderVectorChildren(items, sb);
             StringBuilder.appendString("</", sb);
-            StringBuilder.appendString(tag, sb);
+            StringBuilder.appendString(safeTag, sb);
             StringBuilder.append('>', sb)
+    }
+
+    def renderRawTextChildren(esc: String -> String, items: Vector[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = {
+        let len = Vector.length(items);
+        def renderOne(v: View): Unit \ {Read[r], Write[r]} = match v {
+            case View.Text(s)         => StringBuilder.appendString(esc(s), sb)
+            case View.Raw(s)          => StringBuilder.appendString(esc(s), sb)
+            case View.Frag(xs)        => renderRawTextChildren(esc, xs, sb)
+            case View.ListFrag(xs)    => List.forEach(renderOne, xs)
+            case _                    => ()
+        };
+        def loop(i: Int32): Unit \ {Read[r], Write[r]} =
+            if (i >= len) ()
+            else {
+                renderOne(Vector.get(i, items));
+                loop(i + 1)
+            };
+        loop(0)
+    }
+
+    def escapeInlineScript(js: String): String = {
+        let len = String.length(js);
+        region rc {
+            let sb = StringBuilder.empty(rc);
+            def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
+                if (i >= len) ()
+                else {
+                    let c = String.charAt(i, js);
+                    if (c == '<') {
+                        if (i + 8 <= len and String.toLowerCase(String.slice({start = i}, {end = i + 8}, js)) == "</script") {
+                            StringBuilder.appendString("<\\/script", sb);
+                            loop(i + 8)
+                        } else if (i + 4 <= len and String.slice({start = i}, {end = i + 4}, js) == "<!--") {
+                            StringBuilder.appendString("<\\!--", sb);
+                            loop(i + 4)
+                        } else {
+                            StringBuilder.append(c, sb);
+                            loop(i + 1)
+                        }
+                    } else if (c == '\u2028') {
+                        StringBuilder.appendString("\\u2028", sb);
+                        loop(i + 1)
+                    } else if (c == '\u2029') {
+                        StringBuilder.appendString("\\u2029", sb);
+                        loop(i + 1)
+                    } else {
+                        StringBuilder.append(c, sb);
+                        loop(i + 1)
+                    }
+                };
+            loop(0);
+            StringBuilder.toString(sb)
+        }
     }
 
     def renderVectorChildren(items: Vector[View], sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = {
@@ -466,19 +538,151 @@ pub mod Weft.View {
     }
 
     def writeNodeNonClassAttrs(v: View, sb: StringBuilder[r]): Unit \ {Read[r], Write[r]} = match v {
-        case View.Attr(k, vOpt) if k != "class" =>
+        case View.Attr(k, vOpt) if k != "class" and isValidAttrName(k) =>
             StringBuilder.append(' ', sb);
             StringBuilder.appendString(k, sb);
             match vOpt {
                 case None => ()
                 case Some(valStr) =>
+                    let safeVal = if (isUrlAttrName(k)) sanitizeUrl(valStr) else valStr;
                     StringBuilder.appendString("=\"", sb);
-                    appendEscaped(valStr, sb);
+                    appendEscaped(safeVal, sb);
                     StringBuilder.append('"', sb)
             }
         case View.Frag(sub)     => writeVectorNonClassAttrs(sub, sb)
         case View.ListFrag(sub) => writeListNonClassAttrs(sub, sb)
         case _                  => ()
+    }
+
+    // --- HTML Tag, Attribute Name, URL, and Inline-Style Safety Helpers ---
+
+    def isValidTagName(tag: String): Bool = {
+        let len = String.length(tag);
+        if (len <= 0) false
+        else {
+            let first = String.charAt(0, tag);
+            let firstOk = (first >= 'a' and first <= 'z') or (first >= 'A' and first <= 'Z');
+            if (not firstOk) false
+            else {
+                def check(i: Int32): Bool =
+                    if (i >= len) true
+                    else {
+                        let c = String.charAt(i, tag);
+                        let ok = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or
+                                 (c >= '0' and c <= '9') or c == '-';
+                        if (ok) check(i + 1) else false
+                    };
+                check(1)
+            }
+        }
+    }
+
+    def sanitizeTagName(tag: String): String =
+        if (isValidTagName(tag)) tag else "div"
+
+    def isValidAttrName(name: String): Bool = {
+        let len = String.length(name);
+        if (len <= 0) false
+        else {
+            def check(i: Int32): Bool =
+                if (i >= len) true
+                else {
+                    let c = String.charAt(i, name);
+                    let cp = Char.toBmpCodePoint(c);
+                    let forbidden = cp <= 32 or cp == 127 or c == '"' or c == '\'' or
+                                    c == '>' or c == '<' or c == '/' or c == '=' or c == '`';
+                    if (forbidden) false else check(i + 1)
+                };
+            check(0)
+        }
+    }
+
+    def isUrlAttrName(name: String): Bool = {
+        let low = String.toLowerCase(name);
+        low == "href" or low == "src" or low == "action" or low == "formaction" or
+        low == "xlink:href" or low == "hx-get" or low == "hx-post" or
+        low == "hx-put" or low == "hx-patch" or low == "hx-delete"
+    }
+
+    ///
+    /// Neutralizes dangerous URI schemes (`javascript:`, `vbscript:`, `data:text/html`,
+    /// `data:image/svg+xml`, etc.) including control-character/whitespace obfuscation,
+    /// while preserving relative URLs, `http(s):`, `mailto:`, `tel:`, and raster base64 `data:image/*`.
+    ///
+    pub def sanitizeUrl(raw: String): String = {
+        // Strip ASCII whitespace & control characters (<= 0x20, 0x7F) when inspecting the scheme
+        let normalized = region rc {
+            let sb = StringBuilder.empty(rc);
+            let len = String.length(raw);
+            def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
+                if (i >= len) ()
+                else {
+                    let c = String.charAt(i, raw);
+                    let cp = Char.toBmpCodePoint(c);
+                    if (cp > 32 and cp != 127) StringBuilder.append(Char.toLowerCase(c), sb) else ();
+                    loop(i + 1)
+                };
+            loop(0);
+            StringBuilder.toString(sb)
+        };
+        // Find the first ':', '/', '?', or '#'
+        let nLen = String.length(normalized);
+        def findSchemeEnd(i: Int32): Option[Int32] =
+            if (i >= nLen) None
+            else match String.charAt(i, normalized) {
+                case ':' => Some(i)
+                case '/' => None
+                case '?' => None
+                case '#' => None
+                case _   => findSchemeEnd(i + 1)
+            };
+        match findSchemeEnd(0) {
+            case None => raw
+            case Some(colonIdx) =>
+                let scheme = String.sliceLeft({end = colonIdx}, normalized);
+                if (scheme == "http" or scheme == "https" or scheme == "mailto" or scheme == "tel")
+                    raw
+                else if (scheme == "data") {
+                    let rest = String.sliceRight({start = colonIdx + 1}, normalized);
+                    let safeImg =
+                        String.startsWith({prefix = "image/png;base64,"}, rest) or
+                        String.startsWith({prefix = "image/jpeg;base64,"}, rest) or
+                        String.startsWith({prefix = "image/jpg;base64,"}, rest) or
+                        String.startsWith({prefix = "image/gif;base64,"}, rest) or
+                        String.startsWith({prefix = "image/webp;base64,"}, rest) or
+                        String.startsWith({prefix = "image/avif;base64,"}, rest);
+                    if (safeImg) raw else "about:blank"
+                } else {
+                    "about:blank"
+                }
+        }
+    }
+
+    ///
+    /// Neutralizes case-insensitive `</style` sequences inside `<style>...</style>` so CSS
+    /// cannot prematurely close the raw-text element and inject `<script>` markup.
+    ///
+    def escapeInlineStyle(css: String): String = {
+        let lower = String.toLowerCase(css);
+        if (not String.contains({substr = "</style"}, lower))
+            css
+        else
+            region rc {
+                let sb = StringBuilder.empty(rc);
+                let len = String.length(css);
+                def loop(i: Int32): Unit \ {Read[rc], Write[rc]} =
+                    if (i >= len) ()
+                    else if (i + 7 <= len and String.slice({start = i}, {end = i + 7}, lower) == "</style") {
+                        StringBuilder.appendString("<\\/", sb);
+                        StringBuilder.appendString(String.slice({start = i + 2}, {end = i + 7}, css), sb);
+                        loop(i + 7)
+                    } else {
+                        StringBuilder.append(String.charAt(i, css), sb);
+                        loop(i + 1)
+                    };
+                loop(0);
+                StringBuilder.toString(sb)
+            }
     }
 
     def needsEscape(s: String): Bool = {

@@ -13,10 +13,12 @@ pub mod Weft.StaticFiles {
     use Weft.Status
     use Weft.Url
 
+    import java.lang.Class
     import java.lang.Exception
     import java.nio.file.Files
     import java.nio.file.LinkOption
     import java.nio.file.Path
+    import java.nio.file.attribute.BasicFileAttributes
     import java.time.Instant
     import java.time.ZoneOffset
     import java.time.format.DateTimeFormatter
@@ -218,7 +220,9 @@ pub mod Weft.StaticFiles {
         let (byteLen, mtimeMs) = try {
             region rc {
                 let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
-                (Files.size(realPath), Files.getLastModifiedTime(realPath, linkOpts).toMillis())
+                let attrCls = Class.forName("java.nio.file.attribute.BasicFileAttributes");
+                let attrs: BasicFileAttributes = unchecked_cast(Files.readAttributes(realPath, attrCls, linkOpts) as BasicFileAttributes);
+                (attrs.size(), attrs.lastModifiedTime().toMillis())
             }
         } catch {
             case _: Exception => HttpError.notFound("Static file not found")

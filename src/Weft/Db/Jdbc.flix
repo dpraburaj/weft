@@ -190,6 +190,7 @@ pub mod Weft.Db.Jdbc {
                                 if (depth <= 1) {
                                     if (ok) finishOuterConn(conn) else evictOuterConn(conn)
                                 } else {
+                                    if (not ok) Ref.put(true, connBroken) else ();
                                     Ref.put(nextDepth, txDepth)
                                 }
                         };
@@ -263,10 +264,17 @@ pub mod Weft.Db.Jdbc {
                     safeRestoreAutoCommit(conn);
                     Err((Kind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}", true))
                 } else {
-                    try { execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${nextDepth}") } catch { case _: Throwable => () };
-                    try { execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${nextDepth}") } catch { case _: Throwable => () };
+                    let rbOk = try {
+                        execRaw(conn, "ROLLBACK TO SAVEPOINT _weft_sp_${nextDepth}");
+                        true
+                    } catch { case _: Throwable => false };
+                    let relOk = try {
+                        execRaw(conn, "RELEASE SAVEPOINT _weft_sp_${nextDepth}");
+                        true
+                    } catch { case _: Throwable => false };
                     let (k, _) = classifySqlException(ex);
-                    Err((Kind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}", k == Kind.ConnectionFailed))
+                    let broken = (k == Kind.ConnectionFailed) or (not rbOk) or (not relOk);
+                    Err((Kind.TransactionFailed, "Failed to commit transaction: ${ex.getMessage()}", broken))
                 }
             case ex: Throwable =>
                 if (depth <= 1) {
@@ -381,6 +389,45 @@ pub mod Weft.Db.Jdbc {
     def readFirstInt64(rs: ResultSet): Int64 \ IO =
         if (rs.next()) rs.getLong(1) else 0i64
 
+    ///
+    /// Reads a generated integer ID from a `RETURNING` or `getGeneratedKeys()` `ResultSet`.
+    /// When multiple columns are present (e.g., PostgreSQL `RETURN_GENERATED_KEYS` -> `RETURNING *`),
+    /// prefers a column labeled `"id"` (case-insensitive), then the first integer-typed column,
+    /// before falling back to column 1.
+    ///
+    pub def readGeneratedId(rs: ResultSet): Int64 \ IO =
+        if (not rs.next()) {
+            0i64
+        } else {
+            let meta = rs.getMetaData();
+            let count = meta.getColumnCount();
+            if (count <= 1) {
+                rs.getLong(1)
+            } else {
+                def findIdCol(i: Int32): Option[Int32] \ IO =
+                    if (i > count) None
+                    else {
+                        let lbl = meta.getColumnLabel(i);
+                        if (not Objects.isNull(lbl) and String.toLowerCase(lbl) == "id") Some(i)
+                        else findIdCol(i + 1)
+                    };
+                def findNumericCol(i: Int32): Option[Int32] \ IO =
+                    if (i > count) None
+                    else {
+                        let ct = meta.getColumnType(i);
+                        if (ct == Types.BIGINT or ct == Types.INTEGER or ct == Types.SMALLINT or ct == Types.TINYINT)
+                            Some(i)
+                        else
+                            findNumericCol(i + 1)
+                    };
+                let targetCol = match findIdCol(1) {
+                    case Some(idx) => idx
+                    case None      => Option.getWithDefault(1, findNumericCol(1))
+                };
+                rs.getLong(targetCol)
+            }
+        }
+
     // --- Statement & Query Execution ---
 
     pub def doQuery(
@@ -406,16 +453,25 @@ pub mod Weft.Db.Jdbc {
         sql: String,
         params: List[SqlValue]
     ): Result[(Kind, String), Int64] \ IO =
-        match withPrepared(true, conn, sql, params, ps -> { let _ = ps.executeUpdate(); () }) {
-            case Err(e) => Err(e)
-            case Ok(()) =>
-                try {
-                    Ok(withStatement(conn, idStmt ->
-                        withResultSet(idStmt.executeQuery("SELECT last_insert_rowid()"), readFirstInt64)
-                    ))
-                } catch {
-                    case ex: SQLException => Err(classifySqlException(ex))
-                }
+        if (hasReturningClause(sql)) {
+            withPrepared(true, conn, sql, params, ps ->
+                withResultSet(ps.executeQuery(), readGeneratedId)
+            )
+        } else {
+            match withPrepared(true, conn, sql, params, ps -> ps.executeUpdate()) {
+                case Err(e) => Err(e)
+                case Ok(affected) =>
+                    if (affected <= 0)
+                        Ok(0i64)
+                    else
+                        try {
+                            Ok(withStatement(conn, idStmt ->
+                                withResultSet(idStmt.executeQuery("SELECT last_insert_rowid()"), readFirstInt64)
+                            ))
+                        } catch {
+                            case ex: SQLException => Err(classifySqlException(ex))
+                        }
+            }
         }
 
     ///
@@ -430,12 +486,13 @@ pub mod Weft.Db.Jdbc {
     ): Result[(Kind, String), Int64] \ IO =
         if (hasReturningClause(sql)) {
             withPrepared(false, conn, sql, params, ps ->
-                withResultSet(ps.executeQuery(), readFirstInt64)
+                withResultSet(ps.executeQuery(), readGeneratedId)
             )
         } else {
             withPreparedKeys(false, conn, sql, params, ps -> {
-                let _ = ps.executeUpdate();
-                withResultSet(ps.getGeneratedKeys(), readFirstInt64)
+                let affected = ps.executeUpdate();
+                if (affected <= 0) 0i64
+                else withResultSet(ps.getGeneratedKeys(), readGeneratedId)
             })
         }
 
@@ -529,7 +586,7 @@ pub mod Weft.Db.Jdbc {
                 loopCols(idx + 1, (colName, sqlVal) :: acc)
             }
         };
-        Row.fromList(loopCols(1, Nil))
+        Row.fromList(List.reverse(loopCols(1, Nil)))
     }
 
     ///
@@ -552,41 +609,115 @@ pub mod Weft.Db.Jdbc {
             (Kind.QueryFailed, msg)
     }
 
-    def hasReturningClause(sql: String): Bool = {
-        let upper = String.toUpperCase(sql);
-        let len = String.length(upper);
-        def isWs(c: Char): Bool = c == ' ' or c == '\t' or c == '\n' or c == '\r';
-        def loop(i: Int32, inSingle: Bool, inDouble: Bool): Bool =
-            if (i >= len) false
+    ///
+    /// Returns `true` if `sql` has a top-level `RETURNING` clause outside string literals
+    /// (`'...'`, `E'...'`, `$tag$...$tag$`), quoted identifiers (`"..."`), SQL comments
+    /// (`-- ...`, nested `/* ... */`), and parenthesized subqueries/CTEs.
+    ///
+    pub def hasReturningClause(sql: String): Bool = {
+        let len = String.length(sql);
+        def isIdentChar(c: Char): Bool =
+            (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
+        def isTagStart(c: Char): Bool =
+            (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_';
+        def matchDollarTag(idx: Int32): Option[String] =
+            if (idx >= len or String.charAt(idx, sql) != '$') None
+            else if (idx + 1 < len and String.charAt(idx + 1, sql) == '$') Some("$$")
+            else if (idx + 1 < len and isTagStart(String.charAt(idx + 1, sql))) {
+                def scan(j: Int32): Option[String] =
+                    if (j >= len) None
+                    else {
+                        let ch = String.charAt(j, sql);
+                        if (ch == '$') Some(String.slice({start = idx}, {end = j + 1}, sql))
+                        else if (isIdentChar(ch)) scan(j + 1)
+                        else None
+                    };
+                scan(idx + 2)
+            } else None;
+        def startsWithAt(idx: Int32, needle: String): Bool = {
+            let nLen = String.length(needle);
+            if (idx + nLen > len) false
+            else String.slice({start = idx}, {end = idx + nLen}, sql) == needle
+        };
+        def matchReturningAt(idx: Int32): Bool =
+            if (idx + 9 > len) false
             else {
-                let ch = String.charAt(i, upper);
-                if (inSingle) {
-                    if (ch == '\'' and i + 1 < len and String.charAt(i + 1, upper) == '\'')
-                        loop(i + 2, true, false)
-                    else if (ch == '\'')
-                        loop(i + 1, false, false)
-                    else
-                        loop(i + 1, true, false)
-                } else if (inDouble) {
-                    if (ch == '"' and i + 1 < len and String.charAt(i + 1, upper) == '"')
-                        loop(i + 2, false, true)
-                    else if (ch == '"')
-                        loop(i + 1, false, false)
-                    else
-                        loop(i + 1, false, true)
-                } else if (ch == '\'') {
-                    loop(i + 1, true, false)
-                } else if (ch == '"') {
-                    loop(i + 1, false, true)
-                } else if (ch == 'R' and i > 0 and isWs(String.charAt(i - 1, upper)) and i + 9 < len and
-                           String.slice({start = i}, {end = i + 9}, upper) == "RETURNING" and
-                           isWs(String.charAt(i + 9, upper))) {
-                    true
-                } else {
-                    loop(i + 1, false, false)
-                }
+                let beforeOk = idx == 0 or not isIdentChar(String.charAt(idx - 1, sql));
+                let afterOk = idx + 9 == len or not isIdentChar(String.charAt(idx + 9, sql));
+                beforeOk and afterOk and String.toUpperCase(String.slice({start = idx}, {end = idx + 9}, sql)) == "RETURNING"
             };
-        loop(0, false, false)
+        def loop(
+            i: Int32,
+            inSingle: Bool,
+            escapeSingle: Bool,
+            inDouble: Bool,
+            inLineComment: Bool,
+            blockDepth: Int32,
+            dollarTag: Option[String],
+            parenDepth: Int32
+        ): Bool =
+            if (i >= len) false
+            else match dollarTag {
+                case Some(tag) =>
+                    if (startsWithAt(i, tag))
+                        loop(i + String.length(tag), false, false, false, false, 0, None, parenDepth)
+                    else
+                        loop(i + 1, false, false, false, false, 0, Some(tag), parenDepth)
+                case None =>
+                    let ch = String.charAt(i, sql);
+                    if (inLineComment) {
+                        if (ch == '\n') loop(i + 1, false, false, false, false, 0, None, parenDepth)
+                        else loop(i + 1, false, false, false, true, 0, None, parenDepth)
+                    } else if (blockDepth > 0) {
+                        if (ch == '/' and i + 1 < len and String.charAt(i + 1, sql) == '*')
+                            loop(i + 2, false, false, false, false, blockDepth + 1, None, parenDepth)
+                        else if (ch == '*' and i + 1 < len and String.charAt(i + 1, sql) == '/')
+                            loop(i + 2, false, false, false, false, blockDepth - 1, None, parenDepth)
+                        else
+                            loop(i + 1, false, false, false, false, blockDepth, None, parenDepth)
+                    } else if (inSingle) {
+                        if (escapeSingle and ch == '\\' and i + 1 < len)
+                            loop(i + 2, true, true, false, false, 0, None, parenDepth)
+                        else if (ch == '\'' and i + 1 < len and String.charAt(i + 1, sql) == '\'')
+                            loop(i + 2, true, escapeSingle, false, false, 0, None, parenDepth)
+                        else if (ch == '\'')
+                            loop(i + 1, false, false, false, false, 0, None, parenDepth)
+                        else
+                            loop(i + 1, true, escapeSingle, false, false, 0, None, parenDepth)
+                    } else if (inDouble) {
+                        if (ch == '"' and i + 1 < len and String.charAt(i + 1, sql) == '"')
+                            loop(i + 2, false, false, true, false, 0, None, parenDepth)
+                        else if (ch == '"')
+                            loop(i + 1, false, false, false, false, 0, None, parenDepth)
+                        else
+                            loop(i + 1, false, false, true, false, 0, None, parenDepth)
+                    } else if (ch == '-' and i + 1 < len and String.charAt(i + 1, sql) == '-') {
+                        loop(i + 2, false, false, false, true, 0, None, parenDepth)
+                    } else if (ch == '/' and i + 1 < len and String.charAt(i + 1, sql) == '*') {
+                        loop(i + 2, false, false, false, false, 1, None, parenDepth)
+                    } else if ((ch == 'E' or ch == 'e') and i + 1 < len and String.charAt(i + 1, sql) == '\'' and
+                               (i == 0 or not isIdentChar(String.charAt(i - 1, sql)))) {
+                        loop(i + 2, true, true, false, false, 0, None, parenDepth)
+                    } else if (ch == '\'') {
+                        loop(i + 1, true, false, false, false, 0, None, parenDepth)
+                    } else if (ch == '"') {
+                        loop(i + 1, false, false, true, false, 0, None, parenDepth)
+                    } else if (ch == '$') {
+                        match matchDollarTag(i) {
+                            case Some(tag) => loop(i + String.length(tag), false, false, false, false, 0, Some(tag), parenDepth)
+                            case None      => loop(i + 1, false, false, false, false, 0, None, parenDepth)
+                        }
+                    } else if (ch == '(') {
+                        loop(i + 1, false, false, false, false, 0, None, parenDepth + 1)
+                    } else if (ch == ')') {
+                        loop(i + 1, false, false, false, false, 0, None, Int32.max(0, parenDepth - 1))
+                    } else if (parenDepth == 0 and (ch == 'R' or ch == 'r') and matchReturningAt(i)) {
+                        true
+                    } else {
+                        loop(i + 1, false, false, false, false, 0, None, parenDepth)
+                    }
+            };
+        loop(0, false, false, false, false, 0, None, 0)
     }
 
 }

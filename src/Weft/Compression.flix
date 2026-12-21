@@ -171,8 +171,10 @@ pub mod Weft.Compression {
             case None => None
             case Some(raw) =>
                 let parsed = parseAcceptEncoding(raw);
-                let gzipQ = if (enableGzip(cfg)) encodingQuality("gzip", parsed) else 0.0f64;
-                let deflateQ = if (enableDeflate(cfg)) encodingQuality("deflate", parsed) else 0.0f64;
+                let rawGzipQ = if (enableGzip(cfg)) encodingQuality("gzip", parsed) else 0.0f64;
+                let rawDeflateQ = if (enableDeflate(cfg)) encodingQuality("deflate", parsed) else 0.0f64;
+                let gzipQ = if (Float64.isNan(rawGzipQ) or Float64.isInfinite(rawGzipQ) or rawGzipQ <= 0.0f64) 0.0f64 else rawGzipQ;
+                let deflateQ = if (Float64.isNan(rawDeflateQ) or Float64.isInfinite(rawDeflateQ) or rawDeflateQ <= 0.0f64) 0.0f64 else rawDeflateQ;
                 if (gzipQ <= 0.0f64 and deflateQ <= 0.0f64)
                     None
                 else if (gzipQ >= deflateQ)
@@ -237,12 +239,20 @@ pub mod Weft.Compression {
     ///   than `Compression.minBytes(cfg)`.
     /// - Weakens strong `ETag` headers (`"..."` -> `W/"..."`) per RFC 9110 when transforming the body.
     ///
+    def hasNoTransform(res: Response): Bool =
+        Weft.Headers.getAll("Cache-Control", Response.headers(res))
+            |> List.exists(v ->
+                String.splitOn({substr = ","}, v)
+                    |> List.exists(dir -> String.toLowerCase(String.trim(dir)) == "no-transform")
+            )
+
     pub def middlewareWith(cfg: Config, app: App[ef]): App[ef] = req -> {
         let res = app(req);
         let code = Status.code(Response.status(res));
-        let skipStatus = Request.method(req) == Method.Head or code == 204 or code == 304;
+        let skipStatus = Request.method(req) == Method.Head or code == 204 or code == 206 or code == 304;
+        let hasContentRange = Option.nonEmpty(Response.header("Content-Range", res));
         let alreadyEncoded = Option.nonEmpty(Response.header("Content-Encoding", res));
-        if (skipStatus or alreadyEncoded or Response.isStream(res))
+        if (skipStatus or hasContentRange or alreadyEncoded or hasNoTransform(res) or Response.isStream(res))
             res
         else if (not isCompressibleContentType(Response.header("Content-Type", res)))
             res
@@ -300,8 +310,8 @@ pub mod Weft.Compression {
             match String.splitOn({substr = "="}, trimmed) {
                 case k :: v :: Nil if String.toLowerCase(String.trim(k)) == "q" =>
                     match Float64.fromString(String.trim(v)) {
-                        case Some(q) => Float64.max(0.0f64, Float64.min(1.0f64, q))
-                        case None    => cur
+                        case Some(q) if not Float64.isNan(q) and not Float64.isInfinite(q) and q >= 0.0f64 and q <= 1.0f64 => q
+                        case _ => 0.0f64
                     }
                 case _ => cur
             }
