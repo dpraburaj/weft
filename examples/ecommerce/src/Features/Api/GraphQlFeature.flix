@@ -21,7 +21,9 @@ pub mod Features.Api.GraphQlFeature {
     use Shared.ModifierEngine
     use Time.Clock
     use weft::Weft.Crypto
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JBool, JNull, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Jwt
     use weft::Weft.Page
     use weft::Weft.Random
@@ -44,45 +46,41 @@ pub mod Features.Api.GraphQlFeature {
             case Some(q) if not String.isEmpty(String.trim(q)) =>
                 executeQueryStr(jwtSecret, q)
             case _ =>
-                Json.toResponse(Json.obj(
-                    ("endpoint", Json.str("/graphql")) ::
-                    ("queries", Json.arr(
-                        Json.str("storeConfig { storeName currencyCode currencySymbol freeShipThresholdCents }") ::
-                        Json.str("storeViews { code name locale currencyCode rateBps }") ::
-                        Json.str("products(search: \"audio\", category: \"audio\", pageSize: 10) { id sku slug name priceCents stock productType }") ::
-                        Json.str("product(slug: \"pulse-usbc-dac-amp\") { id sku name priceCents attributes tierPrices modifierGroups variants }") ::
-                        Json.str("categories { id slug name parentId description }") ::
-                        Json.str("collections { id handle title collectionType }") ::
-                        Json.str("cmsBlocks(identifier: \"home_promo\") { identifier title content }") ::
-                        Json.str("cmsPage(handle: \"our-story\") { handle title body }") ::
-                        Json.str("searchTerms { queryText synonymFor hits }") ::
-                        Json.str("cart(cartId: \"...\") { cartId itemCount subtotalCents items }") ::
-                        Json.str("customer(token: \"...\") { id email name role orders }") ::
-                        Nil
-                    )) ::
-                    ("mutations", Json.arr(
-                        Json.str("mutation { createEmptyCart }") ::
-                        Json.str("mutation { addSimpleProductsToCart(cartId: \"...\", sku: \"COF-ETH-01\", quantity: 1, optionIds: \"3,4\") { cartId itemCount subtotalCents items } }") ::
-                        Json.str("mutation { updateCartItems(cartId: \"...\", lineId: 1, quantity: 2) { cartId itemCount subtotalCents items } }") ::
-                        Json.str("mutation { removeItemFromCart(cartId: \"...\", lineId: 1) { cartId itemCount subtotalCents items } }") ::
-                        Json.str("mutation { applyCouponToCart(cartId: \"...\", couponCode: \"WELCOME10\") { cartId couponCode discountCents totalCents } }") ::
-                        Json.str("mutation { placeOrder(cartId: \"...\", email: \"buyer@example.com\", name: \"Buyer\", address: \"10 Main\", city: \"San Francisco\", region: \"CA\", postalCode: \"94104\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }") ::
-                        Json.str("mutation { generateCustomerToken(email: \"ada@example.com\", password: \"tech123\") { token userId email name } }") ::
-                        Json.str("mutation { subscribeEmailToNewsletter(email: \"user@example.com\") { email status } }") ::
-                        Nil
-                    )) ::
-                    Nil
-                ))
+                Response.encodeJson(JObject(Map#{
+                    "endpoint"  => JString("/graphql"),
+                    "queries"   => JArray(Vector#{
+                        JString("storeConfig { storeName currencyCode currencySymbol freeShipThresholdCents }"),
+                        JString("storeViews { code name locale currencyCode rateBps }"),
+                        JString("products(search: \"audio\", category: \"audio\", pageSize: 10) { id sku slug name priceCents stock productType }"),
+                        JString("product(slug: \"pulse-usbc-dac-amp\") { id sku name priceCents attributes tierPrices modifierGroups variants }"),
+                        JString("categories { id slug name parentId description }"),
+                        JString("collections { id handle title collectionType }"),
+                        JString("cmsBlocks(identifier: \"home_promo\") { identifier title content }"),
+                        JString("cmsPage(handle: \"our-story\") { handle title body }"),
+                        JString("searchTerms { queryText synonymFor hits }"),
+                        JString("cart(cartId: \"...\") { cartId itemCount subtotalCents items }"),
+                        JString("customer(token: \"...\") { id email name role orders }")
+                    }),
+                    "mutations" => JArray(Vector#{
+                        JString("mutation { createEmptyCart }"),
+                        JString("mutation { addSimpleProductsToCart(cartId: \"...\", sku: \"COF-ETH-01\", quantity: 1, optionIds: \"3,4\") { cartId itemCount subtotalCents items } }"),
+                        JString("mutation { updateCartItems(cartId: \"...\", lineId: 1, quantity: 2) { cartId itemCount subtotalCents items } }"),
+                        JString("mutation { removeItemFromCart(cartId: \"...\", lineId: 1) { cartId itemCount subtotalCents items } }"),
+                        JString("mutation { applyCouponToCart(cartId: \"...\", couponCode: \"WELCOME10\") { cartId couponCode discountCents totalCents } }"),
+                        JString("mutation { placeOrder(cartId: \"...\", email: \"buyer@example.com\", name: \"Buyer\", address: \"10 Main\", city: \"San Francisco\", region: \"CA\", postalCode: \"94104\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }"),
+                        JString("mutation { generateCustomerToken(email: \"ada@example.com\", password: \"tech123\") { token userId email name } }"),
+                        JString("mutation { subscribeEmailToNewsletter(email: \"user@example.com\") { email status } }")
+                    })
+                }))
         }
 
     pub def executeGraphQlPost(jwtSecret: String): Response \ {Req, Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} = {
         let rawBody = Req.body();
         match GraphQl.parseRequest(rawBody) {
             case Err(msg) =>
-                Json.toResponse(Json.obj(
-                    ("errors", Json.arr(Json.obj(("message", Json.str(msg)) :: Nil) :: Nil)) ::
-                    Nil
-                )) |> Response.withStatus(Status.badRequest())
+                Response.encodeJsonWithStatus(Status.badRequest(), JObject(Map#{
+                    "errors" => JArray(Vector#{JObject(Map#{"message" => JString(msg)})})
+                }))
             case Ok(doc) =>
                 executeDoc(jwtSecret, doc)
         }
@@ -91,10 +89,9 @@ pub mod Features.Api.GraphQlFeature {
     def executeQueryStr(jwtSecret: String, q: String): Response \ {Random, Clock, CatalogStore, InventoryStore, CollectionStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} =
         match GraphQl.parseQuery(q) {
             case Err(msg) =>
-                Json.toResponse(Json.obj(
-                    ("errors", Json.arr(Json.obj(("message", Json.str(msg)) :: Nil) :: Nil)) ::
-                    Nil
-                )) |> Response.withStatus(Status.badRequest())
+                Response.encodeJsonWithStatus(Status.badRequest(), JObject(Map#{
+                    "errors" => JArray(Vector#{JObject(Map#{"message" => JString(msg)})})
+                }))
             case Ok(doc) =>
                 executeDoc(jwtSecret, doc)
         }
@@ -106,19 +103,18 @@ pub mod Features.Api.GraphQlFeature {
         let errs = List.filterMap(r -> match r { case Err(m) => Some(m) case Ok(_) => None }, resolved);
         let pairs = List.filterMap(r -> match r { case Ok(p) => Some(p) case Err(_) => None }, resolved);
         let body = if (List.isEmpty(errs))
-            Json.obj(("data", Json.obj(pairs)) :: Nil)
+            JObject(Map#{"data" => JObject(List.toMap(pairs))})
         else
-            Json.obj(
-                ("data", Json.obj(pairs)) ::
-                ("errors", Json.arr(List.map(m -> Json.obj(("message", Json.str(m)) :: Nil), errs))) ::
-                Nil
-            );
-        Json.toResponse(body)
+            JObject(Map#{
+                "data"   => JObject(List.toMap(pairs)),
+                "errors" => JArray(List.toVector(List.map(m -> JObject(Map#{"message" => JString(m)}), errs)))
+            });
+        Response.encodeJson(body)
     }
 
     def resolveMutationField(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Random, Clock, CatalogStore, InventoryStore, ShippingTaxStore, StoreSettingsStore, StoreViewStore, ModifierStore, CartStore, OrderStore, UserStore} =
         match f#name {
-            case "createEmptyCart"            => Ok(("createEmptyCart", Json.str("gql-${Random.tokenHex(8)}")))
+            case "createEmptyCart"            => Ok(("createEmptyCart", JString("gql-${Random.tokenHex(8)}")))
             case "addSimpleProductsToCart"    => mutAddSimpleProducts(f)
             case "applyCouponToCart"          => mutApplyCoupon(f)
             case "updateCartItems"            => mutUpdateCartItems(f)
@@ -172,14 +168,13 @@ pub mod Features.Api.GraphQlFeature {
             case Some(promo) =>
                 let lines = CartStore.getLines("gql:${cartId}");
                 let sum = Domain.summarizeCheckout(lines, Some(promo), Nil, "pickup", "", "", None, 7500i64, "");
-                let obj = Json.obj(
-                    ("cartId",        Json.str(cartId)) ::
-                    ("couponCode",    Json.str(promo#code)) ::
-                    ("subtotalCents", Json.int64(sum#subtotalCents)) ::
-                    ("discountCents", Json.int64(sum#discountCents)) ::
-                    ("totalCents",    Json.int64(sum#totalCents)) ::
-                    Nil
-                );
+                let obj = JObject(Map#{
+                    "cartId"        => JString(cartId),
+                    "couponCode"    => JString(promo#code),
+                    "subtotalCents" => ToJson.toJson(sum#subtotalCents),
+                    "discountCents" => ToJson.toJson(sum#discountCents),
+                    "totalCents"    => ToJson.toJson(sum#totalCents)
+                });
                 Ok(("applyCouponToCart", GraphQl.projectObject(f#selections, obj)))
         }
     }
@@ -254,14 +249,13 @@ pub mod Features.Api.GraphQlFeature {
                 case Err(_) => Err("Order placement failed")
                 case Ok(ord) =>
                     CartStore.clear(owner);
-                    let obj = Json.obj(
-                        ("orderId",     Json.int64(ord#id)) ::
-                        ("orderNumber", Json.str(ord#orderNumber)) ::
-                        ("status",      Json.str(ord#status)) ::
-                        ("totalCents",  Json.int64(ord#totalCents)) ::
-                        ("accessToken", Json.str(ord#accessToken)) ::
-                        Nil
-                    );
+                    let obj = JObject(Map#{
+                        "orderId"     => ToJson.toJson(ord#id),
+                        "orderNumber" => JString(ord#orderNumber),
+                        "status"      => JString(ord#status),
+                        "totalCents"  => ToJson.toJson(ord#totalCents),
+                        "accessToken" => JString(ord#accessToken)
+                    });
                     Ok(("placeOrder", GraphQl.projectObject(f#selections, obj)))
             }
         }
@@ -279,13 +273,12 @@ pub mod Features.Api.GraphQlFeature {
                     |> Jwt.withIssuedAt(nowSec)
                     |> Jwt.withExpiresAt(nowSec + 86400i64);
                 let tok = Jwt.signHs256(jwtSecret, claims);
-                let obj = Json.obj(
-                    ("token",  Json.str(tok)) ::
-                    ("userId", Json.int64(u#id)) ::
-                    ("email",  Json.str(u#email)) ::
-                    ("name",   Json.str(u#name)) ::
-                    Nil
-                );
+                let obj = JObject(Map#{
+                    "token"  => JString(tok),
+                    "userId" => ToJson.toJson(u#id),
+                    "email"  => JString(u#email),
+                    "name"   => JString(u#name)
+                });
                 Ok(("generateCustomerToken", GraphQl.projectObject(f#selections, obj)))
             case _ =>
                 Err("Invalid customer email or password")
@@ -299,11 +292,10 @@ pub mod Features.Api.GraphQlFeature {
             Err("Valid 'email' is required")
         else {
             let sub = StoreViewStore.subscribeNewsletter(email, name, Random.tokenHex(16));
-            let obj = Json.obj(
-                ("email",  Json.str(sub#email)) ::
-                ("status", Json.str(sub#status)) ::
-                Nil
-            );
+            let obj = JObject(Map#{
+                "email"  => JString(sub#email),
+                "status" => JString(sub#status)
+            });
             Ok(("subscribeEmailToNewsletter", GraphQl.projectObject(f#selections, obj)))
         }
     }
@@ -311,55 +303,51 @@ pub mod Features.Api.GraphQlFeature {
     def buildCartJson(cartId: String, lines: List[CartLine]): Json = {
         let itemCount = List.foldLeft((a, l) -> a + l#quantity, 0, lines);
         let subtotal  = List.foldLeft((a, l) -> a + l#lineTotalCents, 0i64, lines);
-        Json.obj(
-            ("cartId",        Json.str(cartId)) ::
-            ("itemCount",     Json.int(itemCount)) ::
-            ("subtotalCents", Json.int64(subtotal)) ::
-            ("items",         Json.arr(List.map(l -> Json.obj(
-                ("lineId",             Json.int64(l#lineId)) ::
-                ("sku",                Json.str(l#sku)) ::
-                ("name",               Json.str(l#name)) ::
-                ("quantity",           Json.int(l#quantity)) ::
-                ("unitCents",          Json.int64(l#unitCents)) ::
-                ("modifiersSummary",   Json.str(l#modifiersSummary)) ::
-                ("modifierDeltaCents", Json.int64(l#modifierDeltaCents)) ::
-                ("lineTotalCents",     Json.int64(l#lineTotalCents)) ::
-                Nil
-            ), lines))) ::
-            Nil
-        )
+        JObject(Map#{
+            "cartId"        => JString(cartId),
+            "itemCount"     => ToJson.toJson(itemCount),
+            "subtotalCents" => ToJson.toJson(subtotal),
+            "items"         => JArray(List.toVector(List.map(l -> JObject(Map#{
+                "lineId"             => ToJson.toJson(l#lineId),
+                "sku"                => JString(l#sku),
+                "name"               => JString(l#name),
+                "quantity"           => ToJson.toJson(l#quantity),
+                "unitCents"          => ToJson.toJson(l#unitCents),
+                "modifiersSummary"   => JString(l#modifiersSummary),
+                "modifierDeltaCents" => ToJson.toJson(l#modifierDeltaCents),
+                "lineTotalCents"     => ToJson.toJson(l#lineTotalCents)
+            }), lines)))
+        })
     }
 
     def resolveQueryField(jwtSecret: String, f: GqlField): Result[String, (String, Json)] \ {Clock, CatalogStore, InventoryStore, CollectionStore, StoreSettingsStore, StoreViewStore, ProductExtrasStore, PricingRuleStore, ModifierStore, CartStore, OrderStore, UserStore, TransferAndMetaStore, SubscriptionStore, ContentAndAccessStore} =
         match f#name {
             case "storeConfig" =>
                 let s = StoreSettingsStore.getStoreSettings();
-                let obj = Json.obj(
-                    ("storeName",              Json.str(s#storeName)) ::
-                    ("tagline",                Json.str(s#tagline)) ::
-                    ("currencyCode",           Json.str(s#currencyCode)) ::
-                    ("currencySymbol",         Json.str(s#currencySymbol)) ::
-                    ("freeShipThresholdCents", Json.int64(s#freeShipThresholdCents)) ::
-                    ("guestCheckoutEnabled",   Json.bool(s#guestCheckoutEnabled)) ::
-                    ("supportEmail",           Json.str(s#supportEmail)) ::
-                    Nil
-                );
+                let obj = JObject(Map#{
+                    "storeName"              => JString(s#storeName),
+                    "tagline"                => JString(s#tagline),
+                    "currencyCode"           => JString(s#currencyCode),
+                    "currencySymbol"         => JString(s#currencySymbol),
+                    "freeShipThresholdCents" => ToJson.toJson(s#freeShipThresholdCents),
+                    "guestCheckoutEnabled"   => JBool(s#guestCheckoutEnabled),
+                    "supportEmail"           => JString(s#supportEmail)
+                });
                 Ok(("storeConfig", GraphQl.projectObject(f#selections, obj)))
 
             case "storeViews" =>
                 let views = StoreViewStore.listStoreViews(true);
-                let arr = List.map(v -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",             Json.int64(v#id)) ::
-                    ("code",           Json.str(v#code)) ::
-                    ("name",           Json.str(v#name)) ::
-                    ("locale",         Json.str(v#locale)) ::
-                    ("currencyCode",   Json.str(v#currencyCode)) ::
-                    ("currencySymbol", Json.str(v#currencySymbol)) ::
-                    ("rateBps",        Json.int64(v#rateBps)) ::
-                    ("isDefault",      Json.bool(v#isDefault)) ::
-                    Nil
-                )), views);
-                Ok(("storeViews", Json.arr(arr)))
+                let arr = List.map(v -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"             => ToJson.toJson(v#id),
+                    "code"           => JString(v#code),
+                    "name"           => JString(v#name),
+                    "locale"         => JString(v#locale),
+                    "currencyCode"   => JString(v#currencyCode),
+                    "currencySymbol" => JString(v#currencySymbol),
+                    "rateBps"        => ToJson.toJson(v#rateBps),
+                    "isDefault"      => JBool(v#isDefault)
+                })), views);
+                Ok(("storeViews", JArray(List.toVector(arr))))
 
             case "products" =>
                 let searchOpt = Map.get("search", f#args) |> Option.filter(s -> not String.isEmpty(String.trim(s)));
@@ -377,12 +365,12 @@ pub mod Features.Api.GraphQlFeature {
                     let obj = productGqlObj(p, meta#productType, meta#taxClass);
                     GraphQl.projectObject(f#selections, obj)
                 }, Page.items(pg));
-                Ok(("products", Json.arr(items)))
+                Ok(("products", JArray(List.toVector(items))))
 
             case "product" =>
                 let slug = Map.get("slug", f#args) |> Option.getWithDefault("");
                 match CatalogStore.findBySlug(slug) {
-                    case None => Ok(("product", Json.JNull))
+                    case None => Ok(("product", JNull))
                     case Some(p) =>
                         let meta = ProductExtrasStore.getProductMeta(p#id);
                         let attrs = ProductExtrasStore.listAttributes(p#id);
@@ -392,66 +380,65 @@ pub mod Features.Api.GraphQlFeature {
                         let mods  = ModifierStore.listModifierGroupsForProduct(p#id);
                         let mfs   = TransferAndMetaStore.listMetafields("product", p#id, true);
                         let plans = SubscriptionStore.listSellingPlans(true);
-                        let obj = Json.obj(
-                            ("id",          Json.int64(p#id)) ::
-                            ("sku",         Json.str(p#sku)) ::
-                            ("slug",        Json.str(p#slug)) ::
-                            ("name",        Json.str(p#name)) ::
-                            ("category",    Json.str(p#category)) ::
-                            ("vendor",      Json.str(p#vendor)) ::
-                            ("description", Json.str(p#description)) ::
-                            ("priceCents",  Json.int64(p#priceCents)) ::
-                            ("stock",       Json.int(p#stock)) ::
-                            ("productType", Json.str(meta#productType)) ::
-                            ("taxClass",    Json.str(meta#taxClass)) ::
-                            ("variants",    Json.arr(List.map(Domain.variantToJson, vars))) ::
-                            ("attributes",  Json.arr(List.map(a -> Json.obj(
-                                ("code",  Json.str(a#attrCode)) ::
-                                ("label", Json.str(a#attrLabel)) ::
-                                ("value", Json.str(a#attrValue)) :: Nil
-                            ), attrs))) ::
-                            ("metafields",  Json.arr(List.map(m -> Json.obj(
-                                ("namespace", Json.str(m#namespace)) ::
-                                ("key",       Json.str(m#fieldKey)) ::
-                                ("type",      Json.str(m#valueType)) ::
-                                ("value",     Json.str(m#fieldValue)) :: Nil
-                            ), mfs))) ::
-                            ("sellingPlans", Json.arr(List.map(sp -> Json.obj(
-                                ("id",            Json.int64(sp#id)) ::
-                                ("name",          Json.str(sp#name)) ::
-                                ("intervalUnit",  Json.str(sp#intervalUnit)) ::
-                                ("intervalCount", Json.int(sp#intervalCount)) ::
-                                ("discountPct",   Json.int(sp#discountPct)) :: Nil
-                            ), plans))) ::
-                            ("tierPrices",  Json.arr(List.map(t -> Json.obj(
-                                ("minQty",         Json.int(t#minQty)) ::
-                                ("unitPriceCents", Json.int64(t#unitPriceCents)) :: Nil
-                            ), tiers))) ::
-                            ("modifierGroups", Json.arr(List.map(pair -> {
+                        let obj = JObject(Map#{
+                            "id"          => ToJson.toJson(p#id),
+                            "sku"         => JString(p#sku),
+                            "slug"        => JString(p#slug),
+                            "name"        => JString(p#name),
+                            "category"    => JString(p#category),
+                            "vendor"      => JString(p#vendor),
+                            "description" => JString(p#description),
+                            "priceCents"  => ToJson.toJson(p#priceCents),
+                            "stock"       => ToJson.toJson(p#stock),
+                            "productType" => JString(meta#productType),
+                            "taxClass"    => JString(meta#taxClass),
+                            "variants"    => JArray(List.toVector(List.map(Domain.variantToJson, vars))),
+                            "attributes"  => JArray(List.toVector(List.map(a -> JObject(Map#{
+                                "code"  => JString(a#attrCode),
+                                "label" => JString(a#attrLabel),
+                                "value" => JString(a#attrValue)
+                            }), attrs))),
+                            "metafields"  => JArray(List.toVector(List.map(m -> JObject(Map#{
+                                "namespace" => JString(m#namespace),
+                                "key"       => JString(m#fieldKey),
+                                "type"      => JString(m#valueType),
+                                "value"     => JString(m#fieldValue)
+                            }), mfs))),
+                            "sellingPlans" => JArray(List.toVector(List.map(sp -> JObject(Map#{
+                                "id"            => ToJson.toJson(sp#id),
+                                "name"          => JString(sp#name),
+                                "intervalUnit"  => JString(sp#intervalUnit),
+                                "intervalCount" => ToJson.toJson(sp#intervalCount),
+                                "discountPct"   => ToJson.toJson(sp#discountPct)
+                            }), plans))),
+                            "tierPrices"  => JArray(List.toVector(List.map(t -> JObject(Map#{
+                                "minQty"         => ToJson.toJson(t#minQty),
+                                "unitPriceCents" => ToJson.toJson(t#unitPriceCents)
+                            }), tiers))),
+                            "modifierGroups" => JArray(List.toVector(List.map(pair -> {
                                 let (grp, opts) = pair;
-                                Json.obj(
-                                    ("id",            Json.int64(grp#id)) ::
-                                    ("name",          Json.str(grp#name)) ::
-                                    ("selectionType", Json.str(grp#selectionType)) ::
-                                    ("required",      Json.bool(grp#required)) ::
-                                    ("minSelect",     Json.int(grp#minSelect)) ::
-                                    ("maxSelect",     Json.int(grp#maxSelect)) ::
-                                    ("options",       Json.arr(List.map(o -> Json.obj(
-                                        ("id",              Json.int64(o#id)) ::
-                                        ("name",            Json.str(o#name)) ::
-                                        ("skuSuffix",       Json.str(o#skuSuffix)) ::
-                                        ("priceDeltaCents", Json.int64(o#priceDeltaCents)) ::
-                                        ("isDefault",       Json.bool(o#isDefault)) :: Nil
-                                    ), opts))) :: Nil
-                                )
-                            }, mods))) ::
-                            ("downloadableLinks", Json.arr(List.map(d -> Json.obj(
-                                ("id",           Json.int64(d#id)) ::
-                                ("title",        Json.str(d#title)) ::
-                                ("maxDownloads", Json.int(d#maxDownloads)) :: Nil
-                            ), dls))) ::
-                            Nil
-                        );
+                                JObject(Map#{
+                                    "id"            => ToJson.toJson(grp#id),
+                                    "name"          => JString(grp#name),
+                                    "selectionType" => JString(grp#selectionType),
+                                    "required"      => JBool(grp#required),
+                                    "minSelect"     => ToJson.toJson(grp#minSelect),
+                                    "maxSelect"     => ToJson.toJson(grp#maxSelect),
+                                    "options"       => JArray(List.toVector(List.map(o -> JObject(Map#{
+                                        "id"              => ToJson.toJson(o#id),
+                                        "name"            => JString(o#name),
+                                        "skuSuffix"       => JString(o#skuSuffix),
+                                        "priceDeltaCents" => ToJson.toJson(o#priceDeltaCents),
+                                        "isDefault"       => JBool(o#isDefault)
+                                    }), opts)))
+                                })
+                            }, mods))),
+                            "downloadableLinks" => JArray(List.toVector(List.map(d -> JObject(Map#{
+                                "id"           => ToJson.toJson(d#id),
+                                "title"        => JString(d#title),
+                                "maxDownloads" => ToJson.toJson(d#maxDownloads)
+                            }), dls)))
+                        });
                         Ok(("product", GraphQl.projectObject(f#selections, obj)))
                 }
 
@@ -462,20 +449,19 @@ pub mod Features.Api.GraphQlFeature {
 
             case "categories" =>
                 let cats = CatalogStore.listCategories();
-                let arr = List.map(c -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",          Json.int64(c#id)) ::
-                    ("slug",        Json.str(c#slug)) ::
-                    ("name",        Json.str(c#name)) ::
-                    ("parentId",    match c#parentId { case Some(pid) => Json.int64(pid) case None => Json.JNull }) ::
-                    ("description", Json.str(c#description)) ::
-                    Nil
-                )), cats);
-                Ok(("categories", Json.arr(arr)))
+                let arr = List.map(c -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"          => ToJson.toJson(c#id),
+                    "slug"        => JString(c#slug),
+                    "name"        => JString(c#name),
+                    "parentId"    => ToJson.toJson(c#parentId),
+                    "description" => JString(c#description)
+                })), cats);
+                Ok(("categories", JArray(List.toVector(arr))))
 
             case "collections" =>
                 let cols = CollectionStore.listCollections();
                 let arr = List.map(c -> GraphQl.projectObject(f#selections, Domain.collectionToJson(c)), cols);
-                Ok(("collections", Json.arr(arr)))
+                Ok(("collections", JArray(List.toVector(arr))))
 
             case "cmsBlocks" =>
                 let all = match Map.get("identifier", f#args) {
@@ -484,41 +470,38 @@ pub mod Features.Api.GraphQlFeature {
                     case _ =>
                         StoreViewStore.listCmsBlocks(true)
                 };
-                let arr = List.map(b -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",         Json.int64(b#id)) ::
-                    ("identifier", Json.str(b#identifier)) ::
-                    ("title",      Json.str(b#title)) ::
-                    ("content",    Json.str(b#content)) ::
-                    Nil
-                )), all);
-                Ok(("cmsBlocks", Json.arr(arr)))
+                let arr = List.map(b -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"         => ToJson.toJson(b#id),
+                    "identifier" => JString(b#identifier),
+                    "title"      => JString(b#title),
+                    "content"    => JString(b#content)
+                })), all);
+                Ok(("cmsBlocks", JArray(List.toVector(arr))))
 
             case "cmsPage" =>
                 let handle = Map.get("handle", f#args) |> Option.getWithDefault("");
                 match StoreSettingsStore.findCmsPage(handle) |> Option.filter(p -> p#published) {
-                    case None => Ok(("cmsPage", Json.JNull))
+                    case None => Ok(("cmsPage", JNull))
                     case Some(pg) =>
-                        let obj = Json.obj(
-                            ("id",        Json.int64(pg#id)) ::
-                            ("handle",    Json.str(pg#handle)) ::
-                            ("title",     Json.str(pg#title)) ::
-                            ("body",      Json.str(pg#body)) ::
-                            ("updatedAt", Json.str(pg#updatedAt)) ::
-                            Nil
-                        );
+                        let obj = JObject(Map#{
+                            "id"        => ToJson.toJson(pg#id),
+                            "handle"    => JString(pg#handle),
+                            "title"     => JString(pg#title),
+                            "body"      => JString(pg#body),
+                            "updatedAt" => JString(pg#updatedAt)
+                        });
                         Ok(("cmsPage", GraphQl.projectObject(f#selections, obj)))
                 }
 
             case "searchTerms" =>
                 let terms = StoreViewStore.listSearchTerms();
-                let arr = List.map(t -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("queryText",   Json.str(t#queryText)) ::
-                    ("synonymFor",  Json.str(t#synonymFor)) ::
-                    ("redirectUrl", Json.str(t#redirectUrl)) ::
-                    ("hits",        Json.int(t#hits)) ::
-                    Nil
-                )), terms);
-                Ok(("searchTerms", Json.arr(arr)))
+                let arr = List.map(t -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "queryText"   => JString(t#queryText),
+                    "synonymFor"  => JString(t#synonymFor),
+                    "redirectUrl" => JString(t#redirectUrl),
+                    "hits"        => ToJson.toJson(t#hits)
+                })), terms);
+                Ok(("searchTerms", JArray(List.toVector(arr))))
 
             case "customer" =>
                 let tok = Map.get("token", f#args) |> Option.getWithDefault("");
@@ -530,20 +513,18 @@ pub mod Features.Api.GraphQlFeature {
                             case None => Err("Customer not found")
                             case Some(u) =>
                                 let orders = OrderStore.listOrdersForUser(u#id);
-                                let obj = Json.obj(
-                                    ("id",     Json.int64(u#id)) ::
-                                    ("email",  Json.str(u#email)) ::
-                                    ("name",   Json.str(u#name)) ::
-                                    ("role",   Json.str(u#role)) ::
-                                    ("orders", Json.arr(List.map(o -> Json.obj(
-                                        ("id",          Json.int64(o#id)) ::
-                                        ("orderNumber", Json.str(o#orderNumber)) ::
-                                        ("status",      Json.str(o#status)) ::
-                                        ("totalCents",  Json.int64(o#totalCents)) ::
-                                        Nil
-                                    ), orders))) ::
-                                    Nil
-                                );
+                                let obj = JObject(Map#{
+                                    "id"     => ToJson.toJson(u#id),
+                                    "email"  => JString(u#email),
+                                    "name"   => JString(u#name),
+                                    "role"   => JString(u#role),
+                                    "orders" => JArray(List.toVector(List.map(o -> JObject(Map#{
+                                        "id"          => ToJson.toJson(o#id),
+                                        "orderNumber" => JString(o#orderNumber),
+                                        "status"      => JString(o#status),
+                                        "totalCents"  => ToJson.toJson(o#totalCents)
+                                    }), orders)))
+                                });
                                 Ok(("customer", GraphQl.projectObject(f#selections, obj)))
                         }
                 }
@@ -558,86 +539,85 @@ pub mod Features.Api.GraphQlFeature {
             case "metaobjects" =>
                 let tcOpt = Map.get("type", f#args) |> Option.filter(s -> not String.isEmpty(String.trim(s)));
                 let entries = TransferAndMetaStore.listMetaobjectEntries(tcOpt, true);
-                let arr = List.map(e -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",         Json.int64(e#id)) ::
-                    ("typeCode",   Json.str(e#typeCode)) ::
-                    ("handle",     Json.str(e#handle)) ::
-                    ("fieldsJson", Json.str(e#fieldsJson)) :: Nil
-                )), entries);
-                Ok(("metaobjects", Json.arr(arr)))
+                let arr = List.map(e -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"         => ToJson.toJson(e#id),
+                    "typeCode"   => JString(e#typeCode),
+                    "handle"     => JString(e#handle),
+                    "fieldsJson" => JString(e#fieldsJson)
+                })), entries);
+                Ok(("metaobjects", JArray(List.toVector(arr))))
 
             case "sellingPlans" =>
                 let plans = SubscriptionStore.listSellingPlans(true);
-                let arr = List.map(sp -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",            Json.int64(sp#id)) ::
-                    ("name",          Json.str(sp#name)) ::
-                    ("intervalUnit",  Json.str(sp#intervalUnit)) ::
-                    ("intervalCount", Json.int(sp#intervalCount)) ::
-                    ("discountPct",   Json.int(sp#discountPct)) :: Nil
-                )), plans);
-                Ok(("sellingPlans", Json.arr(arr)))
+                let arr = List.map(sp -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"            => ToJson.toJson(sp#id),
+                    "name"          => JString(sp#name),
+                    "intervalUnit"  => JString(sp#intervalUnit),
+                    "intervalCount" => ToJson.toJson(sp#intervalCount),
+                    "discountPct"   => ToJson.toJson(sp#discountPct)
+                })), plans);
+                Ok(("sellingPlans", JArray(List.toVector(arr))))
 
             case "blogArticles" =>
                 let arts = ContentAndAccessStore.listBlogArticles(false);
-                let arr = List.map(a -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",      Json.int64(a#id)) ::
-                    ("slug",    Json.str(a#slug)) ::
-                    ("title",   Json.str(a#title)) ::
-                    ("author",  Json.str(a#author)) ::
-                    ("tags",    Json.str(a#tags)) ::
-                    ("excerpt", Json.str(a#excerpt)) :: Nil
-                )), arts);
-                Ok(("blogArticles", Json.arr(arr)))
+                let arr = List.map(a -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"      => ToJson.toJson(a#id),
+                    "slug"    => JString(a#slug),
+                    "title"   => JString(a#title),
+                    "author"  => JString(a#author),
+                    "tags"    => JString(a#tags),
+                    "excerpt" => JString(a#excerpt)
+                })), arts);
+                Ok(("blogArticles", JArray(List.toVector(arr))))
 
             case "menus" =>
                 let locOpt = Map.get("location", f#args) |> Option.filter(s -> not String.isEmpty(String.trim(s)));
                 let items = ContentAndAccessStore.listNavMenuItems(locOpt);
-                let arr = List.map(m -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("id",       Json.int64(m#id)) ::
-                    ("location", Json.str(m#location)) ::
-                    ("label",    Json.str(m#label)) ::
-                    ("url",      Json.str(m#url)) ::
-                    ("position", Json.int(m#position)) :: Nil
-                )), items);
-                Ok(("menus", Json.arr(arr)))
+                let arr = List.map(m -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "id"       => ToJson.toJson(m#id),
+                    "location" => JString(m#location),
+                    "label"    => JString(m#label),
+                    "url"      => JString(m#url),
+                    "position" => ToJson.toJson(m#position)
+                })), items);
+                Ok(("menus", JArray(List.toVector(arr))))
 
             case "policies" =>
                 let pols = ContentAndAccessStore.listPolicies();
-                let arr = List.map(p -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("kind",  Json.str(p#kind)) ::
-                    ("title", Json.str(p#title)) ::
-                    ("body",  Json.str(p#body)) :: Nil
-                )), pols);
-                Ok(("policies", Json.arr(arr)))
+                let arr = List.map(p -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "kind"  => JString(p#kind),
+                    "title" => JString(p#title),
+                    "body"  => JString(p#body)
+                })), pols);
+                Ok(("policies", JArray(List.toVector(arr))))
 
             case "markets" =>
                 let mkts = ContentAndAccessStore.listMarkets();
-                let arr = List.map(m -> GraphQl.projectObject(f#selections, Json.obj(
-                    ("storeViewCode", Json.str(m#storeViewCode)) ::
-                    ("countriesCsv",  Json.str(m#countriesCsv)) ::
-                    ("taxInclusive",  Json.bool(m#taxInclusive)) ::
-                    ("dutyRateBps",   Json.int64(m#dutyRateBps)) :: Nil
-                )), mkts);
-                Ok(("markets", Json.arr(arr)))
+                let arr = List.map(m -> GraphQl.projectObject(f#selections, JObject(Map#{
+                    "storeViewCode" => JString(m#storeViewCode),
+                    "countriesCsv"  => JString(m#countriesCsv),
+                    "taxInclusive"  => JBool(m#taxInclusive),
+                    "dutyRateBps"   => ToJson.toJson(m#dutyRateBps)
+                })), mkts);
+                Ok(("markets", JArray(List.toVector(arr))))
 
             case unknown =>
                 Err("Unknown GraphQL field '${unknown}'")
         }
 
     def productGqlObj(p: Product, productType: String, taxClass: String): Json =
-        Json.obj(
-            ("id",          Json.int64(p#id)) ::
-            ("sku",         Json.str(p#sku)) ::
-            ("slug",        Json.str(p#slug)) ::
-            ("name",        Json.str(p#name)) ::
-            ("category",    Json.str(p#category)) ::
-            ("vendor",      Json.str(p#vendor)) ::
-            ("status",      Json.str(p#status)) ::
-            ("description", Json.str(p#description)) ::
-            ("priceCents",  Json.int64(p#priceCents)) ::
-            ("stock",       Json.int(p#stock)) ::
-            ("productType", Json.str(productType)) ::
-            ("taxClass",    Json.str(taxClass)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"          => ToJson.toJson(p#id),
+            "sku"         => JString(p#sku),
+            "slug"        => JString(p#slug),
+            "name"        => JString(p#name),
+            "category"    => JString(p#category),
+            "vendor"      => JString(p#vendor),
+            "status"      => JString(p#status),
+            "description" => JString(p#description),
+            "priceCents"  => ToJson.toJson(p#priceCents),
+            "stock"       => ToJson.toJson(p#stock),
+            "productType" => JString(productType),
+            "taxClass"    => JString(taxClass)
+        })
 }

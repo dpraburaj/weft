@@ -6,7 +6,8 @@ mod TestTestingHelpers {
     use Weft.Db
     use Weft.Db.Sqlite
     use Weft.DbError
-    use Weft.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JObject, JString}
     use Weft.Middleware
     use Weft.Random
     use Weft.Req
@@ -71,9 +72,9 @@ mod TestTestingHelpers {
             |> Router.get("/redir", () -> Response.seeOther("/orders/42"))
             |> Router.get("/hx-redir", () -> Response.ok("ok") |> Response.withHeader("HX-Redirect", "/done"))
             |> Router.get("/json", () ->
-                Json.obj(("status", Json.str("ok")) :: ("items", Json.arr(Json.str("a") :: Json.str("b") :: Nil)) :: Nil)
+                JObject(Map#{"status" => JString("ok"), "items" => JArray(Vector#{JString("a"), JString("b")})})
             )
-            |> Router.get("/tags", () -> Json.arr(Json.str("x") :: Json.str("y") :: Nil))
+            |> Router.get("/tags", () -> JArray(Vector#{JString("x"), JString("y")}))
             |> Router.toApp
             |> Middleware.errorJson;
 
@@ -100,8 +101,8 @@ mod TestTestingHelpers {
             TestAssert.headerAbsent("X-Nonexistent", rHxRedir);
 
             let rJson = TestSession.getJson("/json", app, s);
-            TestAssert.jsonField("status", Json.str("ok"), rJson);
-            assertTrue(Option.nonEmpty(Json.getField("items", TestAssert.json(rJson))));
+            TestAssert.jsonField("status", JString("ok"), rJson);
+            assertTrue(Result.isOk(FromJson.getAtKey("items", TestAssert.json(rJson))));
 
             let tags: List[String] = TestAssert.decodeJson(TestSession.getJson("/tags", app, s));
             assertEq(expected = "x" :: "y" :: Nil, tags)

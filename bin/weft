@@ -389,7 +389,9 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
 
     # Notes domain model
     files["src/Features/Notes/Note.flix"] = """pub mod Features.Notes.Note {
-    use weft::Weft.Json
+    use Util.Json.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Validate
 
     pub type alias Note = {
@@ -411,12 +413,11 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
     }
 
     pub def toJson(n: Note): Json =
-        Json.obj(
-            ("id",    Json.int64(n#id)) ::
-            ("title", Json.str(n#title)) ::
-            ("body",  Json.str(n#body)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"    => ToJson.toJson(n#id),
+            "title" => JString(n#title),
+            "body"  => JString(n#body)
+        })
 }
 """
 
@@ -598,10 +599,13 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
         files["src/Features/Notes/NoteRoutes.flix"] = """pub mod Features.Notes.NoteRoutes {
     use Features.Notes.Note
     use Features.Notes.NoteStore
+    use Util.Json.FromJson
+    use Util.Json.Json
+    use Util.Json.Json.{JArray, JObject}
+    use Util.Json.ToJson
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
     use weft::Weft.IntoResponse.WithStatus
-    use weft::Weft.Json
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
@@ -611,11 +615,10 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
 
     def listNotes(): Json \\ NoteStore = {
         let notes = NoteStore.listNotes();
-        Json.obj(
-            ("count", Json.int(List.length(notes))) ::
-            ("notes", Json.arr(List.map(Note.toJson, notes))) ::
-            Nil
-        )
+        JObject(Map#{
+            "count" => ToJson.toJson(List.length(notes)),
+            "notes" => JArray(List.toVector(List.map(Note.toJson, notes)))
+        })
     }
 
     def getNote(): Json \\ {Req, HttpError, NoteStore} = {
@@ -629,8 +632,8 @@ def generate_vertical(spec: ProjectSpec) -> Dict[str, str]:
         let payload = Req.jsonBody();
         let input = Validate.orFail(() ->
             Note.validateCreate(
-                Option.flatMap(Json.asString, Json.getField("title", payload)),
-                Option.flatMap(Json.asString, Json.getField("body", payload))
+                Result.toOption(FromJson.decodeAtKey("title", payload)),
+                Result.toOption(FromJson.decodeAtKey("body", payload))
             )
         );
         let created = NoteStore.createNote(input);
@@ -1076,12 +1079,12 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
             let rHealth = TestClient.get("/healthz", app);
             let rCreate = TestClient.postJson(
                 "/api/notes",
-                Json.obj(("title", Json.str("Hello Weft")) :: ("body", Json.str("Pure algebraic effects!")) :: Nil),
+                JObject(Map#{"title" => JString("Hello Weft"), "body" => JString("Pure algebraic effects!")}),
                 app
             );
             let rBad = TestClient.postJson(
                 "/api/notes",
-                Json.obj(("title", Json.str("")) :: Nil),
+                JObject(Map#{"title" => JString("")}),
                 app
             );
             let rList = TestClient.get("/api/notes", app);
@@ -1127,7 +1130,7 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
     }"""
 
     spec_create_call = (
-        'TestSession.postJson("/api/notes", Json.obj(("title", Json.str("Verified Spec")) :: ("body", Json.str("Live")) :: Nil), app, sess)'
+        'TestSession.postJson("/api/notes", JObject(Map#{"title" => JString("Verified Spec"), "body" => JString("Live")}), app, sess)'
         if spec.ui == "api"
         else 'TestSession.postForm("/notes", ("title", "Verified Spec") :: ("body", "Live") :: Nil, app, sess)'
     )
@@ -1160,8 +1163,8 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
     use Assert.assertEq
     use Assert.assertTrue
     use Features.Notes.NoteStore
+    use Util.Json.Json.{{JObject, JString}}
     use weft::Weft.Health
-    use weft::Weft.Json
     use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Random
@@ -1449,10 +1452,13 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     use Domain.Model.Note.Note
     use Domain.Ports.NoteRepository
     use Domain.Services.NoteService
+    use Util.Json.FromJson
+    use Util.Json.Json
+    use Util.Json.Json.{JArray, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
     use weft::Weft.IntoResponse.WithStatus
-    use weft::Weft.Json
     use weft::Weft.Req
     use weft::Weft.Response
     use weft::Weft.Router
@@ -1460,20 +1466,18 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     use weft::Weft.ValidationError
 
     def noteToJson(n: Note): Json =
-        Json.obj(
-            ("id",    Json.int64(n#id)) ::
-            ("title", Json.str(n#title)) ::
-            ("body",  Json.str(n#body)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"    => ToJson.toJson(n#id),
+            "title" => JString(n#title),
+            "body"  => JString(n#body)
+        })
 
     def handleList(): Json \\ NoteRepository = {
         let notes = NoteService.listAll();
-        Json.obj(
-            ("count", Json.int(List.length(notes))) ::
-            ("notes", Json.arr(List.map(noteToJson, notes))) ::
-            Nil
-        )
+        JObject(Map#{
+            "count" => ToJson.toJson(List.length(notes)),
+            "notes" => JArray(List.toVector(List.map(noteToJson, notes)))
+        })
     }
 
     def handleGet(): Json \\ {Req, HttpError, NoteRepository} = {
@@ -1486,8 +1490,8 @@ def generate_hexagonal(spec: ProjectSpec) -> Dict[str, str]:
     def handleCreate(): WithStatus[Json] \\ {Req, HttpError, ValidationError, NoteRepository} = {
         let payload = Req.jsonBody();
         let res = NoteService.create(
-            Option.flatMap(Json.asString, Json.getField("title", payload)),
-            Option.flatMap(Json.asString, Json.getField("body", payload))
+            Result.toOption(FromJson.decodeAtKey("title", payload)),
+            Result.toOption(FromJson.decodeAtKey("body", payload))
         );
         match res {
             case Ok(created) => IntoResponse.withStatus(Status.created(), noteToJson(created))
@@ -1963,7 +1967,7 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
             let rHealth = TestClient.get("/healthz", app);
             let rCreate = TestClient.postJson(
                 "/api/notes",
-                Json.obj(("title", Json.str("From HTTP")) :: ("body", Json.str("Clean ports")) :: Nil),
+                JObject(Map#{"title" => JString("From HTTP"), "body" => JString("Clean ports")}),
                 app
             );
             let rList = TestClient.get("/api/notes", app);
@@ -2003,7 +2007,7 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
     }"""
 
     spec_create_call = (
-        'TestSession.postJson("/api/notes", Json.obj(("title", Json.str("Verified Spec")) :: ("body", Json.str("Hexagonal")) :: Nil), app, sess)'
+        'TestSession.postJson("/api/notes", JObject(Map#{"title" => JString("Verified Spec"), "body" => JString("Hexagonal")}), app, sess)'
         if spec.ui == "api"
         else 'TestSession.postForm("/notes", ("title", "Verified Spec") :: ("body", "Hexagonal") :: Nil, app, sess)'
     )
@@ -2037,8 +2041,8 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
     use Adapters.Outbound.Memory.InMemoryNoteRepository
     use Assert.assertEq
     use Assert.assertTrue
+    use Util.Json.Json.{{JObject, JString}}
     use weft::Weft.Health
-    use weft::Weft.Json
     use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Random
@@ -2114,9 +2118,12 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
 """
 
     if spec.ui == "api":
-        ui_imports = """    use weft::Weft.Cors
+        ui_imports = """    use Util.Json.FromJson
+    use Util.Json.Json
+    use Util.Json.Json.{JArray, JObject, JString}
+    use Util.Json.ToJson
+    use weft::Weft.Cors
     use weft::Weft.IntoResponse
-    use weft::Weft.Json
     use weft::Weft.OpenApi
     use weft::Weft.Response
     use weft::Weft.Status
@@ -2124,19 +2131,19 @@ def generate_minimal(spec: ProjectSpec) -> Dict[str, str]:
     use weft::Weft.ValidationError
 """
         routes_block = f"""    def noteToJson(n: Note): Json =
-        Json.obj(("id", Json.int64(n#id)) :: ("title", Json.str(n#title)) :: ("body", Json.str(n#body)) :: Nil)
+        JObject(Map#{{"id" => ToJson.toJson(n#id), "title" => JString(n#title), "body" => JString(n#body)}})
 
     pub def buildRouter(checks: Health[ef]): Router[(ef - Abort) + {{Req, HttpError, ValidationError, NoteStore, Metrics, Clock}}] = {{
         let api = Router.empty()
             |> Router.get("/api/notes", () -> {{
                 let notes = NoteStore.listNotes();
-                Json.obj(("count", Json.int(List.length(notes))) :: ("notes", Json.arr(List.map(noteToJson, notes))) :: Nil)
+                JObject(Map#{{"count" => ToJson.toJson(List.length(notes)), "notes" => JArray(List.toVector(List.map(noteToJson, notes)))}})
             }})
             |> Router.post("/api/notes", () -> {{
                 let payload = Req.jsonBody();
                 let (title, body) = Validate.orFail(() -> {{
-                    let t = Validate.requireNonEmpty("title", Option.flatMap(Json.asString, Json.getField("title", payload)));
-                    let b = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("body", payload))) |> String.trim;
+                    let t = Validate.requireNonEmpty("title", Result.toOption(FromJson.decodeAtKey("title", payload)));
+                    let b = Option.getWithDefault("", Result.toOption(FromJson.decodeAtKey("body", payload))) |> String.trim;
                     (t, b)
                 }});
                 IntoResponse.withStatus(Status.created(), noteToJson(NoteStore.createNote(title, body)))
@@ -2580,7 +2587,7 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
         let app = App.buildApp(Health.empty());
         let (((healthRes, createRes, listRes), _spans), _logs) = run {
             let rHealth = TestClient.get("/healthz", app);
-            let rCreate = TestClient.postJson("/api/notes", Json.obj(("title", Json.str("Minimal")) :: Nil), app);
+            let rCreate = TestClient.postJson("/api/notes", JObject(Map#{"title" => JString("Minimal")}), app);
             let rList = TestClient.get("/api/notes", app);
             (rHealth, rCreate, rList)
         } with App.runNoteStorePure(Nil)
@@ -2616,7 +2623,7 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
     }"""
 
     spec_create_call = (
-        'TestSession.postJson("/api/notes", Json.obj(("title", Json.str("Verified Spec")) :: Nil), app, sess)'
+        'TestSession.postJson("/api/notes", JObject(Map#{"title" => JString("Verified Spec")}), app, sess)'
         if spec.ui == "api"
         else 'TestSession.postForm("/notes", ("title", "Verified Spec") :: Nil, app, sess)'
     )
@@ -2648,8 +2655,8 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
     return f"""mod TestApp {{
     use Assert.assertEq
     use Assert.assertTrue
+    use Util.Json.Json.{{JObject, JString}}
     use weft::Weft.Health
-    use weft::Weft.Json
     use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Random

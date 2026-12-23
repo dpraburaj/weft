@@ -1,9 +1,11 @@
 pub mod Weft.OAuth2 {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.JArray
     use Weft.Body
     use Weft.Cache
     use Weft.Crypto
     use Weft.HttpClient
-    use Weft.Json
     use Weft.Jwt
     use Weft.Jwt.JwtClaims
     use Weft.OAuth2
@@ -290,16 +292,16 @@ pub mod Weft.OAuth2 {
                     match HttpClient.resParseJson(resp) {
                         case Err(e) => Err("Invalid OAuth2 token JSON: ${e}")
                         case Ok(j) =>
-                            match Option.flatMap(Json.asString, Json.getField("access_token", j)) {
+                            match (Result.toOption(FromJson.decodeAtKey("access_token", j)): Option[String]) {
                                 case None => Err("OAuth2 token response missing 'access_token'")
                                 case Some(tok) =>
                                     Ok(OAuth2Token.OAuth2Token({
                                         accessToken  = tok,
-                                        tokenType    = Option.getWithDefault("Bearer", Option.flatMap(Json.asString, Json.getField("token_type", j))),
-                                        expiresInSec = Option.flatMap(Json.asInt64, Json.getField("expires_in", j)),
-                                        refreshToken = Option.flatMap(Json.asString, Json.getField("refresh_token", j)),
-                                        idToken      = Option.flatMap(Json.asString, Json.getField("id_token", j)),
-                                        scope        = Option.flatMap(Json.asString, Json.getField("scope", j)),
+                                        tokenType    = Option.getWithDefault("Bearer", Result.toOption(FromJson.decodeAtKey("token_type", j))),
+                                        expiresInSec = Result.toOption(FromJson.decodeAtKey("expires_in", j)),
+                                        refreshToken = Result.toOption(FromJson.decodeAtKey("refresh_token", j)),
+                                        idToken      = Result.toOption(FromJson.decodeAtKey("id_token", j)),
+                                        scope        = Result.toOption(FromJson.decodeAtKey("scope", j)),
                                         raw          = j
                                     }))
                             }
@@ -324,7 +326,7 @@ pub mod Weft.OAuth2 {
                         if (not HttpClient.resIsSuccess(resp))
                             Err("OAuth2 userinfo returned HTTP ${HttpClient.resStatus(resp)}: ${HttpClient.resBody(resp)}")
                         else
-                            HttpClient.resParseJson(resp)
+                            Result.mapErr(e -> "${e}", HttpClient.resParseJson(resp))
                 }
         }
     }
@@ -383,9 +385,9 @@ pub mod Weft.OAuth2 {
                     case Err(e) => Err("OIDC ID token verification failed: ${e}")
                     case Ok(claims) =>
                         let payload = Jwt.rawJson(claims);
-                        let azpOk = match Json.getField("aud", payload) {
-                            case Some(Json.JArray(auds)) if List.length(auds) > 1 =>
-                                Option.flatMap(Json.asString, Json.getField("azp", payload)) == Some(c#clientId)
+                        let azpOk = match FromJson.getAtKey("aud", payload) {
+                            case Ok(JArray(auds)) if Vector.length(auds) > 1 =>
+                                Result.toOption(FromJson.decodeAtKey("azp", payload)) == Some(c#clientId)
                             case _ =>
                                 true
                         };

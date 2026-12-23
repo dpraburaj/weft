@@ -1,9 +1,11 @@
 pub mod Weft.Db.ConnectionPool {
     use Weft.Db.ConnectionPool
+    use Util.Json
+    use Util.Json.Json.{JBool, JObject}
+    use Util.Json.ToJson
     use Weft.Db.ConnectionPool.PoolConfig
     use Weft.Db.ConnectionPool.PoolStats
     use Weft.DbError.Kind
-    use Weft.Json
 
     import java.util.Objects
     import java.lang.Exception
@@ -194,14 +196,13 @@ pub mod Weft.Db.ConnectionPool {
     pub def isClosed(s: PoolStats): Bool             = let PoolStats.PoolStats(r) = s; r#closed
 
     pub def statsToJson(s: PoolStats): Json =
-        Json.obj(
-            ("maxConnections",    Json.int(statsMaxConnections(s))) ::
-            ("activeConnections", Json.int(activeConnections(s))) ::
-            ("idleConnections",   Json.int(idleConnections(s))) ::
-            ("totalCreated",      Json.int64(totalCreated(s))) ::
-            ("closed",            Json.bool(isClosed(s))) ::
-            Nil
-        )
+        JObject(Map#{
+            "maxConnections"    => ToJson.toJson(statsMaxConnections(s)),
+            "activeConnections" => ToJson.toJson(activeConnections(s)),
+            "idleConnections"   => ToJson.toJson(idleConnections(s)),
+            "totalCreated"      => ToJson.toJson(totalCreated(s)),
+            "closed"            => JBool(isClosed(s))
+        })
 
     enum PooledConn {
         case PooledConn(Connection, Int64, Int64)

@@ -5,7 +5,8 @@ mod TestBehavior {
     use Weft.Behavior
     use Weft.BehaviorUi
     use Weft.Endpoint
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
     use Weft.Middleware
     use Weft.Request
     use Weft.Response
@@ -53,7 +54,7 @@ mod TestBehavior {
             } :: Nil,
             updatedAtMs = 1700000000000i64
         };
-        let encoded = Json.encode(Behavior.recordToJson(rec));
+        let encoded = Json.toCompactString(Behavior.recordToJson(rec));
         match Json.parse(encoded) {
             case Err(msg) => Assert.fail("Failed to parse encoded record: ${msg}")
             case Ok(j) =>
@@ -107,7 +108,7 @@ mod TestBehavior {
                     TestAssert.bodyContains("pong", r1)
                 });
                 Behavior.action("Client creates a new catalog item", () -> {
-                    let r2 = TestSession.postJson("/api/items", Json.obj(("sku", Json.str("ETH-01")) :: Nil), app, sess);
+                    let r2 = TestSession.postJson("/api/items", JObject(Map#{"sku" => JString("ETH-01")}), app, sess);
                     TestAssert.created(r2);
                     Behavior.verify("Response confirms item creation", Response.body(r2) == "created")
                 })

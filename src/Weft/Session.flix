@@ -1,9 +1,11 @@
 pub mod Weft.Session {
     use Time.Clock
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
     use Weft.App
     use Weft.Cookie
     use Weft.Cookie.SameSite
-    use Weft.Json
     use Weft.Random
     use Weft.Request
     use Weft.Response
@@ -236,14 +238,13 @@ pub mod Weft.Session {
     /// Serializes `values` and `flashes` as a JSON string for SQL/external storage.
     ///
     pub def encodePayload(s: Data): String = {
-        let valsObj = Json.JObject(Map.map(Json.str, dataValues(s)));
-        let flashObj = Json.JObject(Map.map(Json.str, dataFlashes(s)));
-        Json.encode(
-            Json.obj(
-                ("values", valsObj) ::
-                ("flashes", flashObj) ::
-                Nil
-            )
+        let valsObj = JObject(Map.map(JString, dataValues(s)));
+        let flashObj = JObject(Map.map(JString, dataFlashes(s)));
+        Json.toCompactString(
+            JObject(Map#{
+                "values"  => valsObj,
+                "flashes" => flashObj
+            })
         )
     }
 
@@ -252,21 +253,21 @@ pub mod Weft.Session {
     ///
     pub def decodePayload(raw: String): Result[String, (Map[String, String], Map[String, String])] =
         match Json.parse(raw) {
-            case Err(msg) => Err(msg)
+            case Err(err) => Err("${err}")
             case Ok(j) =>
-                let vals = decodeStringMap(Json.getField("values", j));
-                let fls = decodeStringMap(Json.getField("flashes", j));
+                let vals = decodeStringMap(Result.toOption(FromJson.getAtKey("values", j)));
+                let fls = decodeStringMap(Result.toOption(FromJson.getAtKey("flashes", j)));
                 Ok((vals, fls))
         }
 
     def decodeStringMap(opt: Option[Json]): Map[String, String] =
-        match Option.flatMap(Json.asObject, opt) {
-            case None => Map.empty()
-            case Some(m) =>
-                Map.foldLeftWithKey((acc, k, v) -> match Json.asString(v) {
-                    case Some(s) => Map.insert(k, s, acc)
-                    case None    => acc
+        match opt {
+            case Some(JObject(m)) =>
+                Map.foldLeftWithKey((acc, k, v) -> match v {
+                    case JString(s) => Map.insert(k, s, acc)
+                    case _          => acc
                 }, Map.empty(), m)
+            case _ => Map.empty()
         }
 
     ///

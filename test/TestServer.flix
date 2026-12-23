@@ -6,8 +6,10 @@ mod TestServer {
     use Weft.Auth
     use Weft.Auth.Principal
     use Weft.Body
+    use Weft.HttpError
     use Weft.IntoResponse.WithStatus
-    use Weft.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JBool, JObject, JString}
     use Weft.Layer
     use Weft.Middleware
     use Weft.Multipart
@@ -46,27 +48,26 @@ mod TestServer {
             |> Router.post("/echo/:tag", () -> {
                 let tag = Req.requireParam("tag");
                 let body = Req.jsonBody();
-                let msg = Json.requireNonEmptyString("message", body);
+                let msg = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("message", body)) |> String.trim;
+                HttpError.ensure(not String.isEmpty(msg), Status.badRequest(), "Field 'message' must not be empty");
                 Res.addHeader("X-Echo-User", Auth.userName());
                 WithStatus.WithStatus(
                     Status.created(),
-                    Json.obj(
-                        ("tag", Json.str(tag)) ::
-                        ("message", Json.str(msg)) ::
-                        ("user", Json.str(Auth.userName())) ::
-                        Nil
-                    )
+                    JObject(Map#{
+                        "tag"     => JString(tag),
+                        "message" => JString(msg),
+                        "user"    => JString(Auth.userName())
+                    })
                 )
             })
             |> Router.withMiddleware(Auth.bearer(verifyToken));
 
         let app = Router.empty()
-            |> Router.get("/health", () -> Json.obj(
-                ("service", Json.str("Weft")) ::
-                ("ok", Json.bool(true)) ::
-                ("peer", Json.str(Option.getWithDefault("", Req.remoteAddr()))) ::
-                Nil
-            ))
+            |> Router.get("/health", () -> JObject(Map#{
+                "service" => JString("Weft"),
+                "ok"      => JBool(true),
+                "peer"    => JString(Option.getWithDefault("", Req.remoteAddr()))
+            }))
             |> Router.scope("/api", protectedRoutes)
             |> Router.toApp
             |> Middleware.errorJson

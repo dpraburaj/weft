@@ -10,7 +10,9 @@ mod TestJobs {
     use Weft.JobQueue
     use Weft.JobStore
     use Weft.JobWorker
-    use Weft.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.TestEffects
     use Weft.WorkerHandle
     use Time.Clock
@@ -30,7 +32,7 @@ mod TestJobs {
             let processed = Ref.fresh(rc, Nil);
             let reg = JobWorker.emptyRegistry()
                 |> JobWorker.register("send.email", job -> {
-                    let to = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("to", Job.payload(job))));
+                    let to = Result.getWithDefault("", FromJson.decodeAtKey("to", Job.payload(job)));
                     Ref.transform(xs -> to :: xs, processed)
                 });
 
@@ -39,9 +41,9 @@ mod TestJobs {
 
             let (_, logs) = run {
                 // Enqueue at t = 1000ms
-                let jNow = JobQueue.dispatch("send.email", Json.obj(("to", Json.str("ada@flix.dev")) :: Nil));
-                let jDelayed = JobQueue.dispatchIn(5000i64, "send.email", Json.obj(("to", Json.str("grace@flix.dev")) :: Nil));
-                let jOtherQueue = JobQueue.dispatchOn("emails", "send.email", Json.obj(("to", Json.str("alan@flix.dev")) :: Nil));
+                let jNow = JobQueue.dispatch("send.email", JObject(Map#{"to" => JString("ada@flix.dev")}));
+                let jDelayed = JobQueue.dispatchIn(5000i64, "send.email", JObject(Map#{"to" => JString("grace@flix.dev")}));
+                let jOtherQueue = JobQueue.dispatchOn("emails", "send.email", JObject(Map#{"to" => JString("alan@flix.dev")}));
 
                 assertEq(expected = 1000i64, Job.runAtMs(jNow));
                 assertEq(expected = 6000i64, Job.runAtMs(jDelayed));
@@ -97,7 +99,7 @@ mod TestJobs {
 
             run {
                 let job = JobQueue.enqueue(
-                    Job.spec("flaky.job", Json.obj(Nil)) |> Job.withMaxAttempts(3)
+                    Job.spec("flaky.job", JObject(Map.empty())) |> Job.withMaxAttempts(3)
                 );
 
                 // Attempt 1 at t=10000 -> fails, rescheduled to 10000 + 1000 = 11000
@@ -139,7 +141,7 @@ mod TestJobs {
 
                 // Abort inside a job handler with maxAttempts=1 -> caught cleanly and marked Dead
                 Ref.put(20000i64, now);
-                let abortJob = JobQueue.enqueue(Job.spec("aborting.job", Json.obj(Nil)) |> Job.withMaxAttempts(1));
+                let abortJob = JobQueue.enqueue(Job.spec("aborting.job", JObject(Map.empty())) |> Job.withMaxAttempts(1));
                 let _ = JobWorker.runNext(cfg, reg);
                 match JobStore.findJob(Job.id(abortJob)) {
                     case None => Assert.fail("Expected abortJob")
@@ -149,7 +151,7 @@ mod TestJobs {
                 };
 
                 // Unknown job kind -> immediately Dead
-                let unknownJob = JobQueue.dispatch("no.such.handler", Json.obj(Nil));
+                let unknownJob = JobQueue.dispatch("no.such.handler", JObject(Map.empty()));
                 let _ = JobWorker.runNext(cfg, reg);
                 match JobStore.findJob(Job.id(unknownJob)) {
                     case None => Assert.fail("Expected unknownJob")
@@ -174,7 +176,7 @@ mod TestJobs {
             let counter = new AtomicInteger(0);
             let reg = JobWorker.emptyRegistry()
                 |> JobWorker.register("math.add", job -> {
-                    let n = Option.getWithDefault(0, Option.flatMap(Json.asInt, Json.getField("n", Job.payload(job))));
+                    let n = Result.getWithDefault(0, FromJson.decodeAtKey("n", Job.payload(job)));
                     if (Job.attempts(job) == 1 and n == 99)
                         JobError.fail("transient failure on first try")
                     else {
@@ -186,8 +188,8 @@ mod TestJobs {
             let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(500i64);
 
             run {
-                let _ = JobQueue.dispatch("math.add", Json.obj(("n", Json.int(10)) :: Nil));
-                let _ = JobQueue.dispatch("math.add", Json.obj(("n", Json.int(99)) :: Nil));
+                let _ = JobQueue.dispatch("math.add", JObject(Map#{"n" => ToJson.toJson(10)}));
+                let _ = JobQueue.dispatch("math.add", JObject(Map#{"n" => ToJson.toJson(99)}));
 
                 // Drain at t=1000 -> job1 completes (+10), job2 fails attempt 1 (scheduled for t=1500)
                 let d1 = JobWorker.drain(cfg, reg);
@@ -251,7 +253,7 @@ mod TestJobs {
         let enqRes = runStore(() -> {
             let ok = run {
                 List.forEach(i -> {
-                    let _ = JobQueue.dispatch("bg.work", Json.obj(("idx", Json.int(i)) :: Nil));
+                    let _ = JobQueue.dispatch("bg.work", JObject(Map#{"idx" => ToJson.toJson(i)}));
                     ()
                 }, List.range(0, 6));
                 true

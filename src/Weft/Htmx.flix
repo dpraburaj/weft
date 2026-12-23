@@ -1,6 +1,7 @@
 pub mod Weft.Htmx {
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
     use Weft.Csrf
-    use Weft.Json
     use Weft.Random
     use Weft.Req
     use Weft.Request
@@ -191,7 +192,7 @@ pub mod Weft.Htmx {
 
     /// Emits `HX-Trigger: <json>` on `res` to trigger one or more client events with structured JSON payloads.
     pub def withTriggerJson(events: Json, res: Response): Response =
-        Response.withHeader("HX-Trigger", Json.encode(events), res)
+        Response.withHeader("HX-Trigger", Json.toCompactString(events), res)
 
     /// Emits `HX-Trigger-After-Swap: <event>` on `res`.
     pub def withTriggerAfterSwap(event: String, res: Response): Response =
@@ -254,8 +255,8 @@ pub mod Weft.Htmx {
     ///
     pub def csrfHeadersAttr(tok: String): View = {
         let headerName = Csrf.headerName(Csrf.defaultConfig());
-        let payload = Json.obj((headerName, Json.str(tok)) :: Nil);
-        View.hxHeaders(Json.encode(payload))
+        let payload = JObject(Map#{headerName => JString(tok)});
+        View.hxHeaders(Json.toCompactString(payload))
     }
 
     ///

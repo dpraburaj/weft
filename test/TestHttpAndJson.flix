@@ -6,7 +6,10 @@ mod TestHttpAndJson {
     use Weft.Cookie.SameSite
     use Weft.Headers
     use Weft.HttpError
-    use Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JNull, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Method
     use Weft.Request
     use Weft.Response
@@ -74,16 +77,15 @@ mod TestHttpAndJson {
 
     @Test
     def testJsonRoundTrip(): Unit \ Assert = {
-        let sample = Json.obj(
-            ("name",   Json.str("Ada \"The First\"\nLine2\\end")) ::
-            ("age",    Json.int(36)) ::
-            ("score",  Json.float(99.5)) ::
-            ("active", Json.bool(true)) ::
-            ("empty",  Json.nullValue()) ::
-            ("tags",   Json.arr(Json.str("math") :: Json.str("code") :: Nil)) ::
-            Nil
-        );
-        let encoded = Json.encode(sample);
+        let sample = JObject(Map#{
+            "name"   => JString("Ada \"The First\"\nLine2\\end"),
+            "age"    => ToJson.toJson(36),
+            "score"  => ToJson.toJson(99.5),
+            "active" => JBool(true),
+            "empty"  => JNull,
+            "tags"   => JArray(Vector#{JString("math"), JString("code")})
+        });
+        let encoded = Json.toCompactString(sample);
         match Json.parse(encoded) {
             case Ok(decoded) => assertEq(expected = sample, decoded)
             case Err(msg)    => Assert.fail("Expected valid JSON round-trip, got error: ${msg}")
@@ -94,7 +96,7 @@ mod TestHttpAndJson {
     def testJsonUnicodeEscapeAndInvalidInputs(): Unit \ Assert = {
         match Json.parse("{\"ch\":\"\\u0041\"}") {
             case Ok(j) =>
-                assertEq(expected = Some("A"), Option.flatMap(Json.asString, Json.getField("ch", j)))
+                assertEq(expected = Ok("A"), FromJson.decodeAtKey("ch", j))
             case Err(msg) =>
                 Assert.fail("Unexpected parse failure: ${msg}")
         };
@@ -106,8 +108,9 @@ mod TestHttpAndJson {
     @Test
     def testJsonEffectfulExtractors(): Unit \ Assert = {
         let res = HttpError.runAsJson(() -> {
-            let j = Json.parseOrBadRequest("{\"title\":\"   \"}");
-            let _t = Json.requireNonEmptyString("title", j);
+            let j = HttpError.fromResult(Status.badRequest(), Json.parse("{\"title\":\"   \"}"));
+            let t = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("title", j)) |> String.trim;
+            HttpError.ensure(not String.isEmpty(t), Status.badRequest(), "Field 'title' must not be empty");
             Response.ok("never")
         });
         assertEq(expected = Status.badRequest(), Response.status(res));

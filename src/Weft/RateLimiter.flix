@@ -1,12 +1,13 @@
 pub mod Weft.RateLimiter {
     use Time.Clock
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Accept
     use Weft.App
     use Weft.Db
     use Weft.DbError
     use Weft.Handler
     use Weft.HttpError
-    use Weft.Json
     use Weft.Migration
     use Weft.RateLimiter
     use Weft.RateLimiter.Config
@@ -744,14 +745,13 @@ pub mod Weft.RateLimiter {
         let base = if (Accept.prefersHtml(req)) {
             HttpError.renderHtml(Status.tooManyRequests(), msg)
         } else {
-            let payload = Json.obj(
-                ("status",       Json.int(429)) ::
-                ("reason",       Json.str("Too Many Requests")) ::
-                ("error",        Json.str(msg)) ::
-                ("retryAfterMs", Json.int64(retryAfterMs(decision))) ::
-                Nil
-            );
-            Json.toResponseWithStatus(Status.tooManyRequests(), payload)
+            let payload = JObject(Map#{
+                "status"       => ToJson.toJson(429),
+                "reason"       => JString("Too Many Requests"),
+                "error"        => JString(msg),
+                "retryAfterMs" => ToJson.toJson(retryAfterMs(decision))
+            });
+            Response.encodeJsonWithStatus(Status.tooManyRequests(), payload)
         };
         applyHeaders(decision, base)
     }

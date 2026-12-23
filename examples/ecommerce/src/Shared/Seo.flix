@@ -1,6 +1,7 @@
 pub mod Shared.Seo {
     use Shared.Domain.{BlogArticle, CmsPage, Collection, Product, ProductVariant, StorePolicy, StoreSettings}
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
 
     ///
     /// Generates `/robots.txt` pointing crawlers to the live sitemap and excluding private paths.
@@ -73,25 +74,23 @@ pub mod Shared.Seo {
         let rem = Int64.modulo(selected#priceCents, 100i64);
         let padRem = if (rem < 10i64) "0${rem}" else "${rem}";
         let priceDecimal = "${dollars}.${padRem}";
-        let j = Json.obj(
-            ("@context",    Json.str("https://schema.org")) ::
-            ("@type",       Json.str("Product")) ::
-            ("name",        Json.str(prod#name)) ::
-            ("sku",         Json.str(selected#sku)) ::
-            ("description", Json.str(if (String.isEmpty(prod#metaDescription)) prod#description else prod#metaDescription)) ::
-            ("brand",       Json.obj(("@type", Json.str("Brand")) :: ("name", Json.str(prod#vendor)) :: Nil)) ::
-            ("offers",      Json.obj(
-                ("@type",         Json.str("Offer")) ::
-                ("url",           Json.str("${base}/products/${prod#slug}?variant=${selected#id}")) ::
-                ("priceCurrency", Json.str(settings#currencyCode)) ::
-                ("price",         Json.str(priceDecimal)) ::
-                ("availability",  Json.str(avail)) ::
-                Nil
-            )) ::
-            Nil
-        );
+        let j = JObject(Map#{
+            "@context"    => JString("https://schema.org"),
+            "@type"       => JString("Product"),
+            "name"        => JString(prod#name),
+            "sku"         => JString(selected#sku),
+            "description" => JString(if (String.isEmpty(prod#metaDescription)) prod#description else prod#metaDescription),
+            "brand"       => JObject(Map#{"@type" => JString("Brand"), "name" => JString(prod#vendor)}),
+            "offers"      => JObject(Map#{
+                "@type"         => JString("Offer"),
+                "url"           => JString("${base}/products/${prod#slug}?variant=${selected#id}"),
+                "priceCurrency" => JString(settings#currencyCode),
+                "price"         => JString(priceDecimal),
+                "availability"  => JString(avail)
+            })
+        });
         // Prevent </script> injection inside raw script tag
-        String.replace({src = "</"}, {dst = "<\\/"}, Json.encode(j))
+        String.replace({src = "</"}, {dst = "<\\/"}, Json.toCompactString(j))
     }
 
     def urlEntry(loc: String, changefreq: String, priority: String): String =

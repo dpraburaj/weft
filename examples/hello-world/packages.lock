@@ -3,4 +3,4 @@ version = 1
 
 [packages."github:dpraburaj/weft"."0.30.0"]
 toml    = "sha256:ebf31366419204f4c165ec101b1d4bc89ce49239ccbaedebc6ee48ece3de7285"
-fpkg    = "sha256:2540654cbd9ce7b2131202efff1199581011187fc4c05b74152588aae8c99186"
+fpkg    = "sha256:cb77f2ab6f84a5e9619d7c2dd558b0a659758ff4821409c929241e77c4e647ac"

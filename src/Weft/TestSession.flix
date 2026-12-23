@@ -1,8 +1,9 @@
 pub mod Weft.TestSession {
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
     use Weft.App
     use Weft.Body
     use Weft.Headers
-    use Weft.Json
     use Weft.Method
     use Weft.Multipart
     use Weft.Multipart.UploadedFile
@@ -567,7 +568,7 @@ pub mod Weft.TestSession {
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/json")
                 |> Request.withHeader("Accept", "application/json")
-                |> Request.withBody(Json.encode(payload)),
+                |> Request.withBody(Json.toCompactString(payload)),
             app,
             s
         )
@@ -595,7 +596,7 @@ pub mod Weft.TestSession {
     /// Sends a GraphQL query/mutation to `path` via `POST` with properly JSON-encoded `{"query": ...}`.
     ///
     pub def postGraphQlAt(path: String, gqlQuery: String, app: App[ef], s: TestSession[r]): Response \ ef + {Read[r], Write[r]} =
-        postJson(path, Json.obj(("query", Json.str(gqlQuery)) :: Nil), app, s)
+        postJson(path, JObject(Map#{"query" => JString(gqlQuery)}), app, s)
 
     ///
     /// Sends a one-shot `GET path` with `Authorization: Bearer <token>` without mutating session default headers.
@@ -660,7 +661,7 @@ pub mod Weft.TestSession {
             Request.post(path)
                 |> Request.withHeader("Content-Type", "application/json")
                 |> Request.withHeader("Accept", "application/json")
-                |> Request.withBody(Json.encode(payload))
+                |> Request.withBody(Json.toCompactString(payload))
                 |> (req -> attachCsrfHeader(req, s)),
             app,
             s
@@ -671,7 +672,7 @@ pub mod Weft.TestSession {
             Request.put(path)
                 |> Request.withHeader("Content-Type", "application/json")
                 |> Request.withHeader("Accept", "application/json")
-                |> Request.withBody(Json.encode(payload)),
+                |> Request.withBody(Json.toCompactString(payload)),
             app,
             s
         )
@@ -684,7 +685,7 @@ pub mod Weft.TestSession {
             Request.put(path)
                 |> Request.withHeader("Content-Type", "application/json")
                 |> Request.withHeader("Accept", "application/json")
-                |> Request.withBody(Json.encode(payload))
+                |> Request.withBody(Json.toCompactString(payload))
                 |> (req -> attachCsrfHeader(req, s)),
             app,
             s
@@ -695,7 +696,7 @@ pub mod Weft.TestSession {
             Request.patch(path)
                 |> Request.withHeader("Content-Type", "application/json")
                 |> Request.withHeader("Accept", "application/json")
-                |> Request.withBody(Json.encode(payload)),
+                |> Request.withBody(Json.toCompactString(payload)),
             app,
             s
         )
@@ -708,7 +709,7 @@ pub mod Weft.TestSession {
             Request.patch(path)
                 |> Request.withHeader("Content-Type", "application/json")
                 |> Request.withHeader("Accept", "application/json")
-                |> Request.withBody(Json.encode(payload))
+                |> Request.withBody(Json.toCompactString(payload))
                 |> (req -> attachCsrfHeader(req, s)),
             app,
             s

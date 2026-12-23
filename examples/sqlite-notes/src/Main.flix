@@ -1,5 +1,9 @@
 mod NotesApp {
     use Time.Clock
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.App
     use weft::Weft.Auth
     use weft::Weft.Auth.Principal
@@ -12,7 +16,6 @@ mod NotesApp {
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
     use weft::Weft.IntoResponse.WithStatus
-    use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.Migration
     use weft::Weft.OpenApi
@@ -73,15 +76,20 @@ mod NotesApp {
         )
 
     def rowToNoteJson(row: Row): Json \ DbError =
-        Json.obj(
-            ("id",       Json.int64(Col.read(colId(), row))) ::
-            ("slug",     Json.str(Col.read(colSlug(), row))) ::
-            ("title",    Json.str(Col.read(colTitle(), row))) ::
-            ("body",     Json.str(Col.read(colBody(), row))) ::
-            ("author",   Json.str(Col.read(colAuthor(), row))) ::
-            ("archived", Json.bool(Col.read(colArchived(), row))) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"       => ToJson.toJson(Col.read(colId(), row)),
+            "slug"     => JString(Col.read(colSlug(), row)),
+            "title"    => JString(Col.read(colTitle(), row)),
+            "body"     => JString(Col.read(colBody(), row)),
+            "author"   => JString(Col.read(colAuthor(), row)),
+            "archived" => JBool(Col.read(colArchived(), row))
+        })
+
+    def requireNonEmptyField(key: String, body: Json): String \ HttpError = {
+        let v = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey(key, body)) |> String.trim;
+        HttpError.ensure(not String.isEmpty(v), Status.badRequest(), "Field '${key}' must not be empty");
+        v
+    }
 
     def listNotes(): Json \ {Req, Db, DbError} = {
         let includeArchived = Req.queryParam("archived") == Some("true");
@@ -90,11 +98,10 @@ mod NotesApp {
             |> Query.when(not includeArchived, Query.filter(Col.eq(colArchived(), false)))
             |> Col.orderAsc(colId())
             |> Table.fetchAll(tbl);
-        Json.obj(
-            ("count", Json.int(List.length(rows))) ::
-            ("notes", Json.arr(rows)) ::
-            Nil
-        )
+        JObject(Map#{
+            "count" => ToJson.toJson(List.length(rows)),
+            "notes" => JArray(List.toVector(rows))
+        })
     }
 
     def getNote(): Json \ {Req, HttpError, Db, DbError} = {
@@ -106,9 +113,9 @@ mod NotesApp {
     def createNote(): WithStatus[Json] \ {Req, HttpError, Auth, Db, DbError} = {
         Auth.requireRole("writer");
         let body = Req.jsonBody();
-        let slug = Json.requireNonEmptyString("slug", body);
-        let title = Json.requireNonEmptyString("title", body);
-        let content = Json.requireNonEmptyString("body", body);
+        let slug = requireNonEmptyField("slug", body);
+        let title = requireNonEmptyField("title", body);
+        let content = requireNonEmptyField("body", body);
         let tbl = notesTable();
         let id = Table.insert(tbl)
             |> Col.setInsert(colSlug(), slug)
@@ -129,29 +136,30 @@ mod NotesApp {
     def batchCreateNotes(): WithStatus[Json] \ {Req, HttpError, Auth, Db, DbError} = {
         Auth.requireRole("writer");
         let body = Req.jsonBody();
-        let items = Json.getField("notes", body)
-            |> Option.flatMap(Json.asArray)
-            |> HttpError.orBadRequest("Field 'notes' must be a JSON array");
+        let items: List[Json] = match FromJson.decodeAtKey("notes", body) {
+            case Ok(xs) => xs
+            case Err(_) => HttpError.badRequest("Field 'notes' must be a JSON array")
+        };
         HttpError.ensure(not List.isEmpty(items), Status.badRequest(), "Field 'notes' must not be empty");
 
         let tbl = notesTable();
         let insertedIds = Db.transactionHttp(() ->
             List.map(item -> {
-                let slug = Json.requireNonEmptyString("slug", item);
-                let title = Json.requireNonEmptyString("title", item);
-                let content = Json.requireNonEmptyString("body", item);
+                let slug = requireNonEmptyField("slug", item);
+                let title = requireNonEmptyField("title", item);
+                let content = requireNonEmptyField("body", item);
                 let id = Table.insert(tbl)
                     |> Col.setInsert(colSlug(), slug)
                     |> Col.setInsert(colTitle(), title)
                     |> Col.setInsert(colBody(), content)
                     |> Col.setInsert(colAuthor(), Auth.userName())
                     |> Insert.insertAndGetId;
-                Json.int64(id)
+                ToJson.toJson(id)
             }, items)
         );
         IntoResponse.withStatus(
             Status.created(),
-            Json.obj(("insertedIds", Json.arr(insertedIds)) :: Nil)
+            JObject(Map#{"insertedIds" => JArray(List.toVector(insertedIds))})
         )
     }
 
@@ -246,7 +254,7 @@ mod NotesApp {
             |> Router.merge(protectedApi);
 
         Router.empty()
-            |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
+            |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
             |> Router.scope("/api", publicApi)
             |> Router.toApp
             |> Middleware.dbErrorToHttp

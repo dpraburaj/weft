@@ -7,7 +7,9 @@ pub mod Features.Checkout.CheckoutJobs {
     use weft::Weft.JobError
     use weft::Weft.JobWorker
     use weft::Weft.JobWorker.{Registry => JobRegistry}
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.JObject
     use weft::Weft.Mailer
     use weft::Weft.MailError
 
@@ -152,17 +154,15 @@ pub mod Features.Checkout.CheckoutJobs {
 
     def handleWebhookDelivery(job: Job): Unit \ {HttpClient, WebhookStore, Clock, JobError} = {
         let p = Job.payload(job);
-        let subId = Json.getField("subscriptionId", p)
-            |> Option.flatMap(Json.asInt64)
-            |> Option.getWithDefault(0i64);
+        let subId = Result.getWithDefault(0i64, FromJson.decodeAtKey("subscriptionId", p));
         let topic = getStrField("topic", p);
         let targetUrl = getStrField("targetUrl", p);
         let secret = getStrField("secret", p);
-        let bodyJson = Option.getWithDefault(Json.obj(Nil), Json.getField("body", p));
+        let bodyJson = Result.getWithDefault(JObject(Map.empty()), FromJson.getAtKey("body", p));
         if (String.isEmpty(targetUrl) or String.isEmpty(topic))
             JobError.fail("Invalid webhook.deliver payload")
         else {
-            let rawBody = Json.encode(bodyJson);
+            let rawBody = Json.toCompactString(bodyJson);
             let sig = Crypto.hmacSha256Base64Url(secret, rawBody);
             let deliveryId = "wh-${Job.id(job)}";
             let req = HttpClient.postJsonReq(targetUrl, bodyJson)
@@ -188,9 +188,6 @@ pub mod Features.Checkout.CheckoutJobs {
     }
 
     def getStrField(k: String, j: Json): String =
-        match Json.getField(k, j) {
-            case Some(Json.JString(s)) => s
-            case _                     => ""
-        }
+        Result.getWithDefault("", FromJson.decodeAtKey(k, j))
 
 }

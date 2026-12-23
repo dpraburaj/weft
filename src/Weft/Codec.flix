@@ -1,4 +1,8 @@
 pub mod Weft.Codec {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JNull, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Codec
     use Weft.Codec.Constraint
     use Weft.Codec.FieldMeta
@@ -7,7 +11,6 @@ pub mod Weft.Codec {
     use Weft.Codec.ObjCodec
     use Weft.Codec.SchemaMeta
     use Weft.HttpError
-    use Weft.Json
     use Weft.OpenApi
     use Weft.OpenApi.Schema
     use Weft.Validate
@@ -127,10 +130,10 @@ pub mod Weft.Codec {
             schema          = OpenApi.objectSchema(Nil),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.obj(Nil),
+            example         = JObject(Map.empty()),
             invalidExamples = Nil,
             generate        = _ -> (),
-            encode          = _ -> Json.obj(Nil),
+            encode          = _ -> JObject(Map.empty()),
             decode          = (_, _) -> Some(())
         })
 
@@ -141,13 +144,13 @@ pub mod Weft.Codec {
             schema          = OpenApi.stringSchema(),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.str("example"),
-            invalidExamples = ("expected string, got integer", Json.int(123)) :: Nil,
+            example         = JString("example"),
+            invalidExamples = ("expected string, got integer", ToJson.toJson(123)) :: Nil,
             generate        = seed -> Gen.genStringForConstraints(seed, Nil),
-            encode          = Json.str,
-            decode          = (field, j) -> match Json.asString(j) {
-                case Some(s) => Some(s)
-                case None =>
+            encode          = JString,
+            decode          = (field, j) -> match j {
+                case JString(s) => Some(s)
+                case _ =>
                     Validate.addError(field, "Must be a string");
                     None
             }
@@ -157,12 +160,12 @@ pub mod Weft.Codec {
         let Codec.Codec(base) = string();
         let nextConstraints = List.append(base#constraints, Constraint.NonEmpty :: Nil);
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("minLength", Json.int(1)) :: Nil, base#schema),
+            schema          = OpenApi.withSchemaKeywords(("minLength", ToJson.toJson(1)) :: Nil, base#schema),
             constraints     = nextConstraints,
-            example         = Json.str("sample"),
+            example         = JString("sample"),
             invalidExamples = List.append(base#invalidExamples,
-                ("empty string", Json.str("")) ::
-                ("whitespace-only string", Json.str("   ")) :: Nil
+                ("empty string", JString("")) ::
+                ("whitespace-only string", JString("   ")) :: Nil
             ),
             generate        = seed -> Gen.genStringForConstraints(seed, nextConstraints),
             decode          = (field, j) -> match (base#decode)(field, j) {
@@ -186,9 +189,9 @@ pub mod Weft.Codec {
         Codec.Codec({
             schema          = OpenApi.emailSchema(),
             constraints     = nextConstraints,
-            example         = Json.str("ada@example.com"),
+            example         = JString("ada@example.com"),
             invalidExamples = List.append(base#invalidExamples,
-                ("invalid email format", Json.str("not-an-email")) :: Nil
+                ("invalid email format", JString("not-an-email")) :: Nil
             ),
             generate        = seed -> Gen.genStringForConstraints(seed, nextConstraints),
             decode          = (field, j) -> match (base#decode)(field, j) {
@@ -208,11 +211,11 @@ pub mod Weft.Codec {
         let Codec.Codec(base) = nonEmptyString();
         let nextConstraints = List.append(base#constraints, Constraint.Format("uri") :: Nil);
         Codec.Codec({
-            schema          = OpenApi.rawSchema(Json.obj(("type", Json.str("string")) :: ("format", Json.str("uri")) :: Nil)),
+            schema          = OpenApi.rawSchema(JObject(Map#{"type" => JString("string"), "format" => JString("uri")})),
             constraints     = nextConstraints,
-            example         = Json.str("https://example.com"),
+            example         = JString("https://example.com"),
             invalidExamples = List.append(base#invalidExamples,
-                ("invalid http(s) URL", Json.str("ftp://invalid")) :: Nil
+                ("invalid http(s) URL", JString("ftp://invalid")) :: Nil
             ),
             generate        = seed -> Gen.genStringForConstraints(seed, nextConstraints),
             decode          = (field, j) -> match (base#decode)(field, j) {
@@ -236,10 +239,10 @@ pub mod Weft.Codec {
         Codec.Codec({
             schema          = OpenApi.uuidSchema(),
             constraints     = nextConstraints,
-            example         = Json.str("550e8400-e29b-41d4-a716-446655440000"),
+            example         = JString("550e8400-e29b-41d4-a716-446655440000"),
             invalidExamples = List.append(base#invalidExamples,
-                ("invalid uuid length", Json.str("not-a-uuid")) ::
-                ("invalid uuid characters", Json.str("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz")) :: Nil
+                ("invalid uuid length", JString("not-a-uuid")) ::
+                ("invalid uuid characters", JString("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz")) :: Nil
             ),
             generate        = Gen.genUuid,
             decode          = (field, j) -> match (base#decode)(field, j) {
@@ -261,10 +264,10 @@ pub mod Weft.Codec {
         Codec.Codec({
             schema          = OpenApi.dateTimeSchema(),
             constraints     = nextConstraints,
-            example         = Json.str("2026-01-15T10:30:00Z"),
+            example         = JString("2026-01-15T10:30:00Z"),
             invalidExamples = List.append(base#invalidExamples,
-                ("invalid date-time format", Json.str("not-a-datetime")) ::
-                ("invalid calendar date", Json.str("2026-02-30T10:00:00Z")) :: Nil
+                ("invalid date-time format", JString("not-a-datetime")) ::
+                ("invalid calendar date", JString("2026-02-30T10:00:00Z")) :: Nil
             ),
             generate        = Gen.genDateTime,
             decode          = (field, j) -> match (base#decode)(field, j) {
@@ -287,13 +290,13 @@ pub mod Weft.Codec {
             schema          = OpenApi.integerSchema(),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.int(42),
-            invalidExamples = ("expected integer, got string", Json.str("abc")) :: Nil,
+            example         = ToJson.toJson(42),
+            invalidExamples = ("expected integer, got string", JString("abc")) :: Nil,
             generate        = seed -> Gen.genInt32ForConstraints(seed, Nil),
-            encode          = Json.int,
-            decode          = (field, j) -> match Json.asInt(j) {
-                case Some(n) => Some(n)
-                case None =>
+            encode          = ToJson.toJson,
+            decode          = (field, j) -> match (FromJson.fromJson(j): Result[_, Int32]) {
+                case Ok(n) => Some(n)
+                case Err(_) =>
                     Validate.addError(field, "Must be an integer");
                     None
             }
@@ -306,13 +309,13 @@ pub mod Weft.Codec {
             schema          = OpenApi.int64Schema(),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.int64(1000i64),
-            invalidExamples = ("expected 64-bit integer, got string", Json.str("abc")) :: Nil,
+            example         = ToJson.toJson(1000i64),
+            invalidExamples = ("expected 64-bit integer, got string", JString("abc")) :: Nil,
             generate        = seed -> Gen.genInt64ForConstraints(seed, Nil),
-            encode          = Json.int64,
-            decode          = (field, j) -> match Json.asInt64(j) {
-                case Some(n) => Some(n)
-                case None =>
+            encode          = ToJson.toJson,
+            decode          = (field, j) -> match (FromJson.fromJson(j): Result[_, Int64]) {
+                case Ok(n) => Some(n)
+                case Err(_) =>
                     Validate.addError(field, "Must be a 64-bit integer");
                     None
             }
@@ -325,13 +328,13 @@ pub mod Weft.Codec {
             schema          = OpenApi.numberSchema(),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.float(3.14f64),
-            invalidExamples = ("expected number, got string", Json.str("not-a-number")) :: Nil,
+            example         = ToJson.toJson(3.14f64),
+            invalidExamples = ("expected number, got string", JString("not-a-number")) :: Nil,
             generate        = Gen.genFloat64,
-            encode          = Json.float,
-            decode          = (field, j) -> match Json.asFloat(j) {
-                case Some(f) => Some(f)
-                case None =>
+            encode          = ToJson.toJson,
+            decode          = (field, j) -> match (FromJson.fromJson(j): Result[_, Float64]) {
+                case Ok(f) => Some(f)
+                case Err(_) =>
                     Validate.addError(field, "Must be a number");
                     None
             }
@@ -344,13 +347,13 @@ pub mod Weft.Codec {
             schema          = OpenApi.booleanSchema(),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.bool(true),
-            invalidExamples = ("expected boolean, got string", Json.str("yes")) :: Nil,
+            example         = JBool(true),
+            invalidExamples = ("expected boolean, got string", JString("yes")) :: Nil,
             generate        = Gen.genBool,
-            encode          = Json.bool,
-            decode          = (field, j) -> match Json.asBool(j) {
-                case Some(b) => Some(b)
-                case None =>
+            encode          = JBool,
+            decode          = (field, j) -> match j {
+                case JBool(b) => Some(b)
+                case _ =>
                     Validate.addError(field, "Must be a boolean");
                     None
             }
@@ -360,10 +363,10 @@ pub mod Weft.Codec {
         Codec.Codec({
             name            = None,
             description     = None,
-            schema          = OpenApi.rawSchema(Json.obj(Nil)),
+            schema          = OpenApi.rawSchema(JObject(Map.empty())),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.obj(("key", Json.str("value")) :: Nil),
+            example         = JObject(Map#{"key" => JString("value")}),
             invalidExamples = Nil,
             generate        = Gen.genJson,
             encode          = j -> j,
@@ -373,8 +376,8 @@ pub mod Weft.Codec {
     pub def oneOf(allowed: List[String]): Codec[String] = {
         let Codec.Codec(base) = string();
         let ex = match List.head(allowed) {
-            case Some(first) => Json.str(first)
-            case None        => Json.str("")
+            case Some(first) => JString(first)
+            case None        => JString("")
         };
         let choices = String.intercalate(", ", allowed);
         let allowedVec = List.toVector(allowed);
@@ -383,7 +386,7 @@ pub mod Weft.Codec {
             constraints     = List.append(base#constraints, Constraint.OneOf(allowed) :: Nil),
             example         = ex,
             invalidExamples = List.append(base#invalidExamples,
-                ("value not in allowed enum", Json.str("__invalid_enum_value__")) :: Nil
+                ("value not in allowed enum", JString("__invalid_enum_value__")) :: Nil
             ),
             generate        = seed -> Gen.genOneOf(seed, allowedVec),
             decode          = (field, j) -> match (base#decode)(field, j) {
@@ -409,15 +412,12 @@ pub mod Weft.Codec {
             schema          = OpenApi.arraySchema(ic#schema),
             fields          = Nil,
             constraints     = Nil,
-            example         = Json.arr(ic#example :: Nil),
-            invalidExamples = ("expected array, got string", Json.str("not-an-array")) :: Nil,
+            example         = JArray(Vector#{ic#example}),
+            invalidExamples = ("expected array, got string", JString("not-an-array")) :: Nil,
             generate        = seed -> Gen.genList(seed, ic#generate),
-            encode          = xs -> Json.arr(List.map(ic#encode, xs)),
-            decode          = (field, j) -> match Json.asArray(j) {
-                case None =>
-                    Validate.addError(field, "Must be an array");
-                    None
-                case Some(elems) =>
+            encode          = xs -> JArray(List.toVector(List.map(ic#encode, xs))),
+            decode          = (field, j) -> match j {
+                case JArray(elems) =>
                     def loop(idx: Int32, rem: List[Json], acc: List[a], ok: Bool): Option[List[a]] \ Validate =
                         match rem {
                             case Nil => if (ok) Some(List.reverse(acc)) else None
@@ -427,7 +427,10 @@ pub mod Weft.Codec {
                                     case None    => loop(idx + 1, rest, acc, false)
                                 }
                         };
-                    loop(0, elems, Nil, true)
+                    loop(0, Vector.toList(elems), Nil, true)
+                case _ =>
+                    Validate.addError(field, "Must be an array");
+                    None
             }
         })
     }
@@ -444,12 +447,12 @@ pub mod Weft.Codec {
             invalidExamples = c#invalidExamples,
             generate        = seed -> Gen.genNullable(seed, c#generate),
             encode          = opt -> match opt {
-                case None    => Json.nullValue()
+                case None    => JNull
                 case Some(v) => (c#encode)(v)
             },
             decode          = (field, j) -> match j {
-                case Json.JNull => Some(None)
-                case _          => Option.map(Some, (c#decode)(field, j))
+                case JNull => Some(None)
+                case _     => Option.map(Some, (c#decode)(field, j))
             }
         })
     }
@@ -501,16 +504,16 @@ pub mod Weft.Codec {
         let Codec.Codec(c) = codec;
         let badStr = if (min <= 1) "" else String.repeat(min - 1, "a");
         let nextConstraints = List.append(c#constraints, Constraint.MinLength(min) :: Nil);
-        let goodExample = match Json.asString(c#example) {
-            case Some(s) if String.length(s) >= min => c#example
-            case _                                  => Json.str(Gen.genStringForConstraints(1i64, nextConstraints))
+        let goodExample = match c#example {
+            case JString(s) if String.length(s) >= min => c#example
+            case _                                     => JString(Gen.genStringForConstraints(1i64, nextConstraints))
         };
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("minLength", Json.int(min)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("minLength", ToJson.toJson(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodExample,
             invalidExamples = List.append(c#invalidExamples,
-                ("shorter than minLength ${min}", Json.str(badStr)) :: Nil
+                ("shorter than minLength ${min}", JString(badStr)) :: Nil
             ),
             generate        = seed -> {
                 let cand = (c#generate)(seed);
@@ -533,16 +536,16 @@ pub mod Weft.Codec {
         let Codec.Codec(c) = codec;
         let badStr = String.repeat(max + 1, "x");
         let nextConstraints = List.append(c#constraints, Constraint.MaxLength(max) :: Nil);
-        let goodExample = match Json.asString(c#example) {
-            case Some(s) if String.length(s) <= max => c#example
-            case _                                  => Json.str(Gen.genStringForConstraints(1i64, nextConstraints))
+        let goodExample = match c#example {
+            case JString(s) if String.length(s) <= max => c#example
+            case _                                     => JString(Gen.genStringForConstraints(1i64, nextConstraints))
         };
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("maxLength", Json.int(max)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("maxLength", ToJson.toJson(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodExample,
             invalidExamples = List.append(c#invalidExamples,
-                ("longer than maxLength ${max}", Json.str(badStr)) :: Nil
+                ("longer than maxLength ${max}", JString(badStr)) :: Nil
             ),
             generate        = seed -> {
                 let cand = (c#generate)(seed);
@@ -564,16 +567,16 @@ pub mod Weft.Codec {
     pub def minInt(min: Int32, codec: Codec[Int32]): Codec[Int32] = {
         let Codec.Codec(c) = codec;
         let nextConstraints = List.append(c#constraints, Constraint.MinInt(min) :: Nil);
-        let goodEx = match Json.asInt(c#example) {
-            case Some(n) if n >= min => c#example
-            case _                   => Json.int(min)
+        let goodEx = match (FromJson.fromJson(c#example): Result[_, Int32]) {
+            case Ok(n) if n >= min => c#example
+            case _                 => ToJson.toJson(min)
         };
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("minimum", Json.int(min)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("minimum", ToJson.toJson(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
-                ("below minimum ${min}", Json.int(min - 1)) :: Nil
+                ("below minimum ${min}", ToJson.toJson(min - 1)) :: Nil
             ),
             generate        = seed -> {
                 let cand = (c#generate)(seed);
@@ -595,16 +598,16 @@ pub mod Weft.Codec {
     pub def maxInt(max: Int32, codec: Codec[Int32]): Codec[Int32] = {
         let Codec.Codec(c) = codec;
         let nextConstraints = List.append(c#constraints, Constraint.MaxInt(max) :: Nil);
-        let goodEx = match Json.asInt(c#example) {
-            case Some(n) if n <= max => c#example
-            case _                   => Json.int(max)
+        let goodEx = match (FromJson.fromJson(c#example): Result[_, Int32]) {
+            case Ok(n) if n <= max => c#example
+            case _                 => ToJson.toJson(max)
         };
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("maximum", Json.int(max)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("maximum", ToJson.toJson(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
-                ("above maximum ${max}", Json.int(max + 1)) :: Nil
+                ("above maximum ${max}", ToJson.toJson(max + 1)) :: Nil
             ),
             generate        = seed -> {
                 let cand = (c#generate)(seed);
@@ -629,16 +632,16 @@ pub mod Weft.Codec {
     pub def minInt64(min: Int64, codec: Codec[Int64]): Codec[Int64] = {
         let Codec.Codec(c) = codec;
         let nextConstraints = List.append(c#constraints, Constraint.MinInt64(min) :: Nil);
-        let goodEx = match Json.asInt64(c#example) {
-            case Some(n) if n >= min => c#example
-            case _                   => Json.int64(min)
+        let goodEx = match (FromJson.fromJson(c#example): Result[_, Int64]) {
+            case Ok(n) if n >= min => c#example
+            case _                 => ToJson.toJson(min)
         };
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("minimum", Json.int64(min)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("minimum", ToJson.toJson(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
-                ("below minimum ${min}", Json.int64(min - 1i64)) :: Nil
+                ("below minimum ${min}", ToJson.toJson(min - 1i64)) :: Nil
             ),
             generate        = seed -> {
                 let cand = (c#generate)(seed);
@@ -660,16 +663,16 @@ pub mod Weft.Codec {
     pub def maxInt64(max: Int64, codec: Codec[Int64]): Codec[Int64] = {
         let Codec.Codec(c) = codec;
         let nextConstraints = List.append(c#constraints, Constraint.MaxInt64(max) :: Nil);
-        let goodEx = match Json.asInt64(c#example) {
-            case Some(n) if n <= max => c#example
-            case _                   => Json.int64(max)
+        let goodEx = match (FromJson.fromJson(c#example): Result[_, Int64]) {
+            case Ok(n) if n <= max => c#example
+            case _                 => ToJson.toJson(max)
         };
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("maximum", Json.int64(max)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("maximum", ToJson.toJson(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
             invalidExamples = List.append(c#invalidExamples,
-                ("above maximum ${max}", Json.int64(max + 1i64)) :: Nil
+                ("above maximum ${max}", ToJson.toJson(max + 1i64)) :: Nil
             ),
             generate        = seed -> {
                 let cand = (c#generate)(seed);
@@ -694,10 +697,10 @@ pub mod Weft.Codec {
     pub def nonEmptyList(codec: Codec[List[a]]): Codec[List[a]] = {
         let Codec.Codec(c) = codec;
         Codec.Codec({
-            schema          = OpenApi.withSchemaKeywords(("minItems", Json.int(1)) :: Nil, c#schema),
+            schema          = OpenApi.withSchemaKeywords(("minItems", ToJson.toJson(1)) :: Nil, c#schema),
             constraints     = List.append(c#constraints, Constraint.NonEmptyList :: Nil),
             invalidExamples = List.append(c#invalidExamples,
-                ("empty array", Json.arr(Nil)) :: Nil
+                ("empty array", JArray(Vector.empty())) :: Nil
             ),
             generate        = seed -> Gen.genNonEmptyList(seed, codec),
             decode          = (field, j) -> match (c#decode)(field, j) {
@@ -758,9 +761,9 @@ pub mod Weft.Codec {
             revFieldInvalids = Nil,
             generateCtor     = _ -> ctor,
             encodeFieldsRev  = _ -> Nil,
-            decodeCtor       = j -> match Json.asObject(j) {
-                case Some(_) => Some(ctor)
-                case None =>
+            decodeCtor       = j -> match j {
+                case JObject(_) => Some(ctor)
+                case _ =>
                     Validate.addError("$", "Expected a JSON object");
                     None
             }
@@ -833,14 +836,13 @@ pub mod Weft.Codec {
             },
             decodeCtor       = j -> {
                 let fnOpt = (r#decodeCtor)(j);
-                match Json.asObject(j) {
-                    case None => None
-                    case Some(_) =>
-                        let valOpt = match Json.getField(fieldName, j) {
+                match j {
+                    case JObject(m) =>
+                        let valOpt = match Map.get(fieldName, m) {
                             case None =>
                                 Validate.addError(fieldName, "This field is required");
                                 None
-                            case Some(Json.JNull) if not allowsNull =>
+                            case Some(JNull) if not allowsNull =>
                                 Validate.addError(fieldName, "This field is required");
                                 None
                             case Some(vJson) =>
@@ -850,6 +852,7 @@ pub mod Weft.Codec {
                             case (Some(fn), Some(v)) => Some(fn(v))
                             case _                   => None
                         }
+                    case _ => None
                 }
             }
         })
@@ -920,18 +923,18 @@ pub mod Weft.Codec {
             },
             decodeCtor       = j -> {
                 let fnOpt = (r#decodeCtor)(j);
-                match Json.asObject(j) {
-                    case None => None
-                    case Some(_) =>
-                        let valOpt = match Json.getField(fieldName, j) {
-                            case None             => Some(None)
-                            case Some(Json.JNull) => Some(None)
-                            case Some(vJson)      => Option.map(Some, (fc#decode)(fieldName, vJson))
+                match j {
+                    case JObject(m) =>
+                        let valOpt = match Map.get(fieldName, m) {
+                            case None        => Some(None)
+                            case Some(JNull) => Some(None)
+                            case Some(vJson) => Option.map(Some, (fc#decode)(fieldName, vJson))
                         };
                         match (fnOpt, valOpt) {
                             case (Some(fn), Some(v)) => Some(fn(v))
                             case _                   => None
                         }
+                    case _ => None
                 }
             }
         })
@@ -959,10 +962,10 @@ pub mod Weft.Codec {
             schema          = objSchema,
             fields          = orderedFields,
             constraints     = Nil,
-            example         = Json.obj(baseExample),
+            example         = JObject(List.toMap(baseExample)),
             invalidExamples = Gen.synthesizeObjectInvalids(baseExample, orderedFieldInvalids),
             generate        = r#generateCtor,
-            encode          = w -> Json.obj(List.reverse(encodeFieldsRev(w))),
+            encode          = w -> JObject(List.toMap(List.reverse(encodeFieldsRev(w)))),
             decode          = (_, j) -> (r#decodeCtor)(j)
         })
     }
@@ -975,7 +978,7 @@ pub mod Weft.Codec {
     }
 
     pub def encodeString(codec: Codec[a], value: a): String =
-        Json.encode(encode(codec, value))
+        Json.toCompactString(encode(codec, value))
 
     pub def decode(codec: Codec[a], j: Json): Result[ValidationErrors, a] = {
         let Codec.Codec(c) = codec;
@@ -996,7 +999,10 @@ pub mod Weft.Codec {
         }
 
     pub def decodeJsonStringOrFail(codec: Codec[a], raw: String): a \ {HttpError, ValidationError} = {
-        let j = Json.parseOrBadRequest(raw);
+        let j = match Json.parse(raw) {
+            case Ok(v)    => v
+            case Err(err) => HttpError.badRequest("Invalid JSON: ${err}")
+        };
         decodeOrFail(codec, j)
     }
 
@@ -1165,7 +1171,7 @@ pub mod Weft.Codec {
     def schemaAllowsNull(s: Schema): Bool = match s {
         case Schema.Nullable(_)         => true
         case Schema.Annotated(inner, _) => schemaAllowsNull(inner)
-        case Schema.Raw(Json.JObject(m)) if Map.isEmpty(m) => true
+        case Schema.Raw(JObject(m)) if Map.isEmpty(m) => true
         case _                          => false
     }
 

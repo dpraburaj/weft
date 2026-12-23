@@ -1,7 +1,10 @@
 pub mod Weft.Behavior {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JString}
+    use Util.Json.ToJson
     use Weft.App
     use Weft.Behavior.{BehaviorRecord, BehaviorStep, RecordingState}
-    use Weft.Json
     use Weft.Request
     use Weft.Response
     use Weft.Status
@@ -196,11 +199,11 @@ pub mod Weft.Behavior {
     def redactJsonValue(j: Json): Json = match j {
         case Json.JObject(m) =>
             Json.JObject(Map.mapWithKey((k, v) ->
-                if (isSensitiveKey(k)) Json.str("[REDACTED]")
+                if (isSensitiveKey(k)) JString("[REDACTED]")
                 else redactJsonValue(v)
             , m))
-        case Json.JArray(xs) =>
-            Json.JArray(List.map(redactJsonValue, xs))
+        case JArray(xs) =>
+            JArray(Vector.map(redactJsonValue, xs))
         case other => other
     }
 
@@ -258,7 +261,7 @@ pub mod Weft.Behavior {
             let ct = String.toLowerCase(contentType);
             if (String.contains({substr = "json"}, ct) or String.startsWith({prefix = "{"}, trimmed) or String.startsWith({prefix = "["}, trimmed)) {
                 match Json.parse(trimmed) {
-                    case Ok(j)  => Json.encode(redactJsonValue(j))
+                    case Ok(j)  => Json.toCompactString(redactJsonValue(j))
                     case Err(_) => raw
                 }
             } else if (String.contains({substr = "multipart/"}, ct) or (String.startsWith({prefix = "--"}, trimmed) and String.contains({substr = "Content-Disposition:"}, raw))) {
@@ -629,31 +632,30 @@ pub mod Weft.Behavior {
     // =========================================================================
 
     pub def stepToJson(s: BehaviorStep): Json =
-        Json.obj(
-            ("stage",          Json.str(s#stage)) ::
-            ("method",         Json.str(s#method)) ::
-            ("path",           Json.str(s#path)) ::
-            ("status",         Json.int(s#status)) ::
-            ("durationMs",     Json.int64(s#durationMs)) ::
-            ("reqBody",        Json.str(s#reqBody)) ::
-            ("resContentType", Json.str(s#resContentType)) ::
-            ("resLocation",    Json.str(s#resLocation)) ::
-            ("resBody",        Json.str(s#resBody)) ::
-            ("assertions",     Json.arr(List.map(Json.str, s#assertions))) ::
-            Nil
-        )
+        Json.JObject(Map#{
+            "stage"          => JString(s#stage),
+            "method"         => JString(s#method),
+            "path"           => JString(s#path),
+            "status"         => ToJson.toJson(s#status),
+            "durationMs"     => ToJson.toJson(s#durationMs),
+            "reqBody"        => JString(s#reqBody),
+            "resContentType" => JString(s#resContentType),
+            "resLocation"    => JString(s#resLocation),
+            "resBody"        => JString(s#resBody),
+            "assertions"     => ToJson.toJson(s#assertions)
+        })
 
     pub def stepFromJson(j: Json): Option[BehaviorStep] =
         match (
-            Json.getField("method", j),
-            Json.getField("path", j),
-            Json.getField("status", j),
-            Json.getField("durationMs", j)
+            (Result.toOption(FromJson.decodeAtKey("method", j)): Option[String]),
+            (Result.toOption(FromJson.decodeAtKey("path", j)): Option[String]),
+            (Result.toOption(FromJson.decodeAtKey("status", j)): Option[Int64]),
+            (Result.toOption(FromJson.decodeAtKey("durationMs", j)): Option[Int64])
         ) {
-            case (Some(Json.JString(m)), Some(Json.JString(p)), Some(Json.JInt(st)), Some(Json.JInt(ms))) =>
-                let assertions = match Json.getField("assertions", j) {
-                    case Some(Json.JArray(xs)) =>
-                        List.filterMap(x -> match x { case Json.JString(s) => Some(s) case _ => None }, xs)
+            case (Some(m), Some(p), Some(st), Some(ms)) =>
+                let assertions = match FromJson.getAtKey("assertions", j) {
+                    case Ok(JArray(xs)) =>
+                        List.filterMap(x -> match x { case JString(s) => Some(s) case _ => None }, Vector.toList(xs))
                     case _ => Nil
                 };
                 Some({
@@ -672,48 +674,44 @@ pub mod Weft.Behavior {
         }
 
     pub def recordToJson(r: BehaviorRecord): Json =
-        Json.obj(
-            ("id",          Json.str(r#id)) ::
-            ("area",        Json.str(r#area)) ::
-            ("persona",     Json.str(r#persona)) ::
-            ("title",       Json.str(r#title)) ::
-            ("pureRan",     Json.bool(r#pureRan)) ::
-            ("purePassed",  Json.bool(r#purePassed)) ::
-            ("pureMs",      Json.int64(r#pureMs)) ::
-            ("realRan",     Json.bool(r#realRan)) ::
-            ("realPassed",  Json.bool(r#realPassed)) ::
-            ("realMs",      Json.int64(r#realMs)) ::
-            ("steps",       Json.arr(List.map(stepToJson, r#steps))) ::
-            ("updatedAtMs", Json.int64(r#updatedAtMs)) ::
-            Nil
-        )
+        Json.JObject(Map#{
+            "id"          => JString(r#id),
+            "area"        => JString(r#area),
+            "persona"     => JString(r#persona),
+            "title"       => JString(r#title),
+            "pureRan"     => JBool(r#pureRan),
+            "purePassed"  => JBool(r#purePassed),
+            "pureMs"      => ToJson.toJson(r#pureMs),
+            "realRan"     => JBool(r#realRan),
+            "realPassed"  => JBool(r#realPassed),
+            "realMs"      => ToJson.toJson(r#realMs),
+            "steps"       => JArray(List.toVector(List.map(stepToJson, r#steps))),
+            "updatedAtMs" => ToJson.toJson(r#updatedAtMs)
+        })
 
     def getStr(k: String, j: Json): String =
-        match Json.getField(k, j) {
-            case Some(Json.JString(s)) => s
-            case _                     => ""
+        match FromJson.getAtKey(k, j) {
+            case Ok(JString(s)) => s
+            case _              => ""
         }
 
     def getBool(k: String, j: Json): Bool =
-        match Json.getField(k, j) {
-            case Some(Json.JBool(b)) => b
-            case _                   => false
+        match FromJson.getAtKey(k, j) {
+            case Ok(JBool(b)) => b
+            case _            => false
         }
 
     def getInt64(k: String, j: Json): Int64 =
-        match Json.getField(k, j) {
-            case Some(Json.JInt(n)) => n
-            case _                  => 0i64
-        }
+        Result.getWithDefault(0i64, FromJson.decodeAtKey(k, j))
 
     pub def recordFromJson(j: Json): Option[BehaviorRecord] = {
         let id = getStr("id", j);
         let title = getStr("title", j);
         if (String.isEmpty(id) or String.isEmpty(title)) None
         else {
-            let steps = match Json.getField("steps", j) {
-                case Some(Json.JArray(xs)) => List.filterMap(stepFromJson, xs)
-                case _                     => Nil
+            let steps = match FromJson.getAtKey("steps", j) {
+                case Ok(JArray(xs)) => List.filterMap(stepFromJson, Vector.toList(xs))
+                case _              => Nil
             };
             Some({
                 id          = id,
@@ -747,7 +745,7 @@ pub mod Weft.Behavior {
             let slug = slugify(rec#id);
             let fileName = if (String.isEmpty(slug)) "behavior" else slug;
             let p = Paths.get("${dir}/${fileName}.json");
-            let jsonStr = Json.encode(recordToJson(rec));
+            let jsonStr = Json.toCompactString(recordToJson(rec));
             let _ = Files.writeString(p, jsonStr, StandardCharsets.UTF_8);
             ()
         } catch {
@@ -805,17 +803,16 @@ pub mod Weft.Behavior {
             acc + List.foldLeft((a, s) -> a + List.length(s#assertions), 0, r#steps)
         , 0, records);
         let areas = distinctStrings(List.map(r -> r#area, records));
-        Json.obj(
-            ("title",           Json.str(title)) ::
-            ("total",           Json.int(total)) ::
-            ("passing",         Json.int(passing)) ::
-            ("pureVerified",    Json.int(pureVerified)) ::
-            ("realVerified",    Json.int(realVerified)) ::
-            ("totalAssertions", Json.int(totalAssertions)) ::
-            ("areas",           Json.arr(List.map(Json.str, areas))) ::
-            ("behaviors",       Json.arr(List.map(recordToJson, records))) ::
-            Nil
-        )
+        Json.JObject(Map#{
+            "title"           => JString(title),
+            "total"           => ToJson.toJson(total),
+            "passing"         => ToJson.toJson(passing),
+            "pureVerified"    => ToJson.toJson(pureVerified),
+            "realVerified"    => ToJson.toJson(realVerified),
+            "totalAssertions" => ToJson.toJson(totalAssertions),
+            "areas"           => ToJson.toJson(areas),
+            "behaviors"       => JArray(List.toVector(List.map(recordToJson, records)))
+        })
     }
 
     def escapeMdInline(s: String): String =

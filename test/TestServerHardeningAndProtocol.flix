@@ -6,7 +6,7 @@ mod TestServerHardeningAndProtocol {
     use Weft.Body
     use Weft.ByteRange
     use Weft.Compression
-    use Weft.Json
+    use Util.Json.Json.{JBool, JObject}
     use Weft.Middleware
     use Weft.Request
     use Weft.Response
@@ -52,7 +52,7 @@ mod TestServerHardeningAndProtocol {
         let expected1 = "id: 42\nevent: order.updated\nretry: 3000\ndata: line1\ndata: line2\n\n";
         assertEq(expected = expected1, SseEvent.encode(ev1));
 
-        let ev2 = SseEvent.json(Json.obj(("ok", Json.bool(true)) :: Nil));
+        let ev2 = SseEvent.json(JObject(Map#{"ok" => JBool(true)}));
         assertEq(expected = "data: {\"ok\":true}\n\n", SseEvent.encode(ev2));
         assertEq(expected = ": keepalive\n\n", SseEvent.comment("keepalive"));
 

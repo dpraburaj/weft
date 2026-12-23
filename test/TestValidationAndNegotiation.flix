@@ -10,7 +10,10 @@ mod TestValidationAndNegotiation {
     use Weft.DbError
     use Weft.HttpError
     use Weft.IntoResponse.WithStatus
-    use Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JNull, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Middleware
     use Weft.Req
     use Weft.Request
@@ -95,12 +98,11 @@ mod TestValidationAndNegotiation {
                 });
                 WithStatus.WithStatus(
                     Status.created(),
-                    Json.obj(
-                        ("name", Json.str(name)) ::
-                        ("sku", Json.str(sku)) ::
-                        ("price_cents", Json.int64(priceCents)) ::
-                        Nil
-                    )
+                    JObject(Map#{
+                        "name"        => JString(name),
+                        "sku"         => JString(sku),
+                        "price_cents" => ToJson.toJson(priceCents)
+                    })
                 )
             })
             |> Router.post("/api/simple", () -> {
@@ -114,30 +116,31 @@ mod TestValidationAndNegotiation {
             |> Middleware.errorJson;
 
         // Multiple invalid fields returned together in 422 JSON
-        let badPayload = Json.obj(
-            ("name", Json.str("Hi")) ::
-            ("price_cents", Json.int64(0i64)) ::
-            Nil
-        );
+        let badPayload = JObject(Map#{
+            "name"        => JString("Hi"),
+            "price_cents" => ToJson.toJson(0i64)
+        });
         let r422 = TestClient.postJson("/api/products", badPayload, app);
         assertEq(expected = Status.unprocessableEntity(), Response.status(r422));
         match Json.parse(Response.body(r422)) {
             case Err(msg) => Assert.fail("Expected valid JSON error body: ${msg}")
             case Ok(j) =>
-                assertEq(expected = Some(422), Option.flatMap(Json.asInt, Json.getField("status", j)));
-                let errsObj = Option.flatMap(Json.asObject, Json.getField("errors", j));
+                assertEq(expected = Ok(422), FromJson.decodeAtKey("status", j));
+                let errsObj = match FromJson.getAtKey("errors", j) {
+                    case Ok(JObject(m)) => Some(m)
+                    case _              => None
+                };
                 assertTrue(Option.nonEmpty(Option.flatMap(Map.get("name"), errsObj)));
                 assertTrue(Option.nonEmpty(Option.flatMap(Map.get("sku"), errsObj)));
                 assertTrue(Option.nonEmpty(Option.flatMap(Map.get("price_cents"), errsObj)))
         };
 
         // Valid payload returns 201 Created
-        let goodPayload = Json.obj(
-            ("name", Json.str("Espresso Grinder")) ::
-            ("sku", Json.str("GRIND-01")) ::
-            ("price_cents", Json.int64(19900i64)) ::
-            Nil
-        );
+        let goodPayload = JObject(Map#{
+            "name"        => JString("Espresso Grinder"),
+            "sku"         => JString("GRIND-01"),
+            "price_cents" => ToJson.toJson(19900i64)
+        });
         let r201 = TestClient.postJson("/api/products", goodPayload, app);
         assertEq(expected = Status.created(), Response.status(r201));
 
@@ -150,31 +153,30 @@ mod TestValidationAndNegotiation {
     @Test
     def testExpandedJsonReqAndSqliteBlobExtractors(): Unit \ {Assert, IO} = {
         // Control char escaping in JSON encoder
-        let encodedCtrl = Json.encode(Json.str("a\u0007b"));
+        let encodedCtrl = Json.toCompactString(JString("a\u0007b"));
         assertEq(expected = "\"a\\u0007b\"", encodedCtrl);
-        assertEq(expected = Ok(Json.str("a\u0007b")), Json.parse(encodedCtrl));
+        assertEq(expected = Ok(JString("a\u0007b")), Json.parse(encodedCtrl));
 
-        // Expanded JSON extractors
-        let sample = Json.obj(
-            ("big_id", Json.int64(9000000000i64)) ::
-            ("weight", Json.float(2.75f64)) ::
-            ("items",  Json.arr(Json.int(1) :: Json.int(2) :: Nil)) ::
-            ("meta",   Json.obj(("color", Json.str("red")) :: Nil)) ::
-            ("opt_i",  Json.int(7)) ::
-            ("opt_n",  Json.nullValue()) ::
-            Nil
-        );
+        // Expanded native FromJson extractors
+        let sample = JObject(Map#{
+            "big_id" => ToJson.toJson(9000000000i64),
+            "weight" => ToJson.toJson(2.75f64),
+            "items"  => JArray(Vector#{ToJson.toJson(1), ToJson.toJson(2)}),
+            "meta"   => JObject(Map#{"color" => JString("red")}),
+            "opt_i"  => ToJson.toJson(7),
+            "opt_n"  => JNull
+        });
         let extracted = HttpError.runAsText(() -> {
-            let bigId = Json.requireInt64("big_id", sample);
-            let w = Json.requireFloat("weight", sample);
-            let items = Json.requireArray("items", sample);
-            let meta = Json.requireObject("meta", sample);
-            let optI = Json.optionalInt("opt_i", sample);
-            let optN = Json.optionalInt64("opt_n", sample);
-            let optMissing = Json.optionalFloat("missing", sample);
+            let bigId: Int64 = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("big_id", sample));
+            let w: Float64 = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("weight", sample));
+            let items: Vector[Json] = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("items", sample));
+            let meta: Map[String, Json] = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("meta", sample));
+            let optI: Option[Int32] = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKeyOpt("opt_i", sample));
+            let optN: Option[Int64] = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("opt_n", sample));
+            let optMissing: Option[Float64] = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKeyOpt("missing", sample));
             assertEq(expected = 9000000000i64, bigId);
             assertEq(expected = 2.75f64, w);
-            assertEq(expected = 2, List.length(items));
+            assertEq(expected = 2, Vector.length(items));
             assertTrue(Map.memberOf("color", meta));
             assertEq(expected = Some(7), optI);
             assertEq(expected = None, optN);

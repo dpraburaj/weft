@@ -21,7 +21,8 @@ pub mod Features.Api.AdminApiFeature {
     use weft::Weft.Crypto
     use weft::Weft.Endpoint
     use weft::Weft.HttpError
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JObject, JString}
     use weft::Weft.Jwt
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
@@ -180,8 +181,8 @@ pub mod Features.Api.AdminApiFeature {
                     |> Jwt.withIssuer("weft-electronics")
                     |> Jwt.withIssuedAt(nowSec)
                     |> Jwt.withExpiresAt(nowSec + ttl)
-                    |> Jwt.withClaim("name", Json.str(u#name))
-                    |> Jwt.withClaim("roles", Json.arr(Json.str("admin") :: Nil));
+                    |> Jwt.withClaim("name", JString(u#name))
+                    |> Jwt.withClaim("roles", JArray(Vector#{JString("admin")}));
                 let tok = Jwt.signHs256(jwtSecret, claims);
                 ApiTokenResponse.ApiTokenResponse({ token = tok, tokenType = "Bearer", expiresIn = ttl })
             case _ =>
@@ -252,11 +253,10 @@ pub mod Features.Api.AdminApiFeature {
         let oid = Req.requireInt64Param("id");
         match OrderStore.createFulfillment(oid, r#carrier, r#trackingNumber, r#quantity, Auth.userName()) {
             case Ok((order, ful)) =>
-                Json.obj(
-                    ("order",       Domain.orderToJson(order)) ::
-                    ("fulfillment", Domain.fulfillmentToJson(ful)) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "order"       => Domain.orderToJson(order),
+                    "fulfillment" => Domain.fulfillmentToJson(ful)
+                })
             case Err(FulfillError.OrderNotFound(_))      => HttpError.notFound("Order #${oid} not found")
             case Err(FulfillError.OrderCancelled)        => HttpError.conflict("Order is cancelled")
             case Err(FulfillError.AlreadyFulfilled)      => HttpError.conflict("Order is already fulfilled")
@@ -270,11 +270,10 @@ pub mod Features.Api.AdminApiFeature {
         match OrderStore.createRefund(oid, r#amountCents, r#restockType, r#reason, Auth.userName()) {
             case Ok((order, ref)) =>
                 Cache.clear();
-                Json.obj(
-                    ("order",  Domain.orderToJson(order)) ::
-                    ("refund", Domain.refundToJson(ref)) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "order"  => Domain.orderToJson(order),
+                    "refund" => Domain.refundToJson(ref)
+                })
             case Err(RefundError.OrderNotFound(_))            => HttpError.notFound("Order #${oid} not found")
             case Err(RefundError.InvalidAmount(m))            => HttpError.badRequest(m)
             case Err(RefundError.ExceedsRefundableBalance(b)) => HttpError.conflict("Refund exceeds refundable balance (${Money.formatCents(b)})")

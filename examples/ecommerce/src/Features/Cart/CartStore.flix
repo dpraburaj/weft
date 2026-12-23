@@ -4,7 +4,7 @@ pub mod Features.Cart.CartStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.JobQueue
-    use weft::Weft.Json
+    use Util.Json.Json.{JObject, JString}
     use weft::Weft.Row
     use weft::Weft.Sql.Delete
     use weft::Weft.Sql.Insert
@@ -347,13 +347,12 @@ pub mod Features.Cart.CartStore {
             |> Insert.set("active", 1)
             |> Insert.insertAndGetId;
         if (not String.isEmpty(String.trim(recipientEmail))) {
-            let payload = Json.obj(
-                ("email",         Json.str(String.trim(recipientEmail))) ::
-                ("code",          Json.str(normCode)) ::
-                ("amountDisplay", Json.str(Shared.Money.formatCents(initialCents))) ::
-                ("note",          Json.str(note)) ::
-                Nil
-            );
+            let payload = JObject(Map#{
+                "email"         => JString(String.trim(recipientEmail)),
+                "code"          => JString(normCode),
+                "amountDisplay" => JString(Shared.Money.formatCents(initialCents)),
+                "note"          => JString(note)
+            });
             let _ = JobQueue.dispatch("giftcard.issued_email", payload);
             ()
         } else ();

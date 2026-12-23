@@ -94,7 +94,7 @@ def greet(): Json \ Req = {
     let name = Req.param("name") |> Option.getWithDefault("world");
     let loud = Req.queryParam("loud") == Some("true");
     let msg  = if (loud) String.toUpperCase("Hello, ${name}!") else "Hello, ${name}!";
-    Json.obj(("message", Json.str(msg)) :: Nil)
+    JObject(Map#{"message" => JString(msg)})
 }
 
 def buildApp(): App[{}] =
@@ -118,7 +118,7 @@ def main(): Unit \ IO = {
           <pre><code class="language-flix">def createItem(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Auth, ItemStore} = {
     Auth.requireRole("editor");
     let body  = Req.jsonBody();
-    let title = Json.requireNonEmptyString("title", body);
+    let title = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("title", body));
     let item  = ItemStore.create(title, Auth.userName());
     IntoResponse.withStatus(Status.created(), Item.toJson(item))
 }
@@ -129,7 +129,7 @@ let protectedApi = Router.empty()
 
 let app: App[{ItemStore, Logger, Clock}] =
     Router.empty()
-        |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
+        |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
         |> Router.scope("/api", protectedApi)
         |> Router.toApp
         |> Middleware.errorJson
@@ -204,7 +204,7 @@ DbTest.assertSchemaStrict(allTableDefs())</code></pre>
     let _ = JobQueue.dispatchUnique(
         "order-email-${order#id}",
         "order.confirm",
-        Json.obj(("orderId", Json.int64(order#id)) :: Nil)
+        JObject(Map#{"orderId" => ToJson.toJson(order#id)})
     );
     order
 });

@@ -16,7 +16,8 @@ mod TestHighFindingsBatch5 {
     use Weft.JobQueue
     use Weft.JobStore
     use Weft.JobWorker
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.JObject
     use Weft.Mailer
     use Weft.Method
     use Weft.Metrics
@@ -65,11 +66,11 @@ mod TestHighFindingsBatch5 {
 
         // 2. Lease fencing + clearing last_error on completion (both pure and SQLite!)
         def runFencingCheck(): Unit \ {JobStore, Assert} = {
-            let farSpec = Job.spec("delayed", Json.obj(Nil)) |> Job.withDelayMs(Int64.maxValue());
+            let farSpec = Job.spec("delayed", JObject(Map.empty())) |> Job.withDelayMs(Int64.maxValue());
             let farJob = JobStore.insertJob(farSpec, 1000i64);
             assertEq(expected = Int64.maxValue(), Job.runAtMs(farJob));
 
-            let job = JobStore.insertJob(Job.spec("work", Json.obj(Nil)) |> Job.withMaxAttempts(3), 1000i64);
+            let job = JobStore.insertJob(Job.spec("work", JObject(Map.empty())) |> Job.withMaxAttempts(3), 1000i64);
             let jid = Job.id(job);
             // Attempt 1 claimed
             let c1 = JobStore.claimNext("default", 1000i64);
@@ -477,9 +478,9 @@ mod TestHighFindingsBatch5 {
             Health.makeOutcome("db", false, 5i64, Some("secret pg password leak")) ::
             Health.makeOutcome("db", true, 1i64, None) :: Nil
         );
-        let dupJson = Json.encode(Health.reportToJson(dupReport));
+        let dupJson = Json.toCompactString(Health.reportToJson(dupReport));
         assertTrue(String.contains({substr = "\"status\":\"down\""}, dupJson));
-        let pubJson = Json.encode(Health.reportToPublicJson(dupReport));
+        let pubJson = Json.toCompactString(Health.reportToPublicJson(dupReport));
         assertFalse(String.contains({substr = "secret pg password leak"}, pubJson));
         assertTrue(String.contains({substr = "\"status\":\"down\""}, pubJson));
 
@@ -498,7 +499,7 @@ mod TestHighFindingsBatch5 {
             });
         let timedRep = Health.evaluateWithTimeout(80i64, slowChecks);
         assertFalse(Health.reportHealthy(timedRep));
-        let timedJson = Json.encode(Health.reportToJson(timedRep));
+        let timedJson = Json.toCompactString(Health.reportToJson(timedRep));
         assertTrue(String.contains({substr = "timed out"}, timedJson))
     }
 

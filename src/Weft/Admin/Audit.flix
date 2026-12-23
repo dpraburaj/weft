@@ -1,12 +1,14 @@
 pub mod Weft.Admin.Audit {
     use Time.Clock
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JObject, JString}
     use Weft.Admin.Audit.AuditEntry
     use Weft.Admin.Types
     use Weft.Auth
     use Weft.Auth.Principal
     use Weft.Db
     use Weft.DbError
-    use Weft.Json
     use Weft.Migration
     use Weft.Row
     use Weft.Sql.Dialect
@@ -117,14 +119,13 @@ pub mod Weft.Admin.Audit {
             let b = Map.getWithDefault(k, "", beforeMap);
             let a = Map.getWithDefault(k, "", afterMap);
             if (b == a) None
-            else Some(Json.obj(
-                ("field",  Json.str(k)) ::
-                ("before", Json.str(safeDisplayVal(k, b))) ::
-                ("after",  Json.str(safeDisplayVal(k, a))) ::
-                Nil
-            ))
+            else Some(JObject(Map#{
+                "field"  => JString(k),
+                "before" => JString(safeDisplayVal(k, b)),
+                "after"  => JString(safeDisplayVal(k, a))
+            }))
         }, keys);
-        Json.encode(Json.arr(changes))
+        Json.toCompactString(JArray(List.toVector(changes)))
     }
 
     // =========================================================================
@@ -230,15 +231,15 @@ pub mod Weft.Admin.Audit {
 
     def parseDiffItems(diffJson: String): List[(String, String, String)] =
         match Json.parse(diffJson) {
-            case Ok(Json.JArray(items)) =>
+            case Ok(JArray(items)) =>
                 List.filterMap(item -> match item {
-                    case Json.JObject(_) =>
-                        let f = Json.getField("field", item) |> Option.flatMap(Json.asString) |> Option.getWithDefault("");
-                        let b = Json.getField("before", item) |> Option.flatMap(Json.asString) |> Option.getWithDefault("");
-                        let a = Json.getField("after", item) |> Option.flatMap(Json.asString) |> Option.getWithDefault("");
+                    case JObject(_) =>
+                        let f = Result.getWithDefault("", FromJson.decodeAtKey("field", item));
+                        let b = Result.getWithDefault("", FromJson.decodeAtKey("before", item));
+                        let a = Result.getWithDefault("", FromJson.decodeAtKey("after", item));
                         if (String.isEmpty(f)) None else Some((f, b, a))
                     case _ => None
-                }, items)
+                }, Vector.toList(items))
             case _ => Nil
         }
 

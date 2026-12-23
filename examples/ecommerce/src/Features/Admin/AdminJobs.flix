@@ -3,7 +3,8 @@ pub mod Features.Admin.AdminJobs {
     use weft::Weft.JobError
     use weft::Weft.JobWorker
     use weft::Weft.JobWorker.{Registry => JobRegistry}
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
     use weft::Weft.Mailer
     use weft::Weft.MailError
 
@@ -30,9 +31,6 @@ pub mod Features.Admin.AdminJobs {
     }
 
     def getStrField(k: String, j: Json): String =
-        match Json.getField(k, j) {
-            case Some(Json.JString(s)) => s
-            case _                     => ""
-        }
+        Result.getWithDefault("", FromJson.decodeAtKey(k, j))
 
 }

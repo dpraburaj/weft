@@ -8,7 +8,9 @@ mod TestHighFindingsBatch6 {
     use Weft.BehaviorUi
     use Weft.Csrf
     use Weft.Endpoint
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Middleware
     use Weft.Random
     use Weft.Req
@@ -140,13 +142,12 @@ mod TestHighFindingsBatch6 {
             TestAssert.ok(r1);
             let r2 = TestSession.postJson(
                 "/auth/json",
-                Json.obj(
-                    ("token", Json.str("tok_secret_456")) ::
-                    ("client_secret", Json.str("cs_secret_789")) ::
-                    ("otp", Json.str("654321")) ::
-                    ("sku", Json.str("DAC-1")) ::
-                    Nil
-                ),
+                JObject(Map#{
+                    "token"         => JString("tok_secret_456"),
+                    "client_secret" => JString("cs_secret_789"),
+                    "otp"           => JString("654321"),
+                    "sku"           => JString("DAC-1")
+                }),
                 app,
                 s
             );
@@ -155,7 +156,7 @@ mod TestHighFindingsBatch6 {
 
         let loaded = Behavior.loadAll(tmpDir);
         assertEq(expected = 1, List.length(loaded));
-        let persistedJson = Json.encode(Behavior.reportJson("Demo", loaded));
+        let persistedJson = Json.toCompactString(Behavior.reportJson("Demo", loaded));
         // Secrets MUST be redacted from persisted behavior records
         assertFalse(String.contains({substr = "q_secret_1"}, persistedJson));
         assertFalse(String.contains({substr = "sk_live_form_123"}, persistedJson));
@@ -336,7 +337,7 @@ mod TestHighFindingsBatch6 {
         let jsonRes = Response.jsonString(
             "{\"items\":[{\"id\":10,\"name\":\"first\"},{\"id\":20,\"name\":\"second\"}],\"matrix\":[[1,2],[3,4]],\"meta\":{\"a.b\":\"dotted\"}}"
         );
-        TestAssert.jsonPathEq("items[0].id", Json.int(10), jsonRes);
+        TestAssert.jsonPathEq("items[0].id", ToJson.toJson(10), jsonRes);
         assertEq(expected = 10i64, TestAssert.jsonPathInt64("items[0].id", jsonRes));
         assertEq(expected = "second", TestAssert.jsonPathString("items.1.name", jsonRes));
         assertEq(expected = 3i64, TestAssert.jsonPathInt64("matrix[1][0]", jsonRes));

@@ -11,7 +11,10 @@ mod TestP1ProductionOps {
     use Weft.Health
     use Weft.HttpClient
     use Weft.HttpError
-    use Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Metrics
     use Weft.Middleware
     use Weft.Random
@@ -62,7 +65,7 @@ mod TestP1ProductionOps {
             |> Router.toApp
             |> Middleware.errorJson
             |> Middleware.requestLoggerJsonWith((req, _res) ->
-                ("agent", Json.str(Option.getWithDefault("none", Request.header("User-Agent", req)))) :: Nil
+                ("agent", JString(Option.getWithDefault("none", Request.header("User-Agent", req)))) :: Nil
             )
             |> Tracing.middleware
             |> Middleware.requestId;
@@ -99,22 +102,22 @@ mod TestP1ProductionOps {
                 match Json.parse(raw1) {
                     case Err(e) => Assert.fail("Expected valid JSON log line: ${e}")
                     case Ok(j) =>
-                        assertEq(expected = Some("http.request"), Option.flatMap(Json.asString, Json.getField("event", j)));
-                        assertEq(expected = Some("info"), Option.flatMap(Json.asString, Json.getField("level", j)));
-                        assertEq(expected = Some("GET"), Option.flatMap(Json.asString, Json.getField("method", j)));
-                        assertEq(expected = Some("/items"), Option.flatMap(Json.asString, Json.getField("path", j)));
-                        assertEq(expected = Some(200), Option.flatMap(Json.asInt, Json.getField("status", j)));
-                        assertEq(expected = Some("req-corr-42"), Option.flatMap(Json.asString, Json.getField("request_id", j)));
-                        assertEq(expected = Some("198.51.100.7"), Option.flatMap(Json.asString, Json.getField("remote_addr", j)));
-                        assertEq(expected = Some("4bf92f3577b34da6a3ce929d0e0e4736"), Option.flatMap(Json.asString, Json.getField("trace_id", j)));
-                        assertEq(expected = Some("weft-test/1.0"), Option.flatMap(Json.asString, Json.getField("agent", j)));
-                        assertTrue(Option.nonEmpty(Json.getField("span_id", j)))
+                        assertEq(expected = Ok("http.request"), FromJson.decodeAtKey("event", j));
+                        assertEq(expected = Ok("info"), FromJson.decodeAtKey("level", j));
+                        assertEq(expected = Ok("GET"), FromJson.decodeAtKey("method", j));
+                        assertEq(expected = Ok("/items"), FromJson.decodeAtKey("path", j));
+                        assertEq(expected = Ok(200), FromJson.decodeAtKey("status", j));
+                        assertEq(expected = Ok("req-corr-42"), FromJson.decodeAtKey("request_id", j));
+                        assertEq(expected = Ok("198.51.100.7"), FromJson.decodeAtKey("remote_addr", j));
+                        assertEq(expected = Ok("4bf92f3577b34da6a3ce929d0e0e4736"), FromJson.decodeAtKey("trace_id", j));
+                        assertEq(expected = Ok("weft-test/1.0"), FromJson.decodeAtKey("agent", j));
+                        assertTrue(Result.isOk(FromJson.getAtKey("span_id", j)))
                 };
                 match Json.parse(raw2) {
                     case Err(e) => Assert.fail("Expected valid JSON log line 2: ${e}")
                     case Ok(j) =>
-                        assertEq(expected = Some("error"), Option.flatMap(Json.asString, Json.getField("level", j)));
-                        assertEq(expected = Some(500), Option.flatMap(Json.asInt, Json.getField("status", j)))
+                        assertEq(expected = Ok("error"), FromJson.decodeAtKey("level", j));
+                        assertEq(expected = Ok(500), FromJson.decodeAtKey("status", j))
                 }
             case _ => Assert.fail("Expected 2 log entries")
         }
@@ -254,7 +257,7 @@ mod TestP1ProductionOps {
                 assertEq(expected = "0af7651916cd43dd8448eb211c80319c", Tracing.spanTraceId(server));
                 assertEq(expected = Some("b7ad6b7169203331"), Tracing.spanParentSpanId(server));
                 assertTrue(Tracing.spanStatusOk(server));
-                assertTrue(Result.isOk(Json.parse(Json.encode(Tracing.spanToJson(server)))))
+                assertTrue(Result.isOk(Json.parse(Json.toCompactString(Tracing.spanToJson(server)))))
             case _ =>
                 Assert.fail("Expected 2 recorded spans (child + server)")
         }
@@ -390,7 +393,7 @@ mod TestP1ProductionOps {
             |> Router.post("/uploads/:name", () -> {
                 let name = Req.requireParam("name");
                 let written = RequestStream.copyToLocalFile(rootDir, name, 256i64 * 1024i64);
-                Json.obj(("written", Json.int64(written)) :: Nil)
+                JObject(Map#{"written" => ToJson.toJson(written)})
             })
             |> Router.merge(StaticFiles.routesFromDir("/files", rootDir, StaticFiles.defaultConfig()));
 

@@ -15,8 +15,10 @@ pub mod Features.Checkout.OrderStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.DbError.Kind
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.JobQueue
-    use weft::Weft.Json
     use weft::Weft.Metrics
     use weft::Weft.Page.KeysetPage
     use weft::Weft.PubSub
@@ -253,14 +255,13 @@ pub mod Features.Checkout.OrderStore {
                 Row.requireString("secret", r)
             ));
         List.forEach(match (sid, tp, url, sec) -> {
-            let payload = Json.obj(
-                ("subscriptionId", Json.int64(sid)) ::
-                ("topic",          Json.str(tp)) ::
-                ("targetUrl",      Json.str(url)) ::
-                ("secret",         Json.str(sec)) ::
-                ("body",           bodyJson) ::
-                Nil
-            );
+            let payload = JObject(Map#{
+                "subscriptionId" => ToJson.toJson(sid),
+                "topic"          => JString(tp),
+                "targetUrl"      => JString(url),
+                "secret"         => JString(sec),
+                "body"           => bodyJson
+            });
             let _ = JobQueue.dispatch("webhook.deliver", payload);
             ()
         }, subs)
@@ -529,16 +530,15 @@ pub mod Features.Checkout.OrderStore {
             let sym = settings#currencySymbol;
             dbLogEvent(orderId, "order_placed", "Order ${orderNum} placed (${Money.formatCentsIn(sym, summary#totalCents)} via ${payRes#gateway})", customerEmail);
 
-            let emailPayload = Json.obj(
-                ("orderId",      Json.int64(orderId)) ::
-                ("orderNumber",  Json.str(orderNum)) ::
-                ("email",        Json.str(customerEmail)) ::
-                ("customerName", Json.str(input#shippingName)) ::
-                ("totalDisplay", Json.str(Money.formatCentsIn(sym, summary#totalCents))) ::
-                ("storeName",    Json.str(settings#storeName)) ::
-                ("accessToken",  Json.str(accessToken)) ::
-                Nil
-            );
+            let emailPayload = JObject(Map#{
+                "orderId"      => ToJson.toJson(orderId),
+                "orderNumber"  => JString(orderNum),
+                "email"        => JString(customerEmail),
+                "customerName" => JString(input#shippingName),
+                "totalDisplay" => JString(Money.formatCentsIn(sym, summary#totalCents)),
+                "storeName"    => JString(settings#storeName),
+                "accessToken"  => JString(accessToken)
+            });
             let _ = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirmation_email", emailPayload);
 
             match dbFindOrderById(orderId) {
@@ -838,14 +838,13 @@ pub mod Features.Checkout.OrderStore {
                         |> Update.execute;
                     dbLogEvent(orderId, "status_changed", "Order status changed to ${newStatus}", "admin");
                     if (newStatus == "shipped" or newStatus == "delivered") {
-                        let payload = Json.obj(
-                            ("orderId",      Json.int64(ord#id)) ::
-                            ("orderNumber",  Json.str(ord#orderNumber)) ::
-                            ("email",        Json.str(ord#customerEmail)) ::
-                            ("customerName", Json.str(ord#shippingName)) ::
-                            ("status",       Json.str(newStatus)) ::
-                            Nil
-                        );
+                        let payload = JObject(Map#{
+                            "orderId"      => ToJson.toJson(ord#id),
+                            "orderNumber"  => JString(ord#orderNumber),
+                            "email"        => JString(ord#customerEmail),
+                            "customerName" => JString(ord#shippingName),
+                            "status"       => JString(newStatus)
+                        });
                         let _ = JobQueue.dispatchUnique("order:${ord#id}:status:${newStatus}", "order.status_email", payload);
                         ()
                     } else ();
@@ -924,24 +923,22 @@ pub mod Features.Checkout.OrderStore {
 
                             dbLogEvent(orderId, "fulfillment", "Fulfilled ${toShip} unit(s) via ${carrier} (Tracking: ${trackingNumber})", actor);
 
-                            let emailPayload = Json.obj(
-                                ("orderId",        Json.int64(ord#id)) ::
-                                ("orderNumber",    Json.str(ord#orderNumber)) ::
-                                ("email",          Json.str(ord#customerEmail)) ::
-                                ("customerName",   Json.str(ord#shippingName)) ::
-                                ("carrier",        Json.str(carrier)) ::
-                                ("trackingNumber", Json.str(trackingNumber)) ::
-                                Nil
-                            );
+                            let emailPayload = JObject(Map#{
+                                "orderId"        => ToJson.toJson(ord#id),
+                                "orderNumber"    => JString(ord#orderNumber),
+                                "email"          => JString(ord#customerEmail),
+                                "customerName"   => JString(ord#shippingName),
+                                "carrier"        => JString(carrier),
+                                "trackingNumber" => JString(trackingNumber)
+                            });
                             let _ = JobQueue.dispatch("order.fulfillment_email", emailPayload);
 
                             match (dbFindOrderById(orderId), dbFindFulfillmentById(fulId)) {
                                 case (Some(updOrd), Some(ful)) =>
-                                    dbEnqueueWebhooksForTopic("orders/fulfilled", Json.obj(
-                                        ("order", Domain.orderToJson(updOrd)) ::
-                                        ("fulfillment", Domain.fulfillmentToJson(ful)) ::
-                                        Nil
-                                    ));
+                                    dbEnqueueWebhooksForTopic("orders/fulfilled", JObject(Map#{
+                                        "order" => Domain.orderToJson(updOrd),
+                                        "fulfillment" => Domain.fulfillmentToJson(ful)
+                                    }));
                                     Ok((updOrd, ful))
                                 case _ => Err(FulfillError.OrderNotFound(orderId))
                             }
@@ -1047,24 +1044,22 @@ pub mod Features.Checkout.OrderStore {
                             let sym = Money.currencySymbolFor(ord#currencyCode);
                             dbLogEvent(orderId, "refund", "Refunded ${Money.formatCentsIn(sym, amountCents)} (${restockType}): ${reason}", actor);
 
-                            let emailPayload = Json.obj(
-                                ("orderId",       Json.int64(ord#id)) ::
-                                ("orderNumber",   Json.str(ord#orderNumber)) ::
-                                ("email",         Json.str(ord#customerEmail)) ::
-                                ("customerName",  Json.str(ord#shippingName)) ::
-                                ("amountDisplay", Json.str(Money.formatCentsIn(sym, amountCents))) ::
-                                ("reason",        Json.str(reason)) ::
-                                Nil
-                            );
+                            let emailPayload = JObject(Map#{
+                                "orderId"       => ToJson.toJson(ord#id),
+                                "orderNumber"   => JString(ord#orderNumber),
+                                "email"         => JString(ord#customerEmail),
+                                "customerName"  => JString(ord#shippingName),
+                                "amountDisplay" => JString(Money.formatCentsIn(sym, amountCents)),
+                                "reason"        => JString(reason)
+                            });
                             let _ = JobQueue.dispatch("order.refund_email", emailPayload);
 
                             match (dbFindOrderById(orderId), dbFindRefundById(refId)) {
                                 case (Some(updOrd), Some(refRec)) =>
-                                    dbEnqueueWebhooksForTopic("refunds/create", Json.obj(
-                                        ("order", Domain.orderToJson(updOrd)) ::
-                                        ("refund", Domain.refundToJson(refRec)) ::
-                                        Nil
-                                    ));
+                                    dbEnqueueWebhooksForTopic("refunds/create", JObject(Map#{
+                                        "order" => Domain.orderToJson(updOrd),
+                                        "refund" => Domain.refundToJson(refRec)
+                                    }));
                                     Ok((updOrd, refRec))
                                 case _ => Err(RefundError.OrderNotFound(orderId))
                             }

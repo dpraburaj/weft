@@ -2,8 +2,9 @@ mod TestNotes {
     use weft::Weft.App
     use weft::Weft.Behavior
     use weft::Weft.Db.Sqlite
+    use Util.Json.Json.{JArray, JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.DbError
-    use weft::Weft.Json
     use weft::Weft.Migration
     use weft::Weft.TestAssert
     use weft::Weft.TestEffects
@@ -40,42 +41,41 @@ mod TestNotes {
                 baseApp,
                 app -> region rc {
                     let writer = TestSession.make(rc) |> TestSession.withBearer("writer-token");
-                    let notePayload = Json.obj(
-                        ("slug", Json.str("first-note")) ::
-                        ("title", Json.str("First Note")) ::
-                        ("body", Json.str("Stored in SQLite!")) ::
-                        Nil
-                    );
+                    let notePayload = JObject(Map#{
+                        "slug"  => JString("first-note"),
+                        "title" => JString("First Note"),
+                        "body"  => JString("Stored in SQLite!")
+                    });
 
                     Behavior.action("Create a new note as writer", () -> {
                         let rCreate = TestSession.postJson("/api/notes", notePayload, app, writer);
                         TestAssert.created(rCreate);
-                        TestAssert.jsonPathEq("author", Json.str("bob"), rCreate);
-                        TestAssert.jsonPathEq("archived", Json.bool(false), rCreate)
+                        TestAssert.jsonPathEq("author", JString("bob"), rCreate);
+                        TestAssert.jsonPathEq("archived", JBool(false), rCreate)
                     });
 
                     Behavior.action("Read back the persisted note by ID", () -> {
                         let rGet = TestSession.getJson("/api/notes/1", app, writer);
                         TestAssert.ok(rGet);
-                        TestAssert.jsonPathEq("slug", Json.str("first-note"), rGet)
+                        TestAssert.jsonPathEq("slug", JString("first-note"), rGet)
                     });
 
                     Behavior.action("Archive the note", () -> {
-                        let rArchive = TestSession.patchJson("/api/notes/1/archive", Json.obj(Nil), app, writer);
+                        let rArchive = TestSession.patchJson("/api/notes/1/archive", JObject(Map.empty()), app, writer);
                         TestAssert.ok(rArchive);
-                        TestAssert.jsonPathEq("archived", Json.bool(true), rArchive)
+                        TestAssert.jsonPathEq("archived", JBool(true), rArchive)
                     });
 
                     Behavior.action("Verify default list hides archived notes", () -> {
                         let rActive = TestSession.getJson("/api/notes", app, writer);
                         TestAssert.ok(rActive);
-                        TestAssert.jsonPathEq("count", Json.int(0), rActive)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(0), rActive)
                     });
 
                     Behavior.action("Verify ?archived=true includes archived notes", () -> {
                         let rAll = TestSession.getJson("/api/notes?archived=true", app, writer);
                         TestAssert.ok(rAll);
-                        TestAssert.jsonPathEq("count", Json.int(1), rAll)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(1), rAll)
                     })
                 }
             )
@@ -91,12 +91,11 @@ mod TestNotes {
                 baseApp,
                 app -> region rc {
                     let writer = TestSession.make(rc) |> TestSession.withBearer("writer-token");
-                    let notePayload = Json.obj(
-                        ("slug", Json.str("unique-slug")) ::
-                        ("title", Json.str("Original Note")) ::
-                        ("body", Json.str("First copy")) ::
-                        Nil
-                    );
+                    let notePayload = JObject(Map#{
+                        "slug"  => JString("unique-slug"),
+                        "title" => JString("Original Note"),
+                        "body"  => JString("First copy")
+                    });
 
                     Behavior.action("Create initial note with slug 'unique-slug'", () -> {
                         let rFirst = TestSession.postJson("/api/notes", notePayload, app, writer);
@@ -122,12 +121,11 @@ mod TestNotes {
                 app -> region rc {
                     let writer = TestSession.make(rc) |> TestSession.withBearer("writer-token");
                     let admin = TestSession.make(rc) |> TestSession.withBearer("admin-token");
-                    let notePayload = Json.obj(
-                        ("slug", Json.str("temp-note")) ::
-                        ("title", Json.str("Temp")) ::
-                        ("body", Json.str("Body")) ::
-                        Nil
-                    );
+                    let notePayload = JObject(Map#{
+                        "slug"  => JString("temp-note"),
+                        "title" => JString("Temp"),
+                        "body"  => JString("Body")
+                    });
 
                     Behavior.action("Writer creates a note", () -> {
                         TestAssert.created(TestSession.postJson("/api/notes", notePayload, app, writer))
@@ -158,13 +156,12 @@ mod TestNotes {
                 baseApp,
                 app -> region rc {
                     let writer = TestSession.make(rc) |> TestSession.withBearer("writer-token");
-                    let validBatch = Json.obj(
-                        ("notes", Json.arr(
-                            Json.obj(("slug", Json.str("batch-1")) :: ("title", Json.str("First")) :: ("body", Json.str("One")) :: Nil) ::
-                            Json.obj(("slug", Json.str("batch-2")) :: ("title", Json.str("Second")) :: ("body", Json.str("Two")) :: Nil) ::
-                            Nil
-                        )) :: Nil
-                    );
+                    let validBatch = JObject(Map#{
+                        "notes" => JArray(Vector#{
+                            JObject(Map#{"slug" => JString("batch-1"), "title" => JString("First"), "body" => JString("One")}),
+                            JObject(Map#{"slug" => JString("batch-2"), "title" => JString("Second"), "body" => JString("Two")})
+                        })
+                    });
 
                     Behavior.action("Submit valid 2-note batch to POST /api/notes/batch", () -> {
                         let res = TestSession.postJson("/api/notes/batch", validBatch, app, writer);
@@ -174,7 +171,7 @@ mod TestNotes {
                     Behavior.action("Verify both notes are persisted in SQLite", () -> {
                         let rList = TestSession.getJson("/api/notes", app, writer);
                         TestAssert.ok(rList);
-                        TestAssert.jsonPathEq("count", Json.int(2), rList)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(2), rList)
                     })
                 }
             )
@@ -190,13 +187,12 @@ mod TestNotes {
                 baseApp,
                 app -> region rc {
                     let writer = TestSession.make(rc) |> TestSession.withBearer("writer-token");
-                    let badBatch = Json.obj(
-                        ("notes", Json.arr(
-                            Json.obj(("slug", Json.str("ok-one")) :: ("title", Json.str("Valid")) :: ("body", Json.str("Body")) :: Nil) ::
-                            Json.obj(("slug", Json.str("bad-two")) :: ("title", Json.str("   ")) :: ("body", Json.str("Body")) :: Nil) ::
-                            Nil
-                        )) :: Nil
-                    );
+                    let badBatch = JObject(Map#{
+                        "notes" => JArray(Vector#{
+                            JObject(Map#{"slug" => JString("ok-one"), "title" => JString("Valid"), "body" => JString("Body")}),
+                            JObject(Map#{"slug" => JString("bad-two"), "title" => JString("   "), "body" => JString("Body")})
+                        })
+                    });
 
                     Behavior.action("Submit batch with an invalid second item", () -> {
                         TestAssert.badRequest(TestSession.postJson("/api/notes/batch", badBatch, app, writer))
@@ -205,7 +201,7 @@ mod TestNotes {
                     Behavior.action("Confirm zero notes were persisted after rollback", () -> {
                         let rList = TestSession.getJson("/api/notes", app, writer);
                         TestAssert.ok(rList);
-                        TestAssert.jsonPathEq("count", Json.int(0), rList)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(0), rList)
                     })
                 }
             )

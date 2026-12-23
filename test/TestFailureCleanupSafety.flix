@@ -15,8 +15,8 @@ mod TestFailureCleanupSafety {
     use Weft.Job
     use Weft.JobQueue
     use Weft.JobStore
+    use Util.Json.Json.JObject
     use Weft.JobWorker
-    use Weft.Json
     use Weft.Metrics
     use Weft.PubSub
     use Weft.Random
@@ -511,7 +511,7 @@ mod TestFailureCleanupSafety {
 
             let ((jobAfter1, jobAfter2), jobLogs) = run {
                 let job = JobQueue.enqueue(
-                    Job.spec("crash.job", Json.obj(Nil)) |> Job.withMaxAttempts(2)
+                    Job.spec("crash.job", JObject(Map.empty())) |> Job.withMaxAttempts(2)
                 );
                 let jobId = Job.id(job);
                 // Attempt 1 throws RuntimeException -> cleanly marked Pending for retry (NOT stuck Running!)

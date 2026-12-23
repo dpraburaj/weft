@@ -1,4 +1,5 @@
 pub mod Weft.Endpoint {
+    use Util.Json
     use Weft.App
     use Weft.Codec
     use Weft.Codec.SchemaMeta
@@ -8,7 +9,6 @@ pub mod Weft.Endpoint {
     use Weft.Endpoint.ErrorSpec
     use Weft.Headers
     use Weft.HttpError
-    use Weft.Json
     use Weft.Method
     use Weft.OpenApi
     use Weft.OpenApi.Param
@@ -196,7 +196,7 @@ pub mod Weft.Endpoint {
         let invalids = Codec.invalidExamples(codec);
         let rawInvalids =
             ("malformed JSON syntax", "application/json", "{malformed_json:") ::
-            List.map(match (lbl, j) -> (lbl, "application/json", Json.encode(j)), invalids);
+            List.map(match (lbl, j) -> (lbl, "application/json", Json.toCompactString(j)), invalids);
         let nextMeta = EndpointMeta.EndpointMeta({
             requestMediaType   = Some("application/json"),
             requestSchema      = Some(Codec.schemaMeta(codec)),
@@ -348,7 +348,7 @@ pub mod Weft.Endpoint {
         let invalids = Codec.invalidExamples(bCodec);
         let rawInvalids =
             ("malformed JSON syntax", "application/json", "{malformed_json:") ::
-            List.map(match (lbl, j) -> (lbl, "application/json", Json.encode(j)), invalids);
+            List.map(match (lbl, j) -> (lbl, "application/json", Json.toCompactString(j)), invalids);
         let nextMeta = EndpointMeta.EndpointMeta({
             requestMediaType   = Some("application/json"),
             requestSchema      = Some(Codec.schemaMeta(bCodec)),
@@ -422,7 +422,7 @@ pub mod Weft.Endpoint {
             verifyContractResponse = res -> Result.map(_ -> (), decoder(res))
             | m
         });
-        withOutput(nextMeta, v -> Json.toResponseWithStatus(status, Codec.encode(codec, v)), decoder, ep)
+        withOutput(nextMeta, v -> Response.encodeJsonWithStatus(status, Codec.encode(codec, v)), decoder, ep)
     }
 
     pub def htmlResponse(status: Status, ep: Endpoint[inp, oldOut]): Endpoint[inp, View] = {

@@ -2,7 +2,9 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     use Support.E2EHarness
     use weft::Weft.App
     use weft::Weft.Behavior
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.JArray
     use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
@@ -15,14 +17,11 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
         TestAssert.ok(res);
         match Json.parse(Response.body(res)) {
             case Ok(j) =>
-                match Json.getField("variants", j) {
-                    case Some(Json.JArray(vs)) =>
-                        let hit = List.find(v -> match Json.getField("sku", v) {
-                            case Some(Json.JString(sk)) => sk == targetSku
-                            case _ => false
-                        }, vs);
-                        match hit |> Option.flatMap(v -> Json.getField("id", v)) {
-                            case Some(Json.JInt(vid)) => "${vid}"
+                match FromJson.getAtKey("variants", j) {
+                    case Ok(JArray(vs)) =>
+                        let hit = Vector.find(v -> Result.toOption(FromJson.decodeAtKey("sku", v)) == Some(targetSku), vs);
+                        match hit |> Option.flatMap(v -> (Result.toOption(FromJson.decodeAtKey("id", v)): Option[Int64])) {
+                            case Some(vid) => "${vid}"
                             case _ => { Assert.fail("SKU ${targetSku} not found in /api/products/${slug}"); "1" }
                         }
                     case _ => { Assert.fail("Missing variants array in /api/products/${slug}"); "1" }
@@ -49,9 +48,9 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
                 let bodyStr = Response.body(saveRes);
                 match Json.parse(bodyStr) {
                     case Ok(j) =>
-                        match Json.getField("recoveryToken", j) {
-                            case Some(Json.JString(t)) => t
-                            case _ => { Assert.fail("Missing recoveryToken in JSON: ${bodyStr}"); "" }
+                        match (FromJson.decodeAtKey("recoveryToken", j): Result[_, String]) {
+                            case Ok(t)  => t
+                            case Err(_) => { Assert.fail("Missing recoveryToken in JSON: ${bodyStr}"); "" }
                         }
                     case Err(e) => { Assert.fail("Invalid JSON from save-progress: ${e}"); "" }
                 }

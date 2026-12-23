@@ -1,8 +1,8 @@
 pub mod Weft.Scheduler {
     use Time.Clock
+    use Util.Json
     use Weft.Cache
     use Weft.JobQueue
-    use Weft.Json
     use Weft.Random
     use Weft.Schedule
     use Weft.Schedule.Task

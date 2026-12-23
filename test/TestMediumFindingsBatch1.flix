@@ -11,7 +11,7 @@ mod TestMediumFindingsBatch1 {
     use Weft.Env
     use Weft.Headers
     use Weft.IpAddr
-    use Weft.Json
+    use Util.Json.Json.{JArray, JObject, JString}
     use Weft.Jwt
     use Weft.Middleware
     use Weft.Random
@@ -164,14 +164,14 @@ mod TestMediumFindingsBatch1 {
         let pub1024: RSAPublicKey = unchecked_cast(rsa1024.generateKeyPair().getPublic() as RSAPublicKey);
         let n1024 = Crypto.base64UrlEncode(unsignedBigIntBytes(pub1024.getModulus()));
 
-        let goodJwk = Json.obj(("kty", Json.str("RSA")) :: ("kid", Json.str("k-good")) :: ("use", Json.str("sig")) :: ("alg", Json.str("RS256")) :: ("n", Json.str(n2048)) :: ("e", Json.str(e2048)) :: Nil);
-        let encJwk = Json.obj(("kty", Json.str("RSA")) :: ("kid", Json.str("k-enc")) :: ("use", Json.str("enc")) :: ("n", Json.str(n2048)) :: ("e", Json.str(e2048)) :: Nil);
-        let badAlgJwk = Json.obj(("kty", Json.str("RSA")) :: ("kid", Json.str("k-rs512")) :: ("alg", Json.str("RS512")) :: ("n", Json.str(n2048)) :: ("e", Json.str(e2048)) :: Nil);
-        let badOpsJwk = Json.obj(("kty", Json.str("RSA")) :: ("kid", Json.str("k-ops")) :: ("key_ops", Json.arr(Json.str("encrypt") :: Nil)) :: ("n", Json.str(n2048)) :: ("e", Json.str(e2048)) :: Nil);
-        let weakModJwk = Json.obj(("kty", Json.str("RSA")) :: ("kid", Json.str("k-1024")) :: ("n", Json.str(n1024)) :: ("e", Json.str(e2048)) :: Nil);
-        let badExpJwk = Json.obj(("kty", Json.str("RSA")) :: ("kid", Json.str("k-e1")) :: ("n", Json.str(n2048)) :: ("e", Json.str(Crypto.base64UrlEncode(Vector#{1i8}))) :: Nil);
+        let goodJwk = JObject(Map#{"kty" => JString("RSA"), "kid" => JString("k-good"), "use" => JString("sig"), "alg" => JString("RS256"), "n" => JString(n2048), "e" => JString(e2048)});
+        let encJwk = JObject(Map#{"kty" => JString("RSA"), "kid" => JString("k-enc"), "use" => JString("enc"), "n" => JString(n2048), "e" => JString(e2048)});
+        let badAlgJwk = JObject(Map#{"kty" => JString("RSA"), "kid" => JString("k-rs512"), "alg" => JString("RS512"), "n" => JString(n2048), "e" => JString(e2048)});
+        let badOpsJwk = JObject(Map#{"kty" => JString("RSA"), "kid" => JString("k-ops"), "key_ops" => JArray(Vector#{JString("encrypt")}), "n" => JString(n2048), "e" => JString(e2048)});
+        let weakModJwk = JObject(Map#{"kty" => JString("RSA"), "kid" => JString("k-1024"), "n" => JString(n1024), "e" => JString(e2048)});
+        let badExpJwk = JObject(Map#{"kty" => JString("RSA"), "kid" => JString("k-e1"), "n" => JString(n2048), "e" => JString(Crypto.base64UrlEncode(Vector#{1i8}))});
 
-        match Jwt.parseJwks(Json.obj(("keys", Json.arr(goodJwk :: encJwk :: badAlgJwk :: badOpsJwk :: weakModJwk :: badExpJwk :: Nil)) :: Nil)) {
+        match Jwt.parseJwks(JObject(Map#{"keys" => JArray(Vector#{goodJwk, encJwk, badAlgJwk, badOpsJwk, weakModJwk, badExpJwk})})) {
             case Err(e) => Assert.fail("Expected valid filtered JWKS, got: ${e}")
             case Ok(m) =>
                 assertTrue(Map.memberOf("k-good", m));
@@ -183,7 +183,7 @@ mod TestMediumFindingsBatch1 {
         };
 
         // Duplicate kid MUST fail instead of silent overwrite
-        assertTrue(Result.isErr(Jwt.parseJwks(Json.obj(("keys", Json.arr(goodJwk :: goodJwk :: Nil)) :: Nil))))
+        assertTrue(Result.isErr(Jwt.parseJwks(JObject(Map#{"keys" => JArray(Vector#{goodJwk, goodJwk})}))))
     }
 
     @Test

@@ -3,9 +3,11 @@ pub mod Features.Payments.Drivers.StripeDriver {
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError, PaymentWebhookEventKind
     }
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
     use weft::Weft.HttpClient
     use weft::Weft.HttpClient.ClientResponse
-    use weft::Weft.Json
     use weft::Weft.Method
     use weft::Weft.Url
 
@@ -32,22 +34,19 @@ pub mod Features.Payments.Drivers.StripeDriver {
                 case Err(e) => Err(PaymentWebhookError.InvalidPayload("Invalid Stripe JSON payload: ${e}"))
                 case Ok(j) =>
                     let evType = PaymentGateway.jsonStr("type", j);
-                    let dataObj = Json.getField("data", j)
-                        |> Option.flatMap(d -> Json.getField("object", d))
-                        |> Option.getWithDefault(Json.obj(Nil));
+                    let dataObj = FromJson.getAtKey("data", j)
+                        |> Result.flatMap(d -> FromJson.getAtKey("object", d))
+                        |> Result.getWithDefault(JObject(Map.empty()));
                     let piId = PaymentGateway.jsonStr("id", dataObj);
-                    let oidOpt = Json.getField("metadata", dataObj)
-                        |> Option.flatMap(m -> Json.getField("order_id", m))
+                    let oidOpt = Result.toOption(FromJson.getAtKey("metadata", dataObj))
+                        |> Option.flatMap(m -> Result.toOption(FromJson.getAtKey("order_id", m)))
                         |> Option.flatMap(v -> match v {
-                            case Json.JString(s) => Int64.fromString(s)
-                            case _               => Json.asInt64(v)
+                            case JString(s) => Int64.fromString(s)
+                            case _          => Result.toOption(FromJson.fromJson(v))
                         });
-                    let amtCents = Json.getField("amount_received", dataObj)
-                        |> Option.flatMap(Json.asInt64)
+                    let amtCents = Result.toOption(FromJson.decodeAtKey("amount_received", dataObj))
                         |> Option.getWithDefault(
-                            Json.getField("amount", dataObj)
-                                |> Option.flatMap(Json.asInt64)
-                                |> Option.getWithDefault(0i64)
+                            Result.getWithDefault(0i64, FromJson.decodeAtKey("amount", dataObj))
                         );
                     let kind = match evType {
                         case "payment_intent.succeeded"                  => PaymentWebhookEventKind.PaymentSucceeded
@@ -149,14 +148,8 @@ pub mod Features.Payments.Drivers.StripeDriver {
                 if (HttpClient.resIsSuccess(resp)) {
                     match Json.parse(body) {
                         case Ok(j) =>
-                            let idStr = match Json.getField("id", j) {
-                                case Some(Json.JString(s)) => s
-                                case _                     => "stripe_ref"
-                            };
-                            let stStr = match Json.getField("status", j) {
-                                case Some(Json.JString(s)) => s
-                                case _                     => "succeeded"
-                            };
+                            let idStr = Result.getWithDefault("stripe_ref", FromJson.decodeAtKey("id", j));
+                            let stStr = Result.getWithDefault("succeeded", FromJson.decodeAtKey("status", j));
                             Ok({ gateway = "stripe", gatewayRef = idStr, kind = kind, status = stStr })
                         case Err(_) =>
                             Ok({ gateway = "stripe", gatewayRef = "stripe_ref", kind = kind, status = "succeeded" })
@@ -164,9 +157,9 @@ pub mod Features.Payments.Drivers.StripeDriver {
                 } else {
                     let msg = match Json.parse(body) {
                         case Ok(j) =>
-                            match Json.getField("error", j) |> Option.flatMap(e -> Json.getField("message", e)) {
-                                case Some(Json.JString(m)) => m
-                                case _                     => "Stripe returned HTTP ${HttpClient.resStatus(resp)}"
+                            match FromJson.getAtKey("error", j) |> Result.flatMap(e -> FromJson.decodeAtKey("message", e)) {
+                                case Ok(m)  => m
+                                case Err(_) => "Stripe returned HTTP ${HttpClient.resStatus(resp)}"
                             }
                         case Err(_) => "Stripe returned HTTP ${HttpClient.resStatus(resp)}"
                     };

@@ -3,9 +3,12 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError, PaymentWebhookEventKind
     }
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.HttpClient
     use weft::Weft.HttpClient.ClientResponse
-    use weft::Weft.Json
     use weft::Weft.Method
 
     ///
@@ -31,29 +34,26 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
                 case Err(e) => Err(PaymentWebhookError.InvalidPayload("Invalid Razorpay JSON payload: ${e}"))
                 case Ok(j) =>
                     let evType = PaymentGateway.jsonStr("event", j);
-                    let payloadObj = Json.getField("payload", j) |> Option.getWithDefault(Json.obj(Nil));
-                    let payEnt = Json.getField("payment", payloadObj) |> Option.flatMap(p -> Json.getField("entity", p));
+                    let payloadObj = Result.getWithDefault(JObject(Map.empty()), FromJson.getAtKey("payload", j));
+                    let payEnt = Result.toOption(FromJson.getAtKey("payment", payloadObj) |> Result.flatMap(p -> FromJson.getAtKey("entity", p)));
                     let entity = match payEnt {
                         case Some(e) => e
                         case None =>
-                            Json.getField("refund", payloadObj)
-                                |> Option.flatMap(r -> Json.getField("entity", r))
-                                |> Option.getWithDefault(Json.obj(Nil))
+                            FromJson.getAtKey("refund", payloadObj)
+                                |> Result.flatMap(r -> FromJson.getAtKey("entity", r))
+                                |> Result.getWithDefault(JObject(Map.empty()))
                     };
                     let payId =
-                        match Json.getField("payment_id", entity) {
-                            case Some(Json.JString(pid)) => pid
-                            case _                       => PaymentGateway.jsonStr("id", entity)
+                        match (FromJson.decodeAtKey("payment_id", entity): Result[_, String]) {
+                            case Ok(pid) => pid
+                            case Err(_)  => PaymentGateway.jsonStr("id", entity)
                         };
-                    let oidOpt = Json.getField("notes", entity)
-                        |> Option.flatMap(n -> Json.getField("order_id", n))
+                    let oidOpt = Result.toOption(FromJson.getAtKey("notes", entity) |> Result.flatMap(n -> FromJson.getAtKey("order_id", n)))
                         |> Option.flatMap(v -> match v {
-                            case Json.JString(s) => Int64.fromString(s)
-                            case _               => Json.asInt64(v)
+                            case JString(s) => Int64.fromString(s)
+                            case _          => Result.toOption(FromJson.fromJson(v))
                         });
-                    let amtCents = Json.getField("amount", entity)
-                        |> Option.flatMap(Json.asInt64)
-                        |> Option.getWithDefault(0i64);
+                    let amtCents = Result.getWithDefault(0i64, FromJson.decodeAtKey("amount", entity));
                     let kind = match evType {
                         case "payment.captured"   => PaymentWebhookEventKind.PaymentSucceeded
                         case "payment.authorized" => PaymentWebhookEventKind.PaymentAuthorized
@@ -100,11 +100,10 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
                     else {
                         let req = HttpClient.makeReq(Method.Post, "https://api.razorpay.com/v1/payments/${payId}/capture")
                             |> HttpClient.withBasicAuth(keyId, keySecret)
-                            |> HttpClient.withJson(Json.obj(
-                                ("amount", Json.int64(amountCents)) ::
-                                ("currency", Json.str(String.toUpperCase(currencyCode))) ::
-                                Nil
-                            ))
+                            |> HttpClient.withJson(JObject(Map#{
+                                "amount"   => ToJson.toJson(amountCents),
+                                "currency" => JString(String.toUpperCase(currencyCode))
+                            }))
                             |> HttpClient.withTimeoutMs(10000i64);
                         k(parseRazorpayResponse("sale", HttpClient.send(req)))
                     }
@@ -113,18 +112,17 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
             def capture(gatewayRef, amountCents, k) = {
                 let req = HttpClient.makeReq(Method.Post, "https://api.razorpay.com/v1/payments/${gatewayRef}/capture")
                     |> HttpClient.withBasicAuth(keyId, keySecret)
-                    |> HttpClient.withJson(Json.obj(("amount", Json.int64(amountCents)) :: Nil))
+                    |> HttpClient.withJson(JObject(Map#{"amount" => ToJson.toJson(amountCents)}))
                     |> HttpClient.withTimeoutMs(10000i64);
                 k(parseRazorpayResponse("capture", HttpClient.send(req)))
             }
             def refund(gatewayRef, amountCents, reason, k) = {
                 let req = HttpClient.makeReq(Method.Post, "https://api.razorpay.com/v1/payments/${gatewayRef}/refund")
                     |> HttpClient.withBasicAuth(keyId, keySecret)
-                    |> HttpClient.withJson(Json.obj(
-                        ("amount", Json.int64(amountCents)) ::
-                        ("notes", Json.obj(("reason", Json.str(reason)) :: Nil)) ::
-                        Nil
-                    ))
+                    |> HttpClient.withJson(JObject(Map#{
+                        "amount" => ToJson.toJson(amountCents),
+                        "notes"  => JObject(Map#{"reason" => JString(reason)})
+                    }))
                     |> HttpClient.withTimeoutMs(10000i64);
                 k(parseRazorpayResponse("refund", HttpClient.send(req)))
             }
@@ -143,14 +141,8 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
                 if (HttpClient.resIsSuccess(resp)) {
                     match Json.parse(body) {
                         case Ok(j) =>
-                            let idStr = match Json.getField("id", j) {
-                                case Some(Json.JString(s)) => s
-                                case _                     => "rzp_ref"
-                            };
-                            let rawSt = match Json.getField("status", j) {
-                                case Some(Json.JString(s)) => s
-                                case _                     => "captured"
-                            };
+                            let idStr = Result.getWithDefault("rzp_ref", FromJson.decodeAtKey("id", j));
+                            let rawSt = Result.getWithDefault("captured", FromJson.decodeAtKey("status", j));
                             let normSt = if (rawSt == "captured" or rawSt == "processed") "succeeded" else rawSt;
                             Ok({ gateway = "razorpay", gatewayRef = idStr, kind = kind, status = normSt })
                         case Err(_) =>
@@ -159,9 +151,9 @@ pub mod Features.Payments.Drivers.RazorpayDriver {
                 } else {
                     let msg = match Json.parse(body) {
                         case Ok(j) =>
-                            match Json.getField("error", j) |> Option.flatMap(e -> Json.getField("description", e)) {
-                                case Some(Json.JString(m)) => m
-                                case _                     => "Razorpay returned HTTP ${HttpClient.resStatus(resp)}"
+                            match FromJson.getAtKey("error", j) |> Result.flatMap(e -> FromJson.decodeAtKey("description", e)) {
+                                case Ok(m)  => m
+                                case Err(_) => "Razorpay returned HTTP ${HttpClient.resStatus(resp)}"
                             }
                         case Err(_) => "Razorpay returned HTTP ${HttpClient.resStatus(resp)}"
                     };

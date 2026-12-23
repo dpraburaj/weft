@@ -42,9 +42,10 @@ Requires **Flix 0.82.2+** and **JDK 21+**.
 
 ```flix
 use Time.Clock
+use Util.Json.Json
+use Util.Json.Json.{JObject, JString}
 use weft::Weft.App
 use weft::Weft.HttpError
-use weft::Weft.Json
 use weft::Weft.Layer
 use weft::Weft.Middleware
 use weft::Weft.Req
@@ -54,7 +55,7 @@ use weft::Weft.ServerConfig
 
 def greet(): Json \ {Req, HttpError} = {
     let name = Req.requireParam("name");
-    Json.obj(("message", Json.str("Hello, ${name}!")) :: Nil)
+    JObject(Map#{"message" => JString("Hello, ${name}!")})
 }
 
 def main(): Unit \ IO = {

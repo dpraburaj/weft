@@ -29,7 +29,9 @@ pub mod Features.Catalog.CatalogFeature {
     use weft::Weft.Htmx
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Middleware
     use weft::Weft.OptionalAuth
     use weft::Weft.Page
@@ -167,11 +169,10 @@ pub mod Features.Catalog.CatalogFeature {
             |> HttpError.orNotFound("Product '${slug}' not found");
         let variants = InventoryStore.listVariants(prod#id);
         if (Accept.prefersJson(Req.current())) {
-            Json.toResponse(Json.obj(
-                ("product",  Domain.productToJson(prod)) ::
-                ("variants", Json.arr(List.map(Domain.variantToJson, variants))) ::
-                Nil
-            ))
+            Response.encodeJson(JObject(Map#{
+                "product"  => Domain.productToJson(prod),
+                "variants" => JArray(List.toVector(List.map(Domain.variantToJson, variants)))
+            }))
         } else {
             let baseSettings = StoreSettingsStore.getStoreSettings();
             let activeView = StorefrontExtrasFeature.activeStoreView();
@@ -356,25 +357,24 @@ pub mod Features.Catalog.CatalogFeature {
         let prod = CatalogStore.findBySlug(slug)
             |> HttpError.orNotFound("Product '${slug}' not found");
         let variants = InventoryStore.listVariants(prod#id);
-        Json.obj(
-            ("id",          Json.int64(prod#id)) ::
-            ("sku",         Json.str(prod#sku)) ::
-            ("slug",        Json.str(prod#slug)) ::
-            ("name",        Json.str(prod#name)) ::
-            ("category",    Json.str(prod#category)) ::
-            ("vendor",      Json.str(prod#vendor)) ::
-            ("status",      Json.str(prod#status)) ::
-            ("description", Json.str(prod#description)) ::
-            ("priceCents",  Json.int64(prod#priceCents)) ::
-            ("stock",       Json.int(prod#stock)) ::
-            ("variants",    Json.arr(List.map(Domain.variantToJson, variants))) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"          => ToJson.toJson(prod#id),
+            "sku"         => JString(prod#sku),
+            "slug"        => JString(prod#slug),
+            "name"        => JString(prod#name),
+            "category"    => JString(prod#category),
+            "vendor"      => JString(prod#vendor),
+            "status"      => JString(prod#status),
+            "description" => JString(prod#description),
+            "priceCents"  => ToJson.toJson(prod#priceCents),
+            "stock"       => ToJson.toJson(prod#stock),
+            "variants"    => JArray(List.toVector(List.map(Domain.variantToJson, variants)))
+        })
     }
 
     pub def apiListCollections(): Json \ {CollectionStore} = {
         let cols = CollectionStore.listCollections();
-        Json.obj(("collections", Json.arr(List.map(Domain.collectionToJson, cols))) :: Nil)
+        JObject(Map#{"collections" => JArray(List.toVector(List.map(Domain.collectionToJson, cols)))})
     }
 
     pub def apiCatalogEvents(): Response \ {CatalogStore} = {
@@ -382,11 +382,10 @@ pub mod Features.Catalog.CatalogFeature {
         let inStockCount = List.count(p -> p#stock > 0, prods);
         let summaryEv = SseEvent.namedJson(
             "catalog.summary",
-            Json.obj(
-                ("totalProducts", Json.int(List.length(prods))) ::
-                ("inStockProducts", Json.int(inStockCount)) ::
-                Nil
-            )
+            JObject(Map#{
+                "totalProducts"   => ToJson.toJson(List.length(prods)),
+                "inStockProducts" => ToJson.toJson(inStockCount)
+            })
         ) |> SseEvent.withId("summary");
         let productEvs = List.map(p ->
             SseEvent.namedJson("catalog.item", Domain.productToJson(p))

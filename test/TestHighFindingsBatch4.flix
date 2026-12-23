@@ -8,7 +8,9 @@ mod TestHighFindingsBatch4 {
     use Weft.Endpoint
     use Weft.FormView
     use Weft.Htmx
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Method
     use Weft.Middleware
     use Weft.OpenApi
@@ -23,12 +25,14 @@ mod TestHighFindingsBatch4 {
 
     @Test
     def testJsonRejectsNonFiniteParseAndEncodesNonFiniteAsNull(): Unit \ Assert = {
-        assertTrue(Result.isErr(Json.parse("1e999999")));
-        assertTrue(Result.isErr(Json.parse("-1e999999")));
-        assertEq(expected = "null", Json.encode(Json.float(Float64.nan())));
-        assertEq(expected = "null", Json.encode(Json.float(Float64.positiveInfinity())));
-        assertEq(expected = "null", Json.encode(Json.float(Float64.negativeInfinity())));
-        assertEq(expected = "1.5", Json.encode(Json.float(1.5f64)))
+        let posOverflow: Result[_, Float64] = Json.decode("1e999999");
+        let negOverflow: Result[_, Float64] = Json.decode("-1e999999");
+        assertTrue(Result.isErr(posOverflow));
+        assertTrue(Result.isErr(negOverflow));
+        assertEq(expected = "null", Json.toCompactString(ToJson.toJson(Float64.nan())));
+        assertEq(expected = "null", Json.toCompactString(ToJson.toJson(Float64.positiveInfinity())));
+        assertEq(expected = "null", Json.toCompactString(ToJson.toJson(Float64.negativeInfinity())));
+        assertEq(expected = "1.5", Json.toCompactString(ToJson.toJson(1.5f64)))
     }
 
     type alias AuditRecord = {
@@ -54,19 +58,19 @@ mod TestHighFindingsBatch4 {
     @Test
     def testCodecUuidDateTimeNullableReqFieldAndOpenApiConstraints(): Unit \ Assert = {
         // Strict UUID validation
-        assertTrue(Result.isOk(Codec.decode(Codec.uuid(), Json.str("550e8400-e29b-41d4-a716-446655440000"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.uuid(), Json.str("------------------------------------"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.uuid(), Json.str("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.uuid(), Json.str("550e8400e29b-41d4-a716-4466554400000"))));
+        assertTrue(Result.isOk(Codec.decode(Codec.uuid(), JString("550e8400-e29b-41d4-a716-446655440000"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.uuid(), JString("------------------------------------"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.uuid(), JString("zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.uuid(), JString("550e8400e29b-41d4-a716-4466554400000"))));
 
         // Strict ISO-8601 / RFC 3339 date-time validation
-        assertTrue(Result.isOk(Codec.decode(Codec.dateTime(), Json.str("2026-01-15T10:30:00Z"))));
-        assertTrue(Result.isOk(Codec.decode(Codec.dateTime(), Json.str("2026-02-28T23:59:59.250+05:30"))));
-        assertTrue(Result.isOk(Codec.decode(Codec.dateTime(), Json.str("2024-02-29T00:00:00Z"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), Json.str("hello"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), Json.str("2026-02-30T10:00:00Z"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), Json.str("2025-02-29T00:00:00Z"))));
-        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), Json.str("2026-01-15T25:00:00Z"))));
+        assertTrue(Result.isOk(Codec.decode(Codec.dateTime(), JString("2026-01-15T10:30:00Z"))));
+        assertTrue(Result.isOk(Codec.decode(Codec.dateTime(), JString("2026-02-28T23:59:59.250+05:30"))));
+        assertTrue(Result.isOk(Codec.decode(Codec.dateTime(), JString("2024-02-29T00:00:00Z"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), JString("hello"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), JString("2026-02-30T10:00:00Z"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), JString("2025-02-29T00:00:00Z"))));
+        assertTrue(Result.isErr(Codec.decode(Codec.dateTime(), JString("2026-01-15T25:00:00Z"))));
 
         // reqField with Codec.nullable(...) accepts explicit JSON null and satisfies full Codec lawfulness
         let codec = auditRecordCodec();
@@ -87,7 +91,7 @@ mod TestHighFindingsBatch4 {
         ContractFuzz.assertCodecLawful(42i64, 25, codec);
 
         // OpenAPI JSON schema preserves constraints & field/object descriptions
-        let oaStr = Json.encode(OpenApi.schemaToJson(Codec.schema(codec)));
+        let oaStr = Json.toCompactString(OpenApi.schemaToJson(Codec.schema(codec)));
         assertTrue(String.contains({substr = "\"description\":\"Audit event payload\""}, oaStr));
         assertTrue(String.contains({substr = "\"description\":\"Event UUID\""}, oaStr));
         assertTrue(String.contains({substr = "\"minimum\":0"}, oaStr));
@@ -204,7 +208,7 @@ mod TestHighFindingsBatch4 {
             if (String.contains({substr = "malformed"}, Request.body(req)) or String.contains({substr = "\"name\":\"\""}, Request.body(req)))
                 Response.text("") |> Response.withStatus(Status.unprocessableEntity())
             else
-                Json.toResponse(Json.obj(("name", Json.str("ok")) :: Nil)); // returns 200 instead of 201!
+                Response.encodeJson(JObject(Map#{"name" => JString("ok")})); // returns 200 instead of 201!
 
         let sumWrong2xx = ContractFuzz.fuzzEndpointsWith(
             ContractFuzz.defaultConfig() |> ContractFuzz.withSamples(2),

@@ -1,5 +1,7 @@
 pub mod Shared.GraphQl {
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
 
     ///
     /// Pure, zero-dependency Storefront GraphQL parser & field projector for Enterprise
@@ -32,9 +34,9 @@ pub mod Shared.GraphQl {
         match Json.parse(bodyStr) {
             case Err(e) => Err("Invalid GraphQL JSON request: ${e}")
             case Ok(j) =>
-                match Json.getField("query", j) {
-                    case Some(Json.JString(q)) => parseQuery(q)
-                    case _                     => Err("Missing 'query' string in GraphQL payload")
+                match FromJson.getAtKey("query", j) {
+                    case Ok(JString(q)) => parseQuery(q)
+                    case _              => Err("Missing 'query' string in GraphQL payload")
                 }
         }
 
@@ -68,11 +70,11 @@ pub mod Shared.GraphQl {
     pub def projectObject(selections: List[String], obj: Json): Json =
         if (List.isEmpty(selections)) obj
         else match obj {
-            case Json.JObject(m) =>
+            case JObject(m) =>
                 let kept = List.filterMap(k ->
                     Map.get(k, m) |> Option.map(v -> (k, v))
                 , selections);
-                Json.obj(kept)
+                JObject(List.toMap(kept))
             case other => other
         }
 

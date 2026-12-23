@@ -11,11 +11,14 @@ mod TestP2MainstreamParity {
     use Weft.Db
     use Weft.Db.Sqlite
     use Weft.DbError
-    use Weft.FromJson
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JObject, JString}
+    use Util.Json.JsonError
+    use Util.Json.ToJson
     use Weft.Headers
     use Weft.HttpClient
     use Weft.HttpError
-    use Weft.Json
     use Weft.Jwt
     use Weft.Method
     use Weft.Middleware
@@ -44,7 +47,6 @@ mod TestP2MainstreamParity {
     use Weft.StorageError
     use Weft.TestClient
     use Weft.TestEffects
-    use Weft.ToJson
     use Weft.WebSocket
     use Weft.WebSocket.WsMessage
 
@@ -210,26 +212,20 @@ mod TestP2MainstreamParity {
     instance ToJson[CreateTask] {
         pub def toJson(t: CreateTask): Json =
             let CreateTask.CreateTask(title, prio, note) = t;
-            Json.obj(
-                ("title",    ToJson.toJson(title)) ::
-                ("priority", ToJson.toJson(prio)) ::
-                ("note",     ToJson.toJson(note)) ::
-                Nil
-            )
+            JObject(Map#{
+                "title"    => ToJson.toJson(title),
+                "priority" => ToJson.toJson(prio),
+                "note"     => ToJson.toJson(note)
+            })
     }
 
     instance FromJson[CreateTask] {
-        pub def fromJson(j: Json): Result[String, CreateTask] =
-            match (
-                FromJson.field("title", j),
-                FromJson.field("priority", j),
-                FromJson.optionalField("note", j)
-            ) {
-                case (Ok(t), Ok(p), Ok(n)) => Ok(CreateTask.CreateTask(t, p, n))
-                case (Err(e), _, _)        => Err(e)
-                case (_, Err(e), _)        => Err(e)
-                case (_, _, Err(e))        => Err(e)
-            }
+        pub def fromJson(j: Json): Result[JsonError, CreateTask] =
+            forM (
+                t <- FromJson.decodeAtKey("title", j);
+                p <- FromJson.decodeAtKey("priority", j);
+                n <- FromJson.decodeAtKeyOpt("note", j)
+            ) yield CreateTask.CreateTask(t, p, Option.flatten(n))
     }
 
     @Test
@@ -244,7 +240,7 @@ mod TestP2MainstreamParity {
         let apiRouter = Router.empty()
             |> Router.post("/api/tasks", () -> {
                 let task: CreateTask = Req.requireTypedJson();
-                ToJson.toResponseWithStatus(Status.created(), task)
+                Response.encodeJsonWithStatus(Status.created(), task)
             })
             |> Router.get("/api/tasks/:id", () -> Req.requireParam("id"));
 
@@ -269,7 +265,7 @@ mod TestP2MainstreamParity {
             |> Middleware.errorJson;
 
         // 1. Valid typed JSON round-trip
-        let inputJson = ToJson.encode(CreateTask.CreateTask("Ship P2", 1, Some("typed!")));
+        let inputJson = Json.toCompactString(ToJson.toJson(CreateTask.CreateTask("Ship P2", 1, Some("typed!"))));
         let rCreated = TestClient.send(
             Request.post("/api/tasks")
                 |> Request.withHeader("Content-Type", "application/json")
@@ -277,7 +273,7 @@ mod TestP2MainstreamParity {
             app
         );
         assertEq(expected = Status.created(), Response.status(rCreated));
-        match FromJson.decode(Response.body(rCreated)) {
+        match Json.decode(Response.body(rCreated)) {
             case Ok(CreateTask.CreateTask(t, p, n)) =>
                 assertEq(expected = "Ship P2", t);
                 assertEq(expected = 1, p);
@@ -300,7 +296,7 @@ mod TestP2MainstreamParity {
         match Json.parse(Response.body(specRes)) {
             case Err(e) => Assert.fail("Invalid OpenAPI JSON: ${e}")
             case Ok(j) =>
-                assertEq(expected = Some("3.1.0"), Option.flatMap(Json.asString, Json.getField("openapi", j)));
+                assertEq(expected = Ok("3.1.0"), FromJson.decodeAtKey("openapi", j));
                 let rawBody = Response.body(specRes);
                 assertTrue(String.contains({substr = "\"/api/tasks/{id}\""}, rawBody));
                 assertTrue(String.contains({substr = "\"#/components/schemas/CreateTask\""}, rawBody));
@@ -335,8 +331,8 @@ mod TestP2MainstreamParity {
             |> Jwt.withIssuer("https://auth.example.com")
             |> Jwt.withAudience("weft-api")
             |> Jwt.withExpiresAt(nowSec + 600i64)
-            |> Jwt.withClaim("name", Json.str("Ada"))
-            |> Jwt.withClaim("roles", Json.arr(Json.str("admin") :: Nil));
+            |> Jwt.withClaim("name", JString("Ada"))
+            |> Jwt.withClaim("roles", JArray(Vector#{JString("admin")}));
         let validation = Jwt.defaultValidation()
             |> Jwt.withExpectedIssuer("https://auth.example.com")
             |> Jwt.withExpectedAudience("weft-api");
@@ -384,20 +380,18 @@ mod TestP2MainstreamParity {
         let pub1: RSAPublicKey = unchecked_cast(kp1.getPublic() as RSAPublicKey);
         let pub2: RSAPublicKey = unchecked_cast(kp2.getPublic() as RSAPublicKey);
 
-        let jwk1 = Json.obj(
-            ("kty", Json.str("RSA")) ::
-            ("kid", Json.str("kid-1")) ::
-            ("n",   Json.str(Crypto.base64UrlEncode(unsignedBigIntBytes(pub1.getModulus())))) ::
-            ("e",   Json.str(Crypto.base64UrlEncode(unsignedBigIntBytes(pub1.getPublicExponent())))) ::
-            Nil
-        );
-        let jwk2 = Json.obj(
-            ("kty", Json.str("RSA")) ::
-            ("kid", Json.str("kid-2")) ::
-            ("n",   Json.str(Crypto.base64UrlEncode(unsignedBigIntBytes(pub2.getModulus())))) ::
-            ("e",   Json.str(Crypto.base64UrlEncode(unsignedBigIntBytes(pub2.getPublicExponent())))) ::
-            Nil
-        );
+        let jwk1 = JObject(Map#{
+            "kty" => JString("RSA"),
+            "kid" => JString("kid-1"),
+            "n"   => JString(Crypto.base64UrlEncode(unsignedBigIntBytes(pub1.getModulus()))),
+            "e"   => JString(Crypto.base64UrlEncode(unsignedBigIntBytes(pub1.getPublicExponent())))
+        });
+        let jwk2 = JObject(Map#{
+            "kty" => JString("RSA"),
+            "kid" => JString("kid-2"),
+            "n"   => JString(Crypto.base64UrlEncode(unsignedBigIntBytes(pub2.getModulus()))),
+            "e"   => JString(Crypto.base64UrlEncode(unsignedBigIntBytes(pub2.getPublicExponent())))
+        });
         let tok1 = Result.getWithDefault("", Jwt.signRs256(kp1.getPrivate(), Some("kid-1"), baseClaims));
         let tok2 = Result.getWithDefault("", Jwt.signRs256(kp2.getPrivate(), Some("kid-2"), baseClaims));
 
@@ -414,9 +408,9 @@ mod TestP2MainstreamParity {
         } with HttpClient.runRecording(_req -> {
             let stage = unsafe Read[Global] { Ref.get(jwksStage) };
             let body = if (stage == 1)
-                Json.encode(Json.obj(("keys", Json.arr(jwk1 :: Nil)) :: Nil))
+                Json.toCompactString(JObject(Map#{"keys" => JArray(Vector#{jwk1})}))
             else
-                Json.encode(Json.obj(("keys", Json.arr(jwk1 :: jwk2 :: Nil)) :: Nil));
+                Json.toCompactString(JObject(Map#{"keys" => JArray(Vector#{jwk1, jwk2})}));
             Ok(HttpClient.makeResponse(200, Headers.empty(), Body.text(body)))
         })
           with Cache.runPure

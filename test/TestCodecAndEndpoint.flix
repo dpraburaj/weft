@@ -7,7 +7,9 @@ mod TestCodecAndEndpoint {
     use Weft.Codec
     use Weft.ContractFuzz
     use Weft.Endpoint
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Method
     use Weft.Middleware
     use Weft.OpenApi
@@ -152,13 +154,12 @@ mod TestCodecAndEndpoint {
     @Test
     def testCodecAccumulatesAllFieldErrors(): Unit \ Assert = {
         let codec = createOrderCodec();
-        let bad = Json.obj(
-            ("email", Json.str("not-an-email")) ::
-            ("qty",   Json.int(0)) ::
-            ("tier",  Json.str("overnight")) ::
-            ("note",  Json.str(String.repeat(120, "x"))) ::
-            Nil
-        );
+        let bad = JObject(Map#{
+            "email" => JString("not-an-email"),
+            "qty"   => ToJson.toJson(0),
+            "tier"  => JString("overnight"),
+            "note"  => JString(String.repeat(120, "x"))
+        });
         match Codec.decode(codec, bad) {
             case Ok(_) => Assert.fail("Expected validation failure")
             case Err(errs) =>
@@ -262,7 +263,7 @@ mod TestCodecAndEndpoint {
         };
 
         // 5. Zero-drift OpenAPI 3.1 generation from Router
-        let oaJson = Json.encode(OpenApi.toJson(Router.toOpenApi("Orders API", "1.0.0", api)));
+        let oaJson = Json.toCompactString(OpenApi.toJson(Router.toOpenApi("Orders API", "1.0.0", api)));
         assertTrue(String.contains({substr = "/api/v1/orders"}, oaJson));
         assertTrue(String.contains({substr = "/api/v1/orders/{id}"}, oaJson));
         assertTrue(String.contains({substr = "CreateOrderInput"}, oaJson));
@@ -352,7 +353,7 @@ mod TestCodecAndEndpoint {
         assertTrue(ContractFuzz.passed(fuzzSum));
 
         // OpenAPI 3.1 reflects text/html and application/x-www-form-urlencoded
-        let oa = Json.encode(OpenApi.toJson(Router.toOpenApi("SSR Shop", "1.0.0", ssrRouter)));
+        let oa = Json.toCompactString(OpenApi.toJson(Router.toOpenApi("SSR Shop", "1.0.0", ssrRouter)));
         assertTrue(String.contains({substr = "application/x-www-form-urlencoded"}, oa));
         assertTrue(String.contains({substr = "text/html"}, oa))
     }

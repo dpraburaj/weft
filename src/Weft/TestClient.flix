@@ -1,6 +1,6 @@
 pub mod Weft.TestClient {
+    use Util.Json
     use Weft.App
-    use Weft.Json
     use Weft.Multipart
     use Weft.Multipart.UploadedFile
     use Weft.Request
@@ -56,17 +56,17 @@ pub mod Weft.TestClient {
     pub def postJson(path: String, payload: Json, app: App[ef]): Response \ ef =
         app(Request.post(path)
             |> Request.withHeader("Content-Type", "application/json")
-            |> Request.withBody(Json.encode(payload)))
+            |> Request.withBody(Json.toCompactString(payload)))
 
     pub def putJson(path: String, payload: Json, app: App[ef]): Response \ ef =
         app(Request.put(path)
             |> Request.withHeader("Content-Type", "application/json")
-            |> Request.withBody(Json.encode(payload)))
+            |> Request.withBody(Json.toCompactString(payload)))
 
     pub def patchJson(path: String, payload: Json, app: App[ef]): Response \ ef =
         app(Request.patch(path)
             |> Request.withHeader("Content-Type", "application/json")
-            |> Request.withBody(Json.encode(payload)))
+            |> Request.withBody(Json.toCompactString(payload)))
 
     // --- HTML / CSRF Extraction Helpers for Tests ---
 

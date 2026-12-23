@@ -1,7 +1,10 @@
 pub mod Weft.Email {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Email
     use Weft.Headers
-    use Weft.Json
     use Weft.View
 
     ///
@@ -171,43 +174,43 @@ pub mod Weft.Email {
 
     pub def toJson(e: Email): Json = {
         let base =
-            ("from", Json.str(sender(e))) ::
-            ("to", Json.arr(List.map(Json.str, to(e)))) ::
-            ("subject", Json.str(subject(e))) ::
+            ("from", JString(sender(e))) ::
+            ("to", ToJson.toJson(to(e))) ::
+            ("subject", JString(subject(e))) ::
             Nil;
         let withCcField = if (List.isEmpty(cc(e))) base
-            else ("cc", Json.arr(List.map(Json.str, cc(e)))) :: base;
+            else ("cc", ToJson.toJson(cc(e))) :: base;
         let withBccField = if (List.isEmpty(bcc(e))) withCcField
-            else ("bcc", Json.arr(List.map(Json.str, bcc(e)))) :: withCcField;
+            else ("bcc", ToJson.toJson(bcc(e))) :: withCcField;
         let withReplyField = match replyTo(e) {
             case None    => withBccField
-            case Some(v) => ("reply_to", Json.str(v)) :: withBccField
+            case Some(v) => ("reply_to", JString(v)) :: withBccField
         };
         let withTextField = match textBody(e) {
             case None    => withReplyField
-            case Some(v) => ("text", Json.str(v)) :: withReplyField
+            case Some(v) => ("text", JString(v)) :: withReplyField
         };
         let withHtmlField = match htmlBody(e) {
             case None    => withTextField
-            case Some(v) => ("html", Json.str(v)) :: withTextField
+            case Some(v) => ("html", JString(v)) :: withTextField
         };
         let headerPairs = Headers.toList(headers(e));
         let withHeadersField = if (List.isEmpty(headerPairs)) withHtmlField
-            else ("headers", Json.obj(List.map(match (k, v) -> (k, Json.str(v)), headerPairs))) :: withHtmlField;
-        Json.obj(List.reverse(withHeadersField))
+            else ("headers", JObject(List.toMap(List.map(match (k, v) -> (k, JString(v)), headerPairs)))) :: withHtmlField;
+        JObject(List.toMap(List.reverse(withHeadersField)))
     }
 
     pub def fromJson(j: Json): Result[String, Email] = {
-        let fromOpt = Option.flatMap(Json.asString, Json.getField("from", j));
-        let subjectOpt = Option.flatMap(Json.asString, Json.getField("subject", j));
-        let toRes = decodeStringList("to", j);
+        let fromOpt: Option[String] = Result.toOption(FromJson.decodeAtKey("from", j));
+        let subjectOpt: Option[String] = Result.toOption(FromJson.decodeAtKey("subject", j));
+        let toRes: Result[_, List[String]] = FromJson.decodeAtKey("to", j);
         match (fromOpt, subjectOpt, toRes) {
             case (Some(f), Some(subj), Ok(toList)) if not List.isEmpty(toList) =>
-                let ccList = Result.getWithDefault(Nil, decodeOptionalStringList("cc", j));
-                let bccList = Result.getWithDefault(Nil, decodeOptionalStringList("bcc", j));
-                let replyOpt = Option.flatMap(Json.asString, Json.getField("reply_to", j));
-                let textOpt = Option.flatMap(Json.asString, Json.getField("text", j));
-                let htmlOpt = Option.flatMap(Json.asString, Json.getField("html", j));
+                let ccList: List[String] = Result.getWithDefault(Nil, FromJson.decodeAtKey("cc", j));
+                let bccList: List[String] = Result.getWithDefault(Nil, FromJson.decodeAtKey("bcc", j));
+                let replyOpt: Option[String] = Result.toOption(FromJson.decodeAtKey("reply_to", j));
+                let textOpt: Option[String] = Result.toOption(FromJson.decodeAtKey("text", j));
+                let htmlOpt: Option[String] = Result.toOption(FromJson.decodeAtKey("html", j));
                 let hdrs = decodeHeaders(j);
                 validate(Email.Email({
                     sender   = f,
@@ -225,33 +228,13 @@ pub mod Weft.Email {
         }
     }
 
-    def decodeStringList(field: String, j: Json): Result[String, List[String]] =
-        match Option.flatMap(Json.asArray, Json.getField(field, j)) {
-            case None => Err("Missing array field '${field}'")
-            case Some(xs) =>
-                def loop(rem: List[Json], acc: List[String]): Result[String, List[String]] = match rem {
-                    case Nil => Ok(List.reverse(acc))
-                    case x :: rest => match Json.asString(x) {
-                        case Some(s) => loop(rest, s :: acc)
-                        case None    => Err("Expected string element in '${field}'")
-                    }
-                };
-                loop(xs, Nil)
-        }
-
-    def decodeOptionalStringList(field: String, j: Json): Result[String, List[String]] =
-        match Json.getField(field, j) {
-            case None => Ok(Nil)
-            case Some(_) => decodeStringList(field, j)
-        }
-
     def decodeHeaders(j: Json): Headers =
-        match Json.getField("headers", j) {
-            case Some(Json.JObject(m)) =>
+        match FromJson.getAtKey("headers", j) {
+            case Ok(JObject(m)) =>
                 Map.foldLeftWithKey((acc, k, v) ->
-                    match Json.asString(v) {
-                        case Some(s) => Headers.set(k, s, acc)
-                        case None    => acc
+                    match v {
+                        case JString(s) => Headers.set(k, s, acc)
+                        case _          => acc
                     }
                 , Headers.empty(), m)
             case _ =>

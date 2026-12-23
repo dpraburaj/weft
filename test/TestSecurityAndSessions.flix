@@ -10,7 +10,7 @@ mod TestSecurityAndSessions {
     use Weft.Csrf
     use Weft.Db.Sqlite
     use Weft.DbError
-    use Weft.Json
+    use Util.Json.Json.{JObject, JString}
     use Weft.Middleware
     use Weft.Multipart
     use Weft.OptionalAuth
@@ -120,7 +120,7 @@ mod TestSecurityAndSessions {
 
         let app = Router.empty()
             |> Router.get("/browse", () ->
-                Json.obj(("cart", Json.str(Session.getOrDefault("cart_id", "none"))) :: Nil)
+                JObject(Map#{"cart" => JString(Session.getOrDefault("cart_id", "none"))})
             )
             |> Router.post("/cart/add", () -> {
                 Session.put("cart_id", "cart-42");
@@ -131,13 +131,12 @@ mod TestSecurityAndSessions {
                 let flash = Option.getWithDefault("", Session.takeFlash("notice"));
                 let cart = Session.getOrDefault("cart_id", "none");
                 let user = Session.getOrDefault(Auth.sessionUserIdKey(), "guest");
-                Json.obj(
-                    ("cart", Json.str(cart)) ::
-                    ("flash", Json.str(flash)) ::
-                    ("user", Json.str(user)) ::
-                    ("sid", Json.str(Session.sessionId())) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "cart"  => JString(cart),
+                    "flash" => JString(flash),
+                    "user"  => JString(user),
+                    "sid"   => JString(Session.sessionId())
+                })
             })
             |> Router.post("/login", () -> {
                 Auth.loginSession("u-1");

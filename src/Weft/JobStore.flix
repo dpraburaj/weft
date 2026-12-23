@@ -1,4 +1,5 @@
 pub mod Weft.JobStore {
+    use Util.Json
     use Weft.Db
     use Weft.DbError
     use Weft.DbError.Kind
@@ -8,7 +9,6 @@ pub mod Weft.JobStore {
     use Weft.Job.Status
     use Weft.JobStore
     use Weft.JobStore.Memory
-    use Weft.Json
     use Weft.Migration
     use Weft.Row
     use Weft.Sql.Dialect
@@ -249,7 +249,7 @@ pub mod Weft.JobStore {
                         case Some(existing) => existing
                         case None =>
                             let runAt = saturatingAddInt64(nowMs, Job.specDelayMs(spec));
-                            let payloadStr = Json.encode(Job.specPayload(spec));
+                            let payloadStr = Json.toCompactString(Job.specPayload(spec));
                             let insertAttempt = DbError.runToResult(() ->
                                 Db.transaction(() ->
                                     Db.insertAndGetId(

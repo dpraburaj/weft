@@ -6,7 +6,7 @@ pub mod Features.Auth.UserStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.JobQueue
-    use weft::Weft.Json
+    use Util.Json.Json.{JObject, JString}
     use weft::Weft.Row
     use weft::Weft.Sql.Col
     use weft::Weft.Sql.Cte
@@ -172,12 +172,11 @@ pub mod Features.Auth.UserStore {
             |> Insert.execute;
         let _ = JobQueue.dispatch(
             "auth.password_reset_email",
-            Json.obj(
-                ("email", Json.str(email)) ::
-                ("name",  Json.str(name)) ::
-                ("token", Json.str(rawToken)) ::
-                Nil
-            )
+            JObject(Map#{
+                "email" => JString(email),
+                "name"  => JString(name),
+                "token" => JString(rawToken)
+            })
         );
         ()
     }

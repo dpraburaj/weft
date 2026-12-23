@@ -11,7 +11,9 @@ mod TestFrameworkUpgrades {
     use Weft.FormView
     use Weft.Htmx
     use Weft.HttpError
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Layer
     use Weft.Middleware
     use Weft.OpenApi
@@ -153,7 +155,7 @@ mod TestFrameworkUpgrades {
         let metas = Router.endpoints(router);
         assertEq(expected = 2, List.length(metas));
 
-        let oaJson = Json.encode(OpenApi.toJson(Router.toOpenApi("Shop API", "1.0.0", router)));
+        let oaJson = Json.toCompactString(OpenApi.toJson(Router.toOpenApi("Shop API", "1.0.0", router)));
         assertTrue(String.contains({substr = "/api/v1/items/{id}"}, oaJson));
         assertTrue(String.contains({substr = "/api/v1/ping"}, oaJson));
 
@@ -238,13 +240,13 @@ mod TestFrameworkUpgrades {
         // 2. Typed decoding & automatic 400/422 validation on invalid path/query/body
         let router = Router.empty()
             |> Router.implement(orgMemberEp(), match (org, memberId) ->
-                Json.toResponse(Json.obj(("org", Json.str(org)) :: ("memberId", Json.int64(memberId)) :: Nil))
+                Response.encodeJson(JObject(Map#{"org" => JString(org), "memberId" => ToJson.toJson(memberId)}))
             )
             |> Router.implement(searchEp(), sq ->
-                Json.toResponse(Json.obj(("q", Json.str(sq#q)) :: ("limit", Json.int(sq#limit)) :: Nil))
+                Response.encodeJson(JObject(Map#{"q" => JString(sq#q), "limit" => ToJson.toJson(sq#limit)}))
             )
             |> Router.implement(updateNoteEp(), match (noteId, body) ->
-                Json.toResponse(Json.obj(("id", Json.int64(noteId)) :: ("title", Json.str(body#title)) :: Nil))
+                Response.encodeJson(JObject(Map#{"id" => ToJson.toJson(noteId), "title" => JString(body#title)}))
             );
 
         let app: App[{}] = router
@@ -271,7 +273,7 @@ mod TestFrameworkUpgrades {
         // Combined path + JSON body `(Int64, UpdateNoteInput)`
         let okUpdate = TestClient.putJson(
             "/notes/5",
-            Json.obj(("title", Json.str("Updated")) :: Nil),
+            JObject(Map#{"title" => JString("Updated")}),
             app
         );
         assertEq(expected = Status.ok(), Response.status(okUpdate));

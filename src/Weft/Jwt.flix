@@ -1,5 +1,9 @@
 pub mod Weft.Jwt {
     use Time.Clock
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JNumber, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Auth
     use Weft.Auth.Principal
     use Weft.Body
@@ -8,7 +12,6 @@ pub mod Weft.Jwt {
     use Weft.Handler
     use Weft.HttpClient
     use Weft.HttpError
-    use Weft.Json
     use Weft.Jwt
     use Weft.Jwt.JwtClaims
     use Weft.Jwt.JwtValidation
@@ -47,28 +50,28 @@ pub mod Weft.Jwt {
     // --- Claims Construction & Inspection ---
 
     pub def claims(): JwtClaims =
-        JwtClaims.JwtClaims(Json.obj(Nil))
+        JwtClaims.JwtClaims(JObject(Map.empty()))
 
     pub def withSubject(sub: String, c: JwtClaims): JwtClaims =
-        withClaim("sub", Json.str(sub), c)
+        withClaim("sub", JString(sub), c)
 
     pub def withIssuer(iss: String, c: JwtClaims): JwtClaims =
-        withClaim("iss", Json.str(iss), c)
+        withClaim("iss", JString(iss), c)
 
     pub def withAudience(aud: String, c: JwtClaims): JwtClaims =
-        withClaim("aud", Json.str(aud), c)
+        withClaim("aud", JString(aud), c)
 
     pub def withExpiresAt(epochSec: Int64, c: JwtClaims): JwtClaims =
-        withClaim("exp", Json.int64(epochSec), c)
+        withClaim("exp", ToJson.toJson(epochSec), c)
 
     pub def withNotBefore(epochSec: Int64, c: JwtClaims): JwtClaims =
-        withClaim("nbf", Json.int64(epochSec), c)
+        withClaim("nbf", ToJson.toJson(epochSec), c)
 
     pub def withIssuedAt(epochSec: Int64, c: JwtClaims): JwtClaims =
-        withClaim("iat", Json.int64(epochSec), c)
+        withClaim("iat", ToJson.toJson(epochSec), c)
 
     pub def withJwtId(jti: String, c: JwtClaims): JwtClaims =
-        withClaim("jti", Json.str(jti), c)
+        withClaim("jti", JString(jti), c)
 
     pub def withClaim(key: String, valJson: Json, c: JwtClaims): JwtClaims =
         let JwtClaims.JwtClaims(raw) = c;
@@ -84,7 +87,7 @@ pub mod Weft.Jwt {
     pub def rawJson(c: JwtClaims): Json              = let JwtClaims.JwtClaims(raw) = c; raw
 
     pub def claimString(key: String, c: JwtClaims): Option[String] =
-        Option.flatMap(Json.asString, Json.getField(key, rawJson(c)))
+        Result.toOption(FromJson.decodeAtKey(key, rawJson(c)))
 
     ///
     /// Converts verified `JwtClaims` into a `Weft.Auth.Principal` (reading `sub`, `name`/`email`,
@@ -98,9 +101,9 @@ pub mod Weft.Jwt {
                     case Some(n) => n
                     case None    => Option.getWithDefault(sub, claimString("email", c))
                 };
-                let roleList = match Option.flatMap(Json.asArray, Json.getField("roles", rawJson(c))) {
-                    case Some(xs) => List.filterMap(Json.asString, xs)
-                    case None     => Nil
+                let roleList = match jsonField("roles", rawJson(c)) {
+                    case Some(JArray(xs)) => List.filterMap(jsonAsString, Vector.toList(xs))
+                    case _                => Nil
                 };
                 Some(Auth.makePrincipal(sub, displayName, roleList))
         }
@@ -134,7 +137,7 @@ pub mod Weft.Jwt {
     // --- HS256 (HMAC-SHA256) ---
 
     pub def signHs256(secret: String, c: JwtClaims): String = {
-        let hdr = Json.obj(("alg", Json.str("HS256")) :: ("typ", Json.str("JWT")) :: Nil);
+        let hdr = JObject(Map#{"alg" => JString("HS256"), "typ" => JString("JWT")});
         let signingInput = encodeSigningInput(hdr, rawJson(c));
         let sig = Crypto.hmacSha256Base64Url(secret, signingInput);
         "${signingInput}.${sig}"
@@ -177,12 +180,12 @@ pub mod Weft.Jwt {
         kidOpt: Option[String],
         c: JwtClaims
     ): Result[String, String] = {
-        let baseHdr = ("alg", Json.str(algName)) :: ("typ", Json.str("JWT")) :: Nil;
+        let baseHdr = ("alg", JString(algName)) :: ("typ", JString("JWT")) :: Nil;
         let hdrFields = match kidOpt {
-            case Some(kid) => ("kid", Json.str(kid)) :: baseHdr
+            case Some(kid) => ("kid", JString(kid)) :: baseHdr
             case None      => baseHdr
         };
-        let signingInput = encodeSigningInput(Json.obj(hdrFields), rawJson(c));
+        let signingInput = encodeSigningInput(JObject(List.toMap(hdrFields)), rawJson(c));
         try {
             region rc {
                 let inputArr = Vector.toArray(rc, Body.utf8Bytes(signingInput));
@@ -247,14 +250,13 @@ pub mod Weft.Jwt {
     /// `key_ops` without `"verify"`, or mismatched `alg`).
     ///
     pub def parseJwks(jwksJson: Json): Result[String, Map[String, PublicKey]] =
-        match Option.flatMap(Json.asArray, Json.getField("keys", jwksJson)) {
-            case None => Err("JWKS payload missing 'keys' array")
-            case Some(keyObjs) =>
+        match jsonField("keys", jwksJson) {
+            case Some(JArray(keyObjs)) =>
                 def step(rem: List[Json], acc: Map[String, PublicKey]): Result[String, Map[String, PublicKey]] =
                     match rem {
                         case Nil => Ok(acc)
                         case kJson :: rest =>
-                            match Option.flatMap(Json.asString, Json.getField("kid", kJson)) {
+                            match Option.flatMap(jsonAsString, jsonField("kid", kJson)) {
                                 case None => step(rest, acc)
                                 case Some(kid) =>
                                     match parseSingleJwk(kJson) {
@@ -267,7 +269,8 @@ pub mod Weft.Jwt {
                                     }
                             }
                     };
-                step(keyObjs, Map.empty())
+                step(Vector.toList(keyObjs), Map.empty())
+            case _ => Err("JWKS payload missing 'keys' array")
         }
 
     ///
@@ -406,32 +409,42 @@ pub mod Weft.Jwt {
 
     // --- Internal JWK & Claim Helpers ---
 
+    def jsonField(key: String, j: Json): Option[Json] = match j {
+        case JObject(m) => Map.get(key, m)
+        case _          => None
+    }
+
+    def jsonAsString(j: Json): Option[String] = match j {
+        case JString(s) => Some(s)
+        case _          => None
+    }
+
     def jwkUsageAllowed(expectedAlg: String, kJson: Json): Bool = {
-        let useOk = match Json.getField("use", kJson) {
-            case None                    => true
-            case Some(Json.JString("sig")) => true
-            case _                       => false
+        let useOk = match jsonField("use", kJson) {
+            case None                 => true
+            case Some(JString("sig")) => true
+            case _                    => false
         };
-        let opsOk = match Json.getField("key_ops", kJson) {
+        let opsOk = match jsonField("key_ops", kJson) {
             case None => true
-            case Some(Json.JArray(ops)) =>
-                List.exists(op -> Json.asString(op) == Some("verify"), ops)
+            case Some(JArray(ops)) =>
+                Vector.exists(op -> jsonAsString(op) == Some("verify"), ops)
             case _ => false
         };
-        let algOk = match Json.getField("alg", kJson) {
-            case None                       => true
-            case Some(Json.JString(a))      => a == expectedAlg
-            case _                          => false
+        let algOk = match jsonField("alg", kJson) {
+            case None             => true
+            case Some(JString(a)) => a == expectedAlg
+            case _                => false
         };
         useOk and opsOk and algOk
     }
 
     def parseSingleJwk(kJson: Json): Option[PublicKey] =
-        match Option.flatMap(Json.asString, Json.getField("kty", kJson)) {
+        match Option.flatMap(jsonAsString, jsonField("kty", kJson)) {
             case Some("RSA") if jwkUsageAllowed("RS256", kJson) =>
                 match (
-                    Option.flatMap(Json.asString, Json.getField("n", kJson)),
-                    Option.flatMap(Json.asString, Json.getField("e", kJson))
+                    Option.flatMap(jsonAsString, jsonField("n", kJson)),
+                    Option.flatMap(jsonAsString, jsonField("e", kJson))
                 ) {
                     case (Some(nB64), Some(eB64)) =>
                         match (Crypto.base64UrlDecode(nB64), Crypto.base64UrlDecode(eB64)) {
@@ -464,8 +477,8 @@ pub mod Weft.Jwt {
                 }
             case Some("OKP") if jwkUsageAllowed("EdDSA", kJson) =>
                 match (
-                    Option.flatMap(Json.asString, Json.getField("crv", kJson)),
-                    Option.flatMap(Json.asString, Json.getField("x", kJson))
+                    Option.flatMap(jsonAsString, jsonField("crv", kJson)),
+                    Option.flatMap(jsonAsString, jsonField("x", kJson))
                 ) {
                     case (Some("Ed25519"), Some(xB64)) =>
                         match Crypto.base64UrlDecode(xB64) {
@@ -496,8 +509,8 @@ pub mod Weft.Jwt {
         }
 
     def encodeSigningInput(hdr: Json, payload: Json): String = {
-        let h = Crypto.base64UrlEncode(Body.utf8Bytes(Json.encode(hdr)));
-        let p = Crypto.base64UrlEncode(Body.utf8Bytes(Json.encode(payload)));
+        let h = Crypto.base64UrlEncode(Body.utf8Bytes(Json.toCompactString(hdr)));
+        let p = Crypto.base64UrlEncode(Body.utf8Bytes(Json.toCompactString(payload)));
         "${h}.${p}"
     }
 
@@ -514,13 +527,13 @@ pub mod Weft.Jwt {
                         match (Json.parse(Body.utf8String(hBytes)), Json.parse(Body.utf8String(pBytes))) {
                             case (Ok(hdr), Ok(payload)) =>
                                 match (hdr, payload) {
-                                    case (Json.JObject(_), Json.JObject(_)) =>
+                                    case (JObject(_), JObject(_)) =>
                                         // RFC 7515 §4.1.11: reject any unsupported critical header extensions
-                                        if (Option.nonEmpty(Json.getField("crit", hdr)))
+                                        if (Option.nonEmpty(jsonField("crit", hdr)))
                                             Err("Unsupported critical JWT header extension(s) in 'crit'")
                                         else
                                             Ok((hdr, payload, "${hB64}.${pB64}", sBytes))
-                                    case (Json.JObject(_), _) =>
+                                    case (JObject(_), _) =>
                                         Err("JWT payload must be a JSON object")
                                     case _ =>
                                         Err("JWT header must be a JSON object")
@@ -537,18 +550,24 @@ pub mod Weft.Jwt {
     }
 
     def parseNumericDateClaim(field: String, payload: Json): Result[String, Option[Float64]] =
-        match Json.getField(field, payload) {
+        match jsonField(field, payload) {
             case None => Ok(None)
-            case Some(Json.JInt(n)) => Ok(Some(Int64.toFloat64(n)))
-            case Some(Json.JFloat(f)) if not Float64.isNan(f) and not Float64.isInfinite(f) => Ok(Some(f))
+            case Some(JNumber(d)) => match BigDecimal.tryToFloat64(d) {
+                case Some(f) if not Float64.isNan(f) and not Float64.isInfinite(f) => Ok(Some(f))
+                case _ => Err("Malformed JWT '${field}' claim (expected RFC 7519 NumericDate)")
+            }
             case Some(_) => Err("Malformed JWT '${field}' claim (expected RFC 7519 NumericDate)")
         }
 
     def extractNumericClaimInt64(field: String, payload: Json): Option[Int64] =
-        match Json.getField(field, payload) {
-            case Some(Json.JInt(n)) => Some(n)
-            case Some(Json.JFloat(f)) if not Float64.isNan(f) and not Float64.isInfinite(f) =>
-                Float64.tryToInt64(f)
+        match jsonField(field, payload) {
+            case Some(JNumber(d)) => match BigDecimal.tryToInt64(d) {
+                case Some(n) => Some(n)
+                case None => match BigDecimal.tryToFloat64(d) {
+                    case Some(f) if not Float64.isNan(f) and not Float64.isInfinite(f) => Float64.tryToInt64(f)
+                    case _ => None
+                }
+            }
             case _ => None
         }
 
@@ -565,7 +584,7 @@ pub mod Weft.Jwt {
             case (_, Err(e), _) => Err(e)
             case (_, _, Err(e)) => Err(e)
             case (Ok(expOpt), Ok(nbfOpt), Ok(_)) =>
-                let issOpt = Option.flatMap(Json.asString, Json.getField("iss", payload));
+                let issOpt = Option.flatMap(jsonAsString, jsonField("iss", payload));
                 let expOk = match expOpt {
                     case None      => not cfg#requireExpiration
                     case Some(exp) => nowF <= (exp + skewF)
@@ -597,26 +616,26 @@ pub mod Weft.Jwt {
     }
 
     def extractAudience(payload: Json): Option[String] =
-        match Json.getField("aud", payload) {
-            case Some(Json.JString(s)) => Some(s)
-            case Some(Json.JArray(xs)) => Option.flatMap(Json.asString, List.head(xs))
-            case _                     => None
+        match jsonField("aud", payload) {
+            case Some(JString(s)) => Some(s)
+            case Some(JArray(xs)) => Option.flatMap(jsonAsString, Vector.head(xs))
+            case _                => None
         }
 
     def audienceMatches(expected: String, payload: Json): Bool =
-        match Json.getField("aud", payload) {
-            case Some(Json.JString(s)) => s == expected
-            case Some(Json.JArray(xs)) => List.exists(j -> Json.asString(j) == Some(expected), xs)
-            case _                     => false
+        match jsonField("aud", payload) {
+            case Some(JString(s)) => s == expected
+            case Some(JArray(xs)) => Vector.exists(j -> jsonAsString(j) == Some(expected), xs)
+            case _                => false
         }
 
     def headerString(key: String, hdr: Json): Option[String] =
-        Option.flatMap(Json.asString, Json.getField(key, hdr))
+        Option.flatMap(jsonAsString, jsonField(key, hdr))
 
     def setJsonField(key: String, value: Json, obj: Json): Json =
-        match Json.asObject(obj) {
-            case Some(m) => Json.JObject(Map.insert(key, value, m))
-            case None    => Json.obj((key, value) :: Nil)
+        match obj {
+            case JObject(m) => JObject(Map.insert(key, value, m))
+            case _          => JObject(Map#{key => value})
         }
 
     // --- Route Middleware (for `Router.withMiddleware`) ---

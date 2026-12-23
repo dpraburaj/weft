@@ -1,6 +1,9 @@
 pub mod Weft.Redis.Adapters {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Cache
-    use Weft.Json
     use Weft.PubSub
     use Weft.RateLimiter
     use Weft.Redis
@@ -274,23 +277,22 @@ pub mod Weft.Redis.Adapters {
     // --- Internal Session Envelope Codec ---
 
     def encodeSessionEnvelope(s: Data): String =
-        Json.encode(Json.obj(
-            ("payload",       Json.str(Session.encodePayload(s))) ::
-            ("expires_at_ms", Json.int64(Session.dataExpiresAtMs(s))) ::
-            ("created_at_ms", Json.int64(Session.dataCreatedAtMs(s))) ::
-            ("updated_at_ms", Json.int64(Session.dataUpdatedAtMs(s))) ::
-            Nil
-        ))
+        Json.toCompactString(JObject(Map#{
+            "payload"       => JString(Session.encodePayload(s)),
+            "expires_at_ms" => ToJson.toJson(Session.dataExpiresAtMs(s)),
+            "created_at_ms" => ToJson.toJson(Session.dataCreatedAtMs(s)),
+            "updated_at_ms" => ToJson.toJson(Session.dataUpdatedAtMs(s))
+        }))
 
     def decodeSessionEnvelope(id: String, raw: String): Option[Data] =
         match Json.parse(raw) {
             case Err(_) => None
             case Ok(j) =>
                 match (
-                    Option.flatMap(Json.asString, Json.getField("payload", j)),
-                    Option.flatMap(Json.asInt64, Json.getField("expires_at_ms", j)),
-                    Option.flatMap(Json.asInt64, Json.getField("created_at_ms", j)),
-                    Option.flatMap(Json.asInt64, Json.getField("updated_at_ms", j))
+                    (Result.toOption(FromJson.decodeAtKey("payload", j)): Option[String]),
+                    (Result.toOption(FromJson.decodeAtKey("expires_at_ms", j)): Option[Int64]),
+                    (Result.toOption(FromJson.decodeAtKey("created_at_ms", j)): Option[Int64]),
+                    (Result.toOption(FromJson.decodeAtKey("updated_at_ms", j)): Option[Int64])
                 ) {
                     case (Some(payloadStr), Some(exp), Some(created), Some(updated)) =>
                         match Session.decodePayload(payloadStr) {

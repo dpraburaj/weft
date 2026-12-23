@@ -1,4 +1,6 @@
 pub mod Weft.Mailer {
+    use Util.Json
+    use Util.Json.FromJson
     use Weft.Email
     use Weft.HttpClient
     use Weft.Job
@@ -6,7 +8,6 @@ pub mod Weft.Mailer {
     use Weft.JobQueue
     use Weft.JobWorker
     use Weft.JobWorker.Registry
-    use Weft.Json
     use Weft.Mailer
     use Weft.MailError
 
@@ -193,8 +194,7 @@ pub mod Weft.Mailer {
                                 if (HttpClient.resIsSuccess(resp)) {
                                     let msgId = match HttpClient.resParseJson(resp) {
                                         case Ok(j) =>
-                                            Option.flatMap(Json.asString, Json.getField("id", j))
-                                                |> Option.getWithDefault("http-ok")
+                                            Result.getWithDefault("http-ok", FromJson.decodeAtKey("id", j))
                                         case Err(_) =>
                                             "http-ok"
                                     };

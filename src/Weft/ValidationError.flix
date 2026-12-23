@@ -1,5 +1,7 @@
 pub mod Weft.ValidationError {
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Response
     use Weft.Status
     use Weft.ValidationError
@@ -30,7 +32,7 @@ pub mod Weft.ValidationError {
 
     instance ToString[ValidationErrors] {
         pub def toString(e: ValidationErrors): String =
-            Json.encode(toJson(e))
+            Json.toCompactString(toJson(e))
     }
 
     // --- ValidationErrors Constructors, Accessors & Renderers ---
@@ -93,21 +95,20 @@ pub mod Weft.ValidationError {
     /// Encodes the field error map as a JSON object (`{"field": ["msg1", ...]}`).
     ///
     pub def toJson(e: ValidationErrors): Json =
-        Json.JObject(Map.map(msgs -> Json.arr(List.map(Json.str, msgs)), toMap(e)))
+        JObject(Map.map(ToJson.toJson, toMap(e)))
 
     ///
     /// Renders a structured `422 Unprocessable Entity` JSON response:
     /// `{"status": 422, "reason": "Unprocessable Entity", "error": "Validation failed", "errors": {...}}`.
     ///
     pub def toJsonResponse(e: ValidationErrors): Response = {
-        let payload = Json.obj(
-            ("status", Json.int(422)) ::
-            ("reason", Json.str("Unprocessable Entity")) ::
-            ("error",  Json.str("Validation failed")) ::
-            ("errors", toJson(e)) ::
-            Nil
-        );
-        Json.toResponseWithStatus(Status.unprocessableEntity(), payload)
+        let payload = JObject(Map#{
+            "status" => ToJson.toJson(422),
+            "reason" => JString("Unprocessable Entity"),
+            "error"  => JString("Validation failed"),
+            "errors" => toJson(e)
+        });
+        Response.encodeJsonWithStatus(Status.unprocessableEntity(), payload)
     }
 
     ///

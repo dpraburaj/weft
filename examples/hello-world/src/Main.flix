@@ -1,5 +1,9 @@
 mod HelloApp {
     use Time.Clock
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.App
     use weft::Weft.Codec
     use weft::Weft.Cookie
@@ -8,7 +12,6 @@ mod HelloApp {
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
     use weft::Weft.IntoResponse.WithStatus
-    use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
     use weft::Weft.Req
@@ -24,11 +27,10 @@ mod HelloApp {
         let loud = Req.queryParam("loud") == Some("true");
         let raw = "Hello, ${name}!";
         let message = if (loud) String.toUpperCase(raw) else raw;
-        Json.obj(
-            ("message", Json.str(message)) ::
-            ("loud", Json.bool(loud)) ::
-            Nil
-        )
+        JObject(Map#{
+            "message" => JString(message),
+            "loud"    => JBool(loud)
+        })
     }
 
     ///
@@ -36,14 +38,14 @@ mod HelloApp {
     ///
     def echo(): WithStatus[Json] \ {Req, HttpError} = {
         let body = Req.jsonBody();
-        let text = Json.requireNonEmptyString("text", body);
+        let text = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("text", body)) |> String.trim;
+        HttpError.ensure(not String.isEmpty(text), Status.badRequest(), "Field 'text' must not be empty");
         IntoResponse.withStatus(
             Status.created(),
-            Json.obj(
-                ("echo", Json.str(text)) ::
-                ("length", Json.int(String.length(text))) ::
-                Nil
-            )
+            JObject(Map#{
+                "echo"   => JString(text),
+                "length" => ToJson.toJson(String.length(text))
+            })
         )
     }
 
@@ -59,7 +61,7 @@ mod HelloApp {
         );
         Res.setCookie(Cookie.make("theme", mode) |> Cookie.withMaxAge(86400));
         Res.setHeader("X-Theme", mode);
-        Json.obj(("theme", Json.str(mode)) :: Nil)
+        JObject(Map#{"theme" => JString(mode)})
     }
 
     ///
@@ -104,7 +106,7 @@ mod HelloApp {
     ///
     pub def buildApp(): App[{Logger, Clock}] =
         Router.empty()
-            |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
+            |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
             |> Router.get("/hello/:name", greet)
             |> Router.post("/echo", echo)
             |> Router.get("/theme/:mode", setTheme)

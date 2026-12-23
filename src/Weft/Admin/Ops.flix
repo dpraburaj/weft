@@ -1,5 +1,6 @@
 pub mod Weft.Admin.Ops {
     use Time.Clock
+    use Util.Json
     use Weft.Admin.Action
     use Weft.Admin.Audit
     use Weft.Admin.Field
@@ -20,7 +21,6 @@ pub mod Weft.Admin.Ops {
     use Weft.Job
     use Weft.Job.{Status => JobStatus}
     use Weft.JobStore
-    use Weft.Json
     use Weft.Req
     use Weft.Response
     use Weft.Router
@@ -142,7 +142,7 @@ pub mod Weft.Admin.Ops {
                     DetailCard.DetailCard({
                         title = "Payload & Error",
                         rows  =
-                            ("Payload", View.pre(Vector#{ View.code(Vector#{ View.text(Json.encode(Job.payload(j))) }) })) ::
+                            ("Payload", View.pre(Vector#{ View.code(Vector#{ View.text(Json.toCompactString(Job.payload(j))) }) })) ::
                             ("Last Error", View.text(Option.getWithDefault("None", Job.lastError(j)))) ::
                             Nil
                     }) ::

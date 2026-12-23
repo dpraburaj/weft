@@ -15,8 +15,9 @@ mod TestDbPoolingAndPostgres {
     use Weft.DbTest
     use Weft.Job
     use Weft.JobQueue
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
     use Weft.JobStore
-    use Weft.Json
     use Weft.Migration
     use Weft.RateLimiter
     use Weft.Response
@@ -83,7 +84,7 @@ mod TestDbPoolingAndPostgres {
                 assertEq(expected = 1, ConnectionPool.idleConnections(s0));
                 assertEq(expected = 1i64, ConnectionPool.totalCreated(s0));
                 assertFalse(ConnectionPool.isClosed(s0));
-                assertEq(expected = Some(2), Option.flatMap(Json.asInt, Json.getField("maxConnections", ConnectionPool.statsToJson(s0))));
+                assertEq(expected = Ok(2), FromJson.decodeAtKey("maxConnections", ConnectionPool.statsToJson(s0)));
 
                 // Borrow 2 connections (reuses 1 pre-warmed, creates 1 new)
                 let c1 = match ConnectionPool.borrow(pool) {
@@ -429,7 +430,7 @@ mod TestDbPoolingAndPostgres {
                     let job = Weft.TestEffects.runFixedClock(1735689600000i64, () ->
                         JobStore.runWithDb(() ->
                             JobQueue.runWithStore(() -> {
-                                let j = JobQueue.dispatch("email.send", Json.obj(("to", Json.str("ada@example.com")) :: Nil));
+                                let j = JobQueue.dispatch("email.send", JObject(Map#{"to" => JString("ada@example.com")}));
                                 let claimed = JobStore.claimNext("default", 1735689600000i64);
                                 assertTrue(Option.nonEmpty(claimed));
                                 let secondClaim = JobStore.claimNext("default", 1735689600000i64);

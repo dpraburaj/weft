@@ -3,9 +3,12 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
     use Features.Payments.PaymentGateway.{
         NormalizedPaymentEvent, PaymentChargeResult, PaymentWebhookError
     }
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.HttpClient
     use weft::Weft.HttpClient.ClientResponse
-    use weft::Weft.Json
     use weft::Weft.Method
 
     ///
@@ -43,14 +46,13 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
                 else {
                     let baseReq = HttpClient.makeReq(Method.Post, "${cleanBase}/charge")
                         |> HttpClient.withBearer(apiKey)
-                        |> HttpClient.withJson(Json.obj(
-                            ("amountCents", Json.int64(amountCents)) ::
-                            ("currencyCode", Json.str(currencyCode)) ::
-                            ("paymentMethod", Json.str(paymentMethod)) ::
-                            ("paymentToken", Json.str(paymentToken)) ::
-                            ("description", Json.str(desc)) ::
-                            Nil
-                        ))
+                        |> HttpClient.withJson(JObject(Map#{
+                            "amountCents"   => ToJson.toJson(amountCents),
+                            "currencyCode"  => JString(currencyCode),
+                            "paymentMethod" => JString(paymentMethod),
+                            "paymentToken"  => JString(paymentToken),
+                            "description"   => JString(desc)
+                        }))
                         |> HttpClient.withTimeoutMs(10000i64);
                     let req = match idemOpt {
                         case Some(ik) => HttpClient.withHeader("Idempotency-Key", ik, baseReq)
@@ -62,23 +64,21 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
             def capture(gatewayRef, amountCents, k) = {
                 let req = HttpClient.makeReq(Method.Post, "${cleanBase}/capture")
                     |> HttpClient.withBearer(apiKey)
-                    |> HttpClient.withJson(Json.obj(
-                        ("gatewayRef", Json.str(gatewayRef)) ::
-                        ("amountCents", Json.int64(amountCents)) ::
-                        Nil
-                    ))
+                    |> HttpClient.withJson(JObject(Map#{
+                        "gatewayRef"  => JString(gatewayRef),
+                        "amountCents" => ToJson.toJson(amountCents)
+                    }))
                     |> HttpClient.withTimeoutMs(10000i64);
                 k(parseGenericResponse(gwName, "capture", HttpClient.send(req)))
             }
             def refund(gatewayRef, amountCents, reason, k) = {
                 let req = HttpClient.makeReq(Method.Post, "${cleanBase}/refund")
                     |> HttpClient.withBearer(apiKey)
-                    |> HttpClient.withJson(Json.obj(
-                        ("gatewayRef", Json.str(gatewayRef)) ::
-                        ("amountCents", Json.int64(amountCents)) ::
-                        ("reason", Json.str(reason)) ::
-                        Nil
-                    ))
+                    |> HttpClient.withJson(JObject(Map#{
+                        "gatewayRef"  => JString(gatewayRef),
+                        "amountCents" => ToJson.toJson(amountCents),
+                        "reason"      => JString(reason)
+                    }))
                     |> HttpClient.withTimeoutMs(10000i64);
                 k(parseGenericResponse(gwName, "refund", HttpClient.send(req)))
             }
@@ -99,18 +99,11 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
                 if (HttpClient.resIsSuccess(resp)) {
                     match Json.parse(body) {
                         case Ok(j) =>
-                            let idField = match Json.getField("gatewayRef", j) {
-                                case Some(v) => Some(v)
-                                case None    => Json.getField("id", j)
+                            let idStr = match (FromJson.decodeAtKey("gatewayRef", j): Result[_, String]) {
+                                case Ok(s)  => s
+                                case Err(_) => Result.getWithDefault("${gateway}_ref", FromJson.decodeAtKey("id", j))
                             };
-                            let idStr = match idField {
-                                case Some(Json.JString(s)) => s
-                                case _                     => "${gateway}_ref"
-                            };
-                            let stStr = match Json.getField("status", j) {
-                                case Some(Json.JString(s)) => s
-                                case _                     => "succeeded"
-                            };
+                            let stStr = Result.getWithDefault("succeeded", FromJson.decodeAtKey("status", j));
                             Ok({ gateway = gateway, gatewayRef = idStr, kind = kind, status = stStr })
                         case Err(_) =>
                             Ok({ gateway = gateway, gatewayRef = "${gateway}_ref", kind = kind, status = "succeeded" })
@@ -118,10 +111,7 @@ pub mod Features.Payments.Drivers.GenericHttpDriver {
                 } else {
                     let msg = match Json.parse(body) {
                         case Ok(j) =>
-                            match Json.getField("error", j) {
-                                case Some(Json.JString(m)) => m
-                                case _                     => "Gateway '${gateway}' returned HTTP ${HttpClient.resStatus(resp)}"
-                            }
+                            Result.getWithDefault("Gateway '${gateway}' returned HTTP ${HttpClient.resStatus(resp)}", FromJson.decodeAtKey("error", j))
                         case Err(_) => "Gateway '${gateway}' returned HTTP ${HttpClient.resStatus(resp)}"
                     };
                     Err(msg)

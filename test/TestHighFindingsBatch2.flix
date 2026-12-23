@@ -10,7 +10,8 @@ mod TestHighFindingsBatch2 {
     use Weft.DbError
     use Weft.Headers
     use Weft.HttpClient
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JObject, JString}
     use Weft.Jwt
     use Weft.Middleware
     use Weft.OAuth2
@@ -38,13 +39,12 @@ mod TestHighFindingsBatch2 {
     }
 
     def makeRsaJwk(kid: String, pubKey: RSAPublicKey): Json \ IO =
-        Json.obj(
-            ("kty", Json.str("RSA")) ::
-            ("kid", Json.str(kid)) ::
-            ("n",   Json.str(Crypto.base64UrlEncode(unsignedBigIntBytes(pubKey.getModulus())))) ::
-            ("e",   Json.str(Crypto.base64UrlEncode(unsignedBigIntBytes(pubKey.getPublicExponent())))) ::
-            Nil
-        )
+        JObject(Map#{
+            "kty" => JString("RSA"),
+            "kid" => JString(kid),
+            "n"   => JString(Crypto.base64UrlEncode(unsignedBigIntBytes(pubKey.getModulus()))),
+            "e"   => JString(Crypto.base64UrlEncode(unsignedBigIntBytes(pubKey.getPublicExponent())))
+        })
 
     @Test
     def testOidcNonceAndIdTokenVerification(): Unit \ {Assert, IO} = {
@@ -63,7 +63,7 @@ mod TestHighFindingsBatch2 {
         kpg.initialize(2048);
         let kp = kpg.generateKeyPair();
         let pubKey: RSAPublicKey = unchecked_cast(kp.getPublic() as RSAPublicKey);
-        let jwksBody = Json.encode(Json.obj(("keys", Json.arr(makeRsaJwk("g1", pubKey) :: Nil)) :: Nil));
+        let jwksBody = Json.toCompactString(JObject(Map#{"keys" => JArray(Vector#{makeRsaJwk("g1", pubKey)})}));
 
         let nowMs = 1735689600000i64;
         let nowSec = nowMs / 1000i64;
@@ -73,12 +73,12 @@ mod TestHighFindingsBatch2 {
             |> Jwt.withAudience("my-client-id")
             |> Jwt.withSubject("google-user-42")
             |> Jwt.withExpiresAt(nowSec + 600i64)
-            |> Jwt.withClaim("nonce", Json.str(nonce));
+            |> Jwt.withClaim("nonce", JString(nonce));
         let validIdTok = Result.getWithDefault("", Jwt.signRs256(kp.getPrivate(), Some("g1"), validClaims));
 
         let badNonceTok = Result.getWithDefault("", Jwt.signRs256(
             kp.getPrivate(), Some("g1"),
-            validClaims |> Jwt.withClaim("nonce", Json.str("replayed-nonce"))
+            validClaims |> Jwt.withClaim("nonce", JString("replayed-nonce"))
         ));
         let missingNonceClaims = Jwt.claims()
             |> Jwt.withIssuer("https://accounts.google.com")
@@ -97,14 +97,14 @@ mod TestHighFindingsBatch2 {
         let multiAudBadAzp = Result.getWithDefault("", Jwt.signRs256(
             kp.getPrivate(), Some("g1"),
             validClaims
-                |> Jwt.withClaim("aud", Json.arr(Json.str("my-client-id") :: Json.str("other-app") :: Nil))
-                |> Jwt.withClaim("azp", Json.str("other-app"))
+                |> Jwt.withClaim("aud", JArray(Vector#{JString("my-client-id"), JString("other-app")}))
+                |> Jwt.withClaim("azp", JString("other-app"))
         ));
         let multiAudGoodAzp = Result.getWithDefault("", Jwt.signRs256(
             kp.getPrivate(), Some("g1"),
             validClaims
-                |> Jwt.withClaim("aud", Json.arr(Json.str("my-client-id") :: Json.str("other-app") :: Nil))
-                |> Jwt.withClaim("azp", Json.str("my-client-id"))
+                |> Jwt.withClaim("aud", JArray(Vector#{JString("my-client-id"), JString("other-app")}))
+                |> Jwt.withClaim("azp", JString("my-client-id"))
         ));
 
         let _ = run {
@@ -132,7 +132,7 @@ mod TestHighFindingsBatch2 {
         kpg.initialize(2048);
         let kp1 = kpg.generateKeyPair();
         let pub1: RSAPublicKey = unchecked_cast(kp1.getPublic() as RSAPublicKey);
-        let jwksBody = Json.encode(Json.obj(("keys", Json.arr(makeRsaJwk("k1", pub1) :: Nil)) :: Nil));
+        let jwksBody = Json.toCompactString(JObject(Map#{"keys" => JArray(Vector#{makeRsaJwk("k1", pub1)})}));
 
         let nowMs = 1735689600000i64;
         let nowSec = nowMs / 1000i64;

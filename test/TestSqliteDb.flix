@@ -7,7 +7,8 @@ mod TestSqliteDb {
     use Weft.DbError
     use Weft.DbError.Kind
     use Weft.HttpError
-    use Weft.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
     use Weft.Middleware
     use Weft.Migration
     use Weft.Req
@@ -159,7 +160,8 @@ mod TestSqliteDb {
                 let app = Router.empty()
                     |> Router.post("/tags", () -> {
                         let body = Req.jsonBody();
-                        let name = Json.requireNonEmptyString("name", body);
+                        let name = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("name", body)) |> String.trim;
+                        HttpError.ensure(not String.isEmpty(name), Status.badRequest(), "Field 'name' must not be empty");
                         let _ = Db.execute("INSERT INTO tags (name) VALUES (?)", SqlValue.text(name) :: Nil);
                         Response.created(name)
                     })
@@ -173,7 +175,7 @@ mod TestSqliteDb {
                   with DbError.runToHttpError
                   with HttpError.runAsJson;
 
-                let payload = Json.obj(("name", Json.str("flix")) :: Nil);
+                let payload = JObject(Map#{"name" => JString("flix")});
                 let r1 = TestClient.postJson("/tags", payload, runReq);
                 assertEq(expected = Status.created(), Response.status(r1));
 

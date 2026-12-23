@@ -2,7 +2,9 @@ pub mod Features.Payments.PaymentGateway {
     use Features.Payments.PaymentGateway
     use weft::Weft.Body
     use weft::Weft.Crypto
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.JString
 
     ///
     /// Payment-gateway-agnostic algebraic effect.
@@ -147,13 +149,11 @@ pub mod Features.Payments.PaymentGateway {
             case Ok(j) =>
                 let evType = jsonStr("event", j);
                 let gwRef = jsonStr("gatewayRef", j);
-                let oidOpt = Json.getField("orderId", j) |> Option.flatMap(v -> match v {
-                    case Json.JString(s) => Int64.fromString(s)
-                    case _               => Json.asInt64(v)
+                let oidOpt = Result.toOption(FromJson.getAtKey("orderId", j)) |> Option.flatMap(v -> match v {
+                    case JString(s) => Int64.fromString(s)
+                    case _          => Result.toOption(FromJson.fromJson(v))
                 });
-                let amtCents = Json.getField("amountCents", j)
-                    |> Option.flatMap(Json.asInt64)
-                    |> Option.getWithDefault(0i64);
+                let amtCents = Result.getWithDefault(0i64, FromJson.decodeAtKey("amountCents", j));
                 let kind = match evType {
                     case "payment.succeeded"  => PaymentWebhookEventKind.PaymentSucceeded
                     case "payment.captured"   => PaymentWebhookEventKind.PaymentSucceeded
@@ -189,10 +189,7 @@ pub mod Features.Payments.PaymentGateway {
     }
 
     pub def jsonStr(k: String, j: Json): String =
-        match Json.getField(k, j) {
-            case Some(Json.JString(s)) => s
-            case _                     => ""
-        }
+        Result.getWithDefault("", FromJson.decodeAtKey(k, j))
 
     // =========================================================================
     // Manual / Offline / COD / Bank Transfer Handler

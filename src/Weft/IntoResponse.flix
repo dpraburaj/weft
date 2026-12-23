@@ -1,4 +1,5 @@
 pub mod Weft.IntoResponse {
+    use Util.Json
     use Weft.IntoResponse
     use Weft.IntoResponse.WithStatus
     use Weft.Response
@@ -35,6 +36,10 @@ pub mod Weft.IntoResponse {
 
     instance IntoResponse[Unit] {
         pub def intoResponse(_: Unit): Response = Response.noContent()
+    }
+
+    instance IntoResponse[Json] {
+        pub def intoResponse(j: Json): Response = Response.encodeJson(j)
     }
 
     instance IntoResponse[WithStatus[a]] with IntoResponse[a] {

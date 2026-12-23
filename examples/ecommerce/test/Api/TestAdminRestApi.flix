@@ -15,7 +15,9 @@ mod Tests.Api.AdminRestApi {
     use weft::Weft.JobQueue
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Mailer
     use weft::Weft.OpenApi
     use weft::Weft.Router
@@ -46,12 +48,12 @@ mod Tests.Api.AdminRestApi {
                 let p1 = E2EHarness.getBearer("/api/admin/v1/products?per_page=2", tok, app, api);
                 TestAssert.ok(p1);
                 TestAssert.bodyContains("AUD-DAC-01", p1);
-                TestAssert.jsonPathEq("hasMore", Json.bool(true), p1);
+                TestAssert.jsonPathEq("hasMore", JBool(true), p1);
 
                 let p2 = E2EHarness.getBearer("/api/admin/v1/products?per_page=2&after=2", tok, app, api);
                 TestAssert.ok(p2);
                 TestAssert.bodyContains("\"id\":3", p2);
-                TestAssert.jsonPathEq("hasMore", Json.bool(true), p2)
+                TestAssert.jsonPathEq("hasMore", JBool(true), p2)
             });
 
             Behavior.action("Create a new catalog product and adjust variant inventory via Bearer JWT", () -> {
@@ -124,26 +126,25 @@ mod Tests.Api.AdminRestApi {
     @Test
     pub def testPureOpenApiDerivationAndHmacWebhookJobSignature(): Unit \ Assert = {
         let doc = Router.toOpenApi("Weft Commerce Admin API", "3.0.0", AdminApiFeature.routes("openapi-doc"));
-        let docJson = Json.encode(OpenApi.toJson(doc));
+        let docJson = Json.toCompactString(OpenApi.toJson(doc));
         assertTrue(String.contains({substr = "/api/admin/v1/products"}, docJson));
         assertTrue(String.contains({substr = "/api/admin/v1/orders/{id}/fulfill"}, docJson));
 
         let secret = "whsec_test_987654321";
-        let bodyJson = Json.obj(("orderNumber", Json.str("WE-HMAC-1")) :: Nil);
+        let bodyJson = JObject(Map#{"orderNumber" => JString("WE-HMAC-1")});
         let mockResp = HttpClient.makeResponse(200, Headers.empty(), Body.text("{\"received\":true}"));
         let reg = ShopApp.jobRegistry(Fixtures.testBaseUrl());
         let sentReqs = TestEffects.runStandard(1735689600000i64, 99i64, () ->
             run {
                 JobStore.runPure(() ->
                     JobQueue.runWithStore(() -> {
-                        let _ = JobQueue.dispatch("webhook.deliver", Json.obj(
-                            ("subscriptionId", Json.int64(1i64)) ::
-                            ("topic", Json.str("orders/create")) ::
-                            ("targetUrl", Json.str("https://hooks.example.com/orders")) ::
-                            ("secret", Json.str(secret)) ::
-                            ("body", bodyJson) ::
-                            Nil
-                        ));
+                        let _ = JobQueue.dispatch("webhook.deliver", JObject(Map#{
+                            "subscriptionId" => ToJson.toJson(1i64),
+                            "topic"          => JString("orders/create"),
+                            "targetUrl"      => JString("https://hooks.example.com/orders"),
+                            "secret"         => JString(secret),
+                            "body"           => bodyJson
+                        }));
                         let (_, reqs) = HttpClient.runRecording(_ -> Ok(mockResp), () ->
                             Mailer.runPure(() -> JobWorker.drain(JobWorker.defaultConfig(), reg))
                         );
@@ -162,7 +163,7 @@ mod Tests.Api.AdminRestApi {
         assertEq(expected = 1, List.length(sentReqs));
         match sentReqs {
             case req :: _ =>
-                let expectedSig = Crypto.hmacSha256Base64Url(secret, Json.encode(bodyJson));
+                let expectedSig = Crypto.hmacSha256Base64Url(secret, Json.toCompactString(bodyJson));
                 assertEq(expected = Some(expectedSig), HttpClient.reqHeader("X-Weft-Hmac-Sha256", req))
             case Nil => Assert.fail("Expected webhook HTTP request")
         }

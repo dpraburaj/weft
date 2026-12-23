@@ -1,9 +1,9 @@
 pub mod Weft.Req {
+    use Util.Json
+    use Util.Json.FromJson
     use Weft.Body
-    use Weft.FromJson
     use Weft.Headers
     use Weft.HttpError
-    use Weft.Json
     use Weft.Method
     use Weft.Multipart
     use Weft.Multipart.Form
@@ -113,14 +113,20 @@ pub mod Weft.Req {
     /// Parses the request body as JSON, or raises `400 Bad Request` via `HttpError`.
     ///
     pub def jsonBody(): Json \ {Req, HttpError} =
-        Json.parseOrBadRequest(body())
+        match Json.parse(body()) {
+            case Ok(j)    => j
+            case Err(err) => HttpError.badRequest("Invalid JSON: ${err}")
+        }
 
     ///
-    /// Parses and decodes the request body into any type implementing `Weft.FromJson`,
+    /// Parses and decodes the request body into any type implementing `Util.Json.FromJson`,
     /// raising `400 Bad Request` via `HttpError` on invalid JSON or schema mismatch.
     ///
     pub def requireTypedJson(): a \ {Req, HttpError} with FromJson[a] =
-        FromJson.decodeOrBadRequest(body())
+        match Json.decode(body()) {
+            case Ok(v)    => v
+            case Err(err) => HttpError.badRequest("${err}")
+        }
 
     // --- URL-Encoded Form Extractors (`application/x-www-form-urlencoded`) ---
 

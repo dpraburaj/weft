@@ -50,7 +50,7 @@ mod LiveServer {
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
     use weft::Weft.JobWorker.{Config => WorkerConfig, Registry => JobRegistry}
-    use weft::Weft.Json
+    use Util.Json.Json.{JObject, JString}
     use weft::Weft.Layer
     use weft::Weft.Mailer
     use weft::Weft.Metrics
@@ -332,21 +332,19 @@ mod LiveServer {
         let poolJson = ConnectionPool.statsToJson(Postgres.stats(db));
         match pingRes {
             case Ok(()) =>
-                Json.toResponse(Json.obj(
-                    ("status", Json.str("ok")) ::
-                    ("database", Json.str("postgres")) ::
-                    ("pool", poolJson) ::
-                    Nil
-                ))
+                Response.encodeJson(JObject(Map#{
+                    "status"   => JString("ok"),
+                    "database" => JString("postgres"),
+                    "pool"     => poolJson
+                }))
             case Err(msg) =>
-                Json.toResponseWithStatus(
+                Response.encodeJsonWithStatus(
                     Status.serviceUnavailable(),
-                    Json.obj(
-                        ("status", Json.str("unhealthy")) ::
-                        ("error", Json.str(msg)) ::
-                        ("pool", poolJson) ::
-                        Nil
-                    )
+                    JObject(Map#{
+                        "status" => JString("unhealthy"),
+                        "error"  => JString(msg),
+                        "pool"   => poolJson
+                    })
                 )
         }
     }

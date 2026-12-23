@@ -1,9 +1,11 @@
 pub mod Weft.Response {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.JsonError
+    use Util.Json.ToJson
     use Weft.Body
     use Weft.Cookie
-    use Weft.FromJson
     use Weft.Headers
-    use Weft.Json
     use Weft.Response
     use Weft.SseEvent
     use Weft.Status
@@ -68,6 +70,20 @@ pub mod Weft.Response {
     ///
     pub def jsonString(b: String): Response =
         make(Status.ok(), Headers.singleton("Content-Type", "application/json; charset=utf-8"), b)
+
+    ///
+    /// Encodes any `Util.Json.ToJson` value (including `Util.Json.Json`) into a `200 OK`
+    /// `application/json` `Response`.
+    ///
+    pub def encodeJson(x: a): Response with ToJson[a] =
+        jsonString(Json.toCompactString(ToJson.toJson(x)))
+
+    ///
+    /// Encodes any `Util.Json.ToJson` value (including `Util.Json.Json`) into an
+    /// `application/json` `Response` with a custom `Status`.
+    ///
+    pub def encodeJsonWithStatus(st: Status, x: a): Response with ToJson[a] =
+        encodeJson(x) |> withStatus(st)
 
     ///
     /// Returns a `200 OK` binary response with the given `Content-Type` and raw bytes.
@@ -161,20 +177,20 @@ pub mod Weft.Response {
     ///
     /// Parses the response text body as RFC 8259 JSON.
     ///
-    pub def json(res: Response): Result[String, Json] =
+    pub def json(res: Response): Result[JsonError, Json] =
         Json.parse(body(res))
 
     ///
     /// Alias for `Response.json` (mirrors `ClientResponse.parseJson`).
     ///
-    pub def parseJson(res: Response): Result[String, Json] =
+    pub def parseJson(res: Response): Result[JsonError, Json] =
         json(res)
 
     ///
-    /// Parses and decodes the response body into a typed value `a` using `FromJson`.
+    /// Parses and decodes the response body into a typed value `a` using `Util.Json.FromJson`.
     ///
-    pub def decodeJson(res: Response): Result[String, a] with FromJson[a] =
-        Result.flatMap(FromJson.fromJson, json(res))
+    pub def decodeJson(res: Response): Result[JsonError, a] with FromJson[a] =
+        Json.decode(body(res))
 
     pub def withStatus(st: Status, res: Response): Response =
         let Response.Response(r) = res;

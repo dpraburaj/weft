@@ -15,7 +15,9 @@ mod TestProductionHardening {
     use Weft.HttpClient
     use Weft.Job
     use Weft.JobStore
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JBool, JObject}
+    use Util.Json.ToJson
     use Weft.Middleware
     use Weft.Migration
     use Weft.Multipart
@@ -51,19 +53,21 @@ mod TestProductionHardening {
         // Deeply nested JSON returns clean Err instead of StackOverflowError
         let deepArr = String.repeat(200, "[") + "1" + String.repeat(200, "]");
         match Json.parse(deepArr) {
-            case Err(msg) => assertTrue(String.contains({substr = "nesting depth"}, msg))
+            case Err(err) => assertTrue(String.contains({substr = "nesting depth"}, "${err}"))
             case Ok(_)    => Assert.fail("Expected nesting depth error for 200-deep array")
         };
 
         let deepObj = String.repeat(200, "{\"a\":") + "1" + String.repeat(200, "}");
         match Json.parse(deepObj) {
-            case Err(msg) => assertTrue(String.contains({substr = "nesting depth"}, msg))
+            case Err(err) => assertTrue(String.contains({substr = "nesting depth"}, "${err}"))
             case Ok(_)    => Assert.fail("Expected nesting depth error for 200-deep object")
         };
 
-        // Custom depth limit respected accurately
-        assertTrue(Result.isOk(Json.parseWithMaxDepth(3, "[[[1]]]")));
-        assertTrue(Result.isErr(Json.parseWithMaxDepth(3, "[[[[1]]]]")));
+        // Native 128-level depth limit enforced accurately
+        let okDepth = String.repeat(128, "[") + "1" + String.repeat(128, "]");
+        let badDepth = String.repeat(129, "[") + "1" + String.repeat(129, "]");
+        assertTrue(Result.isOk(Json.parse(okDepth)));
+        assertTrue(Result.isErr(Json.parse(badDepth)));
 
         // Multipart max part count limit
         let boundary = "HardeningBoundary";
@@ -286,7 +290,7 @@ mod TestProductionHardening {
                     JobStore.runWithDb(() -> {
                         List.forEach(i -> {
                             let _ = JobStore.insertJob(
-                                Job.spec("task", Json.obj(("i", Json.int(i)) :: Nil))
+                                Job.spec("task", JObject(Map#{"i" => ToJson.toJson(i)}))
                                     |> Job.withUniqueKey("u-${i}"),
                                 1000i64
                             );
@@ -294,7 +298,7 @@ mod TestProductionHardening {
                         }, List.range(0, 12));
                         // Duplicate uniqueKey while pending returns existing job without inserting duplicate
                         let dup = JobStore.insertJob(
-                            Job.spec("task", Json.obj(("i", Json.int(0)) :: Nil))
+                            Job.spec("task", JObject(Map#{"i" => ToJson.toJson(0)}))
                                 |> Job.withUniqueKey("u-0"),
                             1000i64
                         );
@@ -475,7 +479,7 @@ mod TestProductionHardening {
                                 });
                                 JobStore.runWithDb(() -> {
                                     let j = JobStore.insertJob(
-                                        Job.spec("pg.skip.locked", Json.obj(("ok", Json.bool(true)) :: Nil))
+                                        Job.spec("pg.skip.locked", JObject(Map#{"ok" => JBool(true)}))
                                             |> Job.withQueue("pg-ci"),
                                         1000i64
                                     );

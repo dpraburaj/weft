@@ -1,11 +1,13 @@
 pub mod Weft.Tracing {
     use Time.Clock
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.App
     use Weft.DbError
     use Weft.HttpClient
     use Weft.HttpClient.ClientRequest
     use Weft.HttpError
-    use Weft.Json
     use Weft.Random
     use Weft.Request
     use Weft.Response
@@ -258,30 +260,28 @@ pub mod Weft.Tracing {
     ///
     pub def spanToJson(s: Span): Json = {
         let Span.Span(r) = s;
-        let attrsJson = Map.toList(r#attributes)
-            |> List.map(match (k, v) -> (k, Json.str(v)))
-            |> Json.obj;
+        let attrsJson = ToJson.toJson(r#attributes);
         let base =
-            ("event",       Json.str("trace.span")) ::
-            ("name",        Json.str(r#name)) ::
-            ("kind",        Json.str(r#kind)) ::
-            ("trace_id",    Json.str(r#traceId)) ::
-            ("span_id",     Json.str(r#spanId)) ::
-            ("start_ms",    Json.int64(r#startMs)) ::
-            ("end_ms",      Json.int64(r#endMs)) ::
-            ("duration_ms", Json.int64(spanDurationMs(s))) ::
-            ("status",      Json.str(if (r#statusOk) "ok" else "error")) ::
+            ("event",       JString("trace.span")) ::
+            ("name",        JString(r#name)) ::
+            ("kind",        JString(r#kind)) ::
+            ("trace_id",    JString(r#traceId)) ::
+            ("span_id",     JString(r#spanId)) ::
+            ("start_ms",    ToJson.toJson(r#startMs)) ::
+            ("end_ms",      ToJson.toJson(r#endMs)) ::
+            ("duration_ms", ToJson.toJson(spanDurationMs(s))) ::
+            ("status",      JString(if (r#statusOk) "ok" else "error")) ::
             ("attributes",  attrsJson) ::
             Nil;
         let withParent = match r#parentSpanId {
-            case Some(pid) => ("parent_span_id", Json.str(pid)) :: base
+            case Some(pid) => ("parent_span_id", JString(pid)) :: base
             case None      => base
         };
         let withErr = match r#errorMessage {
-            case Some(msg) => ("error", Json.str(msg)) :: withParent
+            case Some(msg) => ("error", JString(msg)) :: withParent
             case None      => withParent
         };
-        Json.obj(withErr)
+        JObject(List.toMap(withErr))
     }
 
     // --- Ergonomic Helpers ---
@@ -526,7 +526,7 @@ pub mod Weft.Tracing {
     ///
     pub def runLogging(f: Unit -> a \ ef): a \ (ef - Tracing) + Logger =
         runWithExporter(span -> {
-            let encoded = Json.encode(spanToJson(span));
+            let encoded = Json.toCompactString(spanToJson(span));
             if (spanStatusOk(span)) Logger.info(encoded) else Logger.warn(encoded)
         }, f)
 

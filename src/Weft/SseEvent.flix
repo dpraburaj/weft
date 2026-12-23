@@ -1,5 +1,5 @@
 pub mod Weft.SseEvent {
-    use Weft.Json
+    use Util.Json
     use Weft.SseEvent
 
     ///
@@ -49,13 +49,13 @@ pub mod Weft.SseEvent {
     /// Creates an unnamed SSE event whose `data:` is a compact JSON string.
     ///
     pub def json(payload: Json): SseEvent =
-        data(Json.encode(payload))
+        data(Json.toCompactString(payload))
 
     ///
     /// Creates a named SSE event whose `data:` is a compact JSON string.
     ///
     pub def namedJson(eventName: String, payload: Json): SseEvent =
-        named(eventName, Json.encode(payload))
+        named(eventName, Json.toCompactString(payload))
 
     pub def id(e: SseEvent): Option[String]     = let SseEvent.SseEvent(r) = e; r#id
     pub def event(e: SseEvent): Option[String]  = let SseEvent.SseEvent(r) = e; r#event

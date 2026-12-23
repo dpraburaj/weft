@@ -1,4 +1,6 @@
 pub mod Weft.HttpClient {
+    use Util.Json
+    use Util.Json.JsonError
     use Weft.Body
     use Weft.Headers
     use Weft.HttpClient
@@ -8,7 +10,6 @@ pub mod Weft.HttpClient {
     use Weft.HttpClient.JdkHttpClient
     use Weft.HttpClient.PendingResponse
     use Weft.HttpError
-    use Weft.Json
     use Weft.Method
     use Weft.Status
     use Weft.Url
@@ -203,7 +204,7 @@ pub mod Weft.HttpClient {
     pub def withJson(payload: Json, req: ClientRequest): ClientRequest =
         req
             |> withHeader("Content-Type", "application/json")
-            |> withBody(Json.encode(payload))
+            |> withBody(Json.toCompactString(payload))
 
     pub def withTimeoutMs(ms: Int64, req: ClientRequest): ClientRequest =
         let ClientRequest.ClientRequest(r) = req;
@@ -218,7 +219,7 @@ pub mod Weft.HttpClient {
         makeResponse(200, Headers.singleton("Content-Type", "text/plain; charset=utf-8"), Body.text(text))
 
     pub def jsonResponse(st: Int32, payload: Json): ClientResponse =
-        makeResponse(st, Headers.singleton("Content-Type", "application/json; charset=utf-8"), Body.text(Json.encode(payload)))
+        makeResponse(st, Headers.singleton("Content-Type", "application/json; charset=utf-8"), Body.text(Json.toCompactString(payload)))
 
     pub def bytesResponse(st: Int32, contentType: String, data: Vector[Int8]): ClientResponse =
         makeResponse(st, Headers.singleton("Content-Type", contentType), Body.bytes(data))
@@ -233,7 +234,7 @@ pub mod Weft.HttpClient {
     pub def resHeader(name: String, res: ClientResponse): Option[String] =
         Headers.get(name, resHeaders(res))
 
-    pub def resParseJson(res: ClientResponse): Result[String, Json] =
+    pub def resParseJson(res: ClientResponse): Result[JsonError, Json] =
         Json.parse(resBody(res))
 
     // --- Ergonomic Effectful Helpers ---

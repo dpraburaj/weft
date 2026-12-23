@@ -1,7 +1,8 @@
 mod TestHello {
     use Logger.Severity
+    use Util.Json.Json.{JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Behavior
-    use weft::Weft.Json
     use weft::Weft.TestAssert
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
@@ -15,7 +16,7 @@ mod TestHello {
                 Behavior.action("Request GET /health", () -> {
                     let rHealth = TestSession.get("/health", app, client);
                     TestAssert.ok(rHealth);
-                    TestAssert.jsonPathEq("status", Json.str("ok"), rHealth)
+                    TestAssert.jsonPathEq("status", JString("ok"), rHealth)
                 })
             })
         } with TestEffects.runCollectingLogger
@@ -38,15 +39,15 @@ mod TestHello {
                     let rNormal = TestSession.get("/hello/Flix", app, client);
                     TestAssert.ok(rNormal);
                     TestAssert.header("X-Response-Time", "5ms", rNormal);
-                    TestAssert.jsonPathEq("message", Json.str("Hello, Flix!"), rNormal);
-                    TestAssert.jsonPathEq("loud", Json.bool(false), rNormal)
+                    TestAssert.jsonPathEq("message", JString("Hello, Flix!"), rNormal);
+                    TestAssert.jsonPathEq("loud", JBool(false), rNormal)
                 });
                 Behavior.action("Request loud uppercase greeting with ?loud=true", () -> {
                     let rLoud = TestSession.get("/hello/Flix?loud=true", app, client);
                     TestAssert.ok(rLoud);
                     TestAssert.header("X-Response-Time", "5ms", rLoud);
-                    TestAssert.jsonPathEq("message", Json.str("HELLO, FLIX!"), rLoud);
-                    TestAssert.jsonPathEq("loud", Json.bool(true), rLoud)
+                    TestAssert.jsonPathEq("message", JString("HELLO, FLIX!"), rLoud);
+                    TestAssert.jsonPathEq("loud", JBool(true), rLoud)
                 })
             })
         } with TestEffects.runCollectingLogger
@@ -68,10 +69,10 @@ mod TestHello {
             Behavior.recordPure("Utility", "API Client", "Echo endpoint returns submitted text and character length", baseApp, app -> region rc {
                 let client = TestSession.make(rc);
                 Behavior.action("Submit valid text payload to POST /echo", () -> {
-                    let res = TestSession.postJson("/echo", Json.obj(("text", Json.str("algebraic effects")) :: Nil), app, client);
+                    let res = TestSession.postJson("/echo", JObject(Map#{"text" => JString("algebraic effects")}), app, client);
                     TestAssert.created(res);
-                    TestAssert.jsonPathEq("echo", Json.str("algebraic effects"), res);
-                    TestAssert.jsonPathEq("length", Json.int(17), res)
+                    TestAssert.jsonPathEq("echo", JString("algebraic effects"), res);
+                    TestAssert.jsonPathEq("length", ToJson.toJson(17), res)
                 })
             })
         } with TestEffects.runSilentLogger
@@ -85,7 +86,7 @@ mod TestHello {
             Behavior.recordPure("Utility", "API Client", "Echo endpoint rejects blank text with 400 Bad Request", baseApp, app -> region rc {
                 let client = TestSession.make(rc);
                 Behavior.action("Submit whitespace-only text to POST /echo", () -> {
-                    let res = TestSession.postJson("/echo", Json.obj(("text", Json.str("   ")) :: Nil), app, client);
+                    let res = TestSession.postJson("/echo", JObject(Map#{"text" => JString("   ")}), app, client);
                     TestAssert.badRequest(res);
                     TestAssert.bodyContains("must not be empty", res)
                 })
@@ -103,7 +104,7 @@ mod TestHello {
                 Behavior.action("Select dark theme via GET /theme/dark", () -> {
                     let res = TestSession.get("/theme/dark", app, client);
                     TestAssert.ok(res);
-                    TestAssert.jsonPathEq("theme", Json.str("dark"), res);
+                    TestAssert.jsonPathEq("theme", JString("dark"), res);
                     TestAssert.header("X-Theme", "dark", res);
                     let _ = TestAssert.headerPresent("Set-Cookie", res);
                     ()

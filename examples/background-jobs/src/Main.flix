@@ -1,5 +1,9 @@
 mod OrderJobsApp {
     use Time.Clock
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.App
     use weft::Weft.Codec
     use weft::Weft.Endpoint
@@ -14,7 +18,6 @@ mod OrderJobsApp {
     use weft::Weft.JobStore
     use weft::Weft.JobWorker
     use weft::Weft.JobWorker.Registry
-    use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
     use weft::Weft.Req
@@ -36,25 +39,29 @@ mod OrderJobsApp {
     /// 1. An immediate `"order.confirm"` job.
     /// 2. A delayed (5s) `"order.followup"` job.
     ///
+    def requireNonEmptyField(key: String, body: Json): String \ HttpError = {
+        let v = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey(key, body)) |> String.trim;
+        HttpError.ensure(not String.isEmpty(v), Status.badRequest(), "Field '${key}' must not be empty");
+        v
+    }
+
     def createOrder(): WithStatus[Json] \ {Req, HttpError, JobQueue} = {
         let body = Req.jsonBody();
-        let orderId = Json.requireNonEmptyString("orderId", body);
-        let email = Json.requireNonEmptyString("email", body);
-        let payload = Json.obj(
-            ("orderId", Json.str(orderId)) ::
-            ("email", Json.str(email)) ::
-            Nil
-        );
+        let orderId = requireNonEmptyField("orderId", body);
+        let email = requireNonEmptyField("email", body);
+        let payload = JObject(Map#{
+            "orderId" => JString(orderId),
+            "email"   => JString(email)
+        });
         let confirmJob = JobQueue.dispatch("order.confirm", payload);
         let followupJob = JobQueue.dispatchIn(5000i64, "order.followup", payload);
         IntoResponse.withStatus(
             Status.accepted(),
-            Json.obj(
-                ("orderId", Json.str(orderId)) ::
-                ("confirmJobId", Json.int64(Job.id(confirmJob))) ::
-                ("followupJobId", Json.int64(Job.id(followupJob))) ::
-                Nil
-            )
+            JObject(Map#{
+                "orderId"       => JString(orderId),
+                "confirmJobId"  => ToJson.toJson(Job.id(confirmJob)),
+                "followupJobId" => ToJson.toJson(Job.id(followupJob))
+            })
         )
     }
 
@@ -65,11 +72,10 @@ mod OrderJobsApp {
     def triggerWebhook(): WithStatus[Json] \ {Req, HttpError, JobQueue} = {
         let orderId = Req.requireParam("id");
         let failFirst = Req.queryParam("failFirst") != Some("false");
-        let payload = Json.obj(
-            ("orderId", Json.str(orderId)) ::
-            ("failFirst", Json.bool(failFirst)) ::
-            Nil
-        );
+        let payload = JObject(Map#{
+            "orderId"   => JString(orderId),
+            "failFirst" => JBool(failFirst)
+        });
         let job = JobQueue.enqueue(
             Job.spec("order.webhook", payload) |> Job.withMaxAttempts(3)
         );
@@ -89,11 +95,10 @@ mod OrderJobsApp {
             case Some(other)       => HttpError.badRequest("Unknown status '${other}'")
         };
         let jobs = JobStore.listJobs(None, statusOpt);
-        Json.obj(
-            ("count", Json.int(List.length(jobs))) ::
-            ("jobs", Json.arr(List.map(Job.toJson, jobs))) ::
-            Nil
-        )
+        JObject(Map#{
+            "count" => ToJson.toJson(List.length(jobs)),
+            "jobs"  => JArray(List.toVector(List.map(Job.toJson, jobs)))
+        })
     }
 
     pub def endpointSpecs(): List[EndpointMeta] = {
@@ -131,7 +136,7 @@ mod OrderJobsApp {
     ///
     pub def buildApp(): App[{JobQueue, JobStore, Logger, Clock}] =
         Router.empty()
-            |> Router.get("/health", () -> Json.obj(("status", Json.str("ok")) :: Nil))
+            |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
             |> Router.post("/orders", createOrder)
             |> Router.post("/orders/:id/webhook", triggerWebhook)
             |> Router.get("/jobs", listJobs)
@@ -147,20 +152,20 @@ mod OrderJobsApp {
         JobWorker.emptyRegistry()
             |> JobWorker.register("order.confirm", job -> {
                 let p = Job.payload(job);
-                let orderId = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("orderId", p)));
-                let email = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("email", p)));
+                let orderId = Result.getWithDefault("?", FromJson.decodeAtKey("orderId", p));
+                let email = Result.getWithDefault("?", FromJson.decodeAtKey("email", p));
                 Mailer.sendEmail(email, "Order ${orderId} confirmed")
             })
             |> JobWorker.register("order.followup", job -> {
                 let p = Job.payload(job);
-                let orderId = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("orderId", p)));
-                let email = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("email", p)));
+                let orderId = Result.getWithDefault("?", FromJson.decodeAtKey("orderId", p));
+                let email = Result.getWithDefault("?", FromJson.decodeAtKey("email", p));
                 Mailer.sendEmail(email, "How was order ${orderId}?")
             })
             |> JobWorker.register("order.webhook", job -> {
                 let p = Job.payload(job);
-                let orderId = Option.getWithDefault("?", Option.flatMap(Json.asString, Json.getField("orderId", p)));
-                let failFirst = Option.getWithDefault(true, Option.flatMap(Json.asBool, Json.getField("failFirst", p)));
+                let orderId = Result.getWithDefault("?", FromJson.decodeAtKey("orderId", p));
+                let failFirst = Result.getWithDefault(true, FromJson.decodeAtKey("failFirst", p));
                 if (failFirst and Job.attempts(job) == 1)
                     JobError.fail("Webhook endpoint timed out for ${orderId}")
                 else

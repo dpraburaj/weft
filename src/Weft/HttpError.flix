@@ -1,7 +1,8 @@
 pub mod Weft.HttpError {
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Accept
     use Weft.HttpError
-    use Weft.Json
     use Weft.Request
     use Weft.Response
     use Weft.Status
@@ -40,10 +41,10 @@ pub mod Weft.HttpError {
     pub def orBadRequest(msg: String, opt: Option[a]): a \ HttpError   = unwrapOr(Status.badRequest(), msg, opt)
     pub def orUnauthorized(msg: String, opt: Option[a]): a \ HttpError = unwrapOr(Status.unauthorized(), msg, opt)
 
-    pub def fromResult(status: Status, res: Result[String, a]): a \ HttpError =
+    pub def fromResult(status: Status, res: Result[e, a]): a \ HttpError with ToString[e] =
         match res {
             case Ok(v)    => v
-            case Err(msg) => HttpError.raise(status, msg)
+            case Err(err) => HttpError.raise(status, "${err}")
         }
 
     pub def ensure(cond: Bool, status: Status, msg: String): Unit \ HttpError =
@@ -52,13 +53,12 @@ pub mod Weft.HttpError {
     // --- Canonical Error Renderers (Single Source of Truth) ---
 
     pub def renderJson(st: Status, msg: String): Response = {
-        let payload = Json.obj(
-            ("status", Json.int(Status.code(st))) ::
-            ("reason", Json.str(Status.reason(st))) ::
-            ("error",  Json.str(msg)) ::
-            Nil
-        );
-        Json.toResponseWithStatus(st, payload)
+        let payload = JObject(Map#{
+            "status" => ToJson.toJson(Status.code(st)),
+            "reason" => JString(Status.reason(st)),
+            "error"  => JString(msg)
+        });
+        Response.encodeJsonWithStatus(st, payload)
     }
 
     pub def renderText(st: Status, msg: String): Response =

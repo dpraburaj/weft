@@ -9,7 +9,8 @@ pub mod Features.Checkout.DraftOrderStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.JobQueue
-    use weft::Weft.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Metrics
     use weft::Weft.PubSub
     use weft::Weft.Random
@@ -133,10 +134,12 @@ pub mod Features.Checkout.DraftOrderStore {
                 case Some(d) if d#status == "completed" => Some(d)
                 case Some(d) =>
                     let _ = Update.table("draft_orders") |> Update.set("status", "invoice_sent") |> Update.whereEq("id", draftId) |> Update.execute;
-                    let payload = Json.obj(
-                        ("email", Json.str(d#customerEmail)) :: ("customerName", Json.str(d#customerName)) ::
-                        ("draftNumber", Json.str(d#draftNumber)) :: ("totalDisplay", Json.str(Money.formatCents(d#totalCents))) :: Nil
-                    );
+                    let payload = JObject(Map#{
+                        "email"        => JString(d#customerEmail),
+                        "customerName" => JString(d#customerName),
+                        "draftNumber"  => JString(d#draftNumber),
+                        "totalDisplay" => JString(Money.formatCents(d#totalCents))
+                    });
                     let _ = JobQueue.dispatch("draft.invoice_email", payload);
                     Some({ status = "invoice_sent" | d })
             }
@@ -222,11 +225,13 @@ pub mod Features.Checkout.DraftOrderStore {
                                     |> Update.whereEq("id", draftId)
                                     |> Update.execute;
                                 OrderStore.dbLogEvent(orderId, "draft_converted", "Converted from draft order ${d#draftNumber}", actor);
-                                let emailPayload = Json.obj(
-                                    ("orderId", Json.int64(orderId)) :: ("orderNumber", Json.str(orderNum)) ::
-                                    ("email", Json.str(d#customerEmail)) :: ("customerName", Json.str(d#customerName)) ::
-                                    ("totalDisplay", Json.str(Money.formatCents(d#totalCents))) :: Nil
-                                );
+                                let emailPayload = JObject(Map#{
+                                    "orderId"      => ToJson.toJson(orderId),
+                                    "orderNumber"  => JString(orderNum),
+                                    "email"        => JString(d#customerEmail),
+                                    "customerName" => JString(d#customerName),
+                                    "totalDisplay" => JString(Money.formatCents(d#totalCents))
+                                });
                                 let _ = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirmation_email", emailPayload);
                                 match OrderStore.dbFindOrderById(orderId) {
                                     case Some(o) =>

@@ -1,8 +1,10 @@
 pub mod Weft.Job {
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Job
     use Weft.Job.Spec
     use Weft.Job.Status
-    use Weft.Json
 
     ///
     /// Persisted/queued background job record.
@@ -91,29 +93,20 @@ pub mod Weft.Job {
     pub def updatedAtMs(j: Job): Int64        = let Job.Job(r) = j; r#updatedAtMs
 
     pub def toJson(j: Job): Json =
-        let errJson = match lastError(j) {
-            case Some(e) => Json.str(e)
-            case None    => Json.nullValue()
-        };
-        let keyJson = match uniqueKey(j) {
-            case Some(k) => Json.str(k)
-            case None    => Json.nullValue()
-        };
-        Json.obj(
-            ("id",          Json.int64(id(j))) ::
-            ("queue",       Json.str(queue(j))) ::
-            ("kind",        Json.str(kind(j))) ::
-            ("payload",     payload(j)) ::
-            ("status",      Json.str("${status(j)}")) ::
-            ("attempts",    Json.int(attempts(j))) ::
-            ("maxAttempts", Json.int(maxAttempts(j))) ::
-            ("runAtMs",     Json.int64(runAtMs(j))) ::
-            ("lastError",   errJson) ::
-            ("uniqueKey",   keyJson) ::
-            ("createdAtMs", Json.int64(createdAtMs(j))) ::
-            ("updatedAtMs", Json.int64(updatedAtMs(j))) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"          => ToJson.toJson(id(j)),
+            "queue"       => JString(queue(j)),
+            "kind"        => JString(kind(j)),
+            "payload"     => payload(j),
+            "status"      => JString("${status(j)}"),
+            "attempts"    => ToJson.toJson(attempts(j)),
+            "maxAttempts" => ToJson.toJson(maxAttempts(j)),
+            "runAtMs"     => ToJson.toJson(runAtMs(j)),
+            "lastError"   => ToJson.toJson(lastError(j)),
+            "uniqueKey"   => ToJson.toJson(uniqueKey(j)),
+            "createdAtMs" => ToJson.toJson(createdAtMs(j)),
+            "updatedAtMs" => ToJson.toJson(updatedAtMs(j))
+        })
 
     // --- Status Helpers ---
 

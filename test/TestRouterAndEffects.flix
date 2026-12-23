@@ -6,7 +6,9 @@ mod TestRouterAndEffects {
     use Weft.Cors
     use Weft.HttpError
     use Weft.IntoResponse.WithStatus
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Middleware
     use Weft.Req
     use Weft.Request
@@ -24,7 +26,7 @@ mod TestRouterAndEffects {
             |> Router.get("/users/:id/posts/:postId", () -> {
                 let uid = Req.requireIntParam("id");
                 let pid = Req.requireParam("postId");
-                Json.obj(("userId", Json.int(uid)) :: ("postId", Json.str(pid)) :: Nil)
+                JObject(Map#{"userId" => ToJson.toJson(uid), "postId" => JString(pid)})
             })
             |> Router.get("/assets/*path", () -> {
                 let p = Req.requireParam("path");
@@ -43,7 +45,7 @@ mod TestRouterAndEffects {
 
         let r2 = TestClient.get("/v1/users/42/posts/hello-world", app);
         assertEq(expected = Status.ok(), Response.status(r2));
-        assertEq(expected = Ok(Json.obj(("userId", Json.int(42)) :: ("postId", Json.str("hello-world")) :: Nil)), Json.parse(Response.body(r2)));
+        assertEq(expected = Ok(JObject(Map#{"userId" => ToJson.toJson(42), "postId" => JString("hello-world")})), Json.parse(Response.body(r2)));
 
         let r3 = TestClient.get("/v1/assets/js/app/bundle.js", app);
         assertEq(expected = Status.ok(), Response.status(r3));

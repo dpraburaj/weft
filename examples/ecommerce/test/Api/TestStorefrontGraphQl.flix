@@ -2,7 +2,10 @@ mod Tests.Api.StorefrontGraphQl {
     use Support.E2EHarness
     use Support.E2EHarness.E2EContext
     use weft::Weft.Behavior
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JString}
+    use Util.Json.ToJson
     use weft::Weft.Response
     use weft::Weft.TestAssert
     use weft::Weft.TestSession
@@ -10,13 +13,13 @@ mod Tests.Api.StorefrontGraphQl {
     def extractFirstLineId(jsonBody: String): Int64 \ Assert =
         match Json.parse(jsonBody) {
             case Ok(j) =>
-                match Json.getField("data", j)
-                    |> Option.flatMap(d -> Json.getField("addSimpleProductsToCart", d))
-                    |> Option.flatMap(c -> Json.getField("items", c)) {
-                    case Some(Json.JArray(first :: _)) =>
-                        match Json.getField("lineId", first) {
-                            case Some(Json.JInt(n)) => n
-                            case _ => 1i64
+                match FromJson.getAtKey("data", j)
+                    |> Result.flatMap(d -> FromJson.getAtKey("addSimpleProductsToCart", d))
+                    |> Result.flatMap(c -> FromJson.getAtKey("items", c)) {
+                    case Ok(JArray(xs)) =>
+                        match Vector.head(xs) |> Option.flatMap(first -> Result.toOption(FromJson.decodeAtKey("lineId", first))) {
+                            case Some(n) => n
+                            case None    => 1i64
                         }
                     case _ => 1i64
                 }
@@ -45,7 +48,7 @@ mod Tests.Api.StorefrontGraphQl {
             Behavior.action("Inspect the GraphQL endpoint schema overview via GET /graphql", () -> {
                 let intro = TestSession.get("/graphql", app, client);
                 TestAssert.ok(intro);
-                TestAssert.jsonPathEq("endpoint", Json.str("/graphql"), intro)
+                TestAssert.jsonPathEq("endpoint", JString("/graphql"), intro)
             })
         })
 
@@ -73,8 +76,8 @@ mod Tests.Api.StorefrontGraphQl {
                     app, client
                 );
                 TestAssert.ok(res2);
-                TestAssert.jsonPathEq("data.product.sku", Json.str("DIG-DSP-01"), res2);
-                TestAssert.jsonPathEq("data.product.productType", Json.str("downloadable"), res2);
+                TestAssert.jsonPathEq("data.product.sku", JString("DIG-DSP-01"), res2);
+                TestAssert.jsonPathEq("data.product.productType", JString("downloadable"), res2);
                 TestAssert.bodyContains("QMK Firmware", res2)
             })
         })
@@ -121,7 +124,7 @@ mod Tests.Api.StorefrontGraphQl {
                 let addQ = "mutation { addSimpleProductsToCart(cartId: \"${cartId}\", sku: \"AUD-DAC-01\", quantity: 1, optionIds: \"3,4\") { cartId itemCount subtotalCents items } }";
                 let addR = E2EHarness.postGraphQl(addQ, app, s);
                 TestAssert.ok(addR);
-                TestAssert.jsonPathEq("data.addSimpleProductsToCart.subtotalCents", Json.int64(2700i64), addR);
+                TestAssert.jsonPathEq("data.addSimpleProductsToCart.subtotalCents", ToJson.toJson(2700i64), addR);
                 TestAssert.bodyContains("Balanced 4.4mm Pentaconn", addR);
                 TestAssert.bodyContains("Hardshell Travel Case", addR)
             });
@@ -129,15 +132,15 @@ mod Tests.Api.StorefrontGraphQl {
             Behavior.action("Read back the headless cart subtotal", () -> {
                 let cartQ = E2EHarness.postGraphQl("{ cart(cartId: \"${cartId}\") { cartId itemCount subtotalCents } }", app, s);
                 TestAssert.ok(cartQ);
-                TestAssert.jsonPathEq("data.cart.subtotalCents", Json.int64(2700i64), cartQ)
+                TestAssert.jsonPathEq("data.cart.subtotalCents", ToJson.toJson(2700i64), cartQ)
             });
 
             Behavior.action("Apply WELCOME10 coupon and verify 10% discount calculation", () -> {
                 let coupQ = "mutation { applyCouponToCart(cartId: \"${cartId}\", couponCode: \"WELCOME10\") { couponCode discountCents totalCents } }";
                 let coupR = E2EHarness.postGraphQl(coupQ, app, s);
                 TestAssert.ok(coupR);
-                TestAssert.jsonPathEq("data.applyCouponToCart.couponCode", Json.str("WELCOME10"), coupR);
-                TestAssert.jsonPathEq("data.applyCouponToCart.discountCents", Json.int64(270i64), coupR)
+                TestAssert.jsonPathEq("data.applyCouponToCart.couponCode", JString("WELCOME10"), coupR);
+                TestAssert.jsonPathEq("data.applyCouponToCart.discountCents", ToJson.toJson(270i64), coupR)
             })
         })
 
@@ -150,8 +153,8 @@ mod Tests.Api.StorefrontGraphQl {
             Behavior.action("Subscribe headless@example.com via subscribeEmailToNewsletter mutation", () -> {
                 let nlR = E2EHarness.postGraphQl("mutation { subscribeEmailToNewsletter(email: \"headless@example.com\") { email status } }", app, s);
                 TestAssert.ok(nlR);
-                TestAssert.jsonPathEq("data.subscribeEmailToNewsletter.email", Json.str("headless@example.com"), nlR);
-                TestAssert.jsonPathEq("data.subscribeEmailToNewsletter.status", Json.str("subscribed"), nlR)
+                TestAssert.jsonPathEq("data.subscribeEmailToNewsletter.email", JString("headless@example.com"), nlR);
+                TestAssert.jsonPathEq("data.subscribeEmailToNewsletter.status", JString("subscribed"), nlR)
             })
         })
 
@@ -176,7 +179,7 @@ mod Tests.Api.StorefrontGraphQl {
                     "mutation { addSimpleProductsToCart(cartId: \"${cid}\", sku: \"AUD-IEM-02\", quantity: 1) { cartId itemCount subtotalCents items } }",
                     app, s);
                 TestAssert.ok(add2);
-                TestAssert.jsonPathEq("data.addSimpleProductsToCart.subtotalCents", Json.int64(4600i64), add2);
+                TestAssert.jsonPathEq("data.addSimpleProductsToCart.subtotalCents", ToJson.toJson(4600i64), add2);
                 (cid, firstLine)
             });
 
@@ -185,7 +188,7 @@ mod Tests.Api.StorefrontGraphQl {
                     "mutation { updateCartItems(cartId: \"${cartId}\", lineId: ${line1Id}, quantity: 2) { cartId itemCount subtotalCents } }",
                     app, s);
                 TestAssert.ok(updR);
-                TestAssert.jsonPathEq("data.updateCartItems.subtotalCents", Json.int64(6800i64), updR)
+                TestAssert.jsonPathEq("data.updateCartItems.subtotalCents", ToJson.toJson(6800i64), updR)
             });
 
             Behavior.action("Remove line 1 from the cart and confirm subtotal drops to $24.00", () -> {
@@ -193,7 +196,7 @@ mod Tests.Api.StorefrontGraphQl {
                     "mutation { removeItemFromCart(cartId: \"${cartId}\", lineId: ${line1Id}) { cartId itemCount subtotalCents } }",
                     app, s);
                 TestAssert.ok(remR);
-                TestAssert.jsonPathEq("data.removeItemFromCart.subtotalCents", Json.int64(2400i64), remR)
+                TestAssert.jsonPathEq("data.removeItemFromCart.subtotalCents", ToJson.toJson(2400i64), remR)
             });
 
             Behavior.action("Submit placeOrder mutation with a card token and confirm paid order", () -> {
@@ -201,8 +204,8 @@ mod Tests.Api.StorefrontGraphQl {
                     "mutation { placeOrder(cartId: \"${cartId}\", email: \"ada@example.com\", name: \"Ada Lovelace\", address: \"12 Engine Way\", city: \"Portland\", region: \"OR\", postalCode: \"97209\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }",
                     app, s);
                 TestAssert.ok(placeR);
-                TestAssert.jsonPathEq("data.placeOrder.totalCents", Json.int64(2400i64), placeR);
-                TestAssert.jsonPathEq("data.placeOrder.status", Json.str("paid"), placeR)
+                TestAssert.jsonPathEq("data.placeOrder.totalCents", ToJson.toJson(2400i64), placeR);
+                TestAssert.jsonPathEq("data.placeOrder.status", JString("paid"), placeR)
             })
         })
 
@@ -226,8 +229,8 @@ mod Tests.Api.StorefrontGraphQl {
                     "mutation { placeOrder(cartId: \"${cid}\", email: \"ada@example.com\", name: \"Ada Lovelace\", address: \"12 Engine Way\", city: \"Portland\", region: \"OR\", postalCode: \"97209\", country: \"United States\", paymentToken: \"tok_visa_ok\") { orderId orderNumber status totalCents accessToken } }",
                     app, s);
                 TestAssert.ok(placeR);
-                TestAssert.jsonPathEq("data.placeOrder.totalCents", Json.int64(2400i64), placeR);
-                TestAssert.jsonPathEq("data.placeOrder.status", Json.str("paid"), placeR)
+                TestAssert.jsonPathEq("data.placeOrder.totalCents", ToJson.toJson(2400i64), placeR);
+                TestAssert.jsonPathEq("data.placeOrder.status", JString("paid"), placeR)
             });
 
             let custTok = Behavior.action("Mint a customer JWT via generateCustomerToken mutation", () -> {
@@ -245,7 +248,7 @@ mod Tests.Api.StorefrontGraphQl {
                     "{ customer(token: \"${custTok}\") { id email name orders } }",
                     app, s);
                 TestAssert.ok(custQ);
-                TestAssert.jsonPathEq("data.customer.email", Json.str("ada@example.com"), custQ);
+                TestAssert.jsonPathEq("data.customer.email", JString("ada@example.com"), custQ);
                 TestAssert.bodyContains("2400", custQ)
             })
         })

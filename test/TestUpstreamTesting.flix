@@ -15,7 +15,8 @@ mod TestUpstreamTesting {
     use Weft.JobQueue
     use Weft.JobStore
     use Weft.JobWorker
-    use Weft.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Layer
     use Weft.Mailer
     use Weft.Metrics
@@ -60,9 +61,9 @@ mod TestUpstreamTesting {
             (Router.empty()
                 |> Router.get("/html", () -> Response.html("<a href=\"/next/42\">Subscribe &amp; Save &#39;Now&#39;</a><form action=\"/submit/99\"></form>"))
                 |> Router.get("/redir", () -> Response.seeOther("/target/7"))
-                |> Router.post("/graphql", () -> Json.toResponse(Json.obj(
-                    ("data", Json.obj(("product", Json.obj(("slug", Json.str("dac-pro")) :: ("id", Json.int64(42i64)) :: Nil)) :: Nil)) :: Nil
-                )))
+                |> Router.post("/graphql", () -> Response.encodeJson(JObject(Map#{
+                    "data" => JObject(Map#{"product" => JObject(Map#{"slug" => JString("dac-pro"), "id" => ToJson.toJson(42i64)})})
+                })))
                 |> Router.get("/bearer", () -> {
                     let h = Req.header("Authorization") |> Option.getWithDefault("");
                     Response.text(h)
@@ -104,7 +105,7 @@ mod TestUpstreamTesting {
 
                 let rGql = TestSession.postGraphQl("{ product { slug id } }", app, s);
                 TestAssert.ok(rGql);
-                TestAssert.jsonPathEq("data.product.slug", Json.str("dac-pro"), rGql);
+                TestAssert.jsonPathEq("data.product.slug", JString("dac-pro"), rGql);
                 TestAssert.eq("Product slug", "dac-pro", TestAssert.jsonPathString("data.product.slug", rGql));
                 TestAssert.eq("Product id", 42i64, TestAssert.jsonPathInt64("data.product.id", rGql));
 
@@ -171,7 +172,7 @@ mod TestUpstreamTesting {
 
             // Enqueue a job and drain via DbTest.drainJobsRecording
             let enqRes = run {
-                let _ = JobQueue.dispatch("send_welcome", Json.obj(("to", Json.str("ada@example.com")) :: Nil));
+                let _ = JobQueue.dispatch("send_welcome", JObject(Map#{"to" => JString("ada@example.com")}));
                 ()
             } with JobQueue.runWithDb
               with Sqlite.runWith(db)

@@ -21,7 +21,10 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
     use weft::Weft.View
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.OptionalAuth
     use weft::Weft.Page
     use weft::Weft.Random
@@ -190,19 +193,22 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
             Response.withStatus(Status.badRequest(), Response.text("Email and non-empty cart required"))
         } else {
             let uidOpt = Option.flatMap(Int64.fromString, OptionalAuth.userId());
-            let itemsJson = Json.encode(Json.arr(List.map(l ->
-                Json.obj(("productId", Json.int64(l#productId)) :: ("variantId", Json.int64(l#variantId)) :: ("quantity", Json.int(l#quantity)) :: Nil)
-            , lines)));
+            let itemsJson = Json.toCompactString(JArray(List.toVector(List.map(l ->
+                JObject(Map#{
+                    "productId" => ToJson.toJson(l#productId),
+                    "variantId" => ToJson.toJson(l#variantId),
+                    "quantity"  => ToJson.toJson(l#quantity)
+                })
+            , lines))));
             let sub = List.foldLeft((acc, l) -> acc + l#lineTotalCents, 0i64, lines);
             let activeView = StorefrontExtrasFeature.activeStoreView();
             let rec = PostPurchaseStore.saveAbandonedCheckout(uidOpt, email, itemsJson, sub, activeView#currencyCode);
             Session.put("abandoned_token", rec#recoveryToken);
-            Json.toResponse(Json.obj(
-                ("id", Json.int64(rec#id)) ::
-                ("recoveryToken", Json.str(rec#recoveryToken)) ::
-                ("status", Json.str(rec#status)) ::
-                Nil
-            ))
+            Response.encodeJson(JObject(Map#{
+                "id"            => ToJson.toJson(rec#id),
+                "recoveryToken" => JString(rec#recoveryToken),
+                "status"        => JString(rec#status)
+            }))
         }
     }
 
@@ -212,11 +218,13 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
         let owner = CartContext.ensureOwner();
         CartStore.clear(owner);
         match Json.parse(rec#itemsJson) {
-            case Ok(Json.JArray(arr)) =>
-                List.forEach(item -> {
-                    let vidOpt = Json.getField("variantId", item) |> Option.flatMap(v -> match v { case Json.JInt(n) => Some(n) case _ => None });
-                    let pidOpt = Json.getField("productId", item) |> Option.flatMap(v -> match v { case Json.JInt(n) => Some(n) case _ => None });
-                    let qty = Json.getField("quantity", item) |> Option.flatMap(v -> match v { case Json.JInt(n) => Some(Int64.clampToInt32(min = 1, max = 99, n)) case _ => None }) |> Option.getWithDefault(1);
+            case Ok(JArray(arr)) =>
+                Vector.forEach(item -> {
+                    let vidOpt: Option[Int64] = Result.toOption(FromJson.decodeAtKey("variantId", item));
+                    let pidOpt: Option[Int64] = Result.toOption(FromJson.decodeAtKey("productId", item));
+                    let qty = Result.toOption(FromJson.decodeAtKey("quantity", item))
+                        |> Option.map(n -> Int64.clampToInt32(min = 1, max = 99, n))
+                        |> Option.getWithDefault(1);
                     match (pidOpt, vidOpt) {
                         case (Some(pid), Some(vid)) =>
                             let _ = CatalogStore.findById(pid);
@@ -345,21 +353,19 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
         let sym = StoreSettingsStore.getStoreSettings()#currencySymbol;
         match CartStore.findGiftCard(code) {
             case Some(gc) if gc#active =>
-                Json.toResponse(Json.obj(
-                    ("found", Json.bool(true)) ::
-                    ("code", Json.str(gc#code)) ::
-                    ("balanceCents", Json.int64(gc#balanceCents)) ::
-                    ("initialCents", Json.int64(gc#initialCents)) ::
-                    ("formattedBalance", Json.str(Money.formatCentsIn(sym, gc#balanceCents))) ::
-                    Nil
-                ))
+                Response.encodeJson(JObject(Map#{
+                    "found"            => JBool(true),
+                    "code"             => JString(gc#code),
+                    "balanceCents"     => ToJson.toJson(gc#balanceCents),
+                    "initialCents"     => ToJson.toJson(gc#initialCents),
+                    "formattedBalance" => JString(Money.formatCentsIn(sym, gc#balanceCents))
+                }))
             case _ =>
-                Json.toResponse(Json.obj(
-                    ("found", Json.bool(false)) ::
-                    ("code", Json.str(code)) ::
-                    ("balanceCents", Json.int64(0i64)) ::
-                    Nil
-                )) |> Response.withStatus(Status.notFound())
+                Response.encodeJsonWithStatus(Status.notFound(), JObject(Map#{
+                    "found"        => JBool(false),
+                    "code"         => JString(code),
+                    "balanceCents" => ToJson.toJson(0i64)
+                }))
         }
     }
 
@@ -370,42 +376,47 @@ pub mod Features.StoreViews.ContentAndAccessFeature {
         let qLow = String.toLowerCase(q);
         let limit = Req.optionalIntQuery("limit") |> Option.getWithDefault(5) |> Int32.max(1) |> Int32.min(20);
         if (String.isEmpty(qLow)) {
-            Json.toResponse(Json.obj(
-                ("resources", Json.obj(("results", Json.obj(
-                    ("products", Json.arr(Nil)) :: ("collections", Json.arr(Nil)) ::
-                    ("pages", Json.arr(Nil)) :: ("articles", Json.arr(Nil)) :: Nil
-                )) :: Nil)) :: Nil
-            ))
+            Response.encodeJson(JObject(Map#{
+                "resources" => JObject(Map#{"results" => JObject(Map#{
+                    "products"    => JArray(Vector.empty()),
+                    "collections" => JArray(Vector.empty()),
+                    "pages"       => JArray(Vector.empty()),
+                    "articles"    => JArray(Vector.empty())
+                })})
+            }))
         } else {
             let filter = { search = Some(q), page = 1 | Domain.defaultCatalogFilter(limit) };
             let prods = Page.items(CatalogStore.listProducts(filter)) |> List.map(p ->
-                Json.obj(
-                    ("id", Json.int64(p#id)) :: ("title", Json.str(p#name)) ::
-                    ("handle", Json.str(p#slug)) :: ("url", Json.str("/products/${p#slug}")) ::
-                    ("priceCents", Json.int64(p#priceCents)) :: ("sku", Json.str(p#sku)) :: Nil
-                )
+                JObject(Map#{
+                    "id"         => ToJson.toJson(p#id),
+                    "title"      => JString(p#name),
+                    "handle"     => JString(p#slug),
+                    "url"        => JString("/products/${p#slug}"),
+                    "priceCents" => ToJson.toJson(p#priceCents),
+                    "sku"        => JString(p#sku)
+                })
             );
             let cols = CollectionStore.listCollections()
                 |> List.filter(c -> String.contains({substr = qLow}, String.toLowerCase(c#title)) or String.contains({substr = qLow}, String.toLowerCase(c#description)))
                 |> List.take(limit)
-                |> List.map(c -> Json.obj(("title", Json.str(c#title)) :: ("handle", Json.str(c#handle)) :: ("url", Json.str("/collections/${c#handle}")) :: Nil));
+                |> List.map(c -> JObject(Map#{"title" => JString(c#title), "handle" => JString(c#handle), "url" => JString("/collections/${c#handle}")}));
             let pgs = StoreSettingsStore.listCmsPages(false)
                 |> List.filter(pg -> String.contains({substr = qLow}, String.toLowerCase(pg#title)) or String.contains({substr = qLow}, String.toLowerCase(pg#body)))
                 |> List.take(limit)
-                |> List.map(pg -> Json.obj(("title", Json.str(pg#title)) :: ("handle", Json.str(pg#handle)) :: ("url", Json.str("/pages/${pg#handle}")) :: Nil));
+                |> List.map(pg -> JObject(Map#{"title" => JString(pg#title), "handle" => JString(pg#handle), "url" => JString("/pages/${pg#handle}")}));
             let arts = ContentAndAccessStore.listBlogArticles(false)
                 |> List.filter(a -> String.contains({substr = qLow}, String.toLowerCase(a#title)) or String.contains({substr = qLow}, String.toLowerCase(a#body)) or String.contains({substr = qLow}, String.toLowerCase(a#tags)))
                 |> List.take(limit)
-                |> List.map(a -> Json.obj(("title", Json.str(a#title)) :: ("handle", Json.str(a#slug)) :: ("url", Json.str("/blog/${a#slug}")) :: Nil));
-            Json.toResponse(Json.obj(
-                ("query", Json.str(q)) ::
-                ("resources", Json.obj(("results", Json.obj(
-                    ("products", Json.arr(prods)) ::
-                    ("collections", Json.arr(cols)) ::
-                    ("pages", Json.arr(pgs)) ::
-                    ("articles", Json.arr(arts)) :: Nil
-                )) :: Nil)) :: Nil
-            ))
+                |> List.map(a -> JObject(Map#{"title" => JString(a#title), "handle" => JString(a#slug), "url" => JString("/blog/${a#slug}")}));
+            Response.encodeJson(JObject(Map#{
+                "query"     => JString(q),
+                "resources" => JObject(Map#{"results" => JObject(Map#{
+                    "products"    => JArray(List.toVector(prods)),
+                    "collections" => JArray(List.toVector(cols)),
+                    "pages"       => JArray(List.toVector(pgs)),
+                    "articles"    => JArray(List.toVector(arts))
+                })})
+            }))
         }
     }
 }

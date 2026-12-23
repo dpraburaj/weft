@@ -3,7 +3,7 @@ pub mod Features.Payments.PaymentWebhookFeature {
     use Features.Payments.PaymentGateway.PaymentWebhookError
     use weft::Weft.Headers
     use weft::Weft.HttpError
-    use weft::Weft.Json
+    use Util.Json.Json.{JBool, JObject, JString}
     use weft::Weft.Middleware
     use weft::Weft.Req
     use weft::Weft.Response
@@ -32,15 +32,14 @@ pub mod Features.Payments.PaymentWebhookFeature {
             case Err(PaymentWebhookError.InvalidPayload(msg)) =>
                 HttpError.badRequest(msg)
             case Ok(receipt) =>
-                Json.toResponseWithStatus(
+                Response.encodeJsonWithStatus(
                     Status.ok(),
-                    Json.obj(
-                        ("received", Json.bool(true)) ::
-                        ("provider", Json.str(receipt#provider)) ::
-                        ("eventType", Json.str(receipt#eventType)) ::
-                        ("applied", Json.bool(receipt#applied)) ::
-                        Nil
-                    )
+                    JObject(Map#{
+                        "received"  => JBool(true),
+                        "provider"  => JString(receipt#provider),
+                        "eventType" => JString(receipt#eventType),
+                        "applied"   => JBool(receipt#applied)
+                    })
                 )
         }
     }

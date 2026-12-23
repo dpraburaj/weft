@@ -30,7 +30,8 @@ mod TestAdmin {
     use Weft.HttpError
     use Weft.Job
     use Weft.JobStore
-    use Weft.Json
+    use Util.Json.Json.JObject
+    use Util.Json.ToJson
     use Weft.Layer
     use Weft.Middleware
     use Weft.Migration
@@ -677,7 +678,7 @@ mod TestAdmin {
         let schedMem = ScheduleStore.makeInMemory();
         let _ = run {
             let j1 = JobStore.insertJob(
-                Job.spec("send_receipt", Json.obj(("orderId", Json.int(42)) :: Nil)) |> Job.withQueue("emails"),
+                Job.spec("send_receipt", JObject(Map#{"orderId" => ToJson.toJson(42)})) |> Job.withQueue("emails"),
                 1735689600000i64
             );
             JobStore.markDead(Job.id(j1), "SMTP timeout", 1735689601000i64);

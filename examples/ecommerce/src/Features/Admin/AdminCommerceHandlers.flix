@@ -15,7 +15,7 @@ pub mod Features.Admin.AdminCommerceHandlers {
     use weft::Weft.Auth
     use weft::Weft.View
     use weft::Weft.HttpError
-    use weft::Weft.Json
+    use Util.Json.Json.{JArray, JString}
     use weft::Weft.Jwt
     use weft::Weft.Random
     use weft::Weft.Req
@@ -295,8 +295,8 @@ pub mod Features.Admin.AdminCommerceHandlers {
             |> Jwt.withIssuer("weft-electronics")
             |> Jwt.withIssuedAt(nowSec)
             |> Jwt.withExpiresAt(nowSec + 86400i64)
-            |> Jwt.withClaim("name", Json.str(Auth.userName()))
-            |> Jwt.withClaim("roles", Json.arr(Json.str("admin") :: Nil));
+            |> Jwt.withClaim("name", JString(Auth.userName()))
+            |> Jwt.withClaim("roles", JArray(Vector#{JString("admin")}));
         let token = Jwt.signHs256(jwtSecret, claims);
         StoreSettingsStore.recordAudit(Auth.userName(), "api.token", "jwt", "Issued 24h Admin API JWT");
         Session.putFlash("api_jwt", token);

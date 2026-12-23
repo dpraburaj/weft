@@ -1,5 +1,6 @@
 pub mod Weft.OpenApi {
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JBool, JObject, JString}
     use Weft.OpenApi
     use Weft.OpenApi.Operation
     use Weft.OpenApi.Param
@@ -96,7 +97,7 @@ pub mod Weft.OpenApi {
         }
 
     pub def withSchemaDescription(desc: String, inner: Schema): Schema =
-        withSchemaKeywords(("description", Json.str(desc)) :: Nil, inner)
+        withSchemaKeywords(("description", JString(desc)) :: Nil, inner)
 
     // --- Parameter Constructors ---
 
@@ -198,22 +199,20 @@ pub mod Weft.OpenApi {
 
     pub def withBearerSecurity(spec: OpenApi): OpenApi =
         let OpenApi.OpenApi(r) = spec;
-        let scheme = Json.obj(
-            ("type",         Json.str("http")) ::
-            ("scheme",       Json.str("bearer")) ::
-            ("bearerFormat", Json.str("JWT")) ::
-            Nil
-        );
+        let scheme = JObject(Map#{
+            "type"         => JString("http"),
+            "scheme"       => JString("bearer"),
+            "bearerFormat" => JString("JWT")
+        });
         OpenApi.OpenApi({ securitySchemes = Map.insert("bearerAuth", scheme, r#securitySchemes) | r })
 
     pub def withCookieSecurity(schemeName: String, cookieName: String, spec: OpenApi): OpenApi =
         let OpenApi.OpenApi(r) = spec;
-        let scheme = Json.obj(
-            ("type", Json.str("apiKey")) ::
-            ("in",   Json.str("cookie")) ::
-            ("name", Json.str(cookieName)) ::
-            Nil
-        );
+        let scheme = JObject(Map#{
+            "type" => JString("apiKey"),
+            "in"   => JString("cookie"),
+            "name" => JString(cookieName)
+        });
         OpenApi.OpenApi({ securitySchemes = Map.insert(schemeName, scheme, r#securitySchemes) | r })
 
     pub def withSchema(name: String, schema: Schema, spec: OpenApi): OpenApi =
@@ -238,44 +237,47 @@ pub mod Weft.OpenApi {
     pub def toJson(spec: OpenApi): Json = {
         let OpenApi.OpenApi(r) = spec;
         let infoBase =
-            ("title",   Json.str(r#title)) ::
-            ("version", Json.str(r#version)) ::
+            ("title",   JString(r#title)) ::
+            ("version", JString(r#version)) ::
             Nil;
         let infoFields = match r#description {
-            case Some(d) => ("description", Json.str(d)) :: infoBase
+            case Some(d) => ("description", JString(d)) :: infoBase
             case None    => infoBase
         };
         let pathsJson = Map.toList(r#paths)
             |> List.map(match (p, methMap) -> {
                 let opsJson = Map.toList(methMap)
                     |> List.map(match (m, op) -> (m, operationToJson(op)))
-                    |> Json.obj;
+                    |> List.toMap
+                    |> JObject;
                 (p, opsJson)
             })
-            |> Json.obj;
+            |> List.toMap
+            |> JObject;
 
         let compSchemas = Map.toList(r#schemas)
             |> List.map(match (k, s) -> (k, schemaToJson(s)))
-            |> Json.obj;
+            |> List.toMap
+            |> JObject;
         let compFields0 = if (Map.isEmpty(r#schemas)) Nil else ("schemas", compSchemas) :: Nil;
         let compFields1 = if (Map.isEmpty(r#securitySchemes)) compFields0
-            else ("securitySchemes", Json.obj(Map.toList(r#securitySchemes))) :: compFields0;
+            else ("securitySchemes", JObject(r#securitySchemes)) :: compFields0;
 
         let root0 =
-            ("openapi", Json.str("3.1.0")) ::
-            ("info",    Json.obj(infoFields)) ::
+            ("openapi", JString("3.1.0")) ::
+            ("info",    JObject(List.toMap(infoFields))) ::
             ("paths",   pathsJson) ::
             Nil;
         let root1 = if (List.isEmpty(r#servers)) root0 else {
             let srvArr = List.map(match (u, d) ->
-                Json.obj(("url", Json.str(u)) :: ("description", Json.str(d)) :: Nil),
+                JObject(Map#{"url" => JString(u), "description" => JString(d)}),
                 r#servers
             );
-            List.append(root0, ("servers", Json.arr(srvArr)) :: Nil)
+            List.append(root0, ("servers", JArray(List.toVector(srvArr))) :: Nil)
         };
         let root2 = if (List.isEmpty(compFields1)) root1
-            else List.append(root1, ("components", Json.obj(compFields1)) :: Nil);
-        Json.obj(root2)
+            else List.append(root1, ("components", JObject(List.toMap(compFields1))) :: Nil);
+        JObject(List.toMap(root2))
     }
 
     ///
@@ -307,7 +309,7 @@ pub mod Weft.OpenApi {
     ///
     pub def routes(specPath: String, docsPath: String, spec: OpenApi): Router[{}] = {
         let OpenApi.OpenApi(r) = spec;
-        let specJsonStr = Json.encode(toJson(spec));
+        let specJsonStr = Json.toCompactString(toJson(spec));
         let docsHtml = swaggerUiHtml(r#title, specPath);
         Router.empty()
             |> Router.get(specPath, () ->
@@ -324,102 +326,97 @@ pub mod Weft.OpenApi {
     ///
     pub def schemaToJson(s: Schema): Json = match s {
         case Schema.Prim(t, None) =>
-            Json.obj(("type", Json.str(t)) :: Nil)
+            JObject(Map#{"type" => JString(t)})
         case Schema.Prim(t, Some(fmt)) =>
-            Json.obj(("type", Json.str(t)) :: ("format", Json.str(fmt)) :: Nil)
+            JObject(Map#{"type" => JString(t), "format" => JString(fmt)})
         case Schema.EnumValues(vals) =>
-            Json.obj(
-                ("type", Json.str("string")) ::
-                ("enum", Json.arr(List.map(Json.str, vals))) ::
-                Nil
-            )
+            JObject(Map#{
+                "type" => JString("string"),
+                "enum" => JArray(List.toVector(List.map(JString, vals)))
+            })
         case Schema.ArrayOf(item) =>
-            Json.obj(
-                ("type",  Json.str("array")) ::
-                ("items", schemaToJson(item)) ::
-                Nil
-            )
+            JObject(Map#{
+                "type"  => JString("array"),
+                "items" => schemaToJson(item)
+            })
         case Schema.Obj(fields) =>
-            let props = List.map(match (n, fs, _) -> (n, schemaToJson(fs)), fields) |> Json.obj;
-            let reqd = List.filterMap(match (n, _, req) -> if (req) Some(Json.str(n)) else None, fields);
-            let base = ("type", Json.str("object")) :: ("properties", props) :: Nil;
-            let withReq = if (List.isEmpty(reqd)) base else List.append(base, ("required", Json.arr(reqd)) :: Nil);
-            Json.obj(withReq)
+            let props = List.map(match (n, fs, _) -> (n, schemaToJson(fs)), fields) |> List.toMap |> JObject;
+            let reqd = List.filterMap(match (n, _, req) -> if (req) Some(JString(n)) else None, fields);
+            let base = ("type", JString("object")) :: ("properties", props) :: Nil;
+            let withReq = if (List.isEmpty(reqd)) base else List.append(base, ("required", JArray(List.toVector(reqd))) :: Nil);
+            JObject(List.toMap(withReq))
         case Schema.Nullable(inner) =>
-            Json.obj(
-                ("anyOf", Json.arr(schemaToJson(inner) :: Json.obj(("type", Json.str("null")) :: Nil) :: Nil)) ::
-                Nil
-            )
+            JObject(Map#{
+                "anyOf" => JArray(Vector#{schemaToJson(inner), JObject(Map#{"type" => JString("null")})})
+            })
         case Schema.Ref(name) =>
-            Json.obj(("$ref", Json.str("#/components/schemas/${name}")) :: Nil)
+            JObject(Map#{"$ref" => JString("#/components/schemas/${name}")})
         case Schema.Raw(j) =>
             j
         case Schema.Annotated(inner, kws) =>
             match schemaToJson(inner) {
-                case Json.JObject(m) =>
+                case JObject(m) =>
                     let merged = List.foldLeft((acc, pair) -> {
                         let (k, v) = pair;
                         Map.insert(k, v, acc)
                     }, m, kws);
-                    Json.JObject(merged)
+                    JObject(merged)
                 case other => other
             }
     }
 
     def paramToJson(p: Param): Json = {
         let Param.Param(r) = p;
-        Json.obj(
-            ("name",        Json.str(r#name)) ::
-            ("in",          Json.str(r#location)) ::
-            ("required",    Json.bool(r#required)) ::
-            ("description", Json.str(r#description)) ::
-            ("schema",      schemaToJson(r#schema)) ::
-            Nil
-        )
+        JObject(Map#{
+            "name"        => JString(r#name),
+            "in"          => JString(r#location),
+            "required"    => JBool(r#required),
+            "description" => JString(r#description),
+            "schema"      => schemaToJson(r#schema)
+        })
     }
 
     def operationToJson(op: Operation): Json = {
         let Operation.Operation(r) = op;
         let respsJson = List.map(match (code, desc, schemaOpt) -> {
-            let base = ("description", Json.str(desc)) :: Nil;
+            let base = ("description", JString(desc)) :: Nil;
             let fields = match schemaOpt {
                 case None => base
                 case Some((mediaType, sc)) =>
-                    let content = Json.obj(
-                        (mediaType, Json.obj(("schema", schemaToJson(sc)) :: Nil)) :: Nil
-                    );
+                    let content = JObject(Map#{
+                        mediaType => JObject(Map#{"schema" => schemaToJson(sc)})
+                    });
                     List.append(base, ("content", content) :: Nil)
             };
-            ("${code}", Json.obj(fields))
-        }, r#responses) |> Json.obj;
+            ("${code}", JObject(List.toMap(fields)))
+        }, r#responses) |> List.toMap |> JObject;
 
-        let f0 = ("summary", Json.str(r#summary)) :: ("responses", respsJson) :: Nil;
+        let f0 = ("summary", JString(r#summary)) :: ("responses", respsJson) :: Nil;
         let f1 = match r#description {
-            case Some(d) => ("description", Json.str(d)) :: f0
+            case Some(d) => ("description", JString(d)) :: f0
             case None    => f0
         };
         let f2 = if (List.isEmpty(r#tags)) f1
-            else ("tags", Json.arr(List.map(Json.str, r#tags))) :: f1;
+            else ("tags", JArray(List.toVector(List.map(JString, r#tags)))) :: f1;
         let f3 = if (List.isEmpty(r#params)) f2
-            else ("parameters", Json.arr(List.map(paramToJson, r#params))) :: f2;
+            else ("parameters", JArray(List.toVector(List.map(paramToJson, r#params)))) :: f2;
         let f4 = match r#requestBody {
             case None => f3
             case Some((mediaType, sc, reqd)) =>
-                let rb = Json.obj(
-                    ("required", Json.bool(reqd)) ::
-                    ("content", Json.obj(
-                        (mediaType, Json.obj(("schema", schemaToJson(sc)) :: Nil)) :: Nil
-                    )) ::
-                    Nil
-                );
+                let rb = JObject(Map#{
+                    "required" => JBool(reqd),
+                    "content"  => JObject(Map#{
+                        mediaType => JObject(Map#{"schema" => schemaToJson(sc)})
+                    })
+                });
                 ("requestBody", rb) :: f3
         };
         let f5 = if (List.isEmpty(r#security)) f4
             else {
-                let secArr = List.map(s -> Json.obj((s, Json.arr(Nil)) :: Nil), r#security);
-                ("security", Json.arr(secArr)) :: f4
+                let secArr = List.map(s -> JObject(Map#{s => JArray(Vector.empty())}), r#security);
+                ("security", JArray(List.toVector(secArr))) :: f4
             };
-        Json.obj(f5)
+        JObject(List.toMap(f5))
     }
 
     def toOpenApiPath(weftPattern: String): String = {

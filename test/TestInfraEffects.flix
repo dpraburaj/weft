@@ -15,7 +15,8 @@ mod TestInfraEffects {
     use Weft.JobQueue
     use Weft.JobStore
     use Weft.JobWorker
-    use Weft.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Mailer
     use Weft.MailError
     use Weft.Method
@@ -236,7 +237,7 @@ mod TestInfraEffects {
 
                 // Forever + JSON
                 Cache.putForever("forever", "always");
-                let j = Cache.rememberJson("stats", 2000i64, () -> Json.obj(("count", Json.int(42)) :: Nil));
+                let j = Cache.rememberJson("stats", 2000i64, () -> JObject(Map#{"count" => ToJson.toJson(42)}));
                 assertEq(expected = Some(j), Cache.getJson("stats"));
                 Ref.put(50000i64, nowRef);
                 assertEq(expected = Some("always"), Cache.get("forever"));
@@ -347,7 +348,7 @@ mod TestInfraEffects {
                 |> Scheduler.taskWithoutOverlapping("report", Schedule.everySeconds(5i64), 30000i64, () ->
                     Ref.transform(n -> n + 1, guardedRuns)
                 )
-                |> Scheduler.dispatchUniqueJob("cleanup", Schedule.everySeconds(10i64), "db.cleanup", Json.obj(Nil));
+                |> Scheduler.dispatchUniqueJob("cleanup", Schedule.everySeconds(10i64), "db.cleanup", JObject(Map.empty()));
 
             assertEq(expected = 4, List.length(Scheduler.describe(sched)));
 
@@ -588,7 +589,7 @@ mod TestInfraEffects {
             |> Router.toApp
             |> Middleware.mailErrorToHttp
             |> Middleware.errorJson;
-        let failRes = Mailer.runFailing("SMTP refused", () -> TestClient.postJson("/send", Json.obj(Nil), mailApp));
+        let failRes = Mailer.runFailing("SMTP refused", () -> TestClient.postJson("/send", JObject(Map.empty()), mailApp));
         assertEq(expected = Status.badGateway(), Response.status(failRes));
 
         // 3. Mailer.runLogging
@@ -600,7 +601,7 @@ mod TestInfraEffects {
 
         // 4. Mailer.runWithResend backed purely by HttpClient.runRecording
         let resendResponder = _req ->
-            Ok(HttpClient.jsonResponse(200, Json.obj(("id", Json.str("re_abc123")) :: Nil)));
+            Ok(HttpClient.jsonResponse(200, JObject(Map#{"id" => JString("re_abc123")})));
         let (resendId, httpReqs) = HttpClient.runRecording(resendResponder, () ->
             Mailer.runWithResend("re_key_secret", () ->
                 MailError.runToResult(() -> Mailer.send(welcome))
@@ -647,7 +648,7 @@ mod TestInfraEffects {
         // 1. Overlapping start/await + getAll + await2 + await3 — 100% pure, zero IO!
         let ((combined, batchBodies), recorded) = HttpClient.runRecording(responder, () -> {
             let p1 = HttpClient.getAsync("https://svc-a.test/rates");
-            let p2 = HttpClient.postJsonAsync("https://svc-b.test/tax", Json.obj(("cents", Json.int(1000)) :: Nil));
+            let p2 = HttpClient.postJsonAsync("https://svc-b.test/tax", JObject(Map#{"cents" => ToJson.toJson(1000)}));
             let (r1, r2) = HttpClient.await2(p1, p2);
             let b1 = Result.map(HttpClient.resBody, r1);
             let b2 = Result.map(HttpClient.resBody, r2);

@@ -1,4 +1,5 @@
 pub mod Weft.BehaviorUi {
+    use Util.Json
     use Weft.App
     use Weft.Behavior
     use Weft.Behavior.{BehaviorRecord, BehaviorStep}
@@ -6,7 +7,6 @@ pub mod Weft.BehaviorUi {
     use Weft.Crypto
     use Weft.Endpoint
     use Weft.Endpoint.EndpointMeta
-    use Weft.Json
     use Weft.Method
     use Weft.OpenApi
     use Weft.Request
@@ -145,7 +145,7 @@ pub mod Weft.BehaviorUi {
         let base = r#basePath;
         let docs = r#docsPath;
         let oaDoc = Endpoint.toOpenApi(r#title, r#version, r#endpoints);
-        let oaJsonStr = Json.encode(OpenApi.toJson(oaDoc));
+        let oaJsonStr = Json.toCompactString(OpenApi.toJson(oaDoc));
         let swaggerDoc = OpenApi.swaggerUiHtml(r#title, "${docs}/openapi.json");
 
         req -> {
@@ -175,7 +175,7 @@ pub mod Weft.BehaviorUi {
                                 |> Response.withHeader("Cache-Control", "no-cache")
                         } else if (p == "${base}/report.json") {
                             let records = Behavior.loadAll(r#behaviorsDir);
-                            Json.toResponse(Behavior.reportJson(r#title, records))
+                            Response.encodeJson(Behavior.reportJson(r#title, records))
                                 |> Response.withHeader("Cache-Control", "no-cache")
                         } else if (p == "${base}/spec.md") {
                             let records = Behavior.loadAll(r#behaviorsDir);
@@ -847,8 +847,7 @@ pub mod Weft.BehaviorUi {
                             else if (isSensitiveInputKey(k)) Some((k, "••••"))
                             else match v {
                                 case Json.JString(s) if not String.isEmpty(s) => Some((k, trimInputVal(s)))
-                                case Json.JInt(n)                             => Some((k, "${n}"))
-                                case Json.JFloat(f)                           => Some((k, "${f}"))
+                                case Json.JNumber(n)                          => Some((k, BigDecimal.toPlainString(n)))
                                 case Json.JBool(b)                            => Some((k, if (b) "true" else "false"))
                                 case Json.JNull                               => Some((k, "null"))
                                 case _                                        => None

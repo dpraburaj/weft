@@ -1,6 +1,8 @@
 pub mod Shared.Domain {
     use Shared.Money
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JBool, JNull, JObject, JString}
+    use Util.Json.ToJson
 
     // =========================================================================
     // Catalog, Categories, Variants, Gallery Images, Collections & Reviews
@@ -211,63 +213,54 @@ pub mod Shared.Domain {
     }
 
     pub def variantToJson(v: ProductVariant): Json =
-        Json.obj(
-            ("id",             Json.int64(v#id)) ::
-            ("productId",      Json.int64(v#productId)) ::
-            ("title",          Json.str(v#title)) ::
-            ("sku",            Json.str(v#sku)) ::
-            ("option1",        Json.str(v#option1)) ::
-            ("option2",        Json.str(v#option2)) ::
-            ("priceCents",     Json.int64(v#priceCents)) ::
-            ("price",          Json.str(Money.formatCents(v#priceCents))) ::
-            ("compareAtPriceCents", match v#compareAtPriceCents {
-                case Some(c) => Json.int64(c)
-                case None    => Json.nullValue()
-            }) ::
-            ("costCents",      Json.int64(v#costCents)) ::
-            ("stock",          Json.int(v#stock)) ::
-            ("committed",      Json.int(v#committed)) ::
-            ("trackInventory", Json.bool(v#trackInventory)) ::
-            ("weightGrams",    Json.int(v#weightGrams)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"                  => ToJson.toJson(v#id),
+            "productId"           => ToJson.toJson(v#productId),
+            "title"               => JString(v#title),
+            "sku"                 => JString(v#sku),
+            "option1"             => JString(v#option1),
+            "option2"             => JString(v#option2),
+            "priceCents"          => ToJson.toJson(v#priceCents),
+            "price"               => JString(Money.formatCents(v#priceCents)),
+            "compareAtPriceCents" => ToJson.toJson(v#compareAtPriceCents),
+            "costCents"           => ToJson.toJson(v#costCents),
+            "stock"               => ToJson.toJson(v#stock),
+            "committed"           => ToJson.toJson(v#committed),
+            "trackInventory"      => JBool(v#trackInventory),
+            "weightGrams"         => ToJson.toJson(v#weightGrams)
+        })
 
     pub def productToJson(p: Product): Json =
-        Json.obj(
-            ("id",              Json.int64(p#id)) ::
-            ("sku",             Json.str(p#sku)) ::
-            ("slug",            Json.str(p#slug)) ::
-            ("name",            Json.str(p#name)) ::
-            ("category",        Json.str(p#category)) ::
-            ("vendor",          Json.str(p#vendor)) ::
-            ("status",          Json.str(p#status)) ::
-            ("tags",            Json.arr(List.map(Json.str, Money.parseTags(p#tags)))) ::
-            ("description",     Json.str(p#description)) ::
-            ("metaTitle",       Json.str(p#metaTitle)) ::
-            ("metaDescription", Json.str(p#metaDescription)) ::
-            ("priceCents",      Json.int64(p#priceCents)) ::
-            ("price",           Json.str(Money.formatCents(p#priceCents))) ::
-            ("compareAtPriceCents", match p#compareAtPriceCents {
-                case Some(c) => Json.int64(c)
-                case None    => Json.nullValue()
-            }) ::
-            ("stock",            Json.int(p#stock)) ::
-            ("defaultVariantId", Json.int64(p#defaultVariantId)) ::
-            ("variantCount",     Json.int(p#variantCount)) ::
-            ("imageUrl",         if (p#hasImage) Json.str("/media/products/${p#id}") else Json.nullValue()) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"                  => ToJson.toJson(p#id),
+            "sku"                 => JString(p#sku),
+            "slug"                => JString(p#slug),
+            "name"                => JString(p#name),
+            "category"            => JString(p#category),
+            "vendor"              => JString(p#vendor),
+            "status"              => JString(p#status),
+            "tags"                => ToJson.toJson(Money.parseTags(p#tags)),
+            "description"         => JString(p#description),
+            "metaTitle"           => JString(p#metaTitle),
+            "metaDescription"     => JString(p#metaDescription),
+            "priceCents"          => ToJson.toJson(p#priceCents),
+            "price"               => JString(Money.formatCents(p#priceCents)),
+            "compareAtPriceCents" => ToJson.toJson(p#compareAtPriceCents),
+            "stock"               => ToJson.toJson(p#stock),
+            "defaultVariantId"    => ToJson.toJson(p#defaultVariantId),
+            "variantCount"        => ToJson.toJson(p#variantCount),
+            "imageUrl"            => if (p#hasImage) JString("/media/products/${p#id}") else JNull
+        })
 
     pub def collectionToJson(c: Collection): Json =
-        Json.obj(
-            ("id",             Json.int64(c#id)) ::
-            ("handle",         Json.str(c#handle)) ::
-            ("title",          Json.str(c#title)) ::
-            ("description",    Json.str(c#description)) ::
-            ("collectionType", Json.str(c#collectionType)) ::
-            ("productCount",   Json.int(c#productCount)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"             => ToJson.toJson(c#id),
+            "handle"         => JString(c#handle),
+            "title"          => JString(c#title),
+            "description"    => JString(c#description),
+            "collectionType" => JString(c#collectionType),
+            "productCount"   => ToJson.toJson(c#productCount)
+        })
 
     // =========================================================================
     // Shipping Rates & Regional Tax Rules (DB-Driven, Merchant Configurable)
@@ -820,51 +813,48 @@ pub mod Shared.Domain {
     }
 
     pub def orderToJson(o: Order): Json =
-        Json.obj(
-            ("id",                Json.int64(o#id)) ::
-            ("orderNumber",       Json.str(o#orderNumber)) ::
-            ("customerEmail",     Json.str(o#customerEmail)) ::
-            ("paymentMethod",     Json.str(o#paymentMethod)) ::
-            ("currencyCode",      Json.str(o#currencyCode)) ::
-            ("shippingName",      Json.str(o#shippingName)) ::
-            ("shippingMethod",    Json.str(o#shippingMethod)) ::
-            ("subtotalCents",     Json.int64(o#subtotalCents)) ::
-            ("discountCents",     Json.int64(o#discountCents)) ::
-            ("shippingCents",     Json.int64(o#shippingCents)) ::
-            ("taxCents",          Json.int64(o#taxCents)) ::
-            ("giftCardCents",     Json.int64(o#giftCardCents)) ::
-            ("totalCents",        Json.int64(o#totalCents)) ::
-            ("refundedCents",     Json.int64(o#refundedCents)) ::
-            ("total",             Json.str(Money.formatCentsIn(Money.currencySymbolFor(o#currencyCode), o#totalCents))) ::
-            ("status",            Json.str(o#status)) ::
-            ("financialStatus",   Json.str(o#financialStatus)) ::
-            ("fulfillmentStatus", Json.str(o#fulfillmentStatus)) ::
-            ("createdAt",         Json.str(o#createdAt)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"                => ToJson.toJson(o#id),
+            "orderNumber"       => JString(o#orderNumber),
+            "customerEmail"     => JString(o#customerEmail),
+            "paymentMethod"     => JString(o#paymentMethod),
+            "currencyCode"      => JString(o#currencyCode),
+            "shippingName"      => JString(o#shippingName),
+            "shippingMethod"    => JString(o#shippingMethod),
+            "subtotalCents"     => ToJson.toJson(o#subtotalCents),
+            "discountCents"     => ToJson.toJson(o#discountCents),
+            "shippingCents"     => ToJson.toJson(o#shippingCents),
+            "taxCents"          => ToJson.toJson(o#taxCents),
+            "giftCardCents"     => ToJson.toJson(o#giftCardCents),
+            "totalCents"        => ToJson.toJson(o#totalCents),
+            "refundedCents"     => ToJson.toJson(o#refundedCents),
+            "total"             => JString(Money.formatCentsIn(Money.currencySymbolFor(o#currencyCode), o#totalCents)),
+            "status"            => JString(o#status),
+            "financialStatus"   => JString(o#financialStatus),
+            "fulfillmentStatus" => JString(o#fulfillmentStatus),
+            "createdAt"         => JString(o#createdAt)
+        })
 
     pub def fulfillmentToJson(f: Fulfillment): Json =
-        Json.obj(
-            ("id",             Json.int64(f#id)) ::
-            ("orderId",        Json.int64(f#orderId)) ::
-            ("carrier",        Json.str(f#carrier)) ::
-            ("trackingNumber", Json.str(f#trackingNumber)) ::
-            ("status",         Json.str(f#status)) ::
-            ("itemCount",      Json.int(f#itemCount)) ::
-            ("createdAt",      Json.str(f#createdAt)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"             => ToJson.toJson(f#id),
+            "orderId"        => ToJson.toJson(f#orderId),
+            "carrier"        => JString(f#carrier),
+            "trackingNumber" => JString(f#trackingNumber),
+            "status"         => JString(f#status),
+            "itemCount"      => ToJson.toJson(f#itemCount),
+            "createdAt"      => JString(f#createdAt)
+        })
 
     pub def refundToJson(r: Refund): Json =
-        Json.obj(
-            ("id",          Json.int64(r#id)) ::
-            ("orderId",     Json.int64(r#orderId)) ::
-            ("amountCents", Json.int64(r#amountCents)) ::
-            ("restockType", Json.str(r#restockType)) ::
-            ("reason",      Json.str(r#reason)) ::
-            ("createdAt",   Json.str(r#createdAt)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"          => ToJson.toJson(r#id),
+            "orderId"     => ToJson.toJson(r#orderId),
+            "amountCents" => ToJson.toJson(r#amountCents),
+            "restockType" => JString(r#restockType),
+            "reason"      => JString(r#reason),
+            "createdAt"   => JString(r#createdAt)
+        })
 
     pub def nextFinancialStatus(totalPaid: Int64, alreadyRefunded: Int64, refundAmt: Int64): Result[String, String] =
         if (refundAmt <= 0i64)
@@ -994,45 +984,41 @@ pub mod Shared.Domain {
     }
 
     pub def webhookToJson(w: WebhookSubscription): Json =
-        Json.obj(
-            ("id",        Json.int64(w#id)) ::
-            ("topic",     Json.str(w#topic)) ::
-            ("targetUrl", Json.str(w#targetUrl)) ::
-            ("active",    Json.bool(w#active)) ::
-            ("createdAt", Json.str(w#createdAt)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"        => ToJson.toJson(w#id),
+            "topic"     => JString(w#topic),
+            "targetUrl" => JString(w#targetUrl),
+            "active"    => JBool(w#active),
+            "createdAt" => JString(w#createdAt)
+        })
 
     pub def analyticsToJson(a: StoreAnalytics): Json =
-        Json.obj(
-            ("grossSalesCents",    Json.int64(a#grossSalesCents)) ::
-            ("discountsCents",     Json.int64(a#discountsCents)) ::
-            ("refundsCents",       Json.int64(a#refundsCents)) ::
-            ("netSalesCents",      Json.int64(a#netSalesCents)) ::
-            ("taxCollectedCents",  Json.int64(a#taxCollectedCents)) ::
-            ("orderCount",         Json.int64(a#orderCount)) ::
-            ("aovCents",           Json.int64(a#aovCents)) ::
-            ("customerCount",      Json.int64(a#customerCount)) ::
-            ("returningCustomers", Json.int64(a#returningCustomers)) ::
-            ("topProducts",        Json.arr(List.map(p -> Json.obj(
-                ("rank",         Json.int64(p#rank)) ::
-                ("productId",    Json.int64(p#productId)) ::
-                ("productName",  Json.str(p#productName)) ::
-                ("category",     Json.str(p#category)) ::
-                ("unitsSold",    Json.int64(p#unitsSold)) ::
-                ("revenueCents", Json.int64(p#revenueCents)) ::
-                ("runningTotal", Json.int64(p#runningTotal)) ::
-                Nil
-            ), a#topProducts))) ::
-            ("byCategory",         Json.arr(List.map(c -> Json.obj(
-                ("category",     Json.str(c#category)) ::
-                ("orderCount",   Json.int64(c#orderCount)) ::
-                ("unitsSold",    Json.int64(c#unitsSold)) ::
-                ("revenueCents", Json.int64(c#revenueCents)) ::
-                Nil
-            ), a#byCategory))) ::
-            Nil
-        )
+        JObject(Map#{
+            "grossSalesCents"    => ToJson.toJson(a#grossSalesCents),
+            "discountsCents"     => ToJson.toJson(a#discountsCents),
+            "refundsCents"       => ToJson.toJson(a#refundsCents),
+            "netSalesCents"      => ToJson.toJson(a#netSalesCents),
+            "taxCollectedCents"  => ToJson.toJson(a#taxCollectedCents),
+            "orderCount"         => ToJson.toJson(a#orderCount),
+            "aovCents"           => ToJson.toJson(a#aovCents),
+            "customerCount"      => ToJson.toJson(a#customerCount),
+            "returningCustomers" => ToJson.toJson(a#returningCustomers),
+            "topProducts"        => JArray(List.toVector(List.map(p -> JObject(Map#{
+                "rank"         => ToJson.toJson(p#rank),
+                "productId"    => ToJson.toJson(p#productId),
+                "productName"  => JString(p#productName),
+                "category"     => JString(p#category),
+                "unitsSold"    => ToJson.toJson(p#unitsSold),
+                "revenueCents" => ToJson.toJson(p#revenueCents),
+                "runningTotal" => ToJson.toJson(p#runningTotal)
+            }), a#topProducts))),
+            "byCategory"         => JArray(List.toVector(List.map(c -> JObject(Map#{
+                "category"     => JString(c#category),
+                "orderCount"   => ToJson.toJson(c#orderCount),
+                "unitsSold"    => ToJson.toJson(c#unitsSold),
+                "revenueCents" => ToJson.toJson(c#revenueCents)
+            }), a#byCategory)))
+        })
 
     // =========================================================================
     // Enterprise Commerce Domain Records (Attributes, Links, Downloads, Alerts,

@@ -10,7 +10,7 @@ mod TestMediumFindingsBatch3 {
     use Weft.Db
     use Weft.Db.Sqlite
     use Weft.DbError
-    use Weft.Json
+    use Util.Json.Json.JObject
     use Weft.Middleware
     use Weft.Req
     use Weft.Request
@@ -122,7 +122,7 @@ mod TestMediumFindingsBatch3 {
         };
 
         // Missing JSON int64 piped to positiveInt64 produces ONLY 1 error
-        match Validate.toResult(() -> Validate.jsonInt64("price", Json.obj(Nil)) |> Validate.positiveInt64("price")) {
+        match Validate.toResult(() -> Validate.jsonInt64("price", JObject(Map.empty())) |> Validate.positiveInt64("price")) {
             case Ok(_) => Assert.fail("Expected validation error")
             case Err(errs) =>
                 assertEq(expected = 1, ValidationError.count(errs));

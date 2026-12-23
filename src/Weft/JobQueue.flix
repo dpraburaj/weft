@@ -1,12 +1,12 @@
 pub mod Weft.JobQueue {
     use Time.Clock
+    use Util.Json
     use Weft.Db
     use Weft.DbError
     use Weft.Job
     use Weft.Job.Spec
     use Weft.JobQueue
     use Weft.JobStore
-    use Weft.Json
 
     ///
     /// Lightweight producer effect for enqueueing background jobs.

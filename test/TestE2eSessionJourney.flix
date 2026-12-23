@@ -20,7 +20,10 @@ mod TestE2eSessionJourney {
     use Weft.JobQueue
     use Weft.JobStore
     use Weft.JobWorker
-    use Weft.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JBool, JObject, JString}
+    use Util.Json.JsonError
+    use Util.Json.ToJson
     use Weft.Middleware
     use Weft.Migration
     use Weft.OptionalAuth
@@ -130,7 +133,7 @@ mod TestE2eSessionJourney {
                 let payRes = HttpClient.sendOrBadGateway(
                     HttpClient.postJsonReq(
                         "https://api.stripe.test/v1/charges",
-                        Json.obj(("amount", Json.int64(cents)) :: ("sku", Json.str(sku)) :: Nil)
+                        JObject(Map#{"amount" => ToJson.toJson(cents), "sku" => JString(sku)})
                     ) |> HttpClient.withBearer("sk_test_shop")
                 );
                 HttpError.ensure(HttpClient.resIsSuccess(payRes), Status.badRequest(), "Payment failed");
@@ -147,7 +150,7 @@ mod TestE2eSessionJourney {
                     let _ = JobQueue.dispatchUnique(
                         "order:${oid}:receipt",
                         "email.receipt",
-                        Json.obj(("orderId", Json.int64(oid)) :: ("user", Json.str(Auth.userName())) :: Nil)
+                        JObject(Map#{"orderId" => ToJson.toJson(oid), "user" => JString(Auth.userName())})
                     );
                     oid
                 });
@@ -400,7 +403,7 @@ mod TestE2eSessionJourney {
 
                 let staticAssets = Map#{"logo.png" => Vector#{-119i8, 80i8, 78i8, 71i8}};
                 let stripeMock: ClientRequest -> Result[String, ClientResponse] =
-                    _req -> Ok(HttpClient.jsonResponse(200, Json.obj(("id", Json.str("ch_ok")) :: Nil)));
+                    _req -> Ok(HttpClient.jsonResponse(200, JObject(Map#{"id" => JString("ch_ok")})));
                 let sentEmailsRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let stripeCallsRef = unsafe Write[Global] as IO { Ref.fresh(Global, Nil) };
                 let shopApp = wireShopApp(db, staticAssets, stripeMock, stripeCallsRef);
@@ -465,21 +468,20 @@ mod TestE2eSessionJourney {
             })
             |> Router.post("/session-json", () -> {
                 let j = Req.jsonBody();
-                let name = Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("name", j)));
-                Json.obj(("echo", Json.str(name)) :: ("count", Json.int(42)) :: Nil)
+                let name = Result.getWithDefault("", FromJson.decodeAtKey("name", j));
+                JObject(Map#{"echo" => JString(name), "count" => ToJson.toJson(42)})
             })
             |> Router.withMiddleware(Csrf.routeMiddleware(csrfCfg));
 
         let apiRoutes = Router.empty()
             |> Router.get("/api/info", () ->
-                Json.obj(
-                    ("ok", Json.bool(true)) ::
-                    ("accept", Json.str(Option.getWithDefault("", Req.header("Accept")))) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "ok"     => JBool(true),
+                    "accept" => JString(Option.getWithDefault("", Req.header("Accept")))
+                })
             )
             |> Router.delete("/api/item", () ->
-                Json.obj(("deleted", Json.bool(true)) :: Nil)
+                JObject(Map#{"deleted" => JBool(true)})
             );
 
         Router.empty()
@@ -585,23 +587,23 @@ mod TestE2eSessionJourney {
                 assertEq(expected = Status.ok(), Response.status(rApiGet));
                 match Response.json(rApiGet) {
                     case Ok(j) =>
-                        assertEq(expected = Some(true), Option.flatMap(Json.asBool, Json.getField("ok", j)));
-                        assertEq(expected = Some("application/json"), Option.flatMap(Json.asString, Json.getField("accept", j)))
+                        assertEq(expected = Ok(true), FromJson.decodeAtKey("ok", j));
+                        assertEq(expected = Ok("application/json"), FromJson.decodeAtKey("accept", j))
                     case Err(e) => Assert.fail("Expected valid JSON: ${e}")
                 };
 
-                let rSessJson = TestSession.postJsonWithCsrf("/session-json", Json.obj(("name", Json.str("ada")) :: Nil), app, browser);
+                let rSessJson = TestSession.postJsonWithCsrf("/session-json", JObject(Map#{"name" => JString("ada")}), app, browser);
                 assertEq(expected = Status.ok(), Response.status(rSessJson));
                 match Response.parseJson(rSessJson) {
                     case Ok(j) =>
-                        assertEq(expected = Some("ada"), Option.flatMap(Json.asString, Json.getField("echo", j)));
-                        assertEq(expected = Some(42i64), Option.flatMap(Json.asInt64, Json.getField("count", j)))
+                        assertEq(expected = Ok("ada"), FromJson.decodeAtKey("echo", j));
+                        assertEq(expected = Ok(42i64), FromJson.decodeAtKey("count", j))
                     case Err(e) => Assert.fail("Expected valid JSON: ${e}")
                 };
 
                 let rApiDel = TestSession.deleteJson("/api/item", app, browser);
-                assertEq(expected = Ok(Json.obj(("deleted", Json.bool(true)) :: Nil)), Response.json(rApiDel));
-                let decoded: Result[String, List[String]] = Response.decodeJson(Response.jsonString("[\"a\",\"b\"]"));
+                assertEq(expected = Ok(JObject(Map#{"deleted" => JBool(true)})), Response.json(rApiDel));
+                let decoded: Result[JsonError, List[String]] = Response.decodeJson(Response.jsonString("[\"a\",\"b\"]"));
                 assertEq(expected = Ok("a" :: "b" :: Nil), decoded)
             }
         } with SessionStore.runPure

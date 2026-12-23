@@ -3,7 +3,9 @@ mod TestBodyFormsAndMultipart {
     use Assert.assertFalse
     use Assert.assertTrue
     use Weft.Body
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JBool, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Middleware
     use Weft.Multipart
     use Weft.Req
@@ -59,35 +61,32 @@ mod TestBodyFormsAndMultipart {
                 let sizes = Req.queryParamAll("size");
                 let lastSize = Option.getWithDefault("", Req.queryParam("size"));
                 let minCents = Req.requireInt64Query("min_cents");
-                Json.obj(
-                    ("sizes", Json.arr(List.map(Json.str, sizes))) ::
-                    ("lastSize", Json.str(lastSize)) ::
-                    ("minCents", Json.int64(minCents)) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "sizes"    => ToJson.toJson(sizes),
+                    "lastSize" => JString(lastSize),
+                    "minCents" => ToJson.toJson(minCents)
+                })
             })
             |> Router.post("/checkout", () -> {
                 let email = Req.requireNonEmptyFormField("email");
                 let qty = Req.requireIntFormField("qty");
                 let addons = Req.formFieldAll("addon");
-                Json.obj(
-                    ("email", Json.str(email)) ::
-                    ("qty", Json.int(qty)) ::
-                    ("addons", Json.arr(List.map(Json.str, addons))) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "email"  => JString(email),
+                    "qty"    => ToJson.toJson(qty),
+                    "addons" => ToJson.toJson(addons)
+                })
             })
             |> Router.toApp
             |> Middleware.errorJson;
 
         let rQuery = TestClient.get("/products?size=S&size=M&min_cents=1999", app);
         assertEq(expected = Status.ok(), Response.status(rQuery));
-        let expectedQueryJson = Json.obj(
-            ("sizes", Json.arr(Json.str("S") :: Json.str("M") :: Nil)) ::
-            ("lastSize", Json.str("M")) ::
-            ("minCents", Json.int64(1999i64)) ::
-            Nil
-        );
+        let expectedQueryJson = JObject(Map#{
+            "sizes"    => JArray(Vector#{JString("S"), JString("M")}),
+            "lastSize" => JString("M"),
+            "minCents" => ToJson.toJson(1999i64)
+        });
         assertEq(expected = Ok(expectedQueryJson), Json.parse(Response.body(rQuery)));
 
         let rForm = TestClient.postForm(
@@ -96,16 +95,15 @@ mod TestBodyFormsAndMultipart {
             app
         );
         assertEq(expected = Status.ok(), Response.status(rForm));
-        let expectedFormJson = Json.obj(
-            ("email", Json.str("ada@shop.test")) ::
-            ("qty", Json.int(3)) ::
-            ("addons", Json.arr(Json.str("gift") :: Json.str("express") :: Nil)) ::
-            Nil
-        );
+        let expectedFormJson = JObject(Map#{
+            "email"  => JString("ada@shop.test"),
+            "qty"    => ToJson.toJson(3),
+            "addons" => JArray(Vector#{JString("gift"), JString("express")})
+        });
         assertEq(expected = Ok(expectedFormJson), Json.parse(Response.body(rForm)));
 
         // Sending JSON to a form-expecting endpoint yields 415 Unsupported Media Type
-        let rWrongCt = TestClient.postJson("/checkout", Json.obj(("email", Json.str("a@b.c")) :: Nil), app);
+        let rWrongCt = TestClient.postJson("/checkout", JObject(Map#{"email" => JString("a@b.c")}), app);
         assertEq(expected = Status.unsupportedMediaType(), Response.status(rWrongCt))
     }
 
@@ -123,16 +121,15 @@ mod TestBodyFormsAndMultipart {
                 let photos = Multipart.files("photos", form);
                 let primary = Multipart.requireFile("photos", form);
                 let totalFileBytes = List.foldLeft((acc, f) -> acc + Multipart.fileSize(f), 0, photos);
-                Json.obj(
-                    ("title", Json.str(title)) ::
-                    ("tags", Json.arr(List.map(Json.str, tags))) ::
-                    ("photoCount", Json.int(List.length(photos))) ::
-                    ("primaryName", Json.str(Multipart.fileName(primary))) ::
-                    ("primaryType", Json.str(Multipart.fileContentType(primary))) ::
-                    ("primaryMatches", Json.bool(Multipart.fileData(primary) == png)) ::
-                    ("totalFileBytes", Json.int(totalFileBytes)) ::
-                    Nil
-                )
+                JObject(Map#{
+                    "title"          => JString(title),
+                    "tags"           => ToJson.toJson(tags),
+                    "photoCount"     => ToJson.toJson(List.length(photos)),
+                    "primaryName"    => JString(Multipart.fileName(primary)),
+                    "primaryType"    => JString(Multipart.fileContentType(primary)),
+                    "primaryMatches" => JBool(Multipart.fileData(primary) == png),
+                    "totalFileBytes" => ToJson.toJson(totalFileBytes)
+                })
             })
             |> Router.toApp
             |> Middleware.errorJson;
@@ -144,16 +141,15 @@ mod TestBodyFormsAndMultipart {
             app
         );
         assertEq(expected = Status.ok(), Response.status(res));
-        let expected = Json.obj(
-            ("title", Json.str("Mechanical Keyboard")) ::
-            ("tags", Json.arr(Json.str("keyboards") :: Json.str("featured") :: Nil)) ::
-            ("photoCount", Json.int(2)) ::
-            ("primaryName", Json.str("hero.png")) ::
-            ("primaryType", Json.str("image/png")) ::
-            ("primaryMatches", Json.bool(true)) ::
-            ("totalFileBytes", Json.int(12 + 14)) ::
-            Nil
-        );
+        let expected = JObject(Map#{
+            "title"          => JString("Mechanical Keyboard"),
+            "tags"           => JArray(Vector#{JString("keyboards"), JString("featured")}),
+            "photoCount"     => ToJson.toJson(2),
+            "primaryName"    => JString("hero.png"),
+            "primaryType"    => JString("image/png"),
+            "primaryMatches" => JBool(true),
+            "totalFileBytes" => ToJson.toJson(12 + 14)
+        });
         assertEq(expected = Ok(expected), Json.parse(Response.body(res)))
     }
 

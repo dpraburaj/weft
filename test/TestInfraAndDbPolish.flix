@@ -13,7 +13,9 @@ mod TestInfraAndDbPolish {
     use Weft.JobQueue
     use Weft.JobStore
     use Weft.JobWorker
-    use Weft.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JBool, JNull, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Method
     use Weft.Migration
     use Weft.Page
@@ -29,7 +31,7 @@ mod TestInfraAndDbPolish {
     def testHttpClientPureMockRecordingAndBadGateway(): Unit \ Assert = {
         let responder = req -> {
             if (HttpClient.reqUrl(req) == "https://api.stripe.test/v1/charges") {
-                Ok(HttpClient.jsonResponse(200, Json.obj(("id", Json.str("ch_123")) :: ("paid", Json.bool(true)) :: Nil)))
+                Ok(HttpClient.jsonResponse(200, JObject(Map#{"id" => JString("ch_123"), "paid" => JBool(true)})))
             } else {
                 Err("connection refused")
             }
@@ -38,7 +40,7 @@ mod TestInfraAndDbPolish {
         let (chargeId, sentReqs) = HttpClient.runRecording(responder, () -> {
             let req = HttpClient.postJsonReq(
                     "https://api.stripe.test/v1/charges",
-                    Json.obj(("amount", Json.int(4999)) :: Nil)
+                    JObject(Map#{"amount" => ToJson.toJson(4999)})
                 )
                 |> HttpClient.withBearer("sk_test_123")
                 |> HttpClient.withTimeoutMs(5000i64);
@@ -46,7 +48,7 @@ mod TestInfraAndDbPolish {
                 case Ok(res) =>
                     assertTrue(HttpClient.resIsSuccess(res));
                     match HttpClient.resParseJson(res) {
-                        case Ok(j)  => Option.getWithDefault("", Option.flatMap(Json.asString, Json.getField("id", j)))
+                        case Ok(j)  => Result.getWithDefault("", FromJson.decodeAtKey("id", j))
                         case Err(_) => ""
                     }
                 case Err(_) => ""
@@ -189,8 +191,8 @@ mod TestInfraAndDbPolish {
             assertFalse(Page.hasPrev(page));
             assertTrue(Page.hasNext(page));
             assertEq(expected = "SKU-1" :: "SKU-4" :: Nil, Page.items(page));
-            let pageJson = Page.toJson(Json.str, page);
-            assertEq(expected = Some(true), Option.flatMap(Json.asBool, Json.getField("hasNext", pageJson)))
+            let pageJson = Page.toJson(JString, page);
+            assertEq(expected = Ok(true), FromJson.decodeAtKey("hasNext", pageJson))
         }));
         match dbRes {
             case Ok(Ok(())) => ()
@@ -204,8 +206,8 @@ mod TestInfraAndDbPolish {
         region rc {
             let nowMs = Ref.fresh(rc, 1000i64);
             run {
-                let j1 = JobQueue.dispatchUnique("order:42:confirm", "email.confirm", Json.obj(("orderId", Json.int(42)) :: Nil));
-                let j2 = JobQueue.dispatchUnique("order:42:confirm", "email.confirm", Json.obj(("orderId", Json.int(42)) :: Nil));
+                let j1 = JobQueue.dispatchUnique("order:42:confirm", "email.confirm", JObject(Map#{"orderId" => ToJson.toJson(42)}));
+                let j2 = JobQueue.dispatchUnique("order:42:confirm", "email.confirm", JObject(Map#{"orderId" => ToJson.toJson(42)}));
                 assertEq(expected = Job.id(j1), Job.id(j2));
                 assertEq(expected = 1, List.length(JobStore.listJobs(None, None)));
 
@@ -227,7 +229,7 @@ mod TestInfraAndDbPolish {
 
                 // Exhaust max attempts (single-attempt job that crashes -> reclaimed straight to Dead)
                 let oneShot = JobQueue.enqueue(
-                    Job.spec("charge", Json.nullValue())
+                    Job.spec("charge", JNull)
                         |> Job.withMaxAttempts(1)
                         |> Job.withQueue("billing")
                 );
@@ -257,7 +259,7 @@ mod TestInfraAndDbPolish {
                             let _ = JobQueue.dispatchUnique(
                                 "order:${orderId}:confirm",
                                 "order.confirm",
-                                Json.obj(("orderId", Json.int64(orderId)) :: Nil)
+                                JObject(Map#{"orderId" => ToJson.toJson(orderId)})
                             );
                             let _: Weft.Response = HttpError.badRequest("Card declined");
                             Weft.Response.ok("never")
@@ -275,8 +277,8 @@ mod TestInfraAndDbPolish {
                     JobQueue.runWithDb(() ->
                         Db.transactionHttp(() -> {
                             let orderId = Db.insertAndGetId("INSERT INTO orders (total_cents) VALUES (?)", SqlValue.int(5000) :: Nil);
-                            let jA = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirm", Json.obj(("orderId", Json.int64(orderId)) :: Nil));
-                            let jB = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirm", Json.obj(("orderId", Json.int64(orderId)) :: Nil));
+                            let jA = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirm", JObject(Map#{"orderId" => ToJson.toJson(orderId)}));
+                            let jB = JobQueue.dispatchUnique("order:${orderId}:confirm", "order.confirm", JObject(Map#{"orderId" => ToJson.toJson(orderId)}));
                             assertEq(expected = Job.id(jA), Job.id(jB));
                             Weft.Response.ok("ok")
                         })

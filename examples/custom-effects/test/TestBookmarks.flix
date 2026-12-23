@@ -1,6 +1,7 @@
 mod TestBookmarks {
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Behavior
-    use weft::Weft.Json
     use weft::Weft.TestAssert
     use weft::Weft.TestEffects
     use weft::Weft.TestSession
@@ -17,29 +18,28 @@ mod TestBookmarks {
                 Behavior.action("List seeded bookmarks", () -> {
                     let rList = TestSession.getJson("/bookmarks", app, editor);
                     TestAssert.ok(rList);
-                    TestAssert.jsonPathEq("count", Json.int(1), rList)
+                    TestAssert.jsonPathEq("count", ToJson.toJson(1), rList)
                 });
 
                 Behavior.action("Create a new bookmark as editor", () -> {
                     let rCreate = TestSession.postJson(
                         "/bookmarks",
-                        Json.obj(
-                            ("title", Json.str("Weft Docs")) ::
-                            ("url", Json.str("https://github.com/dpraburaj/weft")) ::
-                            Nil
-                        ),
+                        JObject(Map#{
+                            "title" => JString("Weft Docs"),
+                            "url"   => JString("https://github.com/dpraburaj/weft")
+                        }),
                         app,
                         editor
                     );
                     TestAssert.created(rCreate);
-                    TestAssert.jsonPathEq("createdBy", Json.str("ada"), rCreate);
-                    TestAssert.jsonPathEq("title", Json.str("Weft Docs"), rCreate)
+                    TestAssert.jsonPathEq("createdBy", JString("ada"), rCreate);
+                    TestAssert.jsonPathEq("title", JString("Weft Docs"), rCreate)
                 });
 
                 Behavior.action("Fetch newly created bookmark by ID", () -> {
                     let rGet = TestSession.getJson("/bookmarks/2", app, editor);
                     TestAssert.ok(rGet);
-                    TestAssert.jsonPathEq("title", Json.str("Weft Docs"), rGet)
+                    TestAssert.jsonPathEq("title", JString("Weft Docs"), rGet)
                 });
 
                 Behavior.action("Delete bookmark #2", () -> {
@@ -69,7 +69,7 @@ mod TestBookmarks {
     @Test
     def testUnauthenticatedCallerCannotCreateBookmark(): Unit \ {IO, Assert} = {
         let baseApp = BookmarkApp.buildApp();
-        let payload = Json.obj(("title", Json.str("Test")) :: ("url", Json.str("https://example.com")) :: Nil);
+        let payload = JObject(Map#{"title" => JString("Test"), "url" => JString("https://example.com")});
         let (_, events) = run {
             Behavior.recordPure("Access Control", "Anonymous", "Unauthenticated callers receive 401 Unauthorized on bookmark creation", baseApp, app -> region rc {
                 let anon = TestSession.make(rc);
@@ -89,7 +89,7 @@ mod TestBookmarks {
     @Test
     def testViewerRoleCannotCreateBookmark(): Unit \ {IO, Assert} = {
         let baseApp = BookmarkApp.buildApp();
-        let payload = Json.obj(("title", Json.str("Test")) :: ("url", Json.str("https://example.com")) :: Nil);
+        let payload = JObject(Map#{"title" => JString("Test"), "url" => JString("https://example.com")});
         let (_, events) = run {
             Behavior.recordPure("Access Control", "Viewer", "Viewer role receives 403 Forbidden when attempting to create bookmarks", baseApp, app -> region rc {
                 let viewer = TestSession.make(rc) |> TestSession.withBearer("viewer-token");
@@ -109,7 +109,7 @@ mod TestBookmarks {
     @Test
     def testInvalidBookmarkUrlIsRejectedWithBadRequest(): Unit \ {IO, Assert} = {
         let baseApp = BookmarkApp.buildApp();
-        let badPayload = Json.obj(("title", Json.str("Local File")) :: ("url", Json.str("ftp://files.local")) :: Nil);
+        let badPayload = JObject(Map#{"title" => JString("Local File"), "url" => JString("ftp://files.local")});
         let (_, events) = run {
             Behavior.recordPure("Bookmark Management", "Editor", "Non-HTTP bookmark URLs are rejected with 400 Bad Request", baseApp, app -> region rc {
                 let editor = TestSession.make(rc) |> TestSession.withBearer("editor-token");

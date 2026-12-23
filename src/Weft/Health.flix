@@ -1,5 +1,8 @@
 pub mod Weft.Health {
     use Time.Clock
+    use Util.Json
+    use Util.Json.Json.JString
+    use Util.Json.ToJson
     use Weft.Db
     use Weft.Db.Postgres
     use Weft.Db.Sqlite
@@ -9,7 +12,6 @@ pub mod Weft.Health {
     use Weft.Health.DrainState
     use Weft.Health.Report
     use Weft.IntoResponse
-    use Weft.Json
     use Weft.Response
     use Weft.Router
     use Weft.Server
@@ -136,21 +138,21 @@ pub mod Weft.Health {
             |> List.map(match (name, o) -> {
                 let CheckOutcome.CheckOutcome(c) = o;
                 let base =
-                    ("status",      Json.str(if (c#healthy) "up" else "down")) ::
-                    ("duration_ms", Json.int64(c#durationMs)) ::
+                    ("status",      JString(if (c#healthy) "up" else "down")) ::
+                    ("duration_ms", ToJson.toJson(c#durationMs)) ::
                     Nil;
                 let withErr = if (not includeErrors) base else match c#error {
-                    case Some(msg) => ("error", Json.str(msg)) :: base
+                    case Some(msg) => ("error", JString(msg)) :: base
                     case None      => base
                 };
-                (name, Json.obj(withErr))
+                (name, Json.JObject(List.toMap(withErr)))
             })
-            |> Json.obj;
-        Json.obj(
-            ("status", Json.str(statusStr)) ::
-            ("checks", checksObj) ::
-            Nil
-        )
+            |> List.toMap
+            |> Json.JObject;
+        Json.JObject(Map#{
+            "status" => JString(statusStr),
+            "checks" => checksObj
+        })
     }
 
     pub def reportToJson(r: Report): Json =
@@ -172,7 +174,7 @@ pub mod Weft.Health {
             Status.ok()
         else
             Status.serviceUnavailable();
-        Json.toResponseWithStatus(st, reportToJson(r))
+        Response.encodeJsonWithStatus(st, reportToJson(r))
             |> Response.withHeader("Cache-Control", "no-store")
     }
 
@@ -184,7 +186,7 @@ pub mod Weft.Health {
             Status.ok()
         else
             Status.serviceUnavailable();
-        Json.toResponseWithStatus(st, reportToPublicJson(r))
+        Response.encodeJsonWithStatus(st, reportToPublicJson(r))
             |> Response.withHeader("Cache-Control", "no-store")
     }
 
@@ -389,7 +391,7 @@ pub mod Weft.Health {
     pub def livenessRoute(path: String): Router[{}] =
         Router.empty()
             |> Router.get(path, () ->
-                Json.toResponse(Json.obj(("status", Json.str("ok")) :: Nil))
+                Response.encodeJson(Json.JObject(Map#{"status" => JString("ok")}))
                     |> Response.withHeader("Cache-Control", "no-store")
             )
 

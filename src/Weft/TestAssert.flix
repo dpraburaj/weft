@@ -1,7 +1,8 @@
 pub mod Weft.TestAssert {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JNull, JObject, JString}
     use Weft.Behavior
-    use Weft.FromJson
-    use Weft.Json
     use Weft.Response
     use Weft.Status
     use Weft.TestClient
@@ -211,11 +212,11 @@ pub mod Weft.TestAssert {
             case Ok(j) => j
             case Err(err) =>
                 Assert.fail("Expected valid JSON response (HTTP ${Response.statusCode(res)}): ${err}. Body: ${bodyPreview(res)}");
-                Json.nullValue()
+                JNull
         }
 
     ///
-    /// Parses and decodes the response body via `FromJson`, failing with a diagnostic message on error.
+    /// Parses and decodes the response body via `Util.Json.FromJson`, failing with a diagnostic message on error.
     ///
     pub def decodeJson(res: Response): a \ Assert with FromJson[a] =
         match Response.decodeJson(res) {
@@ -230,16 +231,16 @@ pub mod Weft.TestAssert {
     ///
     pub def jsonField(field: String, expected: Json, res: Response): Unit \ Assert = {
         let j = json(res);
-        match Json.getField(field, j) {
-            case Some(actual) if actual == expected =>
-                Behavior.noteAssertion("JSON field '${field}' = ${Json.encode(expected)}")
-            case Some(actual) =>
+        match FromJson.getAtKey(field, j) {
+            case Ok(actual) if actual == expected =>
+                Behavior.noteAssertion("JSON field '${field}' = ${Json.toCompactString(expected)}")
+            case Ok(actual) =>
                 Assert.fail(
-                    "Expected JSON field '${field}' = ${Json.encode(expected)}, got ${Json.encode(actual)} (HTTP ${Response.statusCode(res)})"
+                    "Expected JSON field '${field}' = ${Json.toCompactString(expected)}, got ${Json.toCompactString(actual)} (HTTP ${Response.statusCode(res)})"
                 )
-            case None =>
+            case Err(_) =>
                 Assert.fail(
-                    "Expected JSON field '${field}' = ${Json.encode(expected)}, but field was missing. Body: ${bodyPreview(res)}"
+                    "Expected JSON field '${field}' = ${Json.toCompactString(expected)}, but field was missing. Body: ${bodyPreview(res)}"
                 )
         }
     }
@@ -318,9 +319,9 @@ pub mod Weft.TestAssert {
         }
     }
 
-    def lookupArrayIndex(idx: Int32, xs: List[Json]): Option[Json] =
-        if (idx < 0) None
-        else List.drop(idx, xs) |> List.head
+    def lookupArrayIndex(idx: Int32, xs: Vector[Json]): Option[Json] =
+        if (idx < 0 or idx >= Vector.length(xs)) None
+        else Some(Vector.get(idx, xs))
 
     ///
     /// Traverses a path (e.g. `"data.product.slug"`, `"items[0].id"`, `"items.0.id"`,
@@ -332,14 +333,14 @@ pub mod Weft.TestAssert {
         match parseJsonPath(dottedPath) {
             case Err(reason) =>
                 Assert.fail("Invalid JSON path '${dottedPath}': ${reason}");
-                Json.nullValue()
+                JNull
             case Ok(steps) =>
                 def walk(cur: Json, rem: List[PathStep]): Option[Json] =
                     match rem {
                         case Nil => Some(cur)
                         case PathStep.Index(idx) :: rest =>
                             match cur {
-                                case Json.JArray(xs) =>
+                                case JArray(xs) =>
                                     match lookupArrayIndex(idx, xs) {
                                         case Some(next) => walk(next, rest)
                                         case None       => None
@@ -348,12 +349,12 @@ pub mod Weft.TestAssert {
                             }
                         case PathStep.Field(k) :: rest =>
                             match cur {
-                                case Json.JObject(_) =>
-                                    match Json.getField(k, cur) {
+                                case JObject(m) =>
+                                    match Map.get(k, m) {
                                         case Some(next) => walk(next, rest)
                                         case None       => None
                                     }
-                                case Json.JArray(xs) =>
+                                case JArray(xs) =>
                                     match Int32.fromString(k) {
                                         case Some(idx) if idx >= 0 and String.forAll(c -> c >= '0' and c <= '9', k) =>
                                             match lookupArrayIndex(idx, xs) {
@@ -369,7 +370,7 @@ pub mod Weft.TestAssert {
                     case Some(v) => v
                     case None =>
                         Assert.fail("Expected JSON path '${dottedPath}' to exist (HTTP ${Response.statusCode(res)}). Body: ${bodyPreview(res)}");
-                        Json.nullValue()
+                        JNull
                 }
         }
     }
@@ -380,9 +381,9 @@ pub mod Weft.TestAssert {
     pub def jsonPathEq(dottedPath: String, expected: Json, res: Response): Unit \ Assert = {
         let actual = jsonPath(dottedPath, res);
         if (actual == expected)
-            Behavior.noteAssertion("JSON '${dottedPath}' = ${Json.encode(expected)}")
+            Behavior.noteAssertion("JSON '${dottedPath}' = ${Json.toCompactString(expected)}")
         else
-            Assert.fail("Expected JSON '${dottedPath}' = ${Json.encode(expected)}, got ${Json.encode(actual)} (HTTP ${Response.statusCode(res)})")
+            Assert.fail("Expected JSON '${dottedPath}' = ${Json.toCompactString(expected)}, got ${Json.toCompactString(actual)} (HTTP ${Response.statusCode(res)})")
     }
 
     ///
@@ -390,22 +391,24 @@ pub mod Weft.TestAssert {
     ///
     pub def jsonPathString(dottedPath: String, res: Response): String \ Assert =
         match jsonPath(dottedPath, res) {
-            case Json.JString(s) => s
+            case JString(s) => s
             case other =>
-                Assert.fail("Expected JSON string at '${dottedPath}', got ${Json.encode(other)}");
+                Assert.fail("Expected JSON string at '${dottedPath}', got ${Json.toCompactString(other)}");
                 ""
         }
 
     ///
     /// Extracts a JSON integer (`Int64`) at `dottedPath`, failing with a diagnostic message if missing or non-integer.
     ///
-    pub def jsonPathInt64(dottedPath: String, res: Response): Int64 \ Assert =
-        match jsonPath(dottedPath, res) {
-            case Json.JInt(n) => n
-            case other =>
-                Assert.fail("Expected JSON integer at '${dottedPath}', got ${Json.encode(other)}");
+    pub def jsonPathInt64(dottedPath: String, res: Response): Int64 \ Assert = {
+        let v = jsonPath(dottedPath, res);
+        match (FromJson.fromJson(v): Result[_, Int64]) {
+            case Ok(n) => n
+            case Err(_) =>
+                Assert.fail("Expected JSON integer at '${dottedPath}', got ${Json.toCompactString(v)}");
                 0i64
         }
+    }
 
     // --- HTML / Form Assertions ---
 

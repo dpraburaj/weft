@@ -5,8 +5,9 @@ mod TestOrders {
     use weft::Weft.Job.{Status => JobStatus}
     use weft::Weft.JobQueue
     use weft::Weft.JobStore
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.JobWorker
-    use weft::Weft.Json
     use weft::Weft.Request
     use weft::Weft.Response
     use weft::Weft.TestAssert
@@ -54,12 +55,12 @@ mod TestOrders {
                     Behavior.action("Submit POST /orders to enqueue confirmation and follow-up jobs", () -> {
                         let rOrder = TestSession.postJson(
                             "/orders",
-                            Json.obj(("orderId", Json.str("ORD-42")) :: ("email", Json.str("ada@example.com")) :: Nil),
+                            JObject(Map#{"orderId" => JString("ORD-42"), "email" => JString("ada@example.com")}),
                             app,
                             client
                         );
                         TestAssert.status(202, rOrder);
-                        TestAssert.jsonPathEq("orderId", Json.str("ORD-42"), rOrder)
+                        TestAssert.jsonPathEq("orderId", JString("ORD-42"), rOrder)
                     });
 
                     Behavior.action("Drain worker immediately and verify confirmation email is sent while follow-up stays pending", () -> {
@@ -71,7 +72,7 @@ mod TestOrders {
                         );
                         let rPending = TestSession.get("/jobs?status=pending", app, client);
                         TestAssert.ok(rPending);
-                        TestAssert.jsonPathEq("count", Json.int(1), rPending)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(1), rPending)
                     });
 
                     Behavior.action("Advance clock by 5 seconds, drain worker, and verify follow-up email completes", () -> {
@@ -86,7 +87,7 @@ mod TestOrders {
                         );
                         let rDone = TestSession.get("/jobs?status=completed", app, client);
                         TestAssert.ok(rDone);
-                        TestAssert.jsonPathEq("count", Json.int(2), rDone);
+                        TestAssert.jsonPathEq("count", ToJson.toJson(2), rDone);
                         TestAssert.eq("Completed jobs in JobStore", 2, List.length(JobStore.listJobs(None, Some(JobStatus.Completed))))
                     })
                 }
@@ -119,7 +120,7 @@ mod TestOrders {
                         TestAssert.eq("Initial attempt processed", 1, JobWorker.drain(cfg, reg));
                         let rPending = TestSession.get("/jobs?status=pending", app, client);
                         TestAssert.ok(rPending);
-                        TestAssert.jsonPathEq("count", Json.int(1), rPending)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(1), rPending)
                     });
 
                     Behavior.action("Advance clock past 1s backoff window and confirm retry succeeds", () -> {
@@ -127,7 +128,7 @@ mod TestOrders {
                         TestAssert.eq("Retry attempt processed", 1, JobWorker.drain(cfg, reg));
                         let rDone = TestSession.get("/jobs?status=completed", app, client);
                         TestAssert.ok(rDone);
-                        TestAssert.jsonPathEq("count", Json.int(1), rDone)
+                        TestAssert.jsonPathEq("count", ToJson.toJson(1), rDone)
                     })
                 }
             )
@@ -149,7 +150,7 @@ mod TestOrders {
                     Behavior.action("Request GET /health", () -> {
                         let res = TestSession.get("/health", app, client);
                         TestAssert.ok(res);
-                        TestAssert.jsonPathEq("status", Json.str("ok"), res)
+                        TestAssert.jsonPathEq("status", JString("ok"), res)
                     })
                 }
             )

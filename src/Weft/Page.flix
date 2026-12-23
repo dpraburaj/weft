@@ -1,5 +1,7 @@
 pub mod Weft.Page {
-    use Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JArray, JBool, JObject}
+    use Util.Json.ToJson
     use Weft.Page
     use Weft.Page.KeysetPage
 
@@ -63,17 +65,12 @@ pub mod Weft.Page {
     pub def keysetToJson(encodeItem: a -> Json \ ef, p: KeysetPage[a]): Json \ ef = {
         let KeysetPage.KeysetPage(r) = p;
         let encoded = List.map(encodeItem, r#items);
-        let cursorJson = match r#nextCursor {
-            case Some(c) => Json.str(c)
-            case None    => Json.nullValue()
-        };
-        Json.obj(
-            ("items",      Json.arr(encoded)) ::
-            ("perPage",    Json.int(r#perPage)) ::
-            ("hasMore",    Json.bool(r#hasMore)) ::
-            ("nextCursor", cursorJson) ::
-            Nil
-        )
+        JObject(Map#{
+            "items"      => JArray(List.toVector(encoded)),
+            "perPage"    => ToJson.toJson(r#perPage),
+            "hasMore"    => JBool(r#hasMore),
+            "nextCursor" => ToJson.toJson(r#nextCursor)
+        })
     }
 
     // --- Offset Pagination ---
@@ -134,15 +131,14 @@ pub mod Weft.Page {
     /// `{"items": [...], "page": 1, "perPage": 20, "totalItems": 42, "totalPages": 3, "hasPrev": false, "hasNext": true}`.
     ///
     pub def toJson(encodeItem: a -> Json \ ef, p: Page[a]): Json \ ef =
-        Json.obj(
-            ("items",      Json.arr(List.map(encodeItem, items(p)))) ::
-            ("page",       Json.int(page(p))) ::
-            ("perPage",    Json.int(perPage(p))) ::
-            ("totalItems", Json.int64(totalItems(p))) ::
-            ("totalPages", Json.int(totalPages(p))) ::
-            ("hasPrev",    Json.bool(hasPrev(p))) ::
-            ("hasNext",    Json.bool(hasNext(p))) ::
-            Nil
-        )
+        JObject(Map#{
+            "items"      => JArray(List.toVector(List.map(encodeItem, items(p)))),
+            "page"       => ToJson.toJson(page(p)),
+            "perPage"    => ToJson.toJson(perPage(p)),
+            "totalItems" => ToJson.toJson(totalItems(p)),
+            "totalPages" => ToJson.toJson(totalPages(p)),
+            "hasPrev"    => JBool(hasPrev(p)),
+            "hasNext"    => JBool(hasNext(p))
+        })
 
 }

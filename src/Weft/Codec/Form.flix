@@ -1,7 +1,9 @@
 pub mod Weft.Codec.Form {
+    use Util.Json
+    use Util.Json.Json.{JArray, JBool, JNull, JNumber, JObject, JString}
+    use Util.Json.ToJson
     use Weft.Codec
     use Weft.Codec.FieldMeta
-    use Weft.Json
     use Weft.OpenApi.Schema
     use Weft.Url
     use Weft.Validate
@@ -40,7 +42,7 @@ pub mod Weft.Codec.Form {
         let j = Codec.encode(codec, value);
         match jsonScalarToString(j) {
             case Some(s) => s
-            case None    => Json.encode(j)
+            case None    => Json.toCompactString(j)
         }
     }
 
@@ -178,12 +180,12 @@ pub mod Weft.Codec.Form {
                     match unwrapAnnotated(f#schema) {
                         case Schema.ArrayOf(itemSc) =>
                             let coercedElems = List.map(v -> coerceFormField(itemSc, true, v), rawVals);
-                            Some((f#name, Json.arr(coercedElems)))
+                            Some((f#name, JArray(List.toVector(coercedElems))))
                         case Schema.Nullable(innerSc) =>
                             match unwrapAnnotated(innerSc) {
                                 case Schema.ArrayOf(itemSc) =>
                                     let coercedElems = List.map(v -> coerceFormField(itemSc, true, v), rawVals);
-                                    Some((f#name, Json.arr(coercedElems)))
+                                    Some((f#name, JArray(List.toVector(coercedElems))))
                                 case _ =>
                                     let lastVal = Option.getWithDefault("", List.last(rawVals));
                                     Some((f#name, coerceFormField(f#schema, f#required, lastVal)))
@@ -194,42 +196,42 @@ pub mod Weft.Codec.Form {
                     }
             }
         }, fieldsMeta);
-        Json.obj(pairs)
+        JObject(List.toMap(pairs))
     }
 
     def coerceFormField(sc: Schema, isRequired: Bool, rawVal: String): Json = {
         let trimmed = String.trim(rawVal);
         match unwrapAnnotated(sc) {
             case Schema.Nullable(inner) =>
-                if (String.isEmpty(trimmed)) Json.nullValue()
+                if (String.isEmpty(trimmed)) JNull
                 else coerceFormField(inner, false, rawVal)
             case Schema.Prim("integer", _) =>
-                if ((not isRequired) and String.isEmpty(trimmed)) Json.nullValue()
+                if ((not isRequired) and String.isEmpty(trimmed)) JNull
                 else match Int64.fromString(trimmed) {
-                    case Some(n) => Json.int64(n)
-                    case None    => Json.str(rawVal)
+                    case Some(n) => ToJson.toJson(n)
+                    case None    => JString(rawVal)
                 }
             case Schema.Prim("number", _) =>
-                if ((not isRequired) and String.isEmpty(trimmed)) Json.nullValue()
+                if ((not isRequired) and String.isEmpty(trimmed)) JNull
                 else match Float64.fromString(trimmed) {
-                    case Some(d) if not Float64.isNan(d) and not Float64.isInfinite(d) => Json.float(d)
-                    case _ => Json.str(rawVal)
+                    case Some(d) if not Float64.isNan(d) and not Float64.isInfinite(d) => ToJson.toJson(d)
+                    case _ => JString(rawVal)
                 }
             case Schema.Prim("boolean", _) =>
                 let lower = String.toLowerCase(trimmed);
-                if (lower == "true" or lower == "on" or lower == "1" or lower == "yes") Json.bool(true)
-                else if (lower == "false" or lower == "off" or lower == "0" or lower == "no") Json.bool(false)
-                else if ((not isRequired) and String.isEmpty(trimmed)) Json.nullValue()
-                else Json.str(rawVal)
+                if (lower == "true" or lower == "on" or lower == "1" or lower == "yes") JBool(true)
+                else if (lower == "false" or lower == "off" or lower == "0" or lower == "no") JBool(false)
+                else if ((not isRequired) and String.isEmpty(trimmed)) JNull
+                else JString(rawVal)
             case _ =>
-                if ((not isRequired) and String.isEmpty(rawVal)) Json.nullValue()
-                else Json.str(rawVal)
+                if ((not isRequired) and String.isEmpty(rawVal)) JNull
+                else JString(rawVal)
         }
     }
 
     def jsonValueToFormPairs(k: String, v: Json): List[(String, String)] = match v {
-        case Json.JArray(elems) =>
-            List.filterMap(elem -> jsonScalarToString(elem) |> Option.map(s -> (k, s)), elems)
+        case JArray(elems) =>
+            List.filterMap(elem -> jsonScalarToString(elem) |> Option.map(s -> (k, s)), Vector.toList(elems))
         case _ =>
             match jsonScalarToString(v) {
                 case Some(s) => (k, s) :: Nil
@@ -238,17 +240,17 @@ pub mod Weft.Codec.Form {
     }
 
     def jsonToFormPairs(j: Json): Option[List[(String, String)]] = match j {
-        case Json.JObject(m) =>
+        case JObject(m) =>
             let pairs = Map.toList(m) |> List.flatMap(match (k, v) -> jsonValueToFormPairs(k, v));
             Some(pairs)
         case _ => None
     }
 
     def jsonToFormPairsWithMeta(fMap: Map[String, FieldMeta], j: Json): Option[List[(String, String)]] = match j {
-        case Json.JObject(m) =>
+        case JObject(m) =>
             let pairs = Map.toList(m) |> List.flatMap(match (k, v) ->
                 match (Map.get(k, fMap), v) {
-                    case (Some(fm), Json.JNull) if Codec.fieldRequired(fm) => Nil
+                    case (Some(fm), JNull) if Codec.fieldRequired(fm) => Nil
                     case _ => jsonValueToFormPairs(k, v)
                 }
             );
@@ -257,12 +259,11 @@ pub mod Weft.Codec.Form {
     }
 
     def jsonScalarToString(j: Json): Option[String] = match j {
-        case Json.JString(s) => Some(s)
-        case Json.JInt(n)    => Some("${n}")
-        case Json.JFloat(d)  => Some("${d}")
-        case Json.JBool(b)   => Some(if (b) "true" else "false")
-        case Json.JNull      => None
-        case _               => None
+        case JString(s) => Some(s)
+        case JNumber(n) => Some(BigDecimal.toPlainString(n))
+        case JBool(b)   => Some(if (b) "true" else "false")
+        case JNull      => None
+        case _          => None
     }
 
 }

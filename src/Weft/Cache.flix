@@ -1,10 +1,10 @@
 pub mod Weft.Cache {
     use Time.Clock
+    use Util.Json
     use Weft.Cache
     use Weft.Cache.Memory
     use Weft.Db
     use Weft.DbError
-    use Weft.Json
     use Weft.Migration
     use Weft.Random
     use Weft.Row
@@ -136,7 +136,7 @@ pub mod Weft.Cache {
     /// Encodes and stores `value` as JSON under `key` for `ttlMs` milliseconds.
     ///
     pub def putJson(key: String, value: Json, ttlMs: Int64): Unit \ {Cache, Clock} =
-        put(key, Json.encode(value), ttlMs)
+        put(key, Json.toCompactString(value), ttlMs)
 
     ///
     /// Returns cached `Json` for `key`, or computes, caches for `ttlMs`, and returns it.

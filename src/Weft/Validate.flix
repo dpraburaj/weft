@@ -1,6 +1,8 @@
 pub mod Weft.Validate {
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JBool, JNull, JObject, JString}
     use Weft.HttpError
-    use Weft.Json
     use Weft.Validate
     use Weft.ValidationError
     use Weft.ValidationError.ValidationErrors
@@ -232,9 +234,14 @@ pub mod Weft.Validate {
 
     // --- Accumulating JSON Extractors ---
 
+    def jsonField(field: String, j: Json): Option[Json] = match j {
+        case JObject(m) => Map.get(field, m)
+        case _          => None
+    }
+
     pub def jsonString(field: String, j: Json): String \ Validate =
-        match Json.getField(field, j) {
-            case Some(Json.JString(s)) => s
+        match jsonField(field, j) {
+            case Some(JString(s)) => s
             case Some(_) =>
                 Validate.addError(field, "Must be a string");
                 ""
@@ -244,8 +251,8 @@ pub mod Weft.Validate {
         }
 
     pub def jsonNonEmptyString(field: String, j: Json): String \ Validate =
-        match Json.getField(field, j) {
-            case Some(Json.JString(raw)) =>
+        match jsonField(field, j) {
+            case Some(JString(raw)) =>
                 let s = String.trim(raw);
                 if (String.isEmpty(s)) {
                     Validate.addError(field, "Must not be empty");
@@ -260,10 +267,10 @@ pub mod Weft.Validate {
         }
 
     pub def jsonInt(field: String, j: Json): Int32 \ Validate =
-        match Json.getField(field, j) {
-            case Some(v) => match Json.asInt(v) {
-                case Some(n) => n
-                case None =>
+        match jsonField(field, j) {
+            case Some(v) => match (FromJson.fromJson(v): Result[_, Int32]) {
+                case Ok(n) => n
+                case Err(_) =>
                     Validate.addError(field, "Must be an integer");
                     0
             }
@@ -273,10 +280,10 @@ pub mod Weft.Validate {
         }
 
     pub def jsonInt64(field: String, j: Json): Int64 \ Validate =
-        match Json.getField(field, j) {
-            case Some(v) => match Json.asInt64(v) {
-                case Some(n) => n
-                case None =>
+        match jsonField(field, j) {
+            case Some(v) => match (FromJson.fromJson(v): Result[_, Int64]) {
+                case Ok(n) => n
+                case Err(_) =>
                     Validate.addError(field, "Must be a 64-bit integer");
                     0i64
             }
@@ -286,10 +293,10 @@ pub mod Weft.Validate {
         }
 
     pub def jsonFloat(field: String, j: Json): Float64 \ Validate =
-        match Json.getField(field, j) {
-            case Some(v) => match Json.asFloat(v) {
-                case Some(f) => f
-                case None =>
+        match jsonField(field, j) {
+            case Some(v) => match (FromJson.fromJson(v): Result[_, Float64]) {
+                case Ok(f) => f
+                case Err(_) =>
                     Validate.addError(field, "Must be a number");
                     0.0f64
             }
@@ -299,8 +306,8 @@ pub mod Weft.Validate {
         }
 
     pub def jsonBool(field: String, j: Json): Bool \ Validate =
-        match Json.getField(field, j) {
-            case Some(Json.JBool(b)) => b
+        match jsonField(field, j) {
+            case Some(JBool(b)) => b
             case Some(_) =>
                 Validate.addError(field, "Must be a boolean");
                 false
@@ -309,46 +316,46 @@ pub mod Weft.Validate {
                 false
         }
 
-    pub def jsonArray(field: String, j: Json): List[Json] \ Validate =
-        match Json.getField(field, j) {
-            case Some(Json.JArray(xs)) => xs
+    pub def jsonArray(field: String, j: Json): Vector[Json] \ Validate =
+        match jsonField(field, j) {
+            case Some(JArray(xs)) => xs
             case Some(_) =>
                 Validate.addError(field, "Must be an array");
-                Nil
+                Vector.empty()
             case None =>
                 Validate.addError(field, "This field is required");
-                Nil
+                Vector.empty()
         }
 
     pub def jsonOptionalString(field: String, j: Json): Option[String] \ Validate =
-        match Json.getField(field, j) {
-            case None                  => None
-            case Some(Json.JNull)      => None
-            case Some(Json.JString(s)) => Some(s)
+        match jsonField(field, j) {
+            case None             => None
+            case Some(JNull)      => None
+            case Some(JString(s)) => Some(s)
             case Some(_) =>
                 Validate.addError(field, "Must be a string");
                 None
         }
 
     pub def jsonOptionalInt(field: String, j: Json): Option[Int32] \ Validate =
-        match Json.getField(field, j) {
-            case None             => None
-            case Some(Json.JNull) => None
-            case Some(v) => match Json.asInt(v) {
-                case Some(n) => Some(n)
-                case None =>
+        match jsonField(field, j) {
+            case None        => None
+            case Some(JNull) => None
+            case Some(v) => match (FromJson.fromJson(v): Result[_, Int32]) {
+                case Ok(n) => Some(n)
+                case Err(_) =>
                     Validate.addError(field, "Must be an integer");
                     None
             }
         }
 
     pub def jsonOptionalInt64(field: String, j: Json): Option[Int64] \ Validate =
-        match Json.getField(field, j) {
-            case None             => None
-            case Some(Json.JNull) => None
-            case Some(v) => match Json.asInt64(v) {
-                case Some(n) => Some(n)
-                case None =>
+        match jsonField(field, j) {
+            case None        => None
+            case Some(JNull) => None
+            case Some(v) => match (FromJson.fromJson(v): Result[_, Int64]) {
+                case Ok(n) => Some(n)
+                case Err(_) =>
                     Validate.addError(field, "Must be a 64-bit integer");
                     None
             }

@@ -7,7 +7,8 @@ pub mod Features.Checkout.ReturnStore {
     use weft::Weft.Db
     use weft::Weft.DbError
     use weft::Weft.JobQueue
-    use weft::Weft.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use weft::Weft.Metrics
     use weft::Weft.PubSub
     use weft::Weft.Row
@@ -73,13 +74,12 @@ pub mod Features.Checkout.ReturnStore {
                         |> Insert.set("resolution_note", "")
                         |> Insert.insertAndGetId;
                     OrderStore.dbLogEvent(orderId, "return_requested", "Customer requested return #${rid}: ${reason}", customerEmail);
-                    OrderStore.dbEnqueueWebhooksForTopic("returns/requested", Json.obj(
-                        ("returnId", Json.int64(rid)) ::
-                        ("orderNumber", Json.str(ord#orderNumber)) ::
-                        ("email", Json.str(customerEmail)) ::
-                        ("reason", Json.str(reason)) ::
-                        Nil
-                    ));
+                    OrderStore.dbEnqueueWebhooksForTopic("returns/requested", JObject(Map#{
+                        "returnId"    => ToJson.toJson(rid),
+                        "orderNumber" => JString(ord#orderNumber),
+                        "email"       => JString(customerEmail),
+                        "reason"      => JString(reason)
+                    }));
                     match dbFindReturnById(rid) {
                         case Some(rr) => Ok(rr)
                         case None     => Err("Failed to load return request")
@@ -156,13 +156,12 @@ pub mod Features.Checkout.ReturnStore {
     }
 
     def dispatchReturnStatusEmail(rr: ReturnRequest, status: String, note: String): Unit \ JobQueue = {
-        let _ = JobQueue.dispatch("return.status_email", Json.obj(
-            ("email",       Json.str(rr#customerEmail)) ::
-            ("orderNumber", Json.str(rr#orderNumber)) ::
-            ("status",      Json.str(status)) ::
-            ("note",        Json.str(note)) ::
-            Nil
-        ));
+        let _ = JobQueue.dispatch("return.status_email", JObject(Map#{
+            "email"       => JString(rr#customerEmail),
+            "orderNumber" => JString(rr#orderNumber),
+            "status"      => JString(status),
+            "note"        => JString(note)
+        }));
         ()
     }
 

@@ -1,5 +1,7 @@
 mod BookmarkDomain {
-    use weft::Weft.Json
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
 
     pub type alias Bookmark = {
         id = Int32,
@@ -27,13 +29,12 @@ mod BookmarkDomain {
     }
 
     pub def bookmarkToJson(b: Bookmark): Json =
-        Json.obj(
-            ("id", Json.int(b#id)) ::
-            ("title", Json.str(b#title)) ::
-            ("url", Json.str(b#url)) ::
-            ("createdBy", Json.str(b#createdBy)) ::
-            Nil
-        )
+        JObject(Map#{
+            "id"        => ToJson.toJson(b#id),
+            "title"     => JString(b#title),
+            "url"       => JString(b#url),
+            "createdBy" => JString(b#createdBy)
+        })
 
     ///
     /// 100% PURE in-memory handler for `BookmarkStore` scoped to a Flix `region`.
@@ -102,8 +103,11 @@ mod BookmarkApp {
     use weft::Weft.Endpoint.EndpointMeta
     use weft::Weft.HttpError
     use weft::Weft.IntoResponse
+    use Util.Json
+    use Util.Json.FromJson
+    use Util.Json.Json.{JArray, JObject}
+    use Util.Json.ToJson
     use weft::Weft.IntoResponse.WithStatus
-    use weft::Weft.Json
     use weft::Weft.Middleware
     use weft::Weft.OpenApi
     use weft::Weft.Req
@@ -119,11 +123,10 @@ mod BookmarkApp {
 
     def listBookmarks(): Json \ BookmarkStore = {
         let items = BookmarkStore.listAll();
-        Json.obj(
-            ("count", Json.int(List.length(items))) ::
-            ("bookmarks", Json.arr(List.map(BookmarkDomain.bookmarkToJson, items))) ::
-            Nil
-        )
+        JObject(Map#{
+            "count"     => ToJson.toJson(List.length(items)),
+            "bookmarks" => JArray(List.toVector(List.map(BookmarkDomain.bookmarkToJson, items)))
+        })
     }
 
     def getBookmark(): Json \ {Req, HttpError, BookmarkStore} = {
@@ -136,8 +139,10 @@ mod BookmarkApp {
     def createBookmark(): WithStatus[Json] \ {Req, HttpError, Auth, BookmarkStore, Notifier} = {
         Auth.requireRole("editor");
         let body = Req.jsonBody();
-        let title = Json.requireNonEmptyString("title", body);
-        let url = Json.requireNonEmptyString("url", body);
+        let title = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("title", body)) |> String.trim;
+        HttpError.ensure(not String.isEmpty(title), Status.badRequest(), "Field 'title' must not be empty");
+        let url = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("url", body)) |> String.trim;
+        HttpError.ensure(not String.isEmpty(url), Status.badRequest(), "Field 'url' must not be empty");
         HttpError.ensure(
             String.startsWith({prefix = "http://"}, url) or String.startsWith({prefix = "https://"}, url),
             Status.badRequest(),

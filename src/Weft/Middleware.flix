@@ -1,11 +1,13 @@
 pub mod Weft.Middleware {
     use Time.Clock
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
     use Weft.Accept
     use Weft.App
     use Weft.DbError
     use Weft.Handler
     use Weft.HttpError
-    use Weft.Json
     use Weft.MailError
     use Weft.Random
     use Weft.Req
@@ -197,31 +199,31 @@ pub mod Weft.Middleware {
             case None     => Option.flatMap(Tracing.parseTraceparent, Response.header("traceparent", res))
         };
         let baseFields =
-            ("ts",             Json.int64(endMs)) ::
-            ("level",          Json.str(levelStr)) ::
-            ("event",          Json.str("http.request")) ::
-            ("method",         Json.str("${Request.method(req)}")) ::
-            ("path",           Json.str(Request.path(req))) ::
-            ("status",         Json.int(Status.code(st))) ::
-            ("duration_ms",    Json.int64(elapsedMs)) ::
-            ("response_bytes", Json.int(Response.bodyLength(res))) ::
+            ("ts",             ToJson.toJson(endMs)) ::
+            ("level",          JString(levelStr)) ::
+            ("event",          JString("http.request")) ::
+            ("method",         JString("${Request.method(req)}")) ::
+            ("path",           JString(Request.path(req))) ::
+            ("status",         ToJson.toJson(Status.code(st))) ::
+            ("duration_ms",    ToJson.toJson(elapsedMs)) ::
+            ("response_bytes", ToJson.toJson(Response.bodyLength(res))) ::
             Nil;
         let withRid = match reqIdOpt {
-            case Some(rid) => ("request_id", Json.str(rid)) :: baseFields
+            case Some(rid) => ("request_id", JString(rid)) :: baseFields
             case None      => baseFields
         };
         let withPeer = match Request.remoteAddr(req) {
-            case Some(ip) => ("remote_addr", Json.str(ip)) :: withRid
+            case Some(ip) => ("remote_addr", JString(ip)) :: withRid
             case None     => withRid
         };
         let withTrace = match traceCtxOpt {
             case Some(ctx) =>
-                ("trace_id", Json.str(Tracing.traceId(ctx))) ::
-                ("span_id",  Json.str(Tracing.spanId(ctx))) ::
+                ("trace_id", JString(Tracing.traceId(ctx))) ::
+                ("span_id",  JString(Tracing.spanId(ctx))) ::
                 withPeer
             case None => withPeer
         };
-        let encoded = Json.encode(Json.obj(List.append(withTrace, extraFields(req, res))));
+        let encoded = Json.toCompactString(JObject(List.toMap(List.append(withTrace, extraFields(req, res)))));
         if (Status.isServerError(st))
             Logger.fatal(encoded)
         else if (Status.isClientError(st))

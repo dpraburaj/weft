@@ -1,4 +1,5 @@
 pub mod Weft.ContractFuzz {
+    use Util.Json
     use Weft.App
     use Weft.Codec
     use Weft.ContractFuzz.FuzzConfig
@@ -6,7 +7,6 @@ pub mod Weft.ContractFuzz {
     use Weft.Endpoint
     use Weft.Endpoint.AuthSpec
     use Weft.Endpoint.EndpointMeta
-    use Weft.Json
     use Weft.Request
     use Weft.Response
     use Weft.Router
@@ -245,14 +245,14 @@ pub mod Weft.ContractFuzz {
             match Codec.decode(codec, encoded) {
                 case Ok(_)     => ()
                 case Err(errs) =>
-                    Assert.fail("Codec '${label}' generated sample #${idx} (${Json.encode(encoded)}) failed round-trip decode: ${ValidationError.summary(errs)}")
+                    Assert.fail("Codec '${label}' generated sample #${idx} (${Json.toCompactString(encoded)}) failed round-trip decode: ${ValidationError.summary(errs)}")
             }
         }, List.zipWithIndex(Codec.samples(seed, Int32.max(1, count), codec)));
         List.forEach(match (badLabel, badJson) -> {
             match Codec.decode(codec, badJson) {
                 case Err(_) => ()
                 case Ok(_)  =>
-                    Assert.fail("Codec '${label}' unexpectedly accepted invalid example [${badLabel}]: ${Json.encode(badJson)}")
+                    Assert.fail("Codec '${label}' unexpectedly accepted invalid example [${badLabel}]: ${Json.toCompactString(badJson)}")
             }
         }, Codec.invalidExamples(codec))
     }

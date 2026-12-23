@@ -1,7 +1,9 @@
 pub mod Weft.Codec.Gen {
+    use Util.Json
+    use Util.Json.Json.{JArray, JObject}
+    use Util.Json.ToJson
     use Weft.Codec
     use Weft.Codec.Constraint
-    use Weft.Json
 
     ///
     /// Deterministic SplitMix64 PRNG, constraint-aware value generators,
@@ -92,7 +94,7 @@ pub mod Weft.Codec.Gen {
         randIndex(seed, 2) == 0
 
     pub def genJson(seed: Int64): Json =
-        Json.obj(("seed", Json.int(randIndex(seed, 1000))) :: Nil)
+        JObject(Map#{"seed" => ToJson.toJson(randIndex(seed, 1000))})
 
     pub def genOneOf(seed: Int64, allowedVec: Vector[String]): String = {
         let count = Vector.length(allowedVec);
@@ -287,16 +289,16 @@ pub mod Weft.Codec.Gen {
         let baseMap = List.toMap(baseExample);
         let invalidObjs = List.flatMap(match (fname, isReq, badVals) -> {
             let missingCase = if (isReq)
-                ("missing required field '${fname}'", Json.JObject(Map.remove(fname, baseMap))) :: Nil
+                ("missing required field '${fname}'", JObject(Map.remove(fname, baseMap))) :: Nil
             else
                 Nil;
             let badFieldCases = List.map(match (reason, badJ) ->
-                ("field '${fname}': ${reason}", Json.JObject(Map.insert(fname, badJ, baseMap))),
+                ("field '${fname}': ${reason}", JObject(Map.insert(fname, badJ, baseMap))),
                 badVals
             );
             List.append(missingCase, badFieldCases)
         }, fieldInvalids);
-        ("expected object, got array", Json.arr(Nil)) :: invalidObjs
+        ("expected object, got array", JArray(Vector.empty())) :: invalidObjs
     }
 
 }
