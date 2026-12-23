@@ -83,9 +83,9 @@
         </tr>
         <tr>
           <td><code>examples/ecommerce</code></td>
-          <td>24 domain stores, 58 strictly verified PostgreSQL tables, SSR + HTMX, GraphQL, JWT REST API, live PostgreSQL E2E</td>
-          <td>146</td>
-          <td>135</td>
+          <td>24 domain stores, 58 strictly verified PostgreSQL tables, SSR + HTMX, <code>Weft.Admin</code> console, GraphQL, JWT REST API, live PostgreSQL E2E</td>
+          <td>150</td>
+          <td>139</td>
           <td><a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener">GitHub</a></td>
         </tr>
       </tbody>
@@ -99,14 +99,14 @@
       <li><strong>Catalog &amp; Storefront:</strong> Products, variants, modifier groups, bundles, EAV spec facets, nested categories, smart and manual collections, reviews, wishlist, side-by-side compare, predictive search, digital downloads, blog, menus, policies, and a storefront password gate.</li>
       <li><strong>Pricing &amp; Checkout:</strong> Volume tier pricing, customer groups, catalog and cart price rules (BOGO, free shipping), gift cards, store credit, selling plans and subscription renewals, regional tax and cross-border duties, weight/region shipping tables, guest and member checkout, tips, and UTM tracking.</li>
       <li><strong>Payments &amp; Operations:</strong> Vendor-agnostic <code>PaymentGateway</code> effect with Stripe, Razorpay, Generic HTTP, Manual/COD, and Sandbox drivers; authorize/capture, partial refunds, invoices, shipments, credit memos, packing slips, draft orders, returns/exchanges, and multi-warehouse transfer POs.</li>
-      <li><strong>Admin, APIs &amp; Verification:</strong> RBAC and TOTP 2FA admin panel, JWT Admin REST API with Swagger UI, Storefront GraphQL API, HMAC-signed outgoing webhooks, outbox job worker, <code>DbTest.assertSchemaStrict</code> across all 58 PostgreSQL tables, and 135 living behaviors at <code>/_behaviors</code> (all 146 tests run in ~6.6 seconds against real PostgreSQL on Flix 0.82.3).</li>
+      <li><strong>Admin, APIs &amp; Verification:</strong> <code>Weft.Admin</code> resource console at <code>/admin/console</code>, RBAC and TOTP 2FA admin panel, JWT Admin REST API with Swagger UI, Storefront GraphQL API, HMAC-signed outgoing webhooks, outbox job worker, <code>DbTest.assertSchemaStrict</code> across all 58 PostgreSQL tables, and 139 living behaviors at <code>/_behaviors</code> (150 tests against real PostgreSQL on Flix 0.82.3).</li>
     </ul>
 
     <div class="code-card">
       <div class="code-bar"><span>Terminal</span></div>
       <pre><code>cd examples/ecommerce
-rm -rf build/behaviors &amp;&amp; flix test   # 146 tests against real PostgreSQL (auto-ephemeral or TEST_DATABASE_URL)
-DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/weft_commerce" flix run  # serves /, /admin, /_behaviors, /_docs/swagger</code></pre>
+rm -rf build/behaviors &amp;&amp; flix test   # 150 tests against real PostgreSQL (auto-ephemeral or TEST_DATABASE_URL)
+DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/weft_commerce" flix run  # serves /, /admin, /admin/console, /_behaviors, /_docs/swagger</code></pre>
     </div>
   </main>
 

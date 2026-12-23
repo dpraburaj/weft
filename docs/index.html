@@ -76,7 +76,7 @@
     <div data-tab-group="overview">
       <div class="code-tabs" role="tablist">
         <button class="tab-btn active" role="tab" aria-selected="true" data-tab="hello">Hello World</button>
-        <button class="tab-btn" role="tab" aria-selected="false" data-tab="routing">Routing &amp; Layers</button>
+        <button class="tab-btn" role="tab" aria-selected="false" data-tab="routing">Routing &amp; Effects</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="testing">Dual-Mode E2E</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="sql">SQL &amp; TableCodec</button>
         <button class="tab-btn" role="tab" aria-selected="false" data-tab="jobs">Outbox Jobs</button>
@@ -302,6 +302,11 @@ TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
           <td>Undertow HTTP/1.1 + HTTP/2 + hot-reloading PEM TLS on virtual threads, WebSockets, PubSub, Prometheus <code>Metrics.middleware</code>, W3C <code>Tracing.middleware</code>, health probes.</td>
         </tr>
         <tr>
+          <td><strong>Admin Console</strong></td>
+          <td><code>Admin</code>, <code>Admin.TableResource</code>, <code>Admin.Resource</code>, <code>Admin.Field</code>, <code>Admin.Filter</code>, <code>Admin.Action</code>, <code>Admin.Inline</code>, <code>Admin.Audit</code>, <code>Admin.Ops</code></td>
+          <td>Codec-driven CRUD and domain-effect resource console with search, facets, FK lookup, HTMX inlines, typed action modals, optimistic locking, CSV export, RBAC, diff audit trail, and Ops panels.</td>
+        </tr>
+        <tr>
           <td><strong>Testing &amp; Contracts</strong></td>
           <td><code>Codec</code>, <code>Endpoint</code>, <code>ContractFuzz</code>, <code>Behavior</code>, <code>BehaviorRunner</code>, <code>BehaviorUi</code>, <code>TestClient</code>, <code>TestSession</code>, <code>TestAssert</code>, <code>TestEffects</code>, <code>DbTest</code></td>
           <td>Unified JSON/form codecs, <code>Router.toOpenApi</code> (OpenAPI 3.1), <code>ContractFuzz</code> boundary fuzzing, dual-mode pure/real E2E runner, stateful cookie/auto-CSRF browser, temp WAL SQLite and schema assertions.</td>
@@ -311,7 +316,7 @@ TestAssert.eq("Confirmation emails sent", 1, List.length(emails))</code></pre>
 
     <h2>Try it out</h2>
     <p>
-      Start with <a href="getting-started.html">Getting Started</a>, read <a href="rationale.html">Rationale</a> to see the thinking behind the design, or browse the six runnable projects in <a href="examples.html">Examples</a> (ranging from a small Hello World API up to a 58-table e-commerce app with 135 dual-mode behaviors).
+      Start with <a href="getting-started.html">Getting Started</a>, read <a href="rationale.html">Rationale</a> to see the thinking behind the design, or browse the six runnable projects in <a href="examples.html">Examples</a> (ranging from a small Hello World API up to a 58-table e-commerce app with 139 living behaviors).
     </p>
   </main>
 
