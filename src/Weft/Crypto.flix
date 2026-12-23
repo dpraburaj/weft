@@ -1,4 +1,6 @@
 pub mod Weft.Crypto {
+    use Util.Checksum
+    use Util.Codec
     use Weft.Body
     use Weft.Random
 
@@ -24,17 +26,10 @@ pub mod Weft.Crypto {
     // --- Hashing & MACs ---
 
     ///
-    /// Computes the SHA-256 digest of `data`.
+    /// Computes the SHA-256 digest of `data` (delegates to Flix's `Util.Checksum.sha256`).
     ///
     pub def sha256(data: Vector[Int8]): Vector[Int8] =
-        region rc {
-            let dataArr = Vector.toArray(rc, data);
-            unsafe { Read[Global], IO } {
-                let md = MessageDigest.getInstance("SHA-256");
-                let out = md.digest(dataArr);
-                Array.toVector(out)
-            }
-        }
+        Checksum.sha256(data)
 
     ///
     /// Computes the lowercase hex-encoded SHA-256 digest of UTF-8 string `s`.
@@ -318,74 +313,16 @@ pub mod Weft.Crypto {
     }
 
     ///
-    /// Encodes bytes into a lowercase hexadecimal string.
+    /// Encodes bytes into a lowercase hexadecimal string (delegates to Flix's `Util.Codec.encodeHex`).
     ///
-    pub def hexEncode(bs: Vector[Int8]): String = region rc {
-        let sb = StringBuilder.empty(rc);
-        let len = Vector.length(bs);
-        def hexChar(n: Int32): Char = match n {
-            case 0  => '0'
-            case 1  => '1'
-            case 2  => '2'
-            case 3  => '3'
-            case 4  => '4'
-            case 5  => '5'
-            case 6  => '6'
-            case 7  => '7'
-            case 8  => '8'
-            case 9  => '9'
-            case 10 => 'a'
-            case 11 => 'b'
-            case 12 => 'c'
-            case 13 => 'd'
-            case 14 => 'e'
-            case _  => 'f'
-        };
-        def loop(i: Int32): Unit \ Write[rc] = {
-            if (i >= len) ()
-            else {
-                let v = Int32.bitwiseAnd(Int8.toInt32(Vector.get(i, bs)), 255);
-                StringBuilder.append(hexChar(Int32.logicalRightShift({ dist = 4 }, v)), sb);
-                StringBuilder.append(hexChar(Int32.bitwiseAnd(v, 15)), sb);
-                loop(i + 1)
-            }
-        };
-        loop(0);
-        StringBuilder.toString(sb)
-    }
+    pub def hexEncode(bs: Vector[Int8]): String =
+        Codec.encodeHex(bs)
 
     ///
-    /// Decodes a hexadecimal string into raw bytes.
+    /// Decodes a hexadecimal string into raw bytes (delegates to Flix's `Util.Codec.decodeHex`).
     ///
-    pub def hexDecode(s: String): Result[String, Vector[Int8]] = {
-        let len = String.length(s);
-        if (Int32.modulo(len, 2) != 0)
-            Err("Hex string must have even length")
-        else
-            region rc {
-                let byteLen = len / 2;
-                let arr = Array.repeat(rc, byteLen, 0i8);
-                def loop(i: Int32): Result[String, Vector[Int8]] \ {Read[rc], Write[rc]} = {
-                    if (i >= byteLen)
-                        Ok(Array.toVector(arr))
-                    else {
-                        match (hexNibble(String.charAt(i * 2, s)), hexNibble(String.charAt(i * 2 + 1, s))) {
-                            case (Some(hi), Some(lo)) =>
-                                let raw = (hi * 16) + lo;
-                                let signed = if (raw >= 128)
-                                    Int32.clampToInt8(min = -128i8, max = 127i8, raw - 256)
-                                else
-                                    Int32.clampToInt8(min = -128i8, max = 127i8, raw);
-                                Array.put(signed, i, arr);
-                                loop(i + 1)
-                            case _ =>
-                                Err("Invalid hex character at byte index ${i}")
-                        }
-                    }
-                };
-                loop(0)
-            }
-    }
+    pub def hexDecode(s: String): Result[String, Vector[Int8]] =
+        Codec.decodeHex(s)
 
     // --- Internal Helpers ---
 
@@ -402,13 +339,5 @@ pub mod Weft.Crypto {
                 Array.toVector(encoded)
             }
         }
-
-    def hexNibble(c: Char): Option[Int32] = {
-        let cp = Char.toBmpCodePoint(c);
-        if (cp >= 48 and cp <= 57) Some(cp - 48)
-        else if (cp >= 97 and cp <= 102) Some(10 + cp - 97)
-        else if (cp >= 65 and cp <= 70) Some(10 + cp - 65)
-        else None
-    }
 
 }

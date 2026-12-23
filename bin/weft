@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.32.0"
+CLI_VERSION = "0.33.0"
 DEFAULT_FLIX_VERSION = "0.82.3"
-DEFAULT_WEFT_VERSION = "0.32.0"
+DEFAULT_WEFT_VERSION = "0.33.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -94,7 +94,7 @@ def validate_weft_version(raw: str) -> str:
         or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", ver)
     ):
         raise ValueError(
-            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.32.0' or '0.32.0-rc.1'."
+            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.33.0' or '0.33.0-rc.1'."
         )
     return ver
 
@@ -317,9 +317,9 @@ def render_config_module(module_name: str, spec: ProjectSpec) -> str:
     }}
 
     ///
-    /// Loads typed application configuration via the `Weft.Env` algebraic effect.
+    /// Loads typed application configuration via Flix's `Sys.Env` algebraic effect.
     ///
-    pub def load(): AppConfig \\ Env = {{
+    pub def load(): AppConfig \\ Sys.Env = {{
         host = Env.getOrDefault("HOST", "127.0.0.1"),
         port = Env.getIntOrDefault("PORT", 8080){extra_reads}
     }}

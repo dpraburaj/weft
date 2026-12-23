@@ -3,8 +3,6 @@ pub mod Weft.Body {
     use Weft.StreamWriter
 
     import java.io.ByteArrayOutputStream
-    import java.lang.{String => JString}
-    import java.nio.charset.StandardCharsets
 
     ///
     /// Immutable HTTP request/response body supporting UTF-8 text, raw binary payloads,
@@ -100,7 +98,7 @@ pub mod Weft.Body {
         case Body.Empty     => 0
         case Body.Text(s)   =>
             if (String.isEmpty(s)) 0
-            else unsafe IO { Array.length(s.getBytes(StandardCharsets.UTF_8)) }
+            else Vector.length(String.toBytes(s))
         case Body.Bytes(bs) => Vector.length(bs)
         case Body.Stream(_) => -1
     }
@@ -170,29 +168,15 @@ pub mod Weft.Body {
         utf8String(collectBytes(b))
 
     ///
-    /// Encodes a `String` into UTF-8 bytes (`Vector[Int8]`).
+    /// Encodes a `String` into UTF-8 bytes (`Vector[Int8]`) via Flix's `String.toBytes`.
     ///
     pub def utf8Bytes(s: String): Vector[Int8] =
-        if (String.isEmpty(s))
-            Vector.empty()
-        else
-            unsafe { Read[Global], IO } {
-                let arr = s.getBytes(StandardCharsets.UTF_8);
-                Array.toVector(arr)
-            }
+        if (String.isEmpty(s)) Vector.empty() else String.toBytes(s)
 
     ///
-    /// Decodes UTF-8 bytes (`Vector[Int8]`) into a `String`.
+    /// Decodes UTF-8 bytes (`Vector[Int8]`) into a `String` via Flix's `String.fromBytes`.
     ///
     pub def utf8String(bs: Vector[Int8]): String =
-        if (Vector.isEmpty(bs))
-            ""
-        else
-            region rc {
-                let arr = Vector.toArray(rc, bs);
-                unsafe IO {
-                    new JString(arr, StandardCharsets.UTF_8)
-                }
-            }
+        if (Vector.isEmpty(bs)) "" else String.fromBytes(bs)
 
 }

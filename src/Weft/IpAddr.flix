@@ -1,4 +1,7 @@
 pub mod Weft.IpAddr {
+    use Net.{IpAddr => StdIpAddr}
+    use Net.Ipv4Addr
+    use Util.Codec
 
     ///
     /// Pure syntactic IPv4 / IPv6 / CIDR address matcher (zero DNS lookups).
@@ -101,127 +104,37 @@ pub mod Weft.IpAddr {
             false
         }
 
-    def parseIpBytes(s: String): Option[Vector[Int8]] =
-        if (String.contains({substr = ":"}, s)) parseIpv6Bytes(s)
-        else parseIpv4Bytes(s)
-
-    def parseIpv4Bytes(s: String): Option[Vector[Int8]] = {
-        let parts = String.splitOn({substr = "."}, s);
-        if (List.length(parts) != 4) None
-        else match List.map(parseOctet, parts) {
-            case Some(a) :: Some(b) :: Some(c) :: Some(d) :: Nil =>
-                Some(Vector#{toSignedByte(a), toSignedByte(b), toSignedByte(c), toSignedByte(d)})
-            case _ => None
-        }
-    }
-
-    def parseOctet(seg: String): Option[Int32] =
-        if (String.isEmpty(seg) or String.length(seg) > 3 or not isAllDigits(seg))
-            None
-        else match Int32.fromString(seg) {
-            case Some(n) if n >= 0 and n <= 255 => Some(n)
-            case _                              => None
-        }
-
-    def isAllDigits(s: String): Bool = {
-        let len = String.length(s);
-        def loop(i: Int32): Bool =
-            if (i >= len) true
-            else if (Char.isAsciiDigit(String.charAt(i, s))) loop(i + 1)
-            else false;
-        len > 0 and loop(0)
-    }
-
-    def parseIpv6Bytes(raw: String): Option[Vector[Int8]] = {
+    def parseIpBytes(raw: String): Option[Vector[Int8]] = {
         let s = if (String.startsWith({prefix = "["}, raw) and String.endsWith({suffix = "]"}, raw))
             String.slice({start = 1}, {end = String.length(raw) - 1}, raw)
         else raw;
-        match String.splitOn({substr = "::"}, s) {
-            case single :: Nil =>
-                parseIpv6Groups(single) |> Option.flatMap(gs ->
-                    if (List.length(gs) == 8) Some(groupsToBytes(gs)) else None
-                )
-            case leftStr :: rightStr :: Nil =>
-                let leftOpt = if (String.isEmpty(leftStr)) Some(Nil) else parseIpv6Groups(leftStr);
-                let rightOpt = if (String.isEmpty(rightStr)) Some(Nil) else parseIpv6Groups(rightStr);
-                match (leftOpt, rightOpt) {
-                    case (Some(ls), Some(rs)) =>
-                        let missing = 8 - (List.length(ls) + List.length(rs));
-                        if (missing < 1) None
-                        else Some(groupsToBytes(List.append(ls, List.append(List.repeat(missing, 0), rs))))
-                    case _ => None
-                }
-            case _ => None
+        let normalized = expandEmbeddedIpv4(s);
+        normalized |> Option.flatMap(addrStr ->
+            StdIpAddr.fromString(addrStr) |> Option.map(StdIpAddr.toBytes)
+        )
+    }
+
+    ///
+    /// Converts a trailing dotted-quad IPv4 suffix inside an IPv6 literal (e.g. `::ffff:10.0.0.1`)
+    /// into two standard hex groups so `Net.IpAddr.fromString` can parse it uniformly.
+    ///
+    def expandEmbeddedIpv4(s: String): Option[String] =
+        if (String.contains({substr = ":"}, s) and String.contains({substr = "."}, s)) {
+            match String.indexOfRight({substr = ":"}, s) {
+                case None => None
+                case Some(lastColon) =>
+                    let prefix = String.sliceLeft({end = lastColon + 1}, s);
+                    let tail = String.sliceRight({start = lastColon + 1}, s);
+                    Ipv4Addr.fromString(tail) |> Option.map(v4 -> {
+                        let bs = StdIpAddr.toBytes(StdIpAddr.V4(v4));
+                        let hex = Codec.encodeHex(bs);
+                        let hi = String.slice({start = 0}, {end = 4}, hex);
+                        let lo = String.slice({start = 4}, {end = 8}, hex);
+                        "${prefix}${hi}:${lo}"
+                    })
+            }
+        } else {
+            Some(s)
         }
-    }
-
-    def parseIpv6Groups(part: String): Option[List[Int32]] = {
-        let segs = String.splitOn({substr = ":"}, part);
-        def loop(xs: List[String], acc: List[Int32]): Option[List[Int32]] = match xs {
-            case Nil => Some(List.reverse(acc))
-            case seg :: Nil if String.contains({substr = "."}, seg) =>
-                match parseIpv4Bytes(seg) {
-                    case None => None
-                    case Some(v4) =>
-                        let hi = Int32.bitwiseOr(
-                            Int32.leftShift(unsignedByte(Vector.get(0, v4)), 8),
-                            unsignedByte(Vector.get(1, v4))
-                        );
-                        let lo = Int32.bitwiseOr(
-                            Int32.leftShift(unsignedByte(Vector.get(2, v4)), 8),
-                            unsignedByte(Vector.get(3, v4))
-                        );
-                        Some(List.reverse(lo :: hi :: acc))
-                }
-            case seg :: rest =>
-                match parseHexGroup(seg) {
-                    case Some(g) => loop(rest, g :: acc)
-                    case None    => None
-                }
-        };
-        loop(segs, Nil)
-    }
-
-    def parseHexGroup(seg: String): Option[Int32] = {
-        let len = String.length(seg);
-        if (len < 1 or len > 4) None
-        else {
-            def loop(i: Int32, acc: Int32): Option[Int32] =
-                if (i >= len) Some(acc)
-                else match hexVal(String.charAt(i, seg)) {
-                    case Some(v) => loop(i + 1, acc * 16 + v)
-                    case None    => None
-                };
-            loop(0, 0)
-        }
-    }
-
-    def hexVal(c: Char): Option[Int32] = {
-        let cp = Char.toBmpCodePoint(c);
-        if (cp >= 48 and cp <= 57) Some(cp - 48)
-        else if (cp >= 97 and cp <= 102) Some(10 + cp - 97)
-        else if (cp >= 65 and cp <= 70) Some(10 + cp - 65)
-        else None
-    }
-
-    def groupsToBytes(gs: List[Int32]): Vector[Int8] = region rc {
-        let arr = Array.repeat(rc, 16, 0i8);
-        def loop(i: Int32, xs: List[Int32]): Unit \ Write[rc] = match xs {
-            case Nil => ()
-            case g :: rest =>
-                Array.put(toSignedByte(Int32.logicalRightShift({ dist = 8 }, g)), i * 2, arr);
-                Array.put(toSignedByte(Int32.bitwiseAnd(g, 255)), i * 2 + 1, arr);
-                loop(i + 1, rest)
-        };
-        loop(0, gs);
-        Array.toVector(arr)
-    }
-
-    def unsignedByte(b: Int8): Int32 =
-        Int32.bitwiseAnd(Int8.toInt32(b), 255)
-
-    def toSignedByte(n: Int32): Int8 =
-        if (n >= 128) Int32.clampToInt8(min = -128i8, max = 127i8, n - 256)
-        else Int32.clampToInt8(min = -128i8, max = 127i8, n)
 
 }

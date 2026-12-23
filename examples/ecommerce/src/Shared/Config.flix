@@ -43,7 +43,7 @@ pub mod Shared.Config {
 
     pub def defaultDevSecret(): String = "dev-only-change-me-in-production"
 
-    pub def loadFromEnv(): StoreConfig \ Env = {
+    pub def loadFromEnv(): StoreConfig \ Sys.Env = {
         let appEnv = Env.getOrDefault("APP_ENV", "development") |> String.toLowerCase |> String.trim;
         let port = Env.getIntOrDefault("PORT", 8080);
         let baseUrl = Env.getOrDefault("BASE_URL", "http://127.0.0.1:${port}");
