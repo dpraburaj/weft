@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.30.0"
+CLI_VERSION = "0.31.0"
 DEFAULT_FLIX_VERSION = "0.82.2"
-DEFAULT_WEFT_VERSION = "0.30.0"
+DEFAULT_WEFT_VERSION = "0.31.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -94,7 +94,7 @@ def validate_weft_version(raw: str) -> str:
         or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", ver)
     ):
         raise ValueError(
-            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.30.0' or '0.30.0-rc.1'."
+            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.31.0' or '0.31.0-rc.1'."
         )
     return ver
 
