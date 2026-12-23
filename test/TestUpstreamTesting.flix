@@ -17,7 +17,6 @@ mod TestUpstreamTesting {
     use Weft.JobWorker
     use Util.Json.Json.{JObject, JString}
     use Util.Json.ToJson
-    use Weft.Layer
     use Weft.Mailer
     use Weft.Metrics
     use Weft.Middleware
@@ -73,8 +72,7 @@ mod TestUpstreamTesting {
                     Response.text("${h}|${Req.body()}")
                 })
                 |> Router.toApp
-                |> Middleware.errorNegotiated)
-                |> Layer.seal;
+                |> Middleware.errorNegotiated);
 
         let runner = BehaviorRunner.make(
             sc -> BehaviorRunner.bridgePureApp(

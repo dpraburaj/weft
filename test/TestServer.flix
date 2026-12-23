@@ -10,7 +10,6 @@ mod TestServer {
     use Weft.IntoResponse.WithStatus
     use Util.Json.FromJson
     use Util.Json.Json.{JBool, JObject, JString}
-    use Weft.Layer
     use Weft.Middleware
     use Weft.Multipart
     use Weft.Req
@@ -375,7 +374,7 @@ mod TestServer {
                     //    cancels any un-awaited in-flight PendingResponse automatically!
                     region rc {
                         let capturedPendingRef = Ref.fresh(rc, None);
-                        let gatewayApp = Router.empty()
+                        let baseGatewayApp = Router.empty()
                             |> Router.get("/cancel-test", () -> {
                                 let pSlow = Weft.HttpClient.getAsync("${baseUrl}/very-slow");
                                 Ref.put(Some(pSlow), capturedPendingRef);
@@ -385,8 +384,9 @@ mod TestServer {
                                 Response.text("unreachable")
                             })
                             |> Router.toApp
-                            |> Middleware.errorJson
-                            |> Layer.provide(Weft.HttpClient.runWithJdkClient(jdkClient));
+                            |> Middleware.errorJson;
+                        let gatewayApp = req ->
+                            Weft.HttpClient.runWithJdkClient(jdkClient, () -> baseGatewayApp(req));
 
                         let c0 = System.nanoTime();
                         let res = gatewayApp(Weft.Request.get("/cancel-test"));

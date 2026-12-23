@@ -20,7 +20,6 @@ pub mod Support.DbHarness {
     use weft::Weft.HttpClient.ClientRequest
     use weft::Weft.HttpError
     use weft::Weft.JobQueue
-    use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Method
     use weft::Weft.PubSub
@@ -87,18 +86,6 @@ pub mod Support.DbHarness {
             f(db, wired)
         })
 
-    def wireRollbackPostgresAndIo(
-        session: RollbackSession,
-        app: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}]
-    ): App[IO] =
-        app
-            |> Layer.provide(Postgres.runOnRollbackSession(session))
-            |> Layer.provide(DbError.runToHttpErrorSafe)
-            |> Layer.provide(HttpError.runAsHtml)
-            |> Layer.provide(Random.runWithSecureRandom)
-            |> Layer.provide(Clock.runWithIO)
-            |> Layer.provide(Logger.runWithIO)
-
     pub def wireRollbackTestApp(
         db: PostgresDb,
         session: RollbackSession,
@@ -109,34 +96,26 @@ pub mod Support.DbHarness {
         let storageStore = Storage.makeInMemory();
         let metricsStore = Metrics.makeInMemory();
         let pubsubBroker = PubSub.makeInMemory();
-        let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-            app
-                |> LiveServer.wireExtendedCommerceDomain
-                |> LiveServer.wireCatalogDomain
-                |> LiveServer.wireCommerceDomain
-                |> LiveServer.wireCartAndUser
-                |> LiveServer.wireOrderStoreOnly
-                |> LiveServer.wirePostOrderStores;
-
-        let infraStep1: App[{Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, HttpError, PubSub, IO}] =
-            commerceWired
-                |> Layer.provide(SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret()))
-                |> Layer.provide(SessionStore.runWithDb)
-                |> Layer.provide(JobQueue.runWithDb)
-                |> Layer.provide(Cache.runWithDb)
-                |> Layer.provide(RateLimiter.runWithDb)
-                |> Layer.provide(Storage.runInMemory(storageStore))
-                |> Layer.provide(StorageError.runToHttpError);
-
-        let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
-            infraStep1
-                |> Layer.provide(PubSub.runInMemory(pubsubBroker))
-                |> Layer.provide(Metrics.runInMemory(metricsStore))
-                |> Layer.provide(Tracing.runNoop)
-                |> Layer.provide(StaticStore.runPureWith(staticAssets));
-
-        let wiredShopApp: App[IO] =
-            infraWired |> wireRollbackPostgresAndIo(session);
+        let commerceApp = LiveServer.wireCommerceDomain(app);
+        let wiredShopApp: App[IO] = req ->
+            run { commerceApp(req) }
+                with SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret())
+                with SessionStore.runWithDb
+                with JobQueue.runWithDb
+                with Cache.runWithDb
+                with RateLimiter.runWithDb
+                with Storage.runInMemory(storageStore)
+                with StorageError.runToHttpError
+                with PubSub.runInMemory(pubsubBroker)
+                with Metrics.runInMemory(metricsStore)
+                with Tracing.runNoop
+                with StaticStore.runPureWith(staticAssets)
+                with Postgres.runOnRollbackSession(session)
+                with DbError.runToHttpErrorSafe
+                with HttpError.runAsHtml
+                with Random.runWithSecureRandom
+                with Clock.runWithIO
+                with Logger.runWithIO;
 
         let readinessChecks = Health.empty() |> Health.checkPostgres("postgres", db);
         let baseApp: App[IO] = req -> {
@@ -161,34 +140,26 @@ pub mod Support.DbHarness {
         let storageStore = Storage.makeInMemory();
         let metricsStore = Metrics.makeInMemory();
         let pubsubBroker = PubSub.makeInMemory();
-        let commerceWired: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-            app
-                |> LiveServer.wireExtendedCommerceDomain
-                |> LiveServer.wireCatalogDomain
-                |> LiveServer.wireCommerceDomain
-                |> LiveServer.wireCartAndUser
-                |> LiveServer.wireOrderStoreOnly
-                |> LiveServer.wirePostOrderStores;
-
-        let infraStep1: App[{Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, HttpError, PubSub, IO}] =
-            commerceWired
-                |> Layer.provide(SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret()))
-                |> Layer.provide(SessionStore.runWithDb)
-                |> Layer.provide(JobQueue.runWithDb)
-                |> Layer.provide(Cache.runWithDb)
-                |> Layer.provide(RateLimiter.runWithDb)
-                |> Layer.provide(Storage.runInMemory(storageStore))
-                |> Layer.provide(StorageError.runToHttpError);
-
-        let infraWired: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] =
-            infraStep1
-                |> Layer.provide(PubSub.runInMemory(pubsubBroker))
-                |> Layer.provide(Metrics.runInMemory(metricsStore))
-                |> Layer.provide(Tracing.runNoop)
-                |> Layer.provide(StaticStore.runPureWith(staticAssets));
-
-        let wiredShopApp: App[IO] =
-            infraWired |> LiveServer.wirePostgresAndIo(db);
+        let commerceApp = LiveServer.wireCommerceDomain(app);
+        let wiredShopApp: App[IO] = req ->
+            run { commerceApp(req) }
+                with SandboxDriver.runGateway(Fixtures.testPaymentWebhookSecret())
+                with SessionStore.runWithDb
+                with JobQueue.runWithDb
+                with Cache.runWithDb
+                with RateLimiter.runWithDb
+                with Storage.runInMemory(storageStore)
+                with StorageError.runToHttpError
+                with PubSub.runInMemory(pubsubBroker)
+                with Metrics.runInMemory(metricsStore)
+                with Tracing.runNoop
+                with StaticStore.runPureWith(staticAssets)
+                with Postgres.runWith(db)
+                with DbError.runToHttpErrorSafe
+                with HttpError.runAsHtml
+                with Random.runWithSecureRandom
+                with Clock.runWithIO
+                with Logger.runWithIO;
 
         let readinessChecks = Health.empty() |> Health.checkPostgres("postgres", db);
         let baseApp: App[IO] = req -> {

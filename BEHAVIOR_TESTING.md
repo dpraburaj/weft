@@ -90,7 +90,7 @@ Keep the two backends behaviorally identical:
   - In pure harnesses, wrap the multi-request scenario *once* with `BehaviorRunner.bridgePureApp` — never re-install `*.runPure` handlers per request.
   - For lightweight unit tests of `Session`-dependent handlers (without `SessionStore`, `Random`, or `Clock`), use `Session.runPure(initialValues, () -> ...)`.
   - Standardized pure and recording handlers (`Storage.runPure`/`runPureWith`/`runRecording`, `StaticStore.runPure`/`runPureWith`, `PubSub.runRecording`, `JobStore.runPure`/`runInMemory`) keep non-DB side effects deterministic.
-  - In real DB harnesses, allocate `Storage.makeInMemory()`, `Metrics.makeInMemory()`, and `PubSub.makeInMemory()` *once per test* (outside `Layer.provide`) so uploaded blobs, counters, and events survive across requests just like database rows. Use `DbTest.withMigratedSqlite` / `DbTest.withTempWalDb` for DB lifecycle and `DbTest.assertSchemaStrict` (`Schema.verifyAllStrict` via `Db.dialect()`) to catch SQLite or PostgreSQL schema drift.
+  - In real DB harnesses, allocate `Storage.makeInMemory()`, `Metrics.makeInMemory()`, and `PubSub.makeInMemory()` *once per test* (outside the per-request `run { ... } with ...` block) so uploaded blobs, counters, and events survive across requests just like database rows. Use `DbTest.withMigratedSqlite` / `DbTest.withTempWalDb` for DB lifecycle and `DbTest.assertSchemaStrict` (`Schema.verifyAllStrict` via `Db.dialect()`) to catch SQLite or PostgreSQL schema drift.
 - **Match SQLite/Postgres ID generation in pure stores:** use independent per-table `1i64`-based counters (`Ref.fresh(rc, 1i64)`) in `*.runPure` handlers instead of one shared counter across tables or arbitrary offsets.
 - **Propagate domain metadata in edge mocks:** if live adapters attach revision hashes, timestamps, or normalized fields to returned records, do the same in their pure mocks so downstream freshness/idempotency checks behave identically.
 - **Use deterministic clocks (`nowMs`):** pass the same fixed timestamp into pure and real test harnesses (or `TestEffects.runManualClock` when advancing time) so deadlines, relative dates, and feeds never flake.
@@ -108,16 +108,7 @@ Keep the two backends behaviorally identical:
 
 ---
 
-## 7. Keep Multi-Effect Wiring Fast with Small Typed `Weft.Layer` Stages
-
-When composing 10–25 algebraic effects via `Weft.Layer.provide` or `Weft.Layer.provideThunk`:
-
-- `Layer.provide` and `Layer.provideThunk` **auto-seal every step automatically** — you do **not** need manual `|> Layer.seal` or `|> Layer.sealThunk` calls (`Layer.seal` is only needed when composing manual closures outside `Layer.provide`).
-- Split wiring into small top-level `def` helpers of **4–6 `Layer.provide` calls** each with explicit `App[...]` types. This keeps Flix's effect unifier fast and prevents JVM `MethodTooLargeException` (64KB bytecode method limit) during `flix build` and `flix test`.
-
----
-
-## 8. Mirror Features in `test/` & Prune Stale Behavior Files
+## 7. Mirror Features in `test/` & Prune Stale Behavior Files
 
 - Organize E2E suites by product area alongside a shared `test/Support/` harness:
   ```text

@@ -7,7 +7,7 @@
 > [!WARNING]
 > **Early Alpha / Experimental Playground:** Weft is an alpha framework for exploring web development with algebraic effects in Flix. APIs will break without notice and it is **not intended for production use**.
 
-A **full-featured, batteries-included web framework** for **Flix (0.82.2)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**.
+A **full-featured, batteries-included web framework** for **Flix (0.82.3+)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**.
 
 - **Website & Docs:** [dpraburaj.github.io/weft](https://dpraburaj.github.io/weft/)
 - **Design Principles:** [PHILOSOPHY.md](PHILOSOPHY.md)
@@ -23,10 +23,10 @@ Or add it to `flix.toml` (`security = "unrestricted"` is required for Undertow, 
 
 ```toml
 [dependencies]
-"github:dpraburaj/weft" = { version = "0.31.0", mount = "weft", security = "unrestricted" }
+"github:dpraburaj/weft" = { version = "0.32.0", mount = "weft", security = "unrestricted" }
 ```
 
-Requires **Flix 0.82.2+** and **JDK 21+**.
+Requires **Flix 0.82.3+** and **JDK 21+**.
 
 ### Scaffold, Live-Reload & Verify (`bin/weft`)
 
@@ -46,7 +46,6 @@ use Util.Json.Json
 use Util.Json.Json.{JObject, JString}
 use weft::Weft.App
 use weft::Weft.HttpError
-use weft::Weft.Layer
 use weft::Weft.Middleware
 use weft::Weft.Req
 use weft::Weft.Router
@@ -67,9 +66,10 @@ def main(): Unit \ IO = {
         |> Middleware.timingHeader
         |> Middleware.requestLogger;
 
-    let ioApp: App[IO] = app
-        |> Layer.provide(Logger.runWithIO)
-        |> Layer.provide(Clock.runWithIO);
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with Logger.runWithIO
+            with Clock.runWithIO;
 
     match Server.serve(ServerConfig.local(8080), ioApp) {
         case Ok(())   => ()
@@ -146,7 +146,7 @@ let createdId = Db.transactionHttp(() ->
 
 | Area | Key Modules | Highlights |
 |---|---|---|
-| **HTTP & Routing** | `Router`, `Layer`, `Req`, `Res`, `IntoResponse`, `HttpError`, `Json`, `ToJson`/`FromJson`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.schemas`, `Router.toOpenApi`), auto-sealing `Layer.provide` / `Layer.provideThunk` (1-step effect wiring with built-in JVM 64KB method-limit protection), `IntoResponse.withStatus`, binary/streaming/SSE bodies, `ETag`/Range static files (`StaticFiles.Config`/`File`), zero-buffering uploads (`Multipart.Form`/`UploadedFile`) |
+| **HTTP & Routing** | `Router`, `Req`, `Res`, `IntoResponse`, `HttpError`, `OpenApi`, `Multipart`, `StaticFiles`, `RequestStream` | O(depth) radix trie, unified `Router` + `Endpoint` contract metadata (`Router.implement`, `Router.endpoints`, `Router.schemas`, `Router.toOpenApi`), native `Util.Json` integration, `IntoResponse.withStatus`, binary/streaming/SSE bodies, `ETag`/Range static files (`StaticFiles.Config`/`File`), zero-buffering uploads (`Multipart.Form`/`UploadedFile`) |
 | **Views, HTMX & Forms** | `View`, `Htmx`, `FormView`, `Validate`, `ValidationError`, `Accept`, `Compression` | Single pure XSS-safe HTML ADT `View` (`View.page`/`pageWithHead`/`document`/`render`/`toResponse`, `IntoResponse`), `Htmx` progressive-enhancement (`pageOrFragment`, `fragmentOrRedirect`, `oob`, `withTrigger`, `csrfHeadersAttr`), `Codec`-bound `FormView` (auto constraints, `aria-invalid`, CSRF & inline `422` `ValidationError.ValidationErrors`), `Accept` negotiation, `Compression.middleware` (`gzip`/`deflate`) |
 | **Auth & Security** | `Auth`, `OptionalAuth`, `Session`, `Csrf`, `Jwt`, `OAuth2`, `Cors`, `Crypto`, `Middleware` | Feature-owned middlewares: `Auth.bearer`/`session`/`sessionOrRedirect`/`guardRole`/`fromOptional`, `OptionalAuth.bearer`/`session`, `Jwt.hs256Auth`/`jwksAuth` (HS256/RS256/EdDSA + JWKS), OAuth2/OIDC PKCE, `Session.middleware` + `Session.runPure`, `Csrf.middleware`/`protect` (`Cookie.SameSite`), `Cors.middleware`, PBKDF2, CIDR-aware `RateLimiter.middleware` |
 | **Database & SQL** | `Db`, `Db.Sqlite`, `Db.Postgres`, `Db.ConnectionPool`, `Migration`, `Weft.Sql.*`, `TableCodec`, `Schema` | Dialect-aware `Db.dialect()` across SQLite WAL (`Sqlite.inMemoryConfig`/`fileConfig`) and pooled Postgres (`Postgres.config`/`fromDatabaseUrl`, `ConnectionPool.config`), nested savepoints, dialect-auto `Migration.runAll`, full `Weft.Sql.*` query/DML/DDL builder (`Query`/`Insert`/`Update`/`Delete`/`Expr`/`Table`/`Schema`, `Row.FromRow`), single-definition `TableCodec` + unified two-way SQLite & Postgres drift checks (`Schema.verify`/`verifyAll`/`verifyAllStrict`) |

@@ -238,19 +238,16 @@ pub mod Weft.BehaviorRunner {
         scenario: (RunContext, App[IO]) -> Unit \ {IO, Assert},
         runner: DualRunner
     ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64) executeWithMode(modeRaw, scenario, runner)
-        else {
-            match Behavior.parseMode(modeRaw) {
-                case Err(msg) => Assert.fail(msg)
-                case Ok(mode) =>
-                    let DualRunner.DualRunner(r) = runner;
-                    if (r#realOnly) {
-                        r#runReal(scenario)
-                    } else {
-                        if (mode == "pure" or mode == "both") r#runPure(scenario) else ();
-                        if (mode == "real" or mode == "both") r#runReal(scenario) else ()
-                    }
-            }
+        match Behavior.parseMode(modeRaw) {
+            case Err(msg) => Assert.fail(msg)
+            case Ok(mode) =>
+                let DualRunner.DualRunner(r) = runner;
+                if (r#realOnly) {
+                    r#runReal(scenario)
+                } else {
+                    if (mode == "pure" or mode == "both") r#runPure(scenario) else ();
+                    if (mode == "real" or mode == "both") r#runReal(scenario) else ()
+                }
         }
 
     ///
@@ -279,9 +276,7 @@ pub mod Weft.BehaviorRunner {
         title: String,
         scenario: (RunContext, App[IO]) -> Unit \ {IO, Assert},
         runner: DualRunner
-    ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64) recordWithMode(modeRaw, area, persona, title, scenario, runner)
-        else {
+    ): Unit \ {IO, Assert} = {
             match Behavior.parseMode(modeRaw) {
                 case Err(msg) => Assert.fail(msg)
                 case Ok(mode) =>

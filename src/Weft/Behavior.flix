@@ -528,7 +528,6 @@ pub mod Weft.Behavior {
 
     ///
     /// Executes an E2E behavior test against `app` and writes the verified record into `dir`.
-    /// Uses a recursive barrier to prevent Flix from inlining into callers (JVM 64KB method limit).
     ///
     pub def recordInDir(
         dir: String,
@@ -538,10 +537,7 @@ pub mod Weft.Behavior {
         title: String,
         app: App[ef1],
         scenario: App[ef1 + IO] -> Unit \ ef2
-    ): Unit \ ef2 + {IO, Assert} =
-        if (System.nanoTime() == 0i64)
-            recordInDir(dir, isPure, area, persona, title, app, scenario)
-        else {
+    ): Unit \ ef2 + {IO, Assert} = {
             let stepsList: ArrayList[JObject] = new ArrayList();
             let t0 = System.currentTimeMillis();
             withRecording(stepsList, app, recordedApp -> scenario(recordedApp));
@@ -589,10 +585,7 @@ pub mod Weft.Behavior {
         runPure: (App[IO] -> Unit \ {IO, Assert}) -> Unit \ {IO, Assert},
         runReal: (App[IO] -> Unit \ {IO, Assert}) -> Unit \ {IO, Assert},
         scenario: App[IO] -> Unit \ {IO, Assert}
-    ): Unit \ {IO, Assert} =
-        if (System.nanoTime() == 0i64)
-            recordDualInDir(dir, area, persona, title, runPure, runReal, scenario)
-        else {
+    ): Unit \ {IO, Assert} = {
             let mode = requireConfiguredMode();
             let doPure = mode == "pure" or mode == "both";
             let doReal = mode == "real" or mode == "both";

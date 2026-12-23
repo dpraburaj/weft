@@ -32,7 +32,6 @@ mod TestAdmin {
     use Weft.JobStore
     use Util.Json.Json.JObject
     use Util.Json.ToJson
-    use Weft.Layer
     use Weft.Middleware
     use Weft.Migration
     use Weft.Random
@@ -341,15 +340,15 @@ mod TestAdmin {
             |> Router.toApp
             |> Csrf.middleware(csrfCfg)
             |> Middleware.errorHtml
-            |> Session.middleware(sessCfg)
-            |> Layer.provide(SessionStore.runInMemory(sessStore))
-            |> Layer.provide(Random.runDeterministic(42i64));
-        webApp
-            |> Layer.provide(Sqlite.runWith(db))
-            |> Layer.provide(DbError.runToHttpErrorSafe)
-            |> Layer.provide(TestEffects.runSilentLogger)
-            |> Layer.provide(HttpError.runAsHtml)
-            |> Layer.provide(TestEffects.runFixedClock(1735689600000i64))
+            |> Session.middleware(sessCfg);
+        req -> run { webApp(req) }
+            with SessionStore.runInMemory(sessStore)
+            with Random.runDeterministic(42i64)
+            with Sqlite.runWith(db)
+            with DbError.runToHttpErrorSafe
+            with TestEffects.runSilentLogger
+            with HttpError.runAsHtml
+            with TestEffects.runFixedClock(1735689600000i64)
     }
 
     def wirePgAdminApp(
@@ -366,15 +365,15 @@ mod TestAdmin {
             |> Router.toApp
             |> Csrf.middleware(csrfCfg)
             |> Middleware.errorHtml
-            |> Session.middleware(sessCfg)
-            |> Layer.provide(SessionStore.runInMemory(sessStore))
-            |> Layer.provide(Random.runDeterministic(42i64));
-        webApp
-            |> Layer.provide(Postgres.runOnRollbackSession(session))
-            |> Layer.provide(DbError.runToHttpErrorSafe)
-            |> Layer.provide(TestEffects.runSilentLogger)
-            |> Layer.provide(HttpError.runAsHtml)
-            |> Layer.provide(TestEffects.runFixedClock(1735689600000i64))
+            |> Session.middleware(sessCfg);
+        req -> run { webApp(req) }
+            with SessionStore.runInMemory(sessStore)
+            with Random.runDeterministic(42i64)
+            with Postgres.runOnRollbackSession(session)
+            with DbError.runToHttpErrorSafe
+            with TestEffects.runSilentLogger
+            with HttpError.runAsHtml
+            with TestEffects.runFixedClock(1735689600000i64)
     }
 
     def seedSqliteDb(db: Sqlite.Db): Unit \ {IO, Assert} = {
@@ -660,16 +659,17 @@ mod TestAdmin {
         let csrfCfg = Csrf.defaultConfig();
         let router = Admin.toRouter(site)
             |> Router.withMiddleware(h -> () -> Auth.runWithPrincipal(adminUser, h));
-        router
+        let webApp = router
             |> Router.toApp
             |> Csrf.middleware(csrfCfg)
             |> Middleware.errorHtml
-            |> Session.middleware(sessCfg)
-            |> Layer.provide(JobStore.runInMemory(jobMem))
-            |> Layer.provide(ScheduleStore.runInMemory(schedMem))
-            |> Layer.provide(SessionStore.runInMemory(sessStore))
-            |> Layer.provide(Random.runDeterministic(99i64))
-            |> Layer.provide(TestEffects.runFixedClock(1735689700000i64))
+            |> Session.middleware(sessCfg);
+        req -> run { webApp(req) }
+            with JobStore.runInMemory(jobMem)
+            with ScheduleStore.runInMemory(schedMem)
+            with SessionStore.runInMemory(sessStore)
+            with Random.runDeterministic(99i64)
+            with TestEffects.runFixedClock(1735689700000i64)
     }
 
     @Test

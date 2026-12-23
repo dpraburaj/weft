@@ -48,7 +48,7 @@ Software fails most often at the handoff between Product Managers, QA, and Engin
 Keep domain logic independent of vendors, databases, and transport details:
 
 - **Focused bounded-context effects.** Prefer small, single-responsibility domain effects (e.g., `CatalogStore`, `OrderStore`, `InventoryStore`, `PaymentGateway`) over monolithic "god services" or giant repository interfaces.
-- **Vendor-agnostic ports with concrete edge adapters.** Core commerce or business logic should depend on canonical domain effects (like `PaymentGateway`), while Stripe, Razorpay, custom HTTP gateways, or sandbox drivers plug in cleanly at the composition edge (`Main.flix` via `Layer.provide`).
+- **Vendor-agnostic ports with concrete edge adapters.** Core commerce or business logic should depend on canonical domain effects (like `PaymentGateway`), while Stripe, Razorpay, custom HTTP gateways, or sandbox drivers plug in cleanly at the composition edge (`Main.flix` via Flix's native `run { ... } with ...`).
 - **Direct-style concurrency.** Lean on Java 21 virtual threads and algebraic effects instead of `async`/`await` function coloring or proxy-based magic annotations.
 
 ---

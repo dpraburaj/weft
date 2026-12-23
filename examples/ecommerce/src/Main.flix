@@ -51,7 +51,6 @@ mod LiveServer {
     use weft::Weft.JobWorker
     use weft::Weft.JobWorker.{Config => WorkerConfig, Registry => JobRegistry}
     use Util.Json.Json.{JObject, JString}
-    use weft::Weft.Layer
     use weft::Weft.Mailer
     use weft::Weft.Metrics
     use weft::Weft.Metrics.{Memory => InMemoryMetrics}
@@ -106,95 +105,34 @@ mod LiveServer {
                 HttpClient.runWithJdkClient(jdkHttpClient, () -> S3Storage.runWithS3(s3Cfg, f))
         }
 
-    pub def wireExtendedCommerceDomain(
-        app: App[ShopApp.ShopEffects]
-    ): App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}] =
-        app
-            |> Layer.provide(StoreCreditAndSegmentStore.runWithDb)
-            |> Layer.provide(PostPurchaseStore.runWithDb)
-            |> Layer.provide(TransferAndMetaStore.runWithDb)
-            |> Layer.provide(SubscriptionStore.runWithDb)
-            |> Layer.provide(ContentAndAccessStore.runWithDb)
-
-    pub def wireCatalogDomain(
-        app: App[{CatalogStore, InventoryStore, CollectionStore, ReviewStore, ShippingTaxStore, StoreSettingsStore, CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError}]
-    ): App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
-        app
-            |> Layer.provide(CatalogStore.runWithDb)
-            |> Layer.provide(InventoryStore.runWithDb)
-            |> Layer.provide(CollectionStore.runWithDb)
-            |> Layer.provide(ReviewStore.runWithDb)
-            |> Layer.provide(ShippingTaxStore.runWithDb)
-            |> Layer.provide(StoreSettingsStore.runWithDb)
-
     pub def wireCommerceDomain(
-        app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, PricingRuleStore, StoreViewStore, ProductExtrasStore, SalesDocStore, AdminSecurityStore, ModifierStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
-    ): App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}] =
-        app
-            |> Layer.provide(PricingRuleStore.runWithDb)
-            |> Layer.provide(StoreViewStore.runWithDb)
-            |> Layer.provide(ProductExtrasStore.runWithDb)
-            |> Layer.provide(SalesDocStore.runWithDb)
-            |> Layer.provide(AdminSecurityStore.runWithDb)
-            |> Layer.provide(ModifierStore.runWithDb)
-
-    pub def wireCartAndUser(
-        app: App[{CartStore, UserStore, OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub}]
-    ): App[{OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue}] =
-        app
-            |> Layer.provide(CartStore.runWithDb)
-            |> Layer.provide(UserStore.runWithDb)
-
-    pub def wireOrderStoreOnly(
-        app: App[{OrderStore, ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue}]
-    ): App[{ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-        app |> Layer.provide(OrderStore.runWithDb)
-
-    pub def wirePostOrderStores(
-        app: App[{ReturnStore, DraftOrderStore, AnalyticsStore, WebhookStore, SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}]
+        app: App[ShopApp.ShopEffects]
     ): App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}] =
-        app
-            |> Layer.provide(ReturnStore.runWithDb)
-            |> Layer.provide(DraftOrderStore.runWithDb)
-            |> Layer.provide(AnalyticsStore.runWithDb)
-            |> Layer.provide(WebhookStore.runWithDb)
-
-    def wireLiveInfra(
-        cfg: StoreConfig,
-        jdkHttpClient: JdkHttpClient,
-        metricsStore: InMemoryMetrics,
-        pubsubBroker: InMemoryPubSub,
-        app: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, PaymentGateway}]
-    ): App[{Db, DbError, HttpError, Random, Clock, Logger, IO}] = {
-        let withPay: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, Storage, StorageError, PubSub, JobQueue, IO}] =
-            app |> Layer.provide(runConfiguredPayment(cfg, jdkHttpClient));
-        let withStor: App[{SessionStore, Cache, RateLimiter, Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, StorageError, PubSub, JobQueue, IO}] =
-            withPay |> Layer.provide(runConfiguredStorage(cfg, jdkHttpClient));
-        let withDbInfra: App[{Metrics, Tracing, Random, Clock, StaticStore, Logger, Db, DbError, HttpError, PubSub, IO}] =
-            withStor
-                |> Layer.provide(SessionStore.runWithDb)
-                |> Layer.provide(JobQueue.runWithDb)
-                |> Layer.provide(Cache.runWithDb)
-                |> Layer.provide(RateLimiter.runWithDb)
-                |> Layer.provide(StorageError.runToHttpError);
-        withDbInfra
-            |> Layer.provide(PubSub.runInMemory(pubsubBroker))
-            |> Layer.provide(Metrics.runInMemory(metricsStore))
-            |> Layer.provide(Tracing.runLogging)
-            |> Layer.provide(StaticStore.runWithDir(cfg#publicDir))
-    }
-
-    pub def wirePostgresAndIo(
-        db: PostgresDb,
-        app: App[{Db, DbError, HttpError, Random, Clock, Logger, IO}]
-    ): App[IO] =
-        app
-            |> Layer.provide(Postgres.runWith(db))
-            |> Layer.provide(DbError.runToHttpErrorSafe)
-            |> Layer.provide(HttpError.runAsHtml)
-            |> Layer.provide(Random.runWithSecureRandom)
-            |> Layer.provide(Clock.runWithIO)
-            |> Layer.provide(Logger.runWithIO)
+        req -> run { app(req) }
+            with StoreCreditAndSegmentStore.runWithDb
+            with PostPurchaseStore.runWithDb
+            with TransferAndMetaStore.runWithDb
+            with SubscriptionStore.runWithDb
+            with ContentAndAccessStore.runWithDb
+            with CatalogStore.runWithDb
+            with InventoryStore.runWithDb
+            with CollectionStore.runWithDb
+            with ReviewStore.runWithDb
+            with ShippingTaxStore.runWithDb
+            with StoreSettingsStore.runWithDb
+            with PricingRuleStore.runWithDb
+            with StoreViewStore.runWithDb
+            with ProductExtrasStore.runWithDb
+            with SalesDocStore.runWithDb
+            with AdminSecurityStore.runWithDb
+            with ModifierStore.runWithDb
+            with CartStore.runWithDb
+            with UserStore.runWithDb
+            with OrderStore.runWithDb
+            with ReturnStore.runWithDb
+            with DraftOrderStore.runWithDb
+            with AnalyticsStore.runWithDb
+            with WebhookStore.runWithDb
 
     def humanizeStorefrontStep(method: String, pathOnly: String): Option[String] = {
         let m = String.toUpperCase(method);
@@ -245,16 +183,26 @@ mod LiveServer {
         drainState: DrainState,
         app: App[ShopApp.ShopEffects]
     ): App[IO] = {
-        let wiredShopApp: App[IO] =
-            app
-                |> wireExtendedCommerceDomain
-                |> wireCatalogDomain
-                |> wireCommerceDomain
-                |> wireCartAndUser
-                |> wireOrderStoreOnly
-                |> wirePostOrderStores
-                |> wireLiveInfra(cfg, jdkHttpClient, metricsStore, pubsubBroker)
-                |> wirePostgresAndIo(db);
+        let commerceApp = wireCommerceDomain(app);
+        let wiredShopApp: App[IO] = req ->
+            run { commerceApp(req) }
+                with runConfiguredPayment(cfg, jdkHttpClient)
+                with runConfiguredStorage(cfg, jdkHttpClient)
+                with SessionStore.runWithDb
+                with JobQueue.runWithDb
+                with Cache.runWithDb
+                with RateLimiter.runWithDb
+                with StorageError.runToHttpError
+                with PubSub.runInMemory(pubsubBroker)
+                with Metrics.runInMemory(metricsStore)
+                with Tracing.runLogging
+                with StaticStore.runWithDir(cfg#publicDir)
+                with Postgres.runWith(db)
+                with DbError.runToHttpErrorSafe
+                with HttpError.runAsHtml
+                with Random.runWithSecureRandom
+                with Clock.runWithIO
+                with Logger.runWithIO;
 
         let readinessChecks = Health.empty() |> Health.checkPostgres("postgres", db);
 

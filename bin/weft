@@ -26,9 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.31.0"
-DEFAULT_FLIX_VERSION = "0.82.2"
-DEFAULT_WEFT_VERSION = "0.31.0"
+CLI_VERSION = "0.32.0"
+DEFAULT_FLIX_VERSION = "0.82.3"
+DEFAULT_WEFT_VERSION = "0.32.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -94,7 +94,7 @@ def validate_weft_version(raw: str) -> str:
         or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", ver)
     ):
         raise ValueError(
-            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.31.0' or '0.31.0-rc.1'."
+            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.32.0' or '0.32.0-rc.1'."
         )
     return ver
 
@@ -872,7 +872,6 @@ use weft::Weft.Db.Sqlite
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Middleware
 use weft::Weft.Migration
@@ -902,18 +901,18 @@ def main(): Unit \\ IO = {{
                     let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
                     let router = App.buildRouter(checks);
                     let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-                    let ioApp: App[IO] = router
-                        |> Router.toApp
-                        |> Layer.provide(NoteStore.runWithDb)
-                        |> Layer.provide(Sqlite.runWith(db))
+                    let dbApp = router |> Router.toApp;
+                    let httpApp = (req -> run {{ dbApp(req) }} with NoteStore.runWithDb with Sqlite.runWith(db))
                         |> Middleware.dbErrorToHttpSafe
-                        |> App.wrapHttpMiddleware
-                        |> Layer.provide(Metrics.runInMemory(metricsStore))
-                        |> Layer.provide(Tracing.runLogging)
-                        |> Layer.provide(Logger.runWithIO)
-                        |> Layer.provide(Clock.runWithIO)
-                        |> Layer.provide(Random.runWithSecureRandom)
-                        |> BehaviorUi.serve(behaviorUi);
+                        |> App.wrapHttpMiddleware;
+                    let ioApp: App[IO] = (req ->
+                        run {{ httpApp(req) }}
+                            with Metrics.runInMemory(metricsStore)
+                            with Tracing.runLogging
+                            with Logger.runWithIO
+                            with Clock.runWithIO
+                            with Random.runWithSecureRandom
+                    ) |> BehaviorUi.serve(behaviorUi);
                     let srvCfg = ServerConfig.default()
                         |> ServerConfig.withHost(cfg#host)
                         |> ServerConfig.withPort(cfg#port);
@@ -935,7 +934,6 @@ use weft::Weft.Db.Postgres
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Middleware
 use weft::Weft.Migration
@@ -969,18 +967,18 @@ def main(): Unit \\ IO = {{
                             let checks = Health.empty() |> Health.checkPostgres("postgres", db);
                             let router = App.buildRouter(checks);
                             let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-                            let ioApp: App[IO] = router
-                                |> Router.toApp
-                                |> Layer.provide(NoteStore.runWithDb)
-                                |> Layer.provide(Postgres.runWith(db))
+                            let dbApp = router |> Router.toApp;
+                            let httpApp = (req -> run {{ dbApp(req) }} with NoteStore.runWithDb with Postgres.runWith(db))
                                 |> Middleware.dbErrorToHttpSafe
-                                |> App.wrapHttpMiddleware
-                                |> Layer.provide(Metrics.runInMemory(metricsStore))
-                                |> Layer.provide(Tracing.runLogging)
-                                |> Layer.provide(Logger.runWithIO)
-                                |> Layer.provide(Clock.runWithIO)
-                                |> Layer.provide(Random.runWithSecureRandom)
-                                |> BehaviorUi.serve(behaviorUi);
+                                |> App.wrapHttpMiddleware;
+                            let ioApp: App[IO] = (req ->
+                                run {{ httpApp(req) }}
+                                    with Metrics.runInMemory(metricsStore)
+                                    with Tracing.runLogging
+                                    with Logger.runWithIO
+                                    with Clock.runWithIO
+                                    with Random.runWithSecureRandom
+                            ) |> BehaviorUi.serve(behaviorUi);
                             let srvCfg = ServerConfig.default()
                                 |> ServerConfig.withHost(cfg#host)
                                 |> ServerConfig.withPort(cfg#port);
@@ -1000,7 +998,6 @@ use Time.Clock
 use weft::Weft.App
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Random
 use weft::Weft.Server
@@ -1014,14 +1011,16 @@ def main(): Unit \\ IO = {{
     let metricsStore = Metrics.makeInMemory();
     let router = App.buildRouter(Health.empty());
     let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-    let ioApp: App[IO] = App.buildApp(Health.empty())
-        |> Layer.provide(NoteStore.runInMemory(noteStore))
-        |> Layer.provide(Metrics.runInMemory(metricsStore))
-        |> Layer.provide(Tracing.runLogging)
-        |> Layer.provide(Logger.runWithIO)
-        |> Layer.provide(Clock.runWithIO)
-        |> Layer.provide(Random.runWithSecureRandom)
-        |> BehaviorUi.serve(behaviorUi);
+    let rawApp = App.buildApp(Health.empty());
+    let ioApp: App[IO] = (req ->
+        run {{ rawApp(req) }}
+            with NoteStore.runInMemory(noteStore)
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Logger.runWithIO
+            with Clock.runWithIO
+            with Random.runWithSecureRandom
+    ) |> BehaviorUi.serve(behaviorUi);
     let srvCfg = ServerConfig.default()
         |> ServerConfig.withHost(cfg#host)
         |> ServerConfig.withPort(cfg#port);
@@ -1140,12 +1139,14 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
     spec_test = f"""
     @Test
     def testCreatingNoteMakesItImmediatelyVisible(): Unit \\ {{Assert, IO}} = {{
-        let baseApp = App.buildApp(Health.empty())
-            |> Layer.provide(Metrics.runPure)
-            |> Layer.provide(Tracing.runNoop)
-            |> Layer.provide(TestEffects.runSilentLogger)
-            |> Layer.provide(TestEffects.runFixedClock(1000i64))
-            |> Layer.provide(Random.runDeterministic(1i64));
+        let rawApp = App.buildApp(Health.empty());
+        let baseApp = req ->
+            run {{ rawApp(req) }}
+                with Metrics.runPure
+                with Tracing.runNoop
+                with TestEffects.runSilentLogger
+                with TestEffects.runFixedClock(1000i64)
+                with Random.runDeterministic(1i64);
         NoteStore.runPure(Nil, () ->
             Behavior.recordPure("Notes", "User", "Creating a note makes it immediately visible", baseApp, app -> region rc {{
                 let sess = TestSession.make(rc);
@@ -1165,7 +1166,6 @@ def render_vertical_tests(spec: ProjectSpec) -> str:
     use Features.Notes.NoteStore
     use Util.Json.Json.{{JObject, JString}}
     use weft::Weft.Health
-    use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Random
     use weft::Weft.Response
@@ -1759,7 +1759,6 @@ use weft::Weft.Db.Sqlite
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Middleware
 use weft::Weft.Migration
@@ -1789,18 +1788,18 @@ def main(): Unit \\ IO = {{
                     let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
                     let router = HttpApp.buildRouter(checks);
                     let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-                    let ioApp: App[IO] = router
-                        |> Router.toApp
-                        |> Layer.provide(SqlNoteRepository.runWithDb)
-                        |> Layer.provide(Sqlite.runWith(db))
+                    let dbApp = router |> Router.toApp;
+                    let httpApp = (req -> run {{ dbApp(req) }} with SqlNoteRepository.runWithDb with Sqlite.runWith(db))
                         |> Middleware.dbErrorToHttpSafe
-                        |> HttpApp.wrapHttpMiddleware
-                        |> Layer.provide(Metrics.runInMemory(metricsStore))
-                        |> Layer.provide(Tracing.runLogging)
-                        |> Layer.provide(Logger.runWithIO)
-                        |> Layer.provide(Clock.runWithIO)
-                        |> Layer.provide(Random.runWithSecureRandom)
-                        |> BehaviorUi.serve(behaviorUi);
+                        |> HttpApp.wrapHttpMiddleware;
+                    let ioApp: App[IO] = (req ->
+                        run {{ httpApp(req) }}
+                            with Metrics.runInMemory(metricsStore)
+                            with Tracing.runLogging
+                            with Logger.runWithIO
+                            with Clock.runWithIO
+                            with Random.runWithSecureRandom
+                    ) |> BehaviorUi.serve(behaviorUi);
                     let srvCfg = ServerConfig.default()
                         |> ServerConfig.withHost(cfg#host)
                         |> ServerConfig.withPort(cfg#port);
@@ -1823,7 +1822,6 @@ use weft::Weft.Db.Postgres
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Middleware
 use weft::Weft.Migration
@@ -1857,18 +1855,18 @@ def main(): Unit \\ IO = {{
                             let checks = Health.empty() |> Health.checkPostgres("postgres", db);
                             let router = HttpApp.buildRouter(checks);
                             let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-                            let ioApp: App[IO] = router
-                                |> Router.toApp
-                                |> Layer.provide(SqlNoteRepository.runWithDb)
-                                |> Layer.provide(Postgres.runWith(db))
+                            let dbApp = router |> Router.toApp;
+                            let httpApp = (req -> run {{ dbApp(req) }} with SqlNoteRepository.runWithDb with Postgres.runWith(db))
                                 |> Middleware.dbErrorToHttpSafe
-                                |> HttpApp.wrapHttpMiddleware
-                                |> Layer.provide(Metrics.runInMemory(metricsStore))
-                                |> Layer.provide(Tracing.runLogging)
-                                |> Layer.provide(Logger.runWithIO)
-                                |> Layer.provide(Clock.runWithIO)
-                                |> Layer.provide(Random.runWithSecureRandom)
-                                |> BehaviorUi.serve(behaviorUi);
+                                |> HttpApp.wrapHttpMiddleware;
+                            let ioApp: App[IO] = (req ->
+                                run {{ httpApp(req) }}
+                                    with Metrics.runInMemory(metricsStore)
+                                    with Tracing.runLogging
+                                    with Logger.runWithIO
+                                    with Clock.runWithIO
+                                    with Random.runWithSecureRandom
+                            ) |> BehaviorUi.serve(behaviorUi);
                             let srvCfg = ServerConfig.default()
                                 |> ServerConfig.withHost(cfg#host)
                                 |> ServerConfig.withPort(cfg#port);
@@ -1888,7 +1886,6 @@ use Time.Clock
 use weft::Weft.App
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Random
 use weft::Weft.Server
@@ -1902,14 +1899,16 @@ def main(): Unit \\ IO = {{
     let metricsStore = Metrics.makeInMemory();
     let router = HttpApp.buildRouter(Health.empty());
     let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-    let ioApp: App[IO] = HttpApp.buildApp(Health.empty())
-        |> Layer.provide(InMemoryNoteRepository.runInMemory(store))
-        |> Layer.provide(Metrics.runInMemory(metricsStore))
-        |> Layer.provide(Tracing.runLogging)
-        |> Layer.provide(Logger.runWithIO)
-        |> Layer.provide(Clock.runWithIO)
-        |> Layer.provide(Random.runWithSecureRandom)
-        |> BehaviorUi.serve(behaviorUi);
+    let rawApp = HttpApp.buildApp(Health.empty());
+    let ioApp: App[IO] = (req ->
+        run {{ rawApp(req) }}
+            with InMemoryNoteRepository.runInMemory(store)
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Logger.runWithIO
+            with Clock.runWithIO
+            with Random.runWithSecureRandom
+    ) |> BehaviorUi.serve(behaviorUi);
     let srvCfg = ServerConfig.default()
         |> ServerConfig.withHost(cfg#host)
         |> ServerConfig.withPort(cfg#port);
@@ -2017,12 +2016,14 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
     spec_test = f"""
     @Test
     def testSavingNotePersistsThroughHttpAdapter(): Unit \\ {{Assert, IO}} = {{
-        let baseApp = HttpApp.buildApp(Health.empty())
-            |> Layer.provide(Metrics.runPure)
-            |> Layer.provide(Tracing.runNoop)
-            |> Layer.provide(TestEffects.runSilentLogger)
-            |> Layer.provide(TestEffects.runFixedClock(1000i64))
-            |> Layer.provide(Random.runDeterministic(1i64));
+        let rawApp = HttpApp.buildApp(Health.empty());
+        let baseApp = req ->
+            run {{ rawApp(req) }}
+                with Metrics.runPure
+                with Tracing.runNoop
+                with TestEffects.runSilentLogger
+                with TestEffects.runFixedClock(1000i64)
+                with Random.runDeterministic(1i64);
         InMemoryNoteRepository.runPure(Nil, () ->
             Behavior.recordPure("Notes", "User", "Saving a note persists it through the inbound HTTP adapter", baseApp, app -> region rc {{
                 let sess = TestSession.make(rc);
@@ -2043,7 +2044,6 @@ def render_hexagonal_http_tests(spec: ProjectSpec) -> str:
     use Assert.assertTrue
     use Util.Json.Json.{{JObject, JString}}
     use weft::Weft.Health
-    use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Random
     use weft::Weft.Response
@@ -2381,7 +2381,6 @@ use weft::Weft.Db.Sqlite
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Middleware
 use weft::Weft.Migration
@@ -2414,18 +2413,18 @@ def main(): Unit \\ IO = {{
                     let checks = Health.empty() |> Health.checkSqlite("sqlite", db);
                     let router = App.buildRouter(checks);
                     let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-                    let ioApp: App[IO] = router
-                        |> Router.toApp
-                        |> Layer.provide(App.runNoteStoreWithDb)
-                        |> Layer.provide(Sqlite.runWith(db))
+                    let dbApp = router |> Router.toApp;
+                    let httpApp = (req -> run {{ dbApp(req) }} with App.runNoteStoreWithDb with Sqlite.runWith(db))
                         |> Middleware.dbErrorToHttpSafe
-                        |> App.wrapHttpMiddleware
-                        |> Layer.provide(Metrics.runInMemory(metricsStore))
-                        |> Layer.provide(Tracing.runLogging)
-                        |> Layer.provide(Logger.runWithIO)
-                        |> Layer.provide(Clock.runWithIO)
-                        |> Layer.provide(Random.runWithSecureRandom)
-                        |> BehaviorUi.serve(behaviorUi);
+                        |> App.wrapHttpMiddleware;
+                    let ioApp: App[IO] = (req ->
+                        run {{ httpApp(req) }}
+                            with Metrics.runInMemory(metricsStore)
+                            with Tracing.runLogging
+                            with Logger.runWithIO
+                            with Clock.runWithIO
+                            with Random.runWithSecureRandom
+                    ) |> BehaviorUi.serve(behaviorUi);
                     let srvCfg = ServerConfig.default()
                         |> ServerConfig.withHost(host)
                         |> ServerConfig.withPort(port);
@@ -2446,7 +2445,6 @@ use weft::Weft.Db.Postgres
 use weft::Weft.DbError
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Middleware
 use weft::Weft.Migration
@@ -2482,18 +2480,18 @@ def main(): Unit \\ IO = {{
                             let checks = Health.empty() |> Health.checkPostgres("postgres", db);
                             let router = App.buildRouter(checks);
                             let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-                            let ioApp: App[IO] = router
-                                |> Router.toApp
-                                |> Layer.provide(App.runNoteStoreWithDb)
-                                |> Layer.provide(Postgres.runWith(db))
+                            let dbApp = router |> Router.toApp;
+                            let httpApp = (req -> run {{ dbApp(req) }} with App.runNoteStoreWithDb with Postgres.runWith(db))
                                 |> Middleware.dbErrorToHttpSafe
-                                |> App.wrapHttpMiddleware
-                                |> Layer.provide(Metrics.runInMemory(metricsStore))
-                                |> Layer.provide(Tracing.runLogging)
-                                |> Layer.provide(Logger.runWithIO)
-                                |> Layer.provide(Clock.runWithIO)
-                                |> Layer.provide(Random.runWithSecureRandom)
-                                |> BehaviorUi.serve(behaviorUi);
+                                |> App.wrapHttpMiddleware;
+                            let ioApp: App[IO] = (req ->
+                                run {{ httpApp(req) }}
+                                    with Metrics.runInMemory(metricsStore)
+                                    with Tracing.runLogging
+                                    with Logger.runWithIO
+                                    with Clock.runWithIO
+                                    with Random.runWithSecureRandom
+                            ) |> BehaviorUi.serve(behaviorUi);
                             let srvCfg = ServerConfig.default()
                                 |> ServerConfig.withHost(host)
                                 |> ServerConfig.withPort(port);
@@ -2511,7 +2509,6 @@ def main(): Unit \\ IO = {{
 use weft::Weft.App
 use weft::Weft.Env
 use weft::Weft.Health
-use weft::Weft.Layer
 use weft::Weft.Metrics
 use weft::Weft.Random
 use weft::Weft.Server
@@ -2528,14 +2525,16 @@ def main(): Unit \\ IO = {{
     let metricsStore = Metrics.makeInMemory();
     let router = App.buildRouter(Health.empty());
     let behaviorUi = BehaviorUi.make("{spec.title}", "0.1.0") |> BehaviorUi.withRouter(router);
-    let ioApp: App[IO] = App.buildApp(Health.empty())
-        |> Layer.provide(App.runNoteStoreInMemory(store))
-        |> Layer.provide(Metrics.runInMemory(metricsStore))
-        |> Layer.provide(Tracing.runLogging)
-        |> Layer.provide(Logger.runWithIO)
-        |> Layer.provide(Clock.runWithIO)
-        |> Layer.provide(Random.runWithSecureRandom)
-        |> BehaviorUi.serve(behaviorUi);
+    let rawApp = App.buildApp(Health.empty());
+    let ioApp: App[IO] = (req ->
+        run {{ rawApp(req) }}
+            with App.runNoteStoreInMemory(store)
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Logger.runWithIO
+            with Clock.runWithIO
+            with Random.runWithSecureRandom
+    ) |> BehaviorUi.serve(behaviorUi);
     let srvCfg = ServerConfig.default()
         |> ServerConfig.withHost(host)
         |> ServerConfig.withPort(port);
@@ -2633,12 +2632,14 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
     spec_test = f"""
     @Test
     def testCreatingNoteMakesItImmediatelyVisible(): Unit \\ {{Assert, IO}} = {{
-        let baseApp = App.buildApp(Health.empty())
-            |> Layer.provide(Metrics.runPure)
-            |> Layer.provide(Tracing.runNoop)
-            |> Layer.provide(TestEffects.runSilentLogger)
-            |> Layer.provide(TestEffects.runFixedClock(1000i64))
-            |> Layer.provide(Random.runDeterministic(1i64));
+        let rawApp = App.buildApp(Health.empty());
+        let baseApp = req ->
+            run {{ rawApp(req) }}
+                with Metrics.runPure
+                with Tracing.runNoop
+                with TestEffects.runSilentLogger
+                with TestEffects.runFixedClock(1000i64)
+                with Random.runDeterministic(1i64);
         App.runNoteStorePure(Nil, () ->
             Behavior.recordPure("Notes", "User", "Creating a note makes it immediately visible", baseApp, app -> region rc {{
                 let sess = TestSession.make(rc);
@@ -2657,7 +2658,6 @@ def render_minimal_tests(spec: ProjectSpec) -> str:
     use Assert.assertTrue
     use Util.Json.Json.{{JObject, JString}}
     use weft::Weft.Health
-    use weft::Weft.Layer
     use weft::Weft.Metrics
     use weft::Weft.Random
     use weft::Weft.Response

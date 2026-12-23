@@ -14,7 +14,6 @@ mod TestFrameworkUpgrades {
     use Util.Json
     use Util.Json.Json.{JObject, JString}
     use Util.Json.ToJson
-    use Weft.Layer
     use Weft.Middleware
     use Weft.OpenApi
     use Weft.Request
@@ -33,7 +32,7 @@ mod TestFrameworkUpgrades {
     use Weft.ValidationError
     use Weft.View
 
-    // --- 14 distinct algebraic effects to stress-test `Layer.provide` past Flix's 11-var unification ceiling ---
+    // --- 14 distinct algebraic effects to verify deep native `run { ... } with ...` pipelines ---
 
     eff E01 { def v01(): Int32 }
     eff E02 { def v02(): Int32 }
@@ -66,31 +65,32 @@ mod TestFrameworkUpgrades {
     def runE14(f: Unit -> a \ ef): a \ (ef - E14) = run { f() } with handler E14 { def v14(k) = k(14) }
 
     // =========================================================================
-    // 1. Effect-Layer Wiring (`Weft.Layer`)
+    // 1. Deep Multi-Effect Wiring (`run { ... } with ...`)
     // =========================================================================
 
     @Test
-    def testLayerProvideDischarges14StackedEffectsCleanly(): Unit \ Assert = {
+    def testDeepRunWithDischarges14StackedEffectsCleanly(): Unit \ Assert = {
         let deepApp: App[{E01, E02, E03, E04, E05, E06, E07, E08, E09, E10, E11, E12, E13, E14}] = _req -> {
             let sum = E01.v01() + E02.v02() + E03.v03() + E04.v04() + E05.v05() + E06.v06() + E07.v07() +
                       E08.v08() + E09.v09() + E10.v10() + E11.v11() + E12.v12() + E13.v13() + E14.v14();
             Response.text("${sum}")
         };
-        let pureApp: App[{}] = deepApp
-            |> Layer.provide(runE01)
-            |> Layer.provide(runE02)
-            |> Layer.provide(runE03)
-            |> Layer.provide(runE04)
-            |> Layer.provide(runE05)
-            |> Layer.provide(runE06)
-            |> Layer.provide(runE07)
-            |> Layer.provide(runE08)
-            |> Layer.provide(runE09)
-            |> Layer.provide(runE10)
-            |> Layer.provide(runE11)
-            |> Layer.provide(runE12)
-            |> Layer.provide(runE13)
-            |> Layer.provide(runE14);
+        let pureApp: App[{}] = req ->
+            run { deepApp(req) }
+                with runE01
+                with runE02
+                with runE03
+                with runE04
+                with runE05
+                with runE06
+                with runE07
+                with runE08
+                with runE09
+                with runE10
+                with runE11
+                with runE12
+                with runE13
+                with runE14;
 
         let res = TestClient.get("/sum", pureApp);
         assertEq(expected = Status.ok(), Response.status(res));
@@ -98,28 +98,23 @@ mod TestFrameworkUpgrades {
     }
 
     @Test
-    def testComposableLayerValuesAndProvideThunk(): Unit \ Assert = {
+    def testRouteMiddlewareAndThunkEffectWiring(): Unit \ Assert = {
         let app: App[{E01, E02, E03}] = _req -> Response.text("${E01.v01() + E02.v02() + E03.v03()}");
-        let pureApp: App[{}] = app
-            |> Layer.provide(runE01)
-            |> Layer.provide(runE02)
-            |> Layer.provide(runE03);
+        let pureApp: App[{}] = req ->
+            run { app(req) } with runE01 with runE02 with runE03;
         let res = TestClient.get("/", pureApp);
         assertEq(expected = "6", Response.body(res));
 
         let routedApp: App[{}] = Router.empty()
             |> Router.get("/sum", () -> Response.text("${E01.v01() + E02.v02()}"))
-            |> Router.withMiddleware(Layer.provideHandler(runE01))
-            |> Router.withMiddleware(Layer.provideHandler(runE02))
+            |> Router.withMiddleware(h -> () -> runE01(h))
+            |> Router.withMiddleware(h -> () -> runE02(h))
             |> Router.toApp
             |> Middleware.errorJson;
         let routedRes = TestClient.get("/sum", routedApp);
         assertEq(expected = "3", Response.body(routedRes));
 
-        let thunkVal = (() -> E01.v01() + E02.v02())
-            |> Layer.provideThunk(runE01)
-            |> Layer.provideThunk(runE02)
-            |> Layer.execThunk;
+        let thunkVal = run { E01.v01() + E02.v02() } with runE01 with runE02;
         assertEq(expected = 3, thunkVal)
     }
 
