@@ -393,12 +393,13 @@ pub mod Weft.Session {
                 }
                 def regenerate(k) = {
                     match Ref.get(idRef) {
-                        case Some(oldId) => Ref.transform(xs -> oldId :: xs, staleIdsRef)
-                        case None        => ()
+                        case Some(oldId) =>
+                            SessionStore.deleteSession(oldId);
+                            Ref.transform(xs -> oldId :: xs, staleIdsRef)
+                        case None => ()
                     };
                     let newId = Random.tokenBase64Url(32);
                     Ref.put(Some(newId), idRef);
-                    Ref.put(Clock.now(), createdAtRef);
                     Ref.put(true, dirtyRef);
                     Ref.put(false, destroyedRef);
                     k(newId)
@@ -423,8 +424,10 @@ pub mod Weft.Session {
                     k(Ref.get(flashesRef))
                 def destroy(k) = {
                     match Ref.get(idRef) {
-                        case Some(oldId) => Ref.transform(xs -> oldId :: xs, staleIdsRef)
-                        case None        => ()
+                        case Some(oldId) =>
+                            SessionStore.deleteSession(oldId);
+                            Ref.transform(xs -> oldId :: xs, staleIdsRef)
+                        case None => ()
                     };
                     Ref.put(None, idRef);
                     Ref.put(Map.empty(), valuesRef);

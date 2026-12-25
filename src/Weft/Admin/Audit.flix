@@ -14,6 +14,7 @@ pub mod Weft.Admin.Audit {
     use Weft.Sql.Dialect
     use Weft.SqlValue
     use Weft.ToSql
+    use Weft.Url
     use Weft.View
 
     ///
@@ -66,7 +67,7 @@ pub mod Weft.Admin.Audit {
             "diff_json TEXT NOT NULL DEFAULT '[]'); " +
             "CREATE INDEX IF NOT EXISTS idx_weft_admin_audit_rec ON _weft_admin_audit (resource_slug, record_id, id DESC); " +
             "CREATE INDEX IF NOT EXISTS idx_weft_admin_audit_time ON _weft_admin_audit (occurred_at_ms DESC)";
-        Migration.make(1006, "create_weft_admin_audit_table", ddl) :: Nil
+        Migration.make(1008, "create_weft_admin_audit_table", ddl) :: Nil
     }
 
     pub def migrations(): List[Migration] \ Db =
@@ -293,7 +294,7 @@ pub mod Weft.Admin.Audit {
                     let titleNode = if (canLink)
                         View.a(Vector#{
                             View.cls("wa-recent-link"),
-                            View.href("${basePath}/${r#resourceSlug}/${r#recordId}"),
+                            View.href("${basePath}/${r#resourceSlug}/${Url.encodePathSegment(r#recordId)}"),
                             View.text(r#summary)
                         })
                     else
@@ -345,10 +346,10 @@ pub mod Weft.Admin.Audit {
                         View.div(Vector#{
                             View.cls("wa-audit-meta"),
                             View.code(Vector#{ View.cls("wa-code"), View.text("${r#resourceSlug} #${r#recordId}") }),
-                            View.when(not String.isEmpty(r#recordId) and r#recordId != "*" and r#action != "delete",
+                            View.when(not String.isEmpty(r#resourceSlug) and not String.contains({substr = "/"}, r#resourceSlug) and not String.isEmpty(r#recordId) and r#recordId != "*" and r#action != "delete",
                                 View.a(Vector#{
                                     View.cls("wa-link-subtle"),
-                                    View.href("${basePath}/${r#resourceSlug}/${r#recordId}"),
+                                    View.href("${basePath}/${r#resourceSlug}/${Url.encodePathSegment(r#recordId)}"),
                                     View.text("Open record →")
                                 })
                             )

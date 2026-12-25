@@ -490,90 +490,119 @@ pub mod Weft.Db.Jdbc {
         f: Unit -> a \ ef
     ): a \ (ef - Db) + IO = {
         let RollbackSession.RollbackSession(_, conn, lock, depthAtom, brokenAtom) = session;
-        run {
-            f()
-        } with handler Db {
-            def rawDialect(k) =
-                k(dialect)
-
-            def rawQueryRows(sql, params, k) =
-                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doQuery(boolAsInt, c, sql, params)))
-
-            def rawWriteQueryRows(sql, params, k) =
-                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doQuery(boolAsInt, c, sql, params)))
-
-            def rawExecute(sql, params, k) =
-                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doExecute(boolAsInt, c, sql, params)))
-
-            def rawInsertAndGetId(sql, params, k) =
-                k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> insertFn(c, sql, params)))
-
-            def rawBeginTx(k) = {
-                lock.lock();
-                let res = try {
-                    let d = depthAtom.get();
-                    match beginSavepoint(conn, d) {
-                        case Ok(nd) =>
-                            depthAtom.set(nd);
-                            Ok(())
-                        case Err((k2, msg, broken)) =>
-                            if (broken) brokenAtom.set(true) else ();
-                            Err((k2, msg))
-                    }
-                } catch {
-                    case ex: Throwable =>
-                        lock.unlock();
-                        throw ex
+        let entryDepth = Int32.max(1, depthAtom.get());
+        let cleanupLeakedSavepoints = () -> {
+            lock.lock();
+            try {
+                def unwind(): Unit \ IO = {
+                    let cur = depthAtom.get();
+                    if (cur > entryDepth) {
+                        let (nd, ok) = rollbackSavepoint(conn, cur, brokenAtom.get());
+                        if (not ok) brokenAtom.set(true) else ();
+                        depthAtom.set(Int32.max(entryDepth, nd));
+                        if (nd < cur and nd > entryDepth) unwind() else ()
+                    } else ()
                 };
-                lock.unlock();
-                k(res)
+                unwind();
+                lock.unlock()
+            } catch {
+                case ex: Throwable =>
+                    lock.unlock();
+                    throw ex
             }
+        };
+        try {
+            let out = run {
+                f()
+            } with handler Db {
+                def rawDialect(k) =
+                    k(dialect)
 
-            def rawCommitTx(k) = {
-                lock.lock();
-                let res = try {
-                    let d = depthAtom.get();
-                    if (d <= 1) {
-                        Ok(())
-                    } else {
-                        match commitSavepoint(conn, d) {
+                def rawQueryRows(sql, params, k) =
+                    k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doQuery(boolAsInt, c, sql, params)))
+
+                def rawWriteQueryRows(sql, params, k) =
+                    k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doQuery(boolAsInt, c, sql, params)))
+
+                def rawExecute(sql, params, k) =
+                    k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> doExecute(boolAsInt, c, sql, params)))
+
+                def rawInsertAndGetId(sql, params, k) =
+                    k(runOnSessionStmt(conn, lock, depthAtom, brokenAtom, c -> insertFn(c, sql, params)))
+
+                def rawBeginTx(k) = {
+                    lock.lock();
+                    let res = try {
+                        let d = depthAtom.get();
+                        match beginSavepoint(conn, d) {
                             case Ok(nd) =>
-                                depthAtom.set(Int32.max(1, nd));
+                                depthAtom.set(nd);
                                 Ok(())
                             case Err((k2, msg, broken)) =>
                                 if (broken) brokenAtom.set(true) else ();
-                                depthAtom.set(Int32.max(1, d - 1));
                                 Err((k2, msg))
                         }
-                    }
-                } catch {
-                    case ex: Throwable =>
-                        lock.unlock();
-                        throw ex
-                };
-                lock.unlock();
-                k(res)
-            }
-
-            def rawRollbackTx(k) = {
-                lock.lock();
-                try {
-                    let d = depthAtom.get();
-                    if (d <= 1) {
-                        ()
-                    } else {
-                        let (nd, ok) = rollbackSavepoint(conn, d, brokenAtom.get());
-                        if (not ok) brokenAtom.set(true) else ();
-                        depthAtom.set(Int32.max(1, nd))
+                    } catch {
+                        case ex: Throwable =>
+                            lock.unlock();
+                            throw ex
                     };
-                    lock.unlock()
-                } catch {
-                    case ex: Throwable =>
-                        lock.unlock();
-                        throw ex
-                };
-                k()
-            }
+                    lock.unlock();
+                    k(res)
+                }
+
+                def rawCommitTx(k) = {
+                    lock.lock();
+                    let res = try {
+                        let d = depthAtom.get();
+                        if (d <= 1) {
+                            Ok(())
+                        } else {
+                            match commitSavepoint(conn, d) {
+                                case Ok(nd) =>
+                                    depthAtom.set(Int32.max(1, nd));
+                                    Ok(())
+                                case Err((k2, msg, broken)) =>
+                                    if (broken) brokenAtom.set(true) else ();
+                                    depthAtom.set(Int32.max(1, d - 1));
+                                    Err((k2, msg))
+                            }
+                        }
+                    } catch {
+                        case ex: Throwable =>
+                            lock.unlock();
+                            throw ex
+                    };
+                    lock.unlock();
+                    k(res)
+                }
+
+                def rawRollbackTx(k) = {
+                    lock.lock();
+                    try {
+                        let d = depthAtom.get();
+                        if (d <= 1) {
+                            ()
+                        } else {
+                            let (nd, ok) = rollbackSavepoint(conn, d, brokenAtom.get());
+                            if (not ok) brokenAtom.set(true) else ();
+                            depthAtom.set(Int32.max(1, nd))
+                        };
+                        lock.unlock()
+                    } catch {
+                        case ex: Throwable =>
+                            lock.unlock();
+                            throw ex
+                    };
+                    k()
+                }
+            };
+            cleanupLeakedSavepoints();
+            out
+        } catch {
+            case ex: Throwable =>
+                cleanupLeakedSavepoints();
+                throw ex
         }
     }
 
@@ -969,9 +998,10 @@ pub mod Weft.Db.Jdbc {
         let stateObj = ex.getSQLState();
         let state = if (Objects.isNull(stateObj)) "" else stateObj;
         let upper = String.toUpperCase(msg);
-        if (String.startsWith({prefix = "23"}, state) or String.contains({substr = "CONSTRAINT"}, upper))
+        let isSqliteOrUnknownState = String.isEmpty(state) or Int32.bitwiseAnd(ex.getErrorCode(), 255) == 19;
+        if (String.startsWith({prefix = "23"}, state) or (isSqliteOrUnknownState and String.contains({substr = "CONSTRAINT"}, upper)))
             (Kind.ConstraintViolation, msg)
-        else if (String.startsWith({prefix = "08"}, state))
+        else if (String.startsWith({prefix = "08"}, state) or state == "57P01" or state == "57P02" or state == "57P03")
             (Kind.ConnectionFailed, msg)
         else if (String.startsWith({prefix = "40"}, state))
             (Kind.TransactionFailed, msg)

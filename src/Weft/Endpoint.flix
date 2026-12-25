@@ -331,7 +331,7 @@ pub mod Weft.Endpoint {
         });
         withInput(
             nextMeta,
-            () -> Codec.decodeFormMapOrFail(qCodec, Req.queryParams()),
+            () -> Codec.decodeFormMultiMapOrFail(qCodec, Req.queryParamsAll()),
             Some(urlFn),
             None,
             Some(seed -> Codec.generate(seed, qCodec)),
@@ -810,7 +810,7 @@ pub mod Weft.Endpoint {
                 |> registerNamedSchema(r#requestSchema)
                 |> registerNamedSchema(r#responseSchema);
 
-            let op0 = OpenApi.operation(r#summary);
+            let op0 = OpenApi.emptyOperation(r#summary);
             let op1 = match r#description {
                 case Some(d) => OpenApi.withOpDescription(d, op0)
                 case None    => op0

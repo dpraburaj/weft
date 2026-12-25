@@ -10,6 +10,7 @@ pub mod Weft.Compression {
     import java.util.Objects
     import java.io.ByteArrayInputStream
     import java.io.ByteArrayOutputStream
+    import java.io.InputStream
     import java.lang.Exception
     import java.lang.Throwable
     import java.util.zip.DeflaterOutputStream
@@ -87,19 +88,54 @@ pub mod Weft.Compression {
         }
 
     ///
-    /// Decompresses GZIP-encoded `data`.
+    /// Default decompression cap (`64 MiB`) protecting `gunzip` and `inflate` from
+    /// zip/gzip decompression bombs.
+    ///
+    pub def defaultMaxDecompressedBytes(): Int32 = 64 * 1024 * 1024
+
+    def readStreamBounded(maxBytes: Int32, inStream: InputStream): Result[String, Vector[Int8]] \ IO = {
+        let cap = Int32.max(0, maxBytes);
+        region rc {
+            let buf: Array[Int8, rc] = Array.repeat(rc, 8192, 0i8);
+            let baos = new ByteArrayOutputStream();
+            def loop(total: Int32): Result[String, Vector[Int8]] \ {IO, Read[rc], Write[rc]} = {
+                let n = inStream.read(buf);
+                if (n < 0)
+                    Ok(unsafe Read[Global] as IO { Array.toVector(baos.toByteArray()) })
+                else if (n == 0)
+                    loop(total)
+                else if (n > cap - total)
+                    Err("Decompressed payload exceeds maximum allowed size (${cap} bytes)")
+                else {
+                    baos.write(buf, 0, n);
+                    loop(total + n)
+                }
+            };
+            loop(0)
+        }
+    }
+
+    ///
+    /// Decompresses GZIP-encoded `data` up to `defaultMaxDecompressedBytes()` (`64 MiB`).
     ///
     pub def gunzip(data: Vector[Int8]): Result[String, Vector[Int8]] =
+        gunzipBounded(defaultMaxDecompressedBytes(), data)
+
+    ///
+    /// Decompresses GZIP-encoded `data`, returning `Err` if the uncompressed output
+    /// exceeds `maxBytes`.
+    ///
+    pub def gunzipBounded(maxBytes: Int32, data: Vector[Int8]): Result[String, Vector[Int8]] =
         try {
             region rc {
                 let dataArr = Vector.toArray(rc, data);
-                unsafe { Read[Global], IO } {
+                unsafe IO {
                     let bais = new ByteArrayInputStream(dataArr);
                     let gis = new GZIPInputStream(bais);
                     try {
-                        let out = gis.readAllBytes();
+                        let res = readStreamBounded(maxBytes, checked_cast(gis));
                         gis.close();
-                        Ok(Array.toVector(out))
+                        res
                     } catch {
                         case ex: Throwable =>
                             try { gis.close() } catch { case _: Throwable => () };
@@ -136,19 +172,26 @@ pub mod Weft.Compression {
         }
 
     ///
-    /// Decompresses zlib/deflate-encoded `data`.
+    /// Decompresses zlib/deflate-encoded `data` up to `defaultMaxDecompressedBytes()` (`64 MiB`).
     ///
     pub def inflate(data: Vector[Int8]): Result[String, Vector[Int8]] =
+        inflateBounded(defaultMaxDecompressedBytes(), data)
+
+    ///
+    /// Decompresses zlib/deflate-encoded `data`, returning `Err` if the uncompressed output
+    /// exceeds `maxBytes`.
+    ///
+    pub def inflateBounded(maxBytes: Int32, data: Vector[Int8]): Result[String, Vector[Int8]] =
         try {
             region rc {
                 let dataArr = Vector.toArray(rc, data);
-                unsafe { Read[Global], IO } {
+                unsafe IO {
                     let bais = new ByteArrayInputStream(dataArr);
                     let iis = new InflaterInputStream(bais);
                     try {
-                        let out = iis.readAllBytes();
+                        let res = readStreamBounded(maxBytes, checked_cast(iis));
                         iis.close();
-                        Ok(Array.toVector(out))
+                        res
                     } catch {
                         case ex: Throwable =>
                             try { iis.close() } catch { case _: Throwable => () };

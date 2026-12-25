@@ -420,7 +420,21 @@ pub mod Weft.Behavior {
                 if (isBinaryContentType(reqCt)) "[binary ${reqCt}]"
                 else truncateBody(1500, redactPayload(reqCt, Request.body(req)));
             let resCt = Response.header("Content-Type", resp) |> Option.getWithDefault("");
-            let resLoc = Response.header("Location", resp) |> Option.getWithDefault("");
+            let rawLoc = Response.header("Location", resp) |> Option.getWithDefault("");
+            let resLoc = match String.indexOfLeft({substr = "?"}, rawLoc) {
+                case None => rawLoc
+                case Some(qIdx) =>
+                    let baseLoc = String.sliceLeft({end = qIdx}, rawLoc);
+                    let restLoc = String.sliceRight({start = qIdx + 1}, rawLoc);
+                    match String.indexOfLeft({substr = "#"}, restLoc) {
+                        case None =>
+                            "${baseLoc}?${redactQueryString(restLoc)}"
+                        case Some(fIdx) =>
+                            let qPart = String.sliceLeft({end = fIdx}, restLoc);
+                            let fragPart = String.sliceRight({start = fIdx}, restLoc);
+                            "${baseLoc}?${redactQueryString(qPart)}${fragPart}"
+                    }
+            };
             let resBodyStr =
                 if (isBinaryContentType(resCt)) "[binary ${resCt}]"
                 else truncateBody(2400, redactPayload(resCt, Response.body(resp)));

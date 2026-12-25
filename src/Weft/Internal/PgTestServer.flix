@@ -28,6 +28,7 @@ pub mod Weft.Internal.PgTestServer {
     import java.util.Objects
     import java.util.Properties
     import java.util.concurrent.ConcurrentHashMap
+    import java.util.concurrent.ConcurrentLinkedQueue
     import java.util.concurrent.atomic.AtomicLong
     import java.util.concurrent.locks.ReentrantLock
     import org.postgresql.Driver
@@ -68,6 +69,7 @@ pub mod Weft.Internal.PgTestServer {
             let _ = fresh.put("cloneLock", unchecked_cast(new ReentrantLock() as JObject));
             let _ = fresh.put("templates", unchecked_cast(new ConcurrentHashMap() as JObject));
             let _ = fresh.put("sharedDbs", unchecked_cast(new ConcurrentHashMap() as JObject));
+            let _ = fresh.put("rollbackPools", unchecked_cast(new ConcurrentHashMap() as JObject));
             let _ = fresh.put("seqResets", unchecked_cast(new ConcurrentHashMap() as JObject));
             let _ = fresh.put("seq", unchecked_cast(new AtomicLong(0i64) as JObject));
             let prev = props.putIfAbsent(keyObj, unchecked_cast(fresh as JObject));
@@ -84,6 +86,9 @@ pub mod Weft.Internal.PgTestServer {
 
     def getSharedDbsMap(reg: ConcurrentHashMap[String, JObject]): ConcurrentHashMap[String, PostgresDb] \ IO =
         unchecked_cast(reg.get("sharedDbs") as ConcurrentHashMap[String, PostgresDb])
+
+    def getRollbackPoolsMap(reg: ConcurrentHashMap[String, JObject]): ConcurrentHashMap[String, ConcurrentLinkedQueue[PostgresDb]] \ IO =
+        unchecked_cast(reg.get("rollbackPools") as ConcurrentHashMap[String, ConcurrentLinkedQueue[PostgresDb]])
 
     def getSeqResetsMap(reg: ConcurrentHashMap[String, JObject]): ConcurrentHashMap[String, String] \ IO =
         unchecked_cast(reg.get("seqResets") as ConcurrentHashMap[String, String])
@@ -836,46 +841,97 @@ pub mod Weft.Internal.PgTestServer {
         }
 
     ///
-    /// Runs `f(db, session)` against a shared warm PostgreSQL database initialized once per JVM
+    /// Runs `f(db, session)` against an exclusively checked-out warm PostgreSQL database cloned
     /// from `templateKey`, inside a pinned outer transaction (`RollbackSession`) that rolls back
     /// all writes and resets any modified PostgreSQL sequences to their exact post-setup state in <1ms!
+    ///
+    /// Warm databases are pooled in a lock-free `ConcurrentLinkedQueue` per `templateKey`:
+    /// sequential runs reuse a single warm database, while concurrent test workers automatically
+    /// check out independent warm clones so parallel `setval` sequence resets and row locks never collide.
     ///
     pub def withRollbackSession(
         templateKey: String,
         poolSize: Int32,
         setup: PostgresDb -> Unit \ ef1,
         f: (PostgresDb, RollbackSession) -> a \ ef2
-    ): a \ ef1 + ef2 + {IO, Assert} =
-        withSharedRollbackDb(templateKey, poolSize, setup, db -> {
-            let reg = getRegistry();
-            let seqMap = getSeqResetsMap(reg);
-            let existingSql = seqMap.get(templateKey);
-            let resetSql = if (not Objects.isNull(existingSql)) {
-                existingSql
-            } else {
-                let built = buildSequenceResetSql(db);
-                let _ = seqMap.putIfAbsent(templateKey, built);
-                built
-            };
-            match Postgres.openRollbackSession(db) {
-                case Err((_, msg)) =>
-                    Assert.fail("Failed to open PostgreSQL RollbackSession for '${templateKey}': ${msg}");
-                    unreachable!()
-                case Ok(session) =>
-                    let outcome: Result[Throwable, Result[RichString, a]] = try {
-                        Ok(captureAssert(() -> f(db, session)))
-                    } catch {
-                        case ex: Throwable => Err(ex)
-                    };
-                    Postgres.closeRollbackSession(session, conn -> runSequenceResetOnConn(resetSql, conn));
-                    match outcome {
-                        case Err(ex)      => throw ex
-                        case Ok(Ok(v))    => v
-                        case Ok(Err(msg)) =>
-                            Assert.assert(false, msg);
-                            unreachable!()
-                    }
-            }
-        })
+    ): a \ ef1 + ef2 + {IO, Assert} = {
+        let reg = getRegistry();
+        match ensureServer() {
+            case Err(msg) =>
+                Assert.fail(msg);
+                unreachable!()
+            case Ok(info) =>
+                match ensureTemplate(reg, info, templateKey, setup) {
+                    case Err(msg) =>
+                        Assert.fail(msg);
+                        unreachable!()
+                    case Ok(tplName) =>
+                        let poolsMap = getRollbackPoolsMap(reg);
+                        let existingQ = poolsMap.get(templateKey);
+                        let queue: ConcurrentLinkedQueue[PostgresDb] = if (not Objects.isNull(existingQ)) {
+                            existingQ
+                        } else {
+                            let freshQ: ConcurrentLinkedQueue[PostgresDb] = new ConcurrentLinkedQueue();
+                            let prevQ = poolsMap.putIfAbsent(templateKey, freshQ);
+                            if (Objects.isNull(prevQ)) freshQ else prevQ
+                        };
+                        let polled = queue.poll();
+                        let db = if (not Objects.isNull(polled)) {
+                            polled
+                        } else {
+                            let warmName = "weft_w_${currentPid()}_${nextSeq(reg)}";
+                            match createDbFromTemplate(info, warmName, tplName) {
+                                case Err(msg) =>
+                                    Assert.fail("Failed to clone warm PostgreSQL rollback database '${warmName}': ${msg}");
+                                    unreachable!()
+                                case Ok(()) =>
+                                    let cfg = buildPgConfig(info, warmName, Int32.max(2, Int32.min(8, poolSize)));
+                                    match Postgres.open(cfg) {
+                                        case Err(msg) =>
+                                            dropDatabaseForce(info, warmName);
+                                            Assert.fail("Failed to open warm PostgreSQL rollback database '${warmName}': ${msg}");
+                                            unreachable!()
+                                        case Ok(opened) =>
+                                            let sharedMap = getSharedDbsMap(reg);
+                                            let _ = sharedMap.put("__warm_${warmName}", opened);
+                                            let tplMap = getTemplatesMap(reg);
+                                            let _ = tplMap.put("__warm_${warmName}", warmName);
+                                            opened
+                                    }
+                            }
+                        };
+                        let seqMap = getSeqResetsMap(reg);
+                        let existingSql = seqMap.get(templateKey);
+                        let resetSql = if (not Objects.isNull(existingSql)) {
+                            existingSql
+                        } else {
+                            let built = buildSequenceResetSql(db);
+                            let _ = seqMap.putIfAbsent(templateKey, built);
+                            built
+                        };
+                        match Postgres.openRollbackSession(db) {
+                            case Err((_, msg)) =>
+                                let _ = queue.offer(db);
+                                Assert.fail("Failed to open PostgreSQL RollbackSession for '${templateKey}': ${msg}");
+                                unreachable!()
+                            case Ok(session) =>
+                                let outcome: Result[Throwable, Result[RichString, a]] = try {
+                                    Ok(captureAssert(() -> f(db, session)))
+                                } catch {
+                                    case ex: Throwable => Err(ex)
+                                };
+                                Postgres.closeRollbackSession(session, conn -> runSequenceResetOnConn(resetSql, conn));
+                                let _ = queue.offer(db);
+                                match outcome {
+                                    case Err(ex)      => throw ex
+                                    case Ok(Ok(v))    => v
+                                    case Ok(Err(msg)) =>
+                                        Assert.assert(false, msg);
+                                        unreachable!()
+                                }
+                        }
+                }
+        }
+    }
 
 }

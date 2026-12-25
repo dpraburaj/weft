@@ -137,7 +137,7 @@ pub mod Weft.Multipart {
     /// Extracts the `boundary` parameter from a `Content-Type: multipart/form-data; boundary=...` header.
     ///
     pub def extractBoundary(contentTypeHeader: String): Option[String] = {
-        let parts = String.splitOn({substr = ";"}, contentTypeHeader) |> List.map(String.trim);
+        let parts = splitBySemicolonOutsideQuotes(contentTypeHeader);
         match parts {
             case media :: params =>
                 if (String.toLowerCase(media) != "multipart/form-data")

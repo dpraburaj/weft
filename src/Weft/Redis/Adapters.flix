@@ -39,10 +39,12 @@ pub mod Weft.Redis.Adapters {
                     case Ok(vOpt) => k(vOpt)
                     case Err(_)   => k(None)
                 }
-            def putRaw(key, value, expOpt, k) = {
+            def putRaw(key, value, expOpt, nowMs, k) = {
                 let _ = match expOpt {
                     case None        => Redis.set(client, dataKey(key), value)
-                    case Some(expMs) => Redis.setPxAt(client, dataKey(key), value, expMs)
+                    case Some(expMs) =>
+                        let ttlMs = Int64.max(1i64, expMs - nowMs);
+                        Redis.setPx(client, dataKey(key), value, ttlMs)
                 };
                 k()
             }

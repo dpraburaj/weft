@@ -144,6 +144,7 @@ def render_gitignore() -> str:
 artifact/
 lib/
 packages.lock
+crash_report_*.txt
 .env
 *.db
 *.db-wal
@@ -2867,15 +2868,21 @@ def stop_server_process(proc: Optional[subprocess.Popen]) -> None:
     if proc is None or proc.poll() is not None:
         return
     try:
-        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError):
+        if hasattr(os, "killpg") and hasattr(os, "getpgid"):
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        else:
+            proc.terminate()
+    except (ProcessLookupError, PermissionError, OSError, AttributeError):
         proc.terminate()
     try:
         proc.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError, OSError):
+            if hasattr(os, "killpg") and hasattr(os, "getpgid") and hasattr(signal, "SIGKILL"):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            else:
+                proc.kill()
+        except (ProcessLookupError, PermissionError, OSError, AttributeError):
             proc.kill()
         proc.wait(timeout=2.0)
 
@@ -3061,13 +3068,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Error: {err}", file=sys.stderr)
         return 2
 
-    interactive = (
-        not args.no_interactive
-        and sys.stdin.isatty()
-        and args.arch is None
-        and args.db is None
-        and args.ui is None
-    )
+    interactive = not args.no_interactive and sys.stdin.isatty()
 
     arch = args.arch or (
         prompt_choice("Architecture", VALID_ARCHS, ARCH_DESCRIPTIONS, "vertical")

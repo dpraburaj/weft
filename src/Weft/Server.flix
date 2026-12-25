@@ -626,8 +626,15 @@ pub mod Weft.Server {
                     }
                 case Err(ReadError.TooLarge(limitMsg)) =>
                     let _ = exchange.startBlocking();
-                    let tooLarge = Response.text(limitMsg)
+                    let isHttp2 = String.startsWith({prefix = "HTTP/2"}, exchange.getProtocol().toString());
+                    let baseTooLarge = Response.text(limitMsg)
                         |> Response.withStatus(Status.payloadTooLarge());
+                    let tooLarge = if (isHttp2) {
+                        baseTooLarge
+                    } else {
+                        let _ = exchange.setPersistent(false);
+                        Response.withHeader("Connection", "close", baseTooLarge)
+                    };
                     let dummyReq = Request.make(Method.parse(exchange.getRequestMethod().toString()), "/");
                     writeResponse(dummyReq, tooLarge, logErrors, exchange)
                 case Err(ReadError.ReadTimeout) =>

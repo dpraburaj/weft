@@ -508,13 +508,15 @@ pub mod Weft.Codec {
             case JString(s) if String.length(s) >= min => c#example
             case _                                     => JString(Gen.genStringForConstraints(1i64, nextConstraints))
         };
+        let nextInvalids = if (min <= 0)
+            c#invalidExamples
+        else
+            List.append(c#invalidExamples, ("shorter than minLength ${min}", JString(badStr)) :: Nil);
         Codec.Codec({
             schema          = OpenApi.withSchemaKeywords(("minLength", ToJson.toJson(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodExample,
-            invalidExamples = List.append(c#invalidExamples,
-                ("shorter than minLength ${min}", JString(badStr)) :: Nil
-            ),
+            invalidExamples = nextInvalids,
             generate        = seed -> {
                 let cand = (c#generate)(seed);
                 if (String.length(cand) >= min) cand
@@ -534,19 +536,20 @@ pub mod Weft.Codec {
 
     pub def maxLength(max: Int32, codec: Codec[String]): Codec[String] = {
         let Codec.Codec(c) = codec;
-        let badStr = String.repeat(max + 1, "x");
         let nextConstraints = List.append(c#constraints, Constraint.MaxLength(max) :: Nil);
         let goodExample = match c#example {
             case JString(s) if String.length(s) <= max => c#example
             case _                                     => JString(Gen.genStringForConstraints(1i64, nextConstraints))
         };
+        let nextInvalids = if (max >= 0 and max <= 65536)
+            List.append(c#invalidExamples, ("longer than maxLength ${max}", JString(String.repeat(max + 1, "x"))) :: Nil)
+        else
+            c#invalidExamples;
         Codec.Codec({
             schema          = OpenApi.withSchemaKeywords(("maxLength", ToJson.toJson(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodExample,
-            invalidExamples = List.append(c#invalidExamples,
-                ("longer than maxLength ${max}", JString(badStr)) :: Nil
-            ),
+            invalidExamples = nextInvalids,
             generate        = seed -> {
                 let cand = (c#generate)(seed);
                 if (String.length(cand) <= max) cand
@@ -571,13 +574,15 @@ pub mod Weft.Codec {
             case Ok(n) if n >= min => c#example
             case _                 => ToJson.toJson(min)
         };
+        let nextInvalids = if (min > Int32.minValue())
+            List.append(c#invalidExamples, ("below minimum ${min}", ToJson.toJson(min - 1)) :: Nil)
+        else
+            c#invalidExamples;
         Codec.Codec({
             schema          = OpenApi.withSchemaKeywords(("minimum", ToJson.toJson(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
-            invalidExamples = List.append(c#invalidExamples,
-                ("below minimum ${min}", ToJson.toJson(min - 1)) :: Nil
-            ),
+            invalidExamples = nextInvalids,
             generate        = seed -> {
                 let cand = (c#generate)(seed);
                 if (cand >= min) cand
@@ -602,13 +607,15 @@ pub mod Weft.Codec {
             case Ok(n) if n <= max => c#example
             case _                 => ToJson.toJson(max)
         };
+        let nextInvalids = if (max < Int32.maxValue())
+            List.append(c#invalidExamples, ("above maximum ${max}", ToJson.toJson(max + 1)) :: Nil)
+        else
+            c#invalidExamples;
         Codec.Codec({
             schema          = OpenApi.withSchemaKeywords(("maximum", ToJson.toJson(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
-            invalidExamples = List.append(c#invalidExamples,
-                ("above maximum ${max}", ToJson.toJson(max + 1)) :: Nil
-            ),
+            invalidExamples = nextInvalids,
             generate        = seed -> {
                 let cand = (c#generate)(seed);
                 if (cand <= max) cand
@@ -636,13 +643,15 @@ pub mod Weft.Codec {
             case Ok(n) if n >= min => c#example
             case _                 => ToJson.toJson(min)
         };
+        let nextInvalids = if (min > Int64.minValue())
+            List.append(c#invalidExamples, ("below minimum ${min}", ToJson.toJson(min - 1i64)) :: Nil)
+        else
+            c#invalidExamples;
         Codec.Codec({
             schema          = OpenApi.withSchemaKeywords(("minimum", ToJson.toJson(min)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
-            invalidExamples = List.append(c#invalidExamples,
-                ("below minimum ${min}", ToJson.toJson(min - 1i64)) :: Nil
-            ),
+            invalidExamples = nextInvalids,
             generate        = seed -> {
                 let cand = (c#generate)(seed);
                 if (cand >= min) cand
@@ -667,13 +676,15 @@ pub mod Weft.Codec {
             case Ok(n) if n <= max => c#example
             case _                 => ToJson.toJson(max)
         };
+        let nextInvalids = if (max < Int64.maxValue())
+            List.append(c#invalidExamples, ("above maximum ${max}", ToJson.toJson(max + 1i64)) :: Nil)
+        else
+            c#invalidExamples;
         Codec.Codec({
             schema          = OpenApi.withSchemaKeywords(("maximum", ToJson.toJson(max)) :: Nil, c#schema),
             constraints     = nextConstraints,
             example         = goodEx,
-            invalidExamples = List.append(c#invalidExamples,
-                ("above maximum ${max}", ToJson.toJson(max + 1i64)) :: Nil
-            ),
+            invalidExamples = nextInvalids,
             generate        = seed -> {
                 let cand = (c#generate)(seed);
                 if (cand <= max) cand

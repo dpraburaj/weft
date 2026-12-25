@@ -29,7 +29,7 @@ pub mod Weft.Cache {
     ///
     pub eff Cache {
         def getRaw(key: String, nowMs: Int64): Option[String]
-        def putRaw(key: String, value: String, expiresAtMs: Option[Int64]): Unit
+        def putRaw(key: String, value: String, expiresAtMs: Option[Int64], nowMs: Int64): Unit
         def pullRaw(key: String, nowMs: Int64): Option[String]
         def forget(key: String): Unit
         def clear(): Unit
@@ -77,15 +77,16 @@ pub mod Weft.Cache {
     /// Stores `value` under `key` for `ttlMs` milliseconds.
     ///
     pub def put(key: String, value: String, ttlMs: Int64): Unit \ {Cache, Clock} = {
-        let expiresAt = saturatingAddInt64(Clock.now(), Int64.max(1i64, ttlMs));
-        Cache.putRaw(key, value, Some(expiresAt))
+        let nowMs = Clock.now();
+        let expiresAt = saturatingAddInt64(nowMs, Int64.max(1i64, ttlMs));
+        Cache.putRaw(key, value, Some(expiresAt), nowMs)
     }
 
     ///
     /// Stores `value` under `key` without expiration.
     ///
     pub def putForever(key: String, value: String): Unit \ Cache =
-        Cache.putRaw(key, value, None)
+        Cache.putRaw(key, value, None, 0i64)
 
     ///
     /// Atomically retrieves and immediately removes `key` from the cache (like Laravel's `Cache::pull`).
@@ -306,8 +307,10 @@ pub mod Weft.Cache {
         ((), (Map.remove(key, entries), locks))
     }
 
-    def stepClear(_state: CacheState): (Unit, CacheState) =
-        ((), (Map.empty(), Map.empty()))
+    def stepClear(state: CacheState): (Unit, CacheState) = {
+        let (_, locks) = state;
+        ((), (Map.empty(), locks))
+    }
 
     def stepPruneExpired(nowMs: Int64, state: CacheState): (Int32, CacheState) = {
         let (entries, locks) = state;
@@ -356,7 +359,7 @@ pub mod Weft.Cache {
                 f()
             } with handler Cache {
                 def getRaw(key, nowMs, k)                 = k(modifyRef(stateRef, s -> stepGetRaw(key, nowMs, s)))
-                def putRaw(key, value, expOpt, k)         = k(modifyRef(stateRef, s -> stepPutRaw(None, key, value, expOpt, s)))
+                def putRaw(key, value, expOpt, _nowMs, k) = k(modifyRef(stateRef, s -> stepPutRaw(None, key, value, expOpt, s)))
                 def pullRaw(key, nowMs, k)                = k(modifyRef(stateRef, s -> stepPullRaw(key, nowMs, s)))
                 def forget(key, k)                        = k(modifyRef(stateRef, s -> stepForget(key, s)))
                 def clear(k)                              = k(modifyRef(stateRef, stepClear))
@@ -559,7 +562,7 @@ pub mod Weft.Cache {
                 };
                 k(res)
             }
-            def putRaw(key, value, expOpt, k) = {
+            def putRaw(key, value, expOpt, _nowMs, k) = {
                 writeLock.lock();
                 try {
                     if (not entries.containsKey(key) and entries.size() >= maxEntries)
@@ -597,9 +600,7 @@ pub mod Weft.Cache {
                 writeLock.lock();
                 try {
                     entries.clear();
-                    entryHeap.clear();
-                    locks.clear();
-                    lockHeap.clear()
+                    entryHeap.clear()
                 } catch {
                     case ex: Throwable =>
                         writeLock.unlock();
@@ -761,7 +762,7 @@ pub mod Weft.Cache {
                         }
                 }
             }
-            def putRaw(key, value, expOpt, k) = {
+            def putRaw(key, value, expOpt, _nowMs, k) = {
                 let _ = Db.execute(
                     "INSERT INTO _weft_cache (key, value, expires_at_ms) VALUES (?, ?, ?) " +
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at_ms = excluded.expires_at_ms",
@@ -789,7 +790,6 @@ pub mod Weft.Cache {
             }
             def clear(k) = {
                 let _ = Db.executeSql("DELETE FROM _weft_cache");
-                let _ = Db.executeSql("DELETE FROM _weft_cache_locks");
                 k()
             }
             def pruneExpired(nowMs, k) = {

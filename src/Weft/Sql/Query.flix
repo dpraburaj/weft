@@ -626,7 +626,7 @@ pub mod Weft.Sql.Query {
     /// required by JDBC `PreparedStatement`, while adapting dialect syntax such as
     /// SQLite's `LIMIT -1 OFFSET ?` for bare `OFFSET`).
     ///
-    def toJdbcSql(dialect: Dialect, q: Query): (String, List[SqlValue]) = {
+    pub def toJdbcSql(dialect: Dialect, q: Query): (String, List[SqlValue]) = {
         let Query.Query(r) = q;
         match (dialect, r#limitOpt, r#offsetOpt) {
             case (Dialect.Sqlite, None, Some(_)) =>

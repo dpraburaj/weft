@@ -518,6 +518,12 @@ pub mod Weft.HttpClient {
                             cFlag.set(true);
                             let _ = cf.cancel(true);
                             ()
+                        } else if (not cf.isCancelled() and not cf.isCompletedExceptionally()) {
+                            let resp = cf.getNow(unchecked_cast(null as JHttpResponse[InputStream]));
+                            if (not Objects.isNull(resp)) {
+                                let bodyStream = resp.body();
+                                if (not Objects.isNull(bodyStream)) bodyStream.close() else ()
+                            } else ()
                         } else ()
                     } catch {
                         case _: Exception => ()

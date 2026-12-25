@@ -20,26 +20,40 @@ pub mod Weft.Headers {
     pub def singleton(name: String, value: String): Headers =
         set(name, value, empty())
 
+    def sanitizeHeaderText(s: String): String =
+        if (not String.contains({substr = "\r"}, s) and not String.contains({substr = "\n"}, s) and not String.contains({substr = "\u0000"}, s))
+            s
+        else
+            s |> String.replace({src = "\r"}, {dst = ""})
+              |> String.replace({src = "\n"}, {dst = ""})
+              |> String.replace({src = "\u0000"}, {dst = ""})
+
     ///
     /// Replaces all values for `name` (case-insensitive) with a single `value`.
+    /// Strips CR, LF, and NUL bytes to prevent HTTP response header splitting.
     ///
     pub def set(name: String, value: String, h: Headers): Headers =
         let Headers.Headers(m) = h;
-        let key = String.toLowerCase(name);
-        Headers.Headers(Map.insert(key, (name, value :: Nil), m))
+        let cleanName = sanitizeHeaderText(name);
+        let cleanVal = sanitizeHeaderText(value);
+        let key = String.toLowerCase(cleanName);
+        Headers.Headers(Map.insert(key, (cleanName, cleanVal :: Nil), m))
 
     ///
     /// Appends `value` to any existing values for `name` (case-insensitive).
     /// Useful for multi-value headers like `Set-Cookie`.
+    /// Strips CR, LF, and NUL bytes to prevent HTTP response header splitting.
     ///
     pub def add(name: String, value: String, h: Headers): Headers =
         let Headers.Headers(m) = h;
-        let key = String.toLowerCase(name);
+        let cleanName = sanitizeHeaderText(name);
+        let cleanVal = sanitizeHeaderText(value);
+        let key = String.toLowerCase(cleanName);
         match Map.get(key, m) {
             case Some((origName, vals)) =>
-                Headers.Headers(Map.insert(key, (origName, List.append(vals, value :: Nil)), m))
+                Headers.Headers(Map.insert(key, (origName, List.append(vals, cleanVal :: Nil)), m))
             case None =>
-                Headers.Headers(Map.insert(key, (name, value :: Nil), m))
+                Headers.Headers(Map.insert(key, (cleanName, cleanVal :: Nil), m))
         }
 
     ///

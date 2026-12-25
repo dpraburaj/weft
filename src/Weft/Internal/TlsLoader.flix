@@ -14,7 +14,9 @@ pub mod Weft.Internal.TlsLoader {
     import java.security.KeyStore
     import java.security.{Principal => JPrincipal}
     import java.security.PrivateKey
+    import java.security.PublicKey
     import java.security.SecureRandom
+    import java.security.Signature
     import java.security.cert.Certificate
     import java.security.cert.CertificateFactory
     import java.security.cert.X509Certificate
@@ -114,8 +116,8 @@ pub mod Weft.Internal.TlsLoader {
                     let sslCtx = SSLContext.getInstance("TLS");
                     region rc {
                         let kms: Array[KeyManager, rc] = Array#{effectiveKm} @ rc;
-                        let emptyTrust: Array[TrustManager, rc] = Array#{} @ rc;
-                        sslCtx.init(kms, emptyTrust, new SecureRandom())
+                        let defaultTrust: Array[TrustManager, rc] = unchecked_cast(null as Array[TrustManager, rc]);
+                        sslCtx.init(kms, defaultTrust, new SecureRandom())
                     };
                     Ok(sslCtx)
                 } catch {
@@ -318,6 +320,40 @@ pub mod Weft.Internal.TlsLoader {
 
     // --- PEM Certificate Chain + Private Key Loader ---
 
+    def verifyCertificateMatchesKey(cert: Certificate, privKey: PrivateKey): Result[String, Unit] \ IO =
+        try {
+            let pubKey: PublicKey = cert.getPublicKey();
+            let algUpper = String.toUpperCase(privKey.getAlgorithm());
+            let sigAlgOpt =
+                if (algUpper == "RSA") Some("SHA256withRSA")
+                else if (algUpper == "EC" or algUpper == "ECDSA") Some("SHA256withECDSA")
+                else if (algUpper == "ED25519") Some("Ed25519")
+                else if (algUpper == "ED448") Some("Ed448")
+                else if (algUpper == "EDDSA") Some("EdDSA")
+                else None;
+            match sigAlgOpt {
+                case None => Ok(())
+                case Some(sigAlg) =>
+                    region rc {
+                        let probe = Vector.toArray(rc, Body.utf8Bytes("weft-tls-keypair-check"));
+                        let signer = Signature.getInstance(sigAlg);
+                        signer.initSign(privKey);
+                        signer.update(probe);
+                        let sigBytes = signer.sign();
+                        let verifier = Signature.getInstance(sigAlg);
+                        verifier.initVerify(pubKey);
+                        verifier.update(probe);
+                        if (verifier.verify(sigBytes))
+                            Ok(())
+                        else
+                            Err("PEM certificate public key does not match private key")
+                    }
+            }
+        } catch {
+            case _: Exception =>
+                Err("PEM certificate public key does not match private key")
+        }
+
     def loadPemX509KeyManager(certPath: String, keyPath: String): Result[String, X509ExtendedKeyManager] \ IO =
         try {
             let (certPem, keyPem): (String, String) = region rc {
@@ -333,12 +369,17 @@ pub mod Weft.Internal.TlsLoader {
                 case (Err(e), _) => Err(e)
                 case (_, Err(e)) => Err(e)
                 case (Ok(certs), Ok(privKey)) =>
-                    let ks = KeyStore.getInstance("PKCS12");
-                    let emptyChars = "".toCharArray();
-                    let nullStream: FileInputStream = unchecked_cast(null as FileInputStream);
-                    ks.load(nullStream, emptyChars);
-                    ks.setKeyEntry("weft", privKey, emptyChars, certs);
-                    extractX509KeyManager(ks, emptyChars)
+                    let firstCert: Certificate = unsafe Read[Global] as IO { Array.get(0, certs) };
+                    match verifyCertificateMatchesKey(firstCert, privKey) {
+                        case Err(mismatchErr) => Err(mismatchErr)
+                        case Ok(()) =>
+                            let ks = KeyStore.getInstance("PKCS12");
+                            let emptyChars = "".toCharArray();
+                            let nullStream: FileInputStream = unchecked_cast(null as FileInputStream);
+                            ks.load(nullStream, emptyChars);
+                            ks.setKeyEntry("weft", privKey, emptyChars, certs);
+                            extractX509KeyManager(ks, emptyChars)
+                    }
             }
         } catch {
             case ex: Exception =>

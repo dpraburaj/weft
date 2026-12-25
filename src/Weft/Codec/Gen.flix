@@ -150,8 +150,13 @@ pub mod Weft.Codec.Gen {
                 case _                    => acc
             }
         }, (None, None), cs);
-        let lo = Option.getWithDefault(-500, minOpt);
-        let hiDefault = if (lo > 1000) lo + 1000 else 1000;
+        let loDefault = match maxOpt {
+            case Some(mx) if mx < -500 =>
+                if (mx > Int32.minValue() + 1000) mx - 1000 else Int32.minValue()
+            case _ => -500
+        };
+        let lo = Option.getWithDefault(loDefault, minOpt);
+        let hiDefault = if (lo > 1000) (if (lo <= Int32.maxValue() - 1000) lo + 1000 else Int32.maxValue()) else 1000;
         let hi = Int32.max(lo, Option.getWithDefault(hiDefault, maxOpt));
         if (lo == hi) lo
         else {
@@ -176,8 +181,13 @@ pub mod Weft.Codec.Gen {
                 case _                      => acc
             }
         }, (None, None), cs);
-        let lo = Option.getWithDefault(-5000i64, minOpt);
-        let hiDefault = if (lo > 50000i64) lo + 50000i64 else 50000i64;
+        let loDefault = match maxOpt {
+            case Some(mx) if mx < -5000i64 =>
+                if (mx > Int64.minValue() + 50000i64) mx - 50000i64 else Int64.minValue()
+            case _ => -5000i64
+        };
+        let lo = Option.getWithDefault(loDefault, minOpt);
+        let hiDefault = if (lo > 50000i64) (if (lo <= Int64.maxValue() - 50000i64) lo + 50000i64 else Int64.maxValue()) else 50000i64;
         let hi = Int64.max(lo, Option.getWithDefault(hiDefault, maxOpt));
         if (lo == hi) lo
         else {
@@ -226,7 +236,13 @@ pub mod Weft.Codec.Gen {
             case _ =>
                 let baseMin = match minOpt {
                     case Some(m) => Int32.max(if (isNonEmpty) 1 else 0, m)
-                    case None    => if (isNonEmpty) 4 else 0
+                    case None    =>
+                        if (isNonEmpty) {
+                            match maxOpt {
+                                case Some(mx) => Int32.max(0, Int32.min(4, mx))
+                                case None     => 4
+                            }
+                        } else 0
                 };
                 let defaultMax = Int32.max(baseMin, Int32.min(24, baseMin + 16));
                 let effMax = match maxOpt {

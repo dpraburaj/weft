@@ -654,7 +654,8 @@ pub mod Weft.Admin.Resource {
                         let submittedVer = Map.get("_version", rawForm);
                         let conflictDetected = match (r#versionOf, submittedVer) {
                             case (Some(vf), Some(sv)) => vf(existingRow) != sv
-                            case _                    => false
+                            case (Some(_), None)      => true
+                            case (None, _)            => false
                         };
                         if (conflictDetected) {
                             buildDetailResponse(
@@ -835,16 +836,21 @@ pub mod Weft.Admin.Resource {
                     Session.putFlash(Types.flashErrKey(), "Select at least one ${r#singularTitle} first.");
                     Response.seeOther(listPath)
                 } else {
-                    let outcome = Action.runBulk(parsedIds, ba);
-                    match outcome {
-                        case ActionOutcome.ErrMessage(_) => ()
-                        case _ =>
-                            recordAuditIfEnabled(
-                                r#auditRecordFn, c#actor, "*", "bulk:${bulkSlug}",
-                                "${Action.bulkLabel(ba)} (${List.length(parsedIds)} items)", "[]"
-                            )
-                    };
-                    applyOutcomeRedirect(c#basePath, listPath, outcome)
+                    let allowedIds = List.filter(cid -> Option.nonEmpty((r#getFn)(c#actor, cid)), parsedIds);
+                    if (List.isEmpty(allowedIds)) {
+                        HttpError.notFound("Selected ${r#title} not found")
+                    } else {
+                        let outcome = Action.runBulk(allowedIds, ba);
+                        match outcome {
+                            case ActionOutcome.ErrMessage(_) => ()
+                            case _ =>
+                                recordAuditIfEnabled(
+                                    r#auditRecordFn, c#actor, "*", "bulk:${bulkSlug}",
+                                    "${Action.bulkLabel(ba)} (${List.length(allowedIds)} items)", "[]"
+                                )
+                        };
+                        applyOutcomeRedirect(c#basePath, listPath, outcome)
+                    }
                 }
             };
 

@@ -88,7 +88,21 @@ pub mod Weft.Migration {
                 runPending(migrations)
         }
 
+    def checkNoDuplicateVersions(migrations: List[Migration]): Unit \ DbError = {
+        let _ = List.foldLeft((seen, m) -> {
+            let v = version(m);
+            match Map.get(v, seen) {
+                case Some(prevName) =>
+                    DbError.migrationFailed("Duplicate migration version ${v}: '${prevName}' and '${name(m)}'")
+                case None =>
+                    Map.insert(v, name(m), seen)
+            }
+        }, Map.empty(), migrations);
+        ()
+    }
+
     def runPending(migrations: List[Migration]): List[Int32] \ {Db, DbError} = {
+        checkNoDuplicateVersions(migrations);
         ensureMigrationsTable();
         let appliedRows = Db.querySql("SELECT version FROM _weft_migrations");
         let appliedSet = List.foldLeft((acc, row) -> {

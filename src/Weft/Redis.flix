@@ -332,28 +332,51 @@ pub mod Weft.Redis {
                         case Err(e) =>
                             releaseOnce();
                             Err(e)
-                        case Ok(conn) =>
-                            let execRes = try {
+                        case Ok((conn, fromIdle)) =>
+                            let firstTry = try {
                                 execOnConn(c#respLimits, conn, args)
                             } catch {
                                 case ex: Throwable =>
                                     closeConn(conn);
                                     throw ex
                             };
+                            let isStaleDisconnect = errStr ->
+                                errStr == "Unexpected EOF reading RESP line" or
+                                String.startsWith({prefix = "Redis I/O error:"}, errStr);
+                            let (finalConn, execRes) = match firstTry {
+                                case Ok(v) => (conn, Ok(v))
+                                case Err(e) if fromIdle and isStaleDisconnect(e) =>
+                                    // Pooled keep-alive socket may have been closed remotely while idle;
+                                    // discard it and retry once on a freshly opened connection.
+                                    closeConn(conn);
+                                    match openRawConn(r#config) {
+                                        case Err(openErr) => (conn, Err(openErr))
+                                        case Ok(freshConn) =>
+                                            let retryRes = try {
+                                                execOnConn(c#respLimits, freshConn, args)
+                                            } catch {
+                                                case ex: Throwable =>
+                                                    closeConn(freshConn);
+                                                    throw ex
+                                            };
+                                            (freshConn, retryRes)
+                                    }
+                                case Err(e) => (conn, Err(e))
+                            };
                             match execRes {
                                 case Ok(respVal) =>
                                     if (r#closed.get()) {
-                                        closeConn(conn)
+                                        closeConn(finalConn)
                                     } else {
-                                        let _ = r#idle.offerFirst(conn);
-                                        if (r#closed.get() and r#idle.remove(conn))
-                                            closeConn(conn)
+                                        let _ = r#idle.offerFirst(finalConn);
+                                        if (r#closed.get() and r#idle.remove(finalConn))
+                                            closeConn(finalConn)
                                         else ()
                                     };
                                     releaseOnce();
                                     Ok(respVal)
                                 case Err(e) =>
-                                    closeConn(conn);
+                                    closeConn(finalConn);
                                     releaseOnce();
                                     Err(e)
                             }
@@ -514,14 +537,14 @@ pub mod Weft.Redis {
 
     // --- Internal Socket & Pool Helpers ---
 
-    def pollOrOpenConn(cfg: RedisConfig, idle: LinkedBlockingDeque[RedisConn]): Result[String, RedisConn] \ IO = {
+    def pollOrOpenConn(cfg: RedisConfig, idle: LinkedBlockingDeque[RedisConn]): Result[String, (RedisConn, Bool)] \ IO = {
         let entry = idle.pollFirst();
         if (Objects.isNull(entry)) {
-            openRawConn(cfg)
+            Result.map(c -> (c, false), openRawConn(cfg))
         } else {
             let RedisConn.RedisConn(sock, _, _) = entry;
             if (not sock.isClosed() and sock.isConnected())
-                Ok(entry)
+                Ok((entry, true))
             else {
                 closeConn(entry);
                 pollOrOpenConn(cfg, idle)

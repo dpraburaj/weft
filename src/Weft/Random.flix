@@ -114,14 +114,23 @@ pub mod Weft.Random {
             run {
                 f()
             } with handler Random {
-                def nextBytes(count, k) =
+                def nextBytes(count, k) = {
+                    let safeCount = Int32.max(0, count);
                     match Ref.get(queue) {
                         case next :: rest =>
                             Ref.put(rest, queue);
-                            k(next)
+                            let nLen = Vector.length(next);
+                            let sized = if (nLen == safeCount)
+                                next
+                            else if (nLen > safeCount)
+                                Vector.slice(start = 0, end = safeCount, next)
+                            else
+                                Vector.append(next, generateSplitMixBytes(safeCount - nLen, fallbackState));
+                            k(sized)
                         case Nil =>
-                            k(generateSplitMixBytes(Int32.max(0, count), fallbackState))
+                            k(generateSplitMixBytes(safeCount, fallbackState))
                     }
+                }
             }
         }
 

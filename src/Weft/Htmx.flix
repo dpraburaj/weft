@@ -140,18 +140,20 @@ pub mod Weft.Htmx {
     /// - Always appends `Vary: HX-Request`.
     ///
     pub def fragmentOrRedirect(partialView: View, fallbackUrl: String): Response \ Req = {
+        let safeUrl = View.sanitizeUrl(fallbackUrl);
         let res = if (wantsFragment())
             fragment(partialView)
         else
-            Response.seeOther(fallbackUrl);
+            Response.seeOther(safeUrl);
         Response.appendVary("HX-Request", res)
     }
 
     ///
     /// Client-side full-page redirect for HTMX callers (`200 OK` with `HX-Redirect: <url>`).
+    /// Sanitizes dangerous URI schemes (`javascript:`, `vbscript:`, `data:text/html`) to prevent DOM XSS.
     ///
     pub def redirect(url: String): Response =
-        Response.ok("") |> Response.withHeader("HX-Redirect", url)
+        Response.ok("") |> Response.withHeader("HX-Redirect", View.sanitizeUrl(url))
 
     ///
     /// Progressive-enhancement redirect that breaks out of partial HTMX targets cleanly:
@@ -160,15 +162,17 @@ pub mod Weft.Htmx {
     /// - Always appends `Vary: HX-Request`.
     ///
     pub def redirectOrSeeOther(url: String): Response \ Req = {
-        let res = if (isRequest()) redirect(url) else Response.seeOther(url);
+        let safeUrl = View.sanitizeUrl(url);
+        let res = if (isRequest()) redirect(safeUrl) else Response.seeOther(safeUrl);
         Response.appendVary("HX-Request", res)
     }
 
     ///
     /// Client-side AJAX navigation without full reload (`200 OK` with `HX-Location: <url>`).
+    /// Sanitizes dangerous URI schemes (`javascript:`, `vbscript:`, `data:text/html`) to prevent DOM XSS.
     ///
     pub def location(url: String): Response =
-        Response.ok("") |> Response.withHeader("HX-Location", url)
+        Response.ok("") |> Response.withHeader("HX-Location", View.sanitizeUrl(url))
 
     ///
     /// Instructs HTMX to perform a full client-side refresh of the current page (`HX-Refresh: true`).
@@ -216,11 +220,11 @@ pub mod Weft.Htmx {
 
     /// Pushes `url` onto the browser history stack (`HX-Push-Url: <url>`).
     pub def withPushUrl(url: String, res: Response): Response =
-        Response.withHeader("HX-Push-Url", url, res)
+        Response.withHeader("HX-Push-Url", View.sanitizeUrl(url), res)
 
     /// Replaces the current URL in the browser location bar (`HX-Replace-Url: <url>`).
     pub def withReplaceUrl(url: String, res: Response): Response =
-        Response.withHeader("HX-Replace-Url", url, res)
+        Response.withHeader("HX-Replace-Url", View.sanitizeUrl(url), res)
 
     // =========================================================================
     // Out-of-Band (`hx-swap-oob`) & CSRF View Helpers

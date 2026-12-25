@@ -188,25 +188,31 @@ pub mod Weft.Metrics {
                     k()
                 }
                 def setGauge(name, labels, value, k) = {
-                    updateNestedMapWithKey(name, formatLabelSet(labels), _ -> value, gauges);
+                    if (not Float64.isNan(value))
+                        updateNestedMapWithKey(name, formatLabelSet(labels), _ -> value, gauges)
+                    else ();
                     k()
                 }
                 def addGauge(name, labels, delta, k) = {
-                    updateNestedMapWithKey(name, formatLabelSet(labels), v -> Option.getWithDefault(0.0, v) + delta, gauges);
+                    if (not Float64.isNan(delta))
+                        updateNestedMapWithKey(name, formatLabelSet(labels), v -> Option.getWithDefault(0.0, v) + delta, gauges)
+                    else ();
                     k()
                 }
                 def observeHistogram(name, labels, value, buckets, k) = {
-                    let sortedBuckets = List.sort(buckets);
-                    updateNestedMapWithKey(name, formatHistogramLabelSet(labels), existingOpt -> {
-                        let (bCounts, sum, cnt) = match existingOpt {
-                            case Some(existing) => existing
-                            case None           => (List.map(b -> (b, 0i64), sortedBuckets), 0.0, 0i64)
-                        };
-                        let updatedBuckets = List.map(match (bound, c) ->
-                            if (value <= bound) (bound, c + 1i64) else (bound, c)
-                        , bCounts);
-                        (updatedBuckets, sum + value, cnt + 1i64)
-                    }, hists);
+                    if (not Float64.isNan(value)) {
+                        let sortedBuckets = List.sort(buckets);
+                        updateNestedMapWithKey(name, formatHistogramLabelSet(labels), existingOpt -> {
+                            let (bCounts, sum, cnt) = match existingOpt {
+                                case Some(existing) => existing
+                                case None           => (List.map(b -> (b, 0i64), sortedBuckets), 0.0, 0i64)
+                            };
+                            let updatedBuckets = List.map(match (bound, c) ->
+                                if (value <= bound) (bound, c + 1i64) else (bound, c)
+                            , bCounts);
+                            (updatedBuckets, sum + value, cnt + 1i64)
+                        }, hists)
+                    } else ();
                     k()
                 }
                 def renderPrometheus(k) = {
@@ -247,49 +253,67 @@ pub mod Weft.Metrics {
         } with handler Metrics {
             def incCounter(name, labels, delta, k) = {
                 if (not Float64.isNan(delta) and delta >= 0.0) {
-                    let inner = getOrCreate(countersMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                    match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new DoubleAdder()) {
-                        case Some(adder) => adder.add(delta)
-                        case None        => ()
-                    }
+                    let mName = sanitizeMetricName(name);
+                    if (countersMap.containsKey(mName) or seriesCount.get() < maxSeries) {
+                        let inner = getOrCreate(countersMap, mName, () -> new ConcurrentHashMap());
+                        match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new DoubleAdder()) {
+                            case Some(adder) => adder.add(delta)
+                            case None        => ()
+                        }
+                    } else ()
                 } else ();
                 k()
             }
             def setGauge(name, labels, value, k) = {
-                let inner = getOrCreate(gaugesMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0))) {
-                    case Some(atom) => atom.set(JDouble.doubleToRawLongBits(value))
-                    case None       => ()
-                };
+                if (not Float64.isNan(value)) {
+                    let mName = sanitizeMetricName(name);
+                    if (gaugesMap.containsKey(mName) or seriesCount.get() < maxSeries) {
+                        let inner = getOrCreate(gaugesMap, mName, () -> new ConcurrentHashMap());
+                        match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0))) {
+                            case Some(atom) => atom.set(JDouble.doubleToRawLongBits(value))
+                            case None       => ()
+                        }
+                    } else ()
+                } else ();
                 k()
             }
             def addGauge(name, labels, delta, k) = {
-                let inner = getOrCreate(gaugesMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0))) {
-                    case Some(atom) => casAddFloat64(atom, delta)
-                    case None       => ()
-                };
+                if (not Float64.isNan(delta)) {
+                    let mName = sanitizeMetricName(name);
+                    if (gaugesMap.containsKey(mName) or seriesCount.get() < maxSeries) {
+                        let inner = getOrCreate(gaugesMap, mName, () -> new ConcurrentHashMap());
+                        match getOrCreateBounded(maxSeries, seriesCount, inner, formatLabelSet(labels), () -> new AtomicLong(JDouble.doubleToRawLongBits(0.0))) {
+                            case Some(atom) => casAddFloat64(atom, delta)
+                            case None       => ()
+                        }
+                    } else ()
+                } else ();
                 k()
             }
             def observeHistogram(name, labels, value, buckets, k) = {
-                let inner = getOrCreate(histsMap, sanitizeMetricName(name), () -> new ConcurrentHashMap());
-                match getOrCreateBounded(maxSeries, seriesCount, inner, formatHistogramLabelSet(labels), () -> makeHistEntry(List.sort(buckets))) {
-                    case None => ()
-                    case Some(entry) =>
-                        let HistEntry.HistEntry(bounds, bAdders, sumAdder, countAdder) = entry;
-                        def incBuckets(idx: Int32, bs: List[Float64]): Unit \ IO = match bs {
-                            case Nil => ()
-                            case bound :: rest =>
-                                if (value <= bound) {
-                                    let adder = unsafe Read[Global] as IO { Array.get(idx, bAdders) };
-                                    adder.increment()
-                                } else ();
-                                incBuckets(idx + 1, rest)
-                        };
-                        incBuckets(0, bounds);
-                        sumAdder.add(value);
-                        countAdder.increment()
-                };
+                if (not Float64.isNan(value)) {
+                    let mName = sanitizeMetricName(name);
+                    if (histsMap.containsKey(mName) or seriesCount.get() < maxSeries) {
+                        let inner = getOrCreate(histsMap, mName, () -> new ConcurrentHashMap());
+                        match getOrCreateBounded(maxSeries, seriesCount, inner, formatHistogramLabelSet(labels), () -> makeHistEntry(List.sort(buckets))) {
+                            case None => ()
+                            case Some(entry) =>
+                                let HistEntry.HistEntry(bounds, bAdders, sumAdder, countAdder) = entry;
+                                def incBuckets(idx: Int32, bs: List[Float64]): Unit \ IO = match bs {
+                                    case Nil => ()
+                                    case bound :: rest =>
+                                        if (value <= bound) {
+                                            let adder = unsafe Read[Global] as IO { Array.get(idx, bAdders) };
+                                            adder.increment()
+                                        } else ();
+                                        incBuckets(idx + 1, rest)
+                                };
+                                incBuckets(0, bounds);
+                                sumAdder.add(value);
+                                countAdder.increment()
+                        }
+                    } else ()
+                } else ();
                 k()
             }
             def renderPrometheus(k) = {

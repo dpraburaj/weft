@@ -425,13 +425,14 @@ pub mod Weft.RateLimiter {
         };
         popExpired();
 
-        // 2. If still at capacity, probe up to 8 earliest-expiring live entries so we prefer
-        //    evicting an unblocked bucket before an actively blocked lockout bucket.
+        // 2. If still at capacity, scan the expiry heap to evict the earliest-expiring
+        //    UNBLOCKED bucket before ever evicting an active lockout bucket, preventing
+        //    dummy-lockout heap-prefix attacks from evicting a locked-out target account.
         if (buckets.size() >= maxEntries) {
             def probe(rem: Int32, deferredBlocked: List[JObject]): Unit \ IO = {
-                let top = heap.poll();
+                let top = if (rem <= 0) unchecked_cast(null as JObject) else heap.poll();
                 if (Objects.isNull(top)) {
-                    // Fallback: evict the earliest blocked entry if all candidates were blocked
+                    // Fallback: evict the earliest blocked entry only if NO unblocked entries were found
                     match List.reverse(deferredBlocked) {
                         case firstBlocked :: restBlocked =>
                             let (_, bKey): (Int64, String) = unchecked_cast(firstBlocked as (Int64, String));
@@ -443,12 +444,12 @@ pub mod Weft.RateLimiter {
                     let (resetMs, key): (Int64, String) = unchecked_cast(top as (Int64, String));
                     let curRaw = buckets.get(key);
                     if (Objects.isNull(curRaw)) {
-                        probe(rem, deferredBlocked)
+                        probe(rem - 1, deferredBlocked)
                     } else {
                         let (_, curReset, isBlocked): (Int32, Int64, Bool) = unchecked_cast(curRaw as (Int32, Int64, Bool));
                         if (curReset != resetMs) {
-                            probe(rem, deferredBlocked)
-                        } else if (not isBlocked or rem <= 0) {
+                            probe(rem - 1, deferredBlocked)
+                        } else if (not isBlocked) {
                             let _ = buckets.remove(key, curRaw);
                             List.forEach(item -> { let _ = heap.offer(item); () }, deferredBlocked)
                         } else {
@@ -457,7 +458,7 @@ pub mod Weft.RateLimiter {
                     }
                 }
             };
-            probe(8, Nil)
+            probe(heap.size() + 1, Nil)
         } else ()
     }
 

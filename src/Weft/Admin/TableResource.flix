@@ -28,6 +28,7 @@ pub mod Weft.Admin.TableResource {
     use Weft.Codec
     use Weft.Db
     use Weft.DbError
+    use Weft.DbError.Kind
     use Weft.Page
     use Weft.Row
     use Weft.Sql.Dialect
@@ -328,7 +329,9 @@ pub mod Weft.Admin.TableResource {
         let ba = Action.bulk("delete_selected", "Delete selected", ids -> {
             let deleted = List.foldLeft((acc, cid) -> {
                 let res = DbError.runToResult(() ->
-                    Db.execute("DELETE FROM ${tName} WHERE ${pkQ} = ?", idToSqlFn(cid) :: Nil)
+                    Db.transaction(() ->
+                        Db.execute("DELETE FROM ${tName} WHERE ${pkQ} = ?", idToSqlFn(cid) :: Nil)
+                    )
                 );
                 match res {
                     case Ok(n)  => acc + n
@@ -604,27 +607,48 @@ pub mod Weft.Admin.TableResource {
             }
         };
 
-        let createFn = (_actor, formVal) -> {
-            let res = DbError.runToResult(() -> {
-                if (r#autoIncPk) {
-                    let draft = (r#fromForm)(r#defaultId, formVal);
-                    let newId64 = TableCodec.insertRow(tc, draft) |> Insert.insertAndGetId;
-                    match (r#fromInsertedId)(newId64) {
-                        case Some(idVal) => Ok(idVal)
-                        case None        => Err("Failed to map inserted primary key")
+        let insertQuotedPairs = pairs ->
+            List.foldLeft(
+                (ins, pair) -> {
+                    let (cName, sqlVal) = pair;
+                    Insert.setExpr(Dialect.quoteIdent(cName), Expr.raw("?", sqlVal :: Nil), ins)
+                },
+                Insert.table(tableQuoted),
+                pairs
+            );
+
+        let createFn = (actor, formVal) -> {
+            let scopeOpt = resolveScope(actor);
+            let res = DbError.runToResult(() ->
+                Db.transaction(() -> {
+                    let createdRes = if (r#autoIncPk) {
+                        let draft = (r#fromForm)(r#defaultId, formVal);
+                        let newId64 = insertQuotedPairs(TableCodec.encodeNewPairs(tc, draft)) |> Insert.insertAndGetId;
+                        match (r#fromInsertedId)(newId64) {
+                            case Some(idVal) => Ok(idVal)
+                            case None        => Err("Failed to map inserted primary key")
+                        }
+                    } else {
+                        match r#pkFromForm {
+                            case Some(pkFn) =>
+                                let pkVal = pkFn(formVal);
+                                let fullRow = (r#fromForm)(pkVal, formVal);
+                                let _ = insertQuotedPairs(TableCodec.encodeAllPairs(tc, fullRow)) |> Insert.execute;
+                                Ok(pkVal)
+                            case None =>
+                                Err("Non-autoincrement TableResource missing pkFromForm")
+                        }
+                    };
+                    match createdRes {
+                        case Ok(idVal) if Option.nonEmpty(scopeOpt) =>
+                            if (Option.isEmpty(getFn(actor, idVal)))
+                                DbError.raise(Kind.ConstraintViolation, "Created ${r#singularTitle} is outside your authorized scope")
+                            else
+                                Ok(idVal)
+                        case other => other
                     }
-                } else {
-                    match r#pkFromForm {
-                        case Some(pkFn) =>
-                            let pkVal = pkFn(formVal);
-                            let fullRow = (r#fromForm)(pkVal, formVal);
-                            let _ = TableCodec.insertRowWithPk(tc, fullRow) |> Insert.execute;
-                            Ok(pkVal)
-                        case None =>
-                            Err("Non-autoincrement TableResource missing pkFromForm")
-                    }
-                }
-            });
+                })
+            );
             match res {
                 case Ok(Ok(idVal))   => Ok(idVal)
                 case Ok(Err(msg))    => Err(msg)
@@ -632,40 +656,61 @@ pub mod Weft.Admin.TableResource {
             }
         };
 
-        let updateFn = (_actor, pid, formVal, submittedVerOpt) -> {
-            let updatedRow = (r#fromForm)(pid, formVal);
-            let pairs = TableCodec.encodeNewPairs(tc, updatedRow)
-                |> List.filter(match (colName, _) -> colName != r#pkCol);
-            let res = DbError.runToResult(() -> {
-                let u0 = List.foldLeft(
-                    (acc, pair) -> {
-                        let (cName, sqlVal) = pair;
-                        Update.setExpr(cName, Expr.raw("?", sqlVal :: Nil), acc)
-                    },
-                    Update.table(TableCodec.name(tc)),
-                    pairs
+        let updateFn = (actor, pid, formVal, submittedVerOpt) ->
+            if (Option.nonEmpty(r#versionCol) and Option.isEmpty(submittedVerOpt)) {
+                Err("CONFLICT: This ${r#singularTitle} requires a version token. Please reload and retry.")
+            } else {
+                let scopeOpt = resolveScope(actor);
+                let updatedRow = (r#fromForm)(pid, formVal);
+                let pairs = TableCodec.encodeNewPairs(tc, updatedRow)
+                    |> List.filter(match (colName, _) -> colName != r#pkCol);
+                let res = DbError.runToResult(() ->
+                    Db.transaction(() -> {
+                        let u0 = List.foldLeft(
+                            (acc, pair) -> {
+                                let (cName, sqlVal) = pair;
+                                Update.setExpr(Dialect.quoteIdent(cName), Expr.raw("?", sqlVal :: Nil), acc)
+                            },
+                            Update.table(tableQuoted),
+                            pairs
+                        );
+                        let u1 = Update.whereRaw("${pkQ} = ?", (r#idToSql)(pid) :: Nil, u0);
+                        let uScoped = match scopeOpt {
+                            case Some((sf, sp)) => Update.whereRaw("(${sf})", sp, u1)
+                            case None           => u1
+                        };
+                        let u2 = match (r#versionCol, submittedVerOpt) {
+                            case (Some((vCol, _)), Some(sv)) if Set.memberOf(vCol, validCols) =>
+                                let qv = Dialect.quoteIdent(vCol);
+                                let vBind = bindTypedFilterValue(Map.get(vCol, colTypes), Db.dialect(), sv);
+                                Update.whereRaw("${qv} = ?", vBind :: Nil, uScoped)
+                            case _ => uScoped
+                        };
+                        let affected = Update.execute(u2);
+                        if (affected > 0 and Option.nonEmpty(scopeOpt) and Option.isEmpty(getFn(actor, pid)))
+                            DbError.raise(Kind.ConstraintViolation, "Updated ${r#singularTitle} cannot be moved outside your authorized scope")
+                        else
+                            affected
+                    })
                 );
-                let u1 = Update.whereRaw("${pkQ} = ?", (r#idToSql)(pid) :: Nil, u0);
-                let u2 = match (r#versionCol, submittedVerOpt) {
-                    case (Some((vCol, _)), Some(sv)) if Set.memberOf(vCol, validCols) =>
-                        let qv = Dialect.quoteIdent(vCol);
-                        let vBind = bindTypedFilterValue(Map.get(vCol, colTypes), Db.dialect(), sv);
-                        Update.whereRaw("${qv} = ?", vBind :: Nil, u1)
-                    case _ => u1
-                };
-                Update.execute(u2)
-            });
-            match res {
-                case Ok(0) if Option.nonEmpty(r#versionCol) =>
-                    Err("CONFLICT: This ${r#singularTitle} was updated by someone else. Please reload and retry.")
-                case Ok(_)           => Ok(())
-                case Err((_, dbMsg)) => Err("Database error: ${dbMsg}")
-            }
-        };
+                match res {
+                    case Ok(0) if Option.nonEmpty(r#versionCol) =>
+                        Err("CONFLICT: This ${r#singularTitle} was updated by someone else. Please reload and retry.")
+                    case Ok(0) if Option.nonEmpty(scopeOpt) =>
+                        Err("Not authorized to update this ${r#singularTitle}.")
+                    case Ok(_)           => Ok(())
+                    case Err((_, dbMsg)) => Err("Database error: ${dbMsg}")
+                }
+            };
 
-        let deleteFn = (_actor, pid) -> {
+        let deleteFn = (actor, pid) -> {
+            let scopeOpt = resolveScope(actor);
+            let (whereSql, params) = match scopeOpt {
+                case Some((sf, sp)) => ("WHERE ${pkQ} = ? AND (${sf})", (r#idToSql)(pid) :: sp)
+                case None           => ("WHERE ${pkQ} = ?", (r#idToSql)(pid) :: Nil)
+            };
             let res = DbError.runToResult(() ->
-                Db.execute("DELETE FROM ${tableQuoted} WHERE ${pkQ} = ?", (r#idToSql)(pid) :: Nil)
+                Db.execute("DELETE FROM ${tableQuoted} ${whereSql}", params)
             );
             match res {
                 case Ok(_)           => Ok(())

@@ -378,14 +378,23 @@ pub mod Weft.Sql.Expr {
             Expr.Expr("${ts} NOT IN (${placeholders})", List.append(tp, List.map(ToSql.toSql, vals)))
         }
 
+    def normalizeTupleRow(arity: Int32, row: List[SqlValue]): List[SqlValue] = {
+        let len = List.length(row);
+        if (len == arity) row
+        else if (len > arity) List.take(arity, row)
+        else List.append(row, List.repeat(arity - len, SqlValue.SqlNull))
+    }
+
     def tupleMembership(emptySql: String, kw: String, cols: List[String], rows: List[List[SqlValue]]): Expr =
         if (List.isEmpty(cols) or List.isEmpty(rows))
             Expr.Expr(emptySql, Nil)
         else {
+            let arity = List.length(cols);
+            let safeRows = List.map(normalizeTupleRow(arity), rows);
             let lhs = "(" + String.intercalate(", ", cols) + ")";
-            let rowPh = "(" + (List.repeat(List.length(cols), "?") |> String.intercalate(", ")) + ")";
-            let rhs = List.repeat(List.length(rows), rowPh) |> String.intercalate(", ");
-            Expr.Expr("${lhs} ${kw} (${rhs})", List.flatten(rows))
+            let rowPh = "(" + (List.repeat(arity, "?") |> String.intercalate(", ")) + ")";
+            let rhs = List.repeat(List.length(safeRows), rowPh) |> String.intercalate(", ");
+            Expr.Expr("${lhs} ${kw} (${rhs})", List.flatten(safeRows))
         }
 
     pub def tupleIn(cols: List[String], rows: List[List[SqlValue]]): Expr =

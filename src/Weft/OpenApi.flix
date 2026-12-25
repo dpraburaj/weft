@@ -127,6 +127,21 @@ pub mod Weft.OpenApi {
             security    = Nil
         })
 
+    ///
+    /// Creates an `Operation` with no pre-seeded `200 OK` response (used by `Endpoint.toOpenApi`
+    /// so `201`, `204`, and `3xx` endpoints only declare their actual response status codes).
+    ///
+    pub def emptyOperation(summary: String): Operation =
+        Operation.Operation({
+            summary     = summary,
+            description = None,
+            tags        = Nil,
+            params      = Nil,
+            requestBody = None,
+            responses   = Nil,
+            security    = Nil
+        })
+
     pub def withOpDescription(desc: String, op: Operation): Operation =
         let Operation.Operation(r) = op;
         Operation.Operation({ description = Some(desc) | r })

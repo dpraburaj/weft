@@ -385,14 +385,18 @@ pub mod Weft.OAuth2 {
                     case Err(e) => Err("OIDC ID token verification failed: ${e}")
                     case Ok(claims) =>
                         let payload = Jwt.rawJson(claims);
-                        let azpOk = match FromJson.getAtKey("aud", payload) {
-                            case Ok(JArray(auds)) if Vector.length(auds) > 1 =>
-                                Result.toOption(FromJson.decodeAtKey("azp", payload)) == Some(c#clientId)
-                            case _ =>
-                                true
+                        let isMultiAud = match FromJson.getAtKey("aud", payload) {
+                            case Ok(JArray(auds)) => Vector.length(auds) > 1
+                            case _                => false
+                        };
+                        let azpOk = match FromJson.getAtKey("azp", payload) {
+                            case Ok(azpJson) =>
+                                (FromJson.fromJson(azpJson): Result[_, String]) == Ok(c#clientId)
+                            case Err(_) =>
+                                not isMultiAud
                         };
                         if (not azpOk)
-                            Err("OIDC ID token verification failed: 'azp' claim must match client_id for multi-audience tokens")
+                            Err("OIDC ID token verification failed: 'azp' claim must match client_id")
                         else
                             match expectedNonceOpt {
                                 case None => Ok(claims)

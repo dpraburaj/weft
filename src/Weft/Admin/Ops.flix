@@ -86,25 +86,40 @@ pub mod Weft.Admin.Ops {
         let getFn = (_actor, id) -> JobStore.findJob(id);
 
         let retryAction = Action.make("retry", "Retry Now", j -> {
-            let now = Clock.now();
-            JobStore.markRetry(Job.id(j), now, "Manually requeued via Admin Console", now);
-            ActionOutcome.OkMessage("Job #${Job.id(j)} (${Job.kind(j)}) requeued for immediate execution.")
+            if (Job.status(j) == JobStatus.Dead or Job.status(j) == JobStatus.Pending) {
+                let now = Clock.now();
+                JobStore.markRetry(Job.id(j), now, "Manually requeued via Admin Console", now);
+                ActionOutcome.OkMessage("Job #${Job.id(j)} (${Job.kind(j)}) requeued for immediate execution.")
+            } else {
+                ActionOutcome.ErrMessage("Only Pending or Dead jobs can be retried (current status: ${Job.status(j)}).")
+            }
         })
             |> Action.withTone(Tone.Primary)
             |> Action.visibleWhen(j -> Job.status(j) == JobStatus.Dead or Job.status(j) == JobStatus.Pending);
 
         let markDeadAction = Action.confirm("mark_dead", "Mark Dead", "Move this job to dead-letter?", j -> {
-            let now = Clock.now();
-            JobStore.markDead(Job.id(j), "Marked dead via Admin Console", now);
-            ActionOutcome.OkMessage("Job #${Job.id(j)} moved to dead-letter.")
+            if (Job.status(j) == JobStatus.Pending or Job.status(j) == JobStatus.Running) {
+                let now = Clock.now();
+                JobStore.markDead(Job.id(j), "Marked dead via Admin Console", now);
+                ActionOutcome.OkMessage("Job #${Job.id(j)} moved to dead-letter.")
+            } else {
+                ActionOutcome.ErrMessage("Only Pending or Running jobs can be marked dead (current status: ${Job.status(j)}).")
+            }
         })
             |> Action.withTone(Tone.Danger)
             |> Action.visibleWhen(j -> Job.status(j) == JobStatus.Pending or Job.status(j) == JobStatus.Running);
 
         let bulkRetry = Action.bulk("retry_selected", "Retry Selected", ids -> {
             let now = Clock.now();
-            List.forEach(jid -> JobStore.markRetry(jid, now, "Bulk requeued via Admin Console", now), ids);
-            ActionOutcome.OkMessage("Requeued ${List.length(ids)} job(s).")
+            let count = List.foldLeft((acc, jid) -> {
+                match JobStore.findJob(jid) {
+                    case Some(j) if Job.status(j) == JobStatus.Dead or Job.status(j) == JobStatus.Pending =>
+                        JobStore.markRetry(jid, now, "Bulk requeued via Admin Console", now);
+                        acc + 1
+                    case _ => acc
+                }
+            }, 0, ids);
+            ActionOutcome.OkMessage("Requeued ${count} eligible job(s).")
         }) |> Action.bulkWithTone(Tone.Primary);
 
         let res: Resource[Int64, Job, Unit, {JobStore, Clock}] =

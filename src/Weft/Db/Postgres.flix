@@ -410,6 +410,10 @@ pub mod Weft.Db.Postgres {
                 ()
             } else ();
             let _ = props.setProperty("connectTimeout", "${c#connectTimeoutSec}");
+            if (not String.contains({substr = "stringtype="}, String.toLowerCase(c#jdbcUrl))) {
+                let _ = props.setProperty("stringtype", "unspecified");
+                ()
+            } else ();
             match c#sslMode {
                 case Some(mode) =>
                     let _ = props.setProperty("sslmode", mode);

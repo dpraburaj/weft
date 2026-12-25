@@ -156,25 +156,46 @@ pub mod Weft.Internal.SafeFs {
                 case Ok(root) =>
                     region rc {
                         let linkOpts: Array[LinkOption, rc] = Array#{} @ rc;
+                        let noFollow: Array[LinkOption, rc] = Array#{LinkOption.NOFOLLOW_LINKS} @ rc;
                         try {
                             let target = root.resolve(cleanRel).normalize();
                             if (not target.startsWith(root))
                                 Err("Path escapes storage root: '${cleanRel}'")
                             else {
+                                // Walk up to the deepest existing ancestor BEFORE creating any directories
+                                // so an intermediate symlink inside `root` cannot cause `createDirectories`
+                                // to create directories outside `root`.
+                                def existingAncestorOk(p: Path): Bool \ IO =
+                                    if (Objects.isNull(p))
+                                        true
+                                    else if (Files.exists(p, noFollow) or Files.isSymbolicLink(p))
+                                        if (Files.isSymbolicLink(p))
+                                            Files.exists(p, linkOpts) and p.toRealPath(linkOpts).startsWith(root)
+                                        else
+                                            p.toRealPath(linkOpts).startsWith(root)
+                                    else
+                                        existingAncestorOk(p.getParent());
+
                                 let parent = target.getParent();
-                                let parentOk = if (Objects.isNull(parent)) {
-                                    true
-                                } else {
-                                    let _ = Files.createDirectories(parent);
-                                    let realParent = parent.toRealPath(linkOpts);
-                                    realParent.startsWith(root)
-                                };
-                                if (not parentOk)
+                                if (not existingAncestorOk(parent))
                                     Err("Parent directory symlink escapes storage root: '${cleanRel}'")
-                                else if (Files.exists(target, linkOpts) and not target.toRealPath(linkOpts).startsWith(root))
+                                else if (Files.isSymbolicLink(target) and (not Files.exists(target, linkOpts) or not target.toRealPath(linkOpts).startsWith(root)))
                                     Err("Target symlink escapes storage root: '${cleanRel}'")
-                                else
-                                    Ok((root, target))
+                                else {
+                                    let parentOk = if (Objects.isNull(parent)) {
+                                        true
+                                    } else {
+                                        let _ = Files.createDirectories(parent);
+                                        let realParent = parent.toRealPath(linkOpts);
+                                        realParent.startsWith(root)
+                                    };
+                                    if (not parentOk)
+                                        Err("Parent directory symlink escapes storage root: '${cleanRel}'")
+                                    else if (Files.exists(target, linkOpts) and not target.toRealPath(linkOpts).startsWith(root))
+                                        Err("Target symlink escapes storage root: '${cleanRel}'")
+                                    else
+                                        Ok((root, target))
+                                }
                             }
                         } catch {
                             case ex: Exception =>
