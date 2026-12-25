@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Guides | Weft</title>
+  <meta name="description" content="A structured 9-guide handbook in 3 parts for building, verifying, scaling, and operating Flix web apps with Weft v0.33.0.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <h1>Guides</h1>
+    <p class="lead">
+      A 9-guide progression split into three parts: <strong>Build</strong>, <strong>Verify</strong>, and <strong>Scale &amp; Ship</strong>. Read <strong>01 → 09</strong> in order or jump directly to the chapter you need.
+    </p>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part I · Build</span>
+        <h2>Core Application</h2>
+      </div>
+      <p class="guide-part-desc">Shape routes, HTML views, forms, relational persistence, and compile-time access control.</p>
+      <div class="guide-list">
+        <a class="guide-row" href="guide-routing-views.html">
+          <span class="guide-num">01</span>
+          <div>
+            <h3>Routing, Views &amp; Forms</h3>
+            <p>Effect-accumulating <code>Router</code>, <code>Req</code>/<code>Res</code>, typed <code>Endpoint</code> + <code>Codec</code> (JSON &amp; OpenAPI 3.1), XSS-safe <code>Weft.View</code> SSR, <code>Htmx</code> progressive enhancement, <code>FormView</code> inline 422 validation, and middleware ordering.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="guide-database.html">
+          <span class="guide-num">02</span>
+          <div>
+            <h3>Database, SQL &amp; Migrations</h3>
+            <p>SQLite WAL read pools and pooled PostgreSQL, <code>Db.dialect()</code>, nested savepoint transactions, single-definition <code>TableCodec</code>, typed <code>Weft.Sql.*</code> queries, reversible checksummed migrations, and live schema drift checks.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="guide-auth.html">
+          <span class="guide-num">03</span>
+          <div>
+            <h3>Auth, Sessions, CSRF &amp; Security</h3>
+            <p>Protect the routes and forms from Guides 01–02 with <code>Auth</code>/<code>OptionalAuth</code>/RBAC, rotating signed cookie sessions, CSRF + HTMX, JWT/JWKS, OAuth2 PKCE, CORS, CIDR rate limiting, PBKDF2, and webhook HMACs.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part II · Verify</span>
+        <h2>Testing &amp; Living Specifications</h2>
+      </div>
+      <p class="guide-part-desc">Verify your application from fast zero-IO unit tests up to real PostgreSQL E2E suites, living specs, and generative contract fuzzing.</p>
+      <div class="guide-list">
+        <a class="guide-row" href="guide-testing-pure.html">
+          <span class="guide-num">04</span>
+          <div>
+            <h3>Unit, HTTP &amp; Pure Effect Testing</h3>
+            <p>Choosing the right test layer, stateless <code>TestClient</code> and stateful <code>TestSession</code> (cookies, redirects, auto-CSRF, HTMX), <code>TestAssert</code>, one-call <code>TestEffects.runWebInfra</code>, recording edge handlers, and manual virtual clocks.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="guide-testing-db.html">
+          <span class="guide-num">05</span>
+          <div>
+            <h3>Database &amp; Real-Backend E2E Testing</h3>
+            <p>SQLite in-memory &amp; WAL pools, zero-Docker PostgreSQL rollback sessions (&lt;2ms) vs. template DBs, dual-mode (<code>make</code>) vs. real-only (<code>makeReal</code>) <code>BehaviorRunner</code>, Pure ↔ Real parity, outbox draining, and strict schema drift checks.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="guide-testing-behaviors.html">
+          <span class="guide-num">06</span>
+          <div>
+            <h3>Living Behaviors &amp; Contract Fuzzing</h3>
+            <p>Recording user journeys with <code>Behavior.action</code> and <code>Behavior.verify</code>, authoring rules for crisp specs, mounting <code>BehaviorUi</code> (<code>/_behaviors</code> &amp; <code>/_docs/swagger</code>), <code>ContractFuzz</code> boundary/codec sweeps, and suite layout.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part III · Scale &amp; Ship</span>
+        <h2>Async Work, Backoffice &amp; Production</h2>
+      </div>
+      <p class="guide-part-desc">Extend your verified app with reliable background jobs, an internal admin console, and zero-downtime production operations.</p>
+      <div class="guide-list">
+        <a class="guide-row" href="guide-jobs.html">
+          <span class="guide-num">07</span>
+          <div>
+            <h3>Background Jobs, Outbox &amp; Scheduling</h3>
+            <p>Transactional outbox inside <code>Db.transactionHttp</code>, effect-polymorphic <code>JobWorker</code> retries &amp; stale-lease recovery, queued emails (<code>Mailer.queue</code>), interval &amp; UTC cron <code>Scheduler</code>, and clock-driven/real-DB outbox testing.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="guide-admin.html">
+          <span class="guide-num">08</span>
+          <div>
+            <h3>Admin Console (<code>Weft.Admin</code>)</h3>
+            <p>Reuse your <code>TableCodec</code>, <code>Codec</code>, <code>Auth</code>, and job queues to generate CRUD, search, facets, FK autocomplete, HTMX inlines, typed action modals, optimistic locking, diff audit trails, and Ops panels.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="guide-production.html">
+          <span class="guide-num">09</span>
+          <div>
+            <h3>Production Deployment &amp; Observability</h3>
+            <p><code>Env</code> + <code>Validate</code> startup checks, hardened <code>ServerConfig</code> &amp; hot-reloading PEM TLS, reverse proxies, graceful shutdown &amp; drain probes, structured JSON logs, Prometheus metrics, W3C tracing, and startup pool reuse.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <h2>API Reference (<code>flix doc</code>)</h2>
+    <p>
+      Every public module and function in Weft includes doc comments. Generate and browse the full API reference locally for your exact version:
+    </p>
+    <div class="code-card">
+      <div class="code-bar"><span>Terminal</span></div>
+      <pre><code>flix doc
+open build/doc/index.html</code></pre>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

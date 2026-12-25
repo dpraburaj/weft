@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>06 · Living Behaviors &amp; Contract Fuzzing | Weft Guides</title>
+  <meta name="description" content="Turn your Weft E2E tests into living product specifications at /_behaviors, sweep every Codec and Endpoint with deterministic ContractFuzz boundary fuzzing, and serve Swagger UI.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part II · Verify · Guide 06 of 09</span>
+    <h1>Living Behaviors &amp; Contract Fuzzing</h1>
+    <p class="lead">
+      Hand-written Gherkin specs and YAML API docs rot the week after launch. In Weft, your dual-mode E2E tests publish browsable user stories at <code>/_behaviors</code>, while your <code>Endpoint</code> definitions drive deterministic boundary fuzzing via <code>ContractFuzz</code>.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-api">1. Stateful Bearer-protected API</a></li>
+          <li><a href="#step-record">2. Recording Living Behaviors</a></li>
+          <li><a href="#step-fuzz">3. Automated ContractFuzz sweeps</a></li>
+          <li><a href="#step-portal">4. Serving /_behaviors &amp; Swagger</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a class="current" href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-api" style="margin-top:0;border-top:none;padding-top:0;">1. Build a stateful Bearer-protected API</h2>
+        <p>
+          Let's give our Notes API a real <code>NoteStore</code> (with both pure and SQLite handlers) plus two routes behind <code>Auth.bearer</code>: a typed <code>POST /api/notes</code> endpoint and a <code>GET /api/notes/:id</code> lookup.
+        </p>
+        <p>
+          Pay attention to <code>Endpoint.bearerAuth</code> on <code>createNoteEp()</code>—it does two things automatically:
+        </p>
+        <ol>
+          <li>Adds a Bearer security requirement to the generated OpenAPI 3.1 spec (so Swagger UI renders an <em>Authorize</em> button).</li>
+          <li>Marks the endpoint as protected so <code>ContractFuzz</code> (Step 3) automatically tests that unauthenticated callers are rejected!</li>
+        </ol>
+        <div class="code-card">
+          <div class="code-bar"><span>Bearer-protected Endpoint &amp; Router</span></div>
+          <pre><code class="language-flix">def createNoteEp(): Endpoint[CreateNote, NoteOut] =
+    Endpoint.post("/api/notes")
+        |> Endpoint.summary("Create a note")
+        |> Endpoint.tag("Notes")
+        |> Endpoint.bearerAuth
+        |> Endpoint.jsonBody(createNoteCodec())
+        |> Endpoint.jsonResponse(Status.created(), noteOutCodec())
+
+def buildRouter(): Router[{Req, Res, HttpError, ValidationError, NoteStore}] = {
+    let verifyToken = tok ->
+        if (tok == "secret-token") Some(Auth.makePrincipal("1", "Ada", "writer" :: Nil))
+        else None;
+
+    let protectedApi = Router.empty()
+        |> Router.implement(createNoteEp(), input -> NoteStore.create(input#title))
+        |> Router.get("/api/notes/:id", showNote)
+        |> Router.withMiddleware(Auth.bearer(verifyToken));
+
+    Router.empty()
+        |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
+        |> Router.merge(protectedApi)
+}</code></pre>
+        </div>
+
+        <h2 id="step-record">2. Turn an E2E test into a Living Behavior</h2>
+        <p>
+          In <a href="guide-testing-db.html">Guide 05</a> we ran scenarios with <code>BehaviorRunner.execute</code>. Swap <code>execute</code> for <code>BehaviorRunner.record(area, persona, title, scenario)</code> and group coherent steps inside <code>Behavior.action("...", () -&gt; ...)</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Recording a dual-mode (Pure + SQLite) behavior</span></div>
+          <pre><code class="language-flix">@Test
+pub def testCreateAndReadNoteBehavior(): Unit \ {IO, Assert} =
+    runner() |> BehaviorRunner.record(
+        "Notes", "Writer", "Authenticated writer creates and reads a note via JSON API",
+        (_ctx, app) -> region rc {
+            let api = TestSession.make(rc) |> TestSession.withBearer("secret-token");
+
+            Behavior.action("Create a note and read it back by ID", () -> {
+                let created = TestSession.postJson(
+                    "/api/notes",
+                    JObject(Map#{"title" => JString("Ship living specs")}),
+                    app,
+                    api
+                );
+                TestAssert.created(created);
+                TestAssert.jsonPathEq("title", JString("Ship living specs"), created);
+
+                let fetched = TestSession.get("/api/notes/1", app, api);
+                TestAssert.ok(fetched);
+                TestAssert.jsonPathEq("title", JString("Ship living specs"), fetched)
+            });
+
+            Behavior.action("Reject blank note titles with 422 validation errors", () -> {
+                let bad = TestSession.postJson(
+                    "/api/notes",
+                    JObject(Map#{"title" => JString("")}),
+                    app,
+                    api
+                );
+                TestAssert.unprocessable(bad);
+                Behavior.verify(
+                    "Validation response names the invalid title field",
+                    String.contains({substr = "title"}, Response.body(bad))
+                )
+            })
+        }
+    )</code></pre>
+        </div>
+        <p>
+          How does Weft capture every assertion inside <code>Behavior.action</code> without global mutable test state? By lexically handling Flix's <code>Assert</code> effect around your scenario—so tests remain 100% isolated and safe to run in parallel! After both Pure and SQLite passes succeed, Weft writes a JSON artifact under <code>build/behaviors/</code> containing the area, persona, timing for both backends, verified assertions, and collapsible HTTP traces.
+        </p>
+        <div class="callout">
+          <strong>Two authoring habits that keep <code>/_behaviors</code> readable for Product &amp; QA:</strong><br>
+          1. <em>One coherent outcome per <code>Behavior.action</code></em>—notice how the <code>201 Created</code> happy path and the <code>422</code> rejection live in separate action blocks so a single step never lists contradictory HTTP status checks.<br>
+          2. <em>One user journey per <code>BehaviorRunner.record</code></em>—if your title joins two unrelated screens with "and", split it into two focused tests.
+        </div>
+
+        <h2 id="step-fuzz">3. Fuzz every <code>Codec</code> and <code>Endpoint</code> with <code>ContractFuzz</code></h2>
+        <p>
+          Hand-written E2E tests cover the user stories you thought of; <code>Weft.ContractFuzz</code> covers the edge cases you forgot. Add one zero-<code>IO</code> contract test to sweep every codec and endpoint on your router:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Deterministic Codec law &amp; Endpoint boundary sweep</span></div>
+          <pre><code class="language-flix">@Test
+pub def testContractsAndCodecs(): Unit \ Assert = {
+    ContractFuzz.assertCodecLawful(42i64, 25, createNoteCodec());
+    ContractFuzz.assertCodecLawful(42i64, 25, noteOutCodec());
+
+    let router = buildRouter();
+    let _ = runNoteStorePure(() -> {
+        let app = req ->
+            run { buildApp()(req) }
+                with TestEffects.runSilentLogger
+                with TestEffects.runFixedClock(1735689600000i64);
+
+        let cfg = ContractFuzz.defaultConfig()
+            |> ContractFuzz.withSeed(42i64)
+            |> ContractFuzz.withSamples(10)
+            |> ContractFuzz.withBearer("secret-token");
+
+        ContractFuzz.assertContracts(cfg, app, router)
+    });
+    ()
+}</code></pre>
+        </div>
+        <p>
+          Here is what those calls actually verify:
+        </p>
+        <ul>
+          <li><strong><code>assertCodecLawful(seed, samples, codec)</code>:</strong> Checks that <code>Codec.example(codec)</code> decodes cleanly, 25 seeded generated values round-trip without loss (<code>decode(encode(x)) == Ok(x)</code>), and every synthesized invalid payload is rejected.</li>
+          <li><strong><code>assertContracts(cfg, app, router)</code>:</strong> Walks every <code>Endpoint</code> registered on <code>router</code> and checks three invariants: (1) endpoints marked <code>bearerAuth</code> reject anonymous requests with <code>401</code>/<code>403</code>, (2) malformed JSON and constraint-violating payloads (like <code>{"title": ""}</code>) return <code>400</code> or <code>422</code>, and (3) seeded valid payloads never trigger a <code>5xx</code> crash and return bodies that decode against the endpoint's declared response <code>Codec</code>.</li>
+        </ul>
+
+        <h2 id="step-portal">4. Mount <code>/_behaviors</code> &amp; <code>/_docs/swagger</code> in <code>src/Main.flix</code></h2>
+        <p>
+          Once <code>flix test</code> populates <code>build/behaviors/</code>, wrap your application's <code>App[IO]</code> in <code>src/Main.flix</code> with <code>BehaviorUi.serve</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>src/Main.flix — mounting the portal &amp; Swagger UI</span></div>
+          <pre><code class="language-flix">let portal = BehaviorUi.make("Notes API", "1.0.0")
+    |> BehaviorUi.withRouter(appRouter)
+    |> BehaviorUi.withNavLink("Health", "/health")
+    |> BehaviorUi.withStepHumanizer((method, path) ->
+        if (method == "POST" and path == "/api/notes") Some("Create a note via JSON API")
+        else None
+    );
+// Optional in staging/prod: |> BehaviorUi.withBearerToken(opsToken)
+
+let ioApp = BehaviorUi.serve(portal, baseIoApp);</code></pre>
+        </div>
+        <p>
+          That single wrapper exposes four synchronized views from your latest test run and live router:
+        </p>
+        <ul>
+          <li><code>/_behaviors</code> — searchable HTML dashboard grouped by area and persona, showing Pure + Real timings, assertions, and raw HTTP traces.</li>
+          <li><code>/_behaviors/spec.md</code> &amp; <code>/_behaviors/spec.json</code> — Markdown and JSON exports for PR descriptions or release gates (also available offline via <code>./bin/weft spec</code>).</li>
+          <li><code>/_docs/swagger</code> — interactive Swagger UI built directly from <code>BehaviorUi.withRouter(appRouter)</code>.</li>
+        </ul>
+
+        <h2 id="full-example">Complete runnable <code>test/TestBehaviors.flix</code></h2>
+        <p>
+          Expand below to copy the complete dual-mode behavior + contract-fuzzing test suite into <code>test/TestBehaviors.flix</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>test/TestBehaviors.flix · Complete runnable Living Behavior &amp; ContractFuzz suite</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>test/TestBehaviors.flix</span></div>
+            <pre><code class="language-flix">mod TestBehaviors {
+    use Time.Clock
+    use Util.Json
+    use Util.Json.Json.{JObject, JString}
+    use weft::Weft.App
+    use weft::Weft.Auth
+    use weft::Weft.Behavior
+    use weft::Weft.BehaviorRunner
+    use weft::Weft.BehaviorRunner.{Backend, DualRunner, RunContext}
+    use weft::Weft.Codec
+    use weft::Weft.ContractFuzz
+    use weft::Weft.Db
+    use weft::Weft.Db.Sqlite
+    use weft::Weft.DbError
+    use weft::Weft.DbTest
+    use weft::Weft.Endpoint
+    use weft::Weft.HttpError
+    use weft::Weft.Middleware
+    use weft::Weft.Req
+    use weft::Weft.Res
+    use weft::Weft.Response
+    use weft::Weft.Router
+    use weft::Weft.Sql.Col
+    use weft::Weft.Sql.Dialect
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Schema
+    use weft::Weft.Sql.TableCodec
+    use weft::Weft.Status
+    use weft::Weft.TestAssert
+    use weft::Weft.TestEffects
+    use weft::Weft.TestSession
+    use weft::Weft.ValidationError
+
+    type alias CreateNote = { title = String }
+    type alias NoteOut    = { id = Int64, title = String }
+
+    pub eff NoteStore {
+        def create(title: String): NoteOut
+        def find(id: Int64): Option[NoteOut]
+    }
+
+    def createNoteCodec(): Codec[CreateNote] =
+        Codec.obj("CreateNote", title -> { title = title })
+            |> Codec.reqField("title", r -> r#title, Codec.nonEmptyString())
+            |> Codec.finish
+
+    def noteOutCodec(): Codec[NoteOut] =
+        Codec.obj("NoteOut", id -> title -> { id = id, title = title })
+            |> Codec.reqField("id", r -> r#id, Codec.int64())
+            |> Codec.reqField("title", r -> r#title, Codec.nonEmptyString())
+            |> Codec.finish
+
+    def noteTableCodec(): TableCodec[NoteOut] =
+        TableCodec.make("notes", id -> title -> { id = id, title = title })
+            |> TableCodec.id64("id", n -> n#id)
+            |> TableCodec.textField("title", n -> n#title)
+            |> TableCodec.finish
+
+    def createNoteEp(): Endpoint[CreateNote, NoteOut] =
+        Endpoint.post("/api/notes")
+            |> Endpoint.summary("Create a note")
+            |> Endpoint.tag("Notes")
+            |> Endpoint.bearerAuth
+            |> Endpoint.jsonBody(createNoteCodec())
+            |> Endpoint.jsonResponse(Status.created(), noteOutCodec())
+
+    def showNote(): Json \ {Req, HttpError, NoteStore} = {
+        let id = Req.requireInt64Param("id");
+        let note = NoteStore.find(id) |> HttpError.orNotFound("Note #${id} not found");
+        Codec.encode(noteOutCodec(), note)
+    }
+
+    def buildRouter(): Router[{Req, Res, HttpError, ValidationError, NoteStore}] = {
+        let verifyToken = tok ->
+            if (tok == "secret-token") Some(Auth.makePrincipal("1", "Ada", "writer" :: Nil))
+            else None;
+
+        let protectedApi = Router.empty()
+            |> Router.implement(createNoteEp(), input -> NoteStore.create(input#title))
+            |> Router.get("/api/notes/:id", showNote)
+            |> Router.withMiddleware(Auth.bearer(verifyToken));
+
+        Router.empty()
+            |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
+            |> Router.merge(protectedApi)
+    }
+
+    def buildApp(): App[{NoteStore, Logger, Clock}] =
+        buildRouter()
+            |> Router.toApp
+            |> Middleware.validationErrorJson
+            |> Middleware.errorJson
+            |> Middleware.requestLogger
+
+    def runNoteStorePure(f: Unit -> a \ ef): a \ (ef - NoteStore) = region rc {
+        let nextId = Ref.fresh(rc, 1i64);
+        let items = Ref.fresh(rc, Nil);
+        run { f() } with handler NoteStore {
+            def create(title, k) = {
+                let id = Ref.get(nextId);
+                Ref.put(id + 1i64, nextId);
+                let note = { id = id, title = title };
+                Ref.transform(xs -> note :: xs, items);
+                k(note)
+            }
+            def find(id, k) = k(List.find(n -> n#id == id, Ref.get(items)))
+        }
+    }
+
+    def runNoteStoreDb(f: Unit -> a \ ef): a \ (ef - NoteStore) + {Db, DbError} =
+        run { f() } with handler NoteStore {
+            def create(title, k) = {
+                let id = TableCodec.insertRow(noteTableCodec(), { id = 0i64, title = title }) |> Insert.insertAndGetId;
+                k({ id = id, title = title })
+            }
+            def find(id, k) = k(TableCodec.findBy(noteTableCodec(), Col.int64("id"), id))
+        }
+
+    def runner(): DualRunner = {
+        let fixedNowMs = 1735689600000i64;
+        let app = buildApp();
+        let migs = Schema.toMigration(1, "create_notes", Dialect.Sqlite, TableCodec.toTableDef(noteTableCodec()) :: Nil, Nil) :: Nil;
+        BehaviorRunner.make(
+            sc -> BehaviorRunner.bridgePureApp(
+                serve -> TestEffects.runWebInfra(fixedNowMs, 42i64, Map.empty(), () ->
+                    runNoteStorePure(() -> serve(app))
+                ),
+                fixedNowMs,
+                sc
+            ),
+            sc -> DbTest.withMigratedSqlite(migs, db -> {
+                let ioApp: App[IO] = req ->
+                    run { app(req) }
+                        with runNoteStoreDb
+                        with Sqlite.runWith(db)
+                        with DbError.runToHttpErrorSafe
+                        with HttpError.runAsJson
+                        with TestEffects.runSilentLogger
+                        with TestEffects.runFixedClock(fixedNowMs);
+                let ctx: RunContext = { backend = Backend.Real, nowMs = fixedNowMs };
+                sc(ctx, ioApp)
+            })
+        )
+    }
+
+    @Test
+    pub def testCreateAndReadNoteBehavior(): Unit \ {IO, Assert} =
+        runner() |> BehaviorRunner.record(
+            "Notes", "Writer", "Authenticated writer creates and reads a note via JSON API",
+            (_ctx, app) -> region rc {
+                let api = TestSession.make(rc) |> TestSession.withBearer("secret-token");
+
+                Behavior.action("Create a note and read it back by ID", () -> {
+                    let created = TestSession.postJson(
+                        "/api/notes",
+                        JObject(Map#{"title" => JString("Ship living specs")}),
+                        app,
+                        api
+                    );
+                    TestAssert.created(created);
+                    TestAssert.jsonPathEq("title", JString("Ship living specs"), created);
+
+                    let fetched = TestSession.get("/api/notes/1", app, api);
+                    TestAssert.ok(fetched);
+                    TestAssert.jsonPathEq("title", JString("Ship living specs"), fetched)
+                });
+
+                Behavior.action("Reject blank note titles with 422 validation errors", () -> {
+                    let bad = TestSession.postJson(
+                        "/api/notes",
+                        JObject(Map#{"title" => JString("")}),
+                        app,
+                        api
+                    );
+                    TestAssert.unprocessable(bad);
+                    Behavior.verify(
+                        "Validation response names the invalid title field",
+                        String.contains({substr = "title"}, Response.body(bad))
+                    )
+                })
+            }
+        )
+
+    @Test
+    pub def testContractsAndCodecs(): Unit \ Assert = {
+        ContractFuzz.assertCodecLawful(42i64, 25, createNoteCodec());
+        ContractFuzz.assertCodecLawful(42i64, 25, noteOutCodec());
+
+        let router = buildRouter();
+        let _ = runNoteStorePure(() -> {
+            let app = req ->
+                run { buildApp()(req) }
+                    with TestEffects.runSilentLogger
+                    with TestEffects.runFixedClock(1735689600000i64);
+
+            let cfg = ContractFuzz.defaultConfig()
+                |> ContractFuzz.withSeed(42i64)
+                |> ContractFuzz.withSamples(10)
+                |> ContractFuzz.withBearer("secret-token");
+
+            ContractFuzz.assertContracts(cfg, app, router)
+        });
+        ()
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>rm -rf build/behaviors &amp;&amp; flix test
+ls -la build/behaviors</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-testing-db.html">
+            <small>← Previous · Guide 05</small>
+            <span>Database &amp; Real-Backend E2E Testing</span>
+          </a>
+          <a class="pager-next" href="guide-jobs.html">
+            <small>Next · Part III · Guide 07 →</small>
+            <span>Background Jobs, Outbox &amp; Scheduling</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

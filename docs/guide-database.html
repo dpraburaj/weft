@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>02 · Database, SQL &amp; Migrations | Weft Guides</title>
+  <meta name="description" content="Persist data cleanly across SQLite WAL and pooled PostgreSQL: TableCodec, dialect-aware Schema migrations, savepoint transactions, safe error mapping, and strict two-way schema drift verification.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part I · Build · Guide 02 of 09</span>
+    <h1>Database, SQL &amp; Migrations</h1>
+    <p class="lead">
+      In Guide 01 our notes lived in memory. Now let's put a real SQL database underneath—using one <code>TableCodec</code> to drive typed queries, dialect-portable migrations, strict startup schema checks, and a zero-change swap from SQLite WAL to pooled PostgreSQL.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-codec">1. Declare the table once</a></li>
+          <li><a href="#step-migrations">2. Dialect-portable migrations</a></li>
+          <li><a href="#step-queries">3. Queries &amp; savepoint transactions</a></li>
+          <li><a href="#step-sqlite">4. SQLite WAL &amp; drift checks</a></li>
+          <li><a href="#step-postgres">5. Swap to PostgreSQL</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a class="current" href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-codec" style="margin-top:0;border-top:none;padding-top:0;">1. Declare the table once with <code>TableCodec</code></h2>
+        <p>
+          Raw SQL codebases usually repeat every column name three times: once in <code>CREATE TABLE</code>, once in <code>INSERT INTO ...</code>, and once in row-decoding code. Rename a column in one place and you find out at runtime.
+        </p>
+        <p>
+          <code>Weft.Sql.TableCodec</code> uses the same curried builder pattern as <code>Weft.Codec</code>. Each chained call pairs a SQL column name and type with its Flix record field:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Single-source-of-truth TableCodec</span></div>
+          <pre><code class="language-flix">type alias Note = {
+    id        = Int64,
+    slug      = String,
+    title     = String,
+    archived  = Bool,
+    createdAt = Int64
+}
+
+def noteCodec(): TableCodec[Note] =
+    TableCodec.make("notes", id -> slug -> title -> arch -> ts -> {
+        id = id, slug = slug, title = title, archived = arch, createdAt = ts
+    })
+        |> TableCodec.id64("id", n -> n#id)
+        |> TableCodec.textField("slug", n -> n#slug)
+        |> TableCodec.textField("title", n -> n#title)
+        |> TableCodec.boolField("archived", n -> n#archived)
+        |> TableCodec.int64Field("created_at", n -> n#createdAt)
+        |> TableCodec.finish</code></pre>
+        </div>
+        <p>
+          Why <code>TableCodec.id64</code> instead of <code>int64Field</code>? Because <code>id64</code> marks <code>id</code> as a database-generated primary key: <code>SELECT</code> queries decode it into <code>n#id</code>, while <code>TableCodec.insertRow</code> omits it from the <code>INSERT</code> column list so SQLite or PostgreSQL assigns the next ID automatically.
+        </p>
+
+        <h2 id="step-migrations">2. Dialect-portable migrations (avoiding the <code>AUTOINCREMENT</code> trap)</h2>
+        <p>
+          <code>Weft.Migration</code> tracks applied versions and SHA-256 checksums in <code>_weft_migrations</code> (catching accidental edits to already-applied migrations) and automatically acquires a transaction-scoped <code>pg_advisory_xact_lock</code> on PostgreSQL so simultaneous container rollouts never race DDL.
+        </p>
+        <p>
+          When you write raw SQL with <code>Migration.make(1, "init", sql)</code>, Weft executes your SQL string <em>verbatim</em>—it never silently rewrites your DDL behind your back. That matters if you plan to run SQLite locally and PostgreSQL in production: SQLite spells an auto-increment key <code>INTEGER PRIMARY KEY AUTOINCREMENT</code>, which is a syntax error in PostgreSQL (<code>BIGSERIAL PRIMARY KEY</code>).
+        </p>
+        <p>
+          To write one migration list that runs cleanly on <strong>both</strong> SQLite and PostgreSQL, derive the table definition straight from <code>noteCodec()</code> via <code>Weft.Sql.Schema</code> and pass the active <code>Dialect</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Reversible, dialect-aware migration from TableCodec</span></div>
+          <pre><code class="language-flix">def migrations(dialect: Dialect): List[Migration] = {
+    let notesTable = TableCodec.toTableDef(noteCodec())
+        |> Schema.uniqueCols(None, "slug" :: Nil);
+    let createdIdx = Schema.createIndex("idx_notes_created_at", "notes", "created_at" :: Nil)
+        |> Schema.indexIfNotExists;
+    Schema.toMigration(1, "create_notes", dialect, notesTable :: Nil, createdIdx :: Nil) :: Nil
+}</code></pre>
+        </div>
+        <p>
+          <code>Schema.toMigration</code> renders both <code>upSql</code> (emitting <code>INTEGER PRIMARY KEY AUTOINCREMENT</code> for <code>Dialect.Sqlite</code> and <code>BIGSERIAL PRIMARY KEY</code> for <code>Dialect.Postgres</code>) and reversible <code>downSql</code> (<code>DROP INDEX</code> then <code>DROP TABLE</code> in reverse order). For subsequent schema changes, you can either use <code>Schema.renderAlterTable(dialect, ...)</code> or write explicit dialect-specific raw SQL in <code>Migration.makeReversible</code>.
+        </p>
+
+        <h2 id="step-queries">3. Queries, partial updates &amp; <code>Db.transactionHttp</code></h2>
+        <p>
+          All database operations in Weft run against two driver-agnostic effects—<code>Db</code> and <code>DbError</code>—so your query code never mentions SQLite or PostgreSQL:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Handlers over {Db, DbError}</span></div>
+          <pre><code class="language-flix">def listActiveNotes(): Json \ {Db, DbError} = {
+    let q = TableCodec.read(noteCodec())
+        |> Query.whereEq("archived", SqlValue.bool(false))
+        |> Query.orderByDesc("created_at");
+    let notes = TableCodec.fetchAll(noteCodec(), q);
+    JObject(Map#{"notes" => JArray(List.toVector(List.map(noteToJson, notes)))})
+}
+
+def createNote(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Db, DbError, Clock} = {
+    let body = Req.jsonBody();
+    let slug = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("slug", body));
+    let title = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("title", body));
+    let id = Db.transactionHttp(() -> {
+        HttpError.ensure(not String.isEmpty(String.trim(title)), Status.badRequest(), "title is required");
+        TableCodec.insertRow(noteCodec(), {
+            id = 0i64, slug = slug, title = title, archived = false, createdAt = Clock.now()
+        }) |> Insert.insertAndGetId
+    });
+    IntoResponse.withStatus(Status.created(), JObject(Map#{"id" => ToJson.toJson(id)}))
+}
+
+def archiveNote(): Json \ {Req, HttpError, Db, DbError} = {
+    let id = Req.requireInt64Param("id");
+    let affected = Table.update(TableCodec.toTable(noteCodec()))
+        |> Col.setUpdate(Col.bool("archived"), true)
+        |> Update.whereEq("id", SqlValue.int64(id))
+        |> Update.execute;
+    HttpError.ensure(affected > 0, Status.notFound(), "Note #${id} not found");
+    JObject(Map#{"archived" => JBool(true)})
+}</code></pre>
+        </div>
+        <p>
+          Two design details here save real headaches in larger apps:
+        </p>
+        <ul>
+          <li><strong>Why <code>Db.transactionHttp</code> instead of plain <code>Db.transaction</code>?</strong> Standard database transaction wrappers only roll back when a SQL exception occurs. If an HTTP handler writes row A, checks a business rule, and aborts via <code>HttpError.conflict(...)</code> or <code>HttpError.badRequest(...)</code>, a naive wrapper commits row A anyway! <code>Db.transactionHttp</code> intercepts <em>both</em> <code>DbError</code> and <code>HttpError</code>, rolling back cleanly before re-raising.</li>
+          <li><strong>Automatic <code>SAVEPOINT</code>s:</strong> If a helper inside <code>Db.transactionHttp</code> opens another transaction (or a test wraps the whole request in a rollback session, as we will do in <a href="guide-testing-db.html">Guide 05</a>), Weft automatically emits a nested SQL <code>SAVEPOINT</code> instead of failing with "already in a transaction".</li>
+        </ul>
+
+        <h2 id="step-sqlite">4. Boot SQLite WAL, map errors safely &amp; verify live schema</h2>
+        <p>
+          SQLite gets a bad reputation for web concurrency only when people share one default connection across threads. <code>Sqlite.fileConfig("data/notes.db")</code> enables <code>PRAGMA journal_mode=WAL</code> and pairs <strong>1 serialized writer connection</strong> with a <strong>4-connection concurrent read pool</strong>, so Undertow virtual threads execute <code>SELECT</code> queries in parallel without blocking on writes.
+        </p>
+        <p>
+          Before opening the HTTP port, we run two checks at boot and one middleware on the app:
+        </p>
+        <ul>
+          <li><code>Migration.runAll(migrations(Db.dialect()))</code> asks the active driver for its <code>Dialect</code> and applies any pending migrations.</li>
+          <li><code>Schema.verifyAllStrict(TableCodec.toTableDef(noteCodec()) :: Nil, Nil)</code> inspects the live database catalog (<code>PRAGMA table_info</code> on SQLite, <code>information_schema.columns</code> on PostgreSQL) in <strong>both directions</strong>: every column declared on <code>noteCodec()</code> must exist with matching type and nullability, <em>and</em> any non-<code>_weft_*</code> table in the database missing a codec fails startup immediately.</li>
+          <li><code>Middleware.dbErrorToHttpSafe</code> logs internal SQL errors via <code>Logger</code> (never leaking raw SQL or table names to clients) while turning unique/foreign-key constraint violations—such as a duplicate <code>slug</code>—into HTTP <code>409 Conflict</code>.</li>
+        </ul>
+        <div class="code-card">
+          <div class="code-bar"><span>App middleware + SQLite WAL startup</span></div>
+          <pre><code class="language-flix">def buildApp(): App[{Db, Logger, Clock}] =
+    Router.empty()
+        |> Router.get("/notes", listActiveNotes)
+        |> Router.post("/notes", createNote)
+        |> Router.post("/notes/:id/archive", archiveNote)
+        |> Router.toApp
+        |> Middleware.dbErrorToHttpSafe
+        |> Middleware.errorJson
+        |> Middleware.requestLogger
+
+def main(): Unit \ IO = {
+    let cfg = Sqlite.fileConfig("data/notes.db")
+        |> Sqlite.withReadPoolSize(4)
+        |> Sqlite.withBusyTimeoutMs(5000);
+
+    match Sqlite.open(cfg) {
+        case Err(msg) => println("Failed to open SQLite: ${msg}")
+        case Ok(db) =>
+            let initRes = run {
+                let _ = Migration.runAll(migrations(Db.dialect()));
+                Schema.verifyAllStrict(TableCodec.toTableDef(noteCodec()) :: Nil, Nil)
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+
+            match initRes {
+                case Err((_, msg))   => println("Migration error: ${msg}")
+                case Ok(Err(drifts)) => println("Schema drift: ${String.intercalate(", ", drifts)}")
+                case Ok(Ok(())) =>
+                    let app = buildApp();
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with Sqlite.runWith(db)
+                            with Logger.runWithIO
+                            with Clock.runWithIO;
+                    let _ = Server.serveWithShutdown(ServerConfig.local(8080), (() -> Sqlite.close(db)) :: Nil, ioApp);
+                    ()
+            }
+    }
+}</code></pre>
+        </div>
+
+        <h2 id="step-postgres">5. Swap the exact same app to pooled PostgreSQL</h2>
+        <p>
+          Because <code>migrations(Db.dialect())</code>, <code>Schema.verifyAllStrict</code>, and <code>buildApp()</code> only depend on <code>Db</code>, switching to pooled PostgreSQL changes nothing except the handler in <code>main</code> (and Weft rewrites <code>?</code> bind placeholders to <code>$1, $2, ...</code> automatically inside <code>Postgres.runWith</code>):
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Drop-in PostgreSQL entrypoint</span></div>
+          <pre><code class="language-flix">use weft::Weft.Db.Postgres
+
+def mainPostgres(dbUrl: String): Unit \ IO =
+    match Postgres.fromDatabaseUrl(dbUrl) {
+        case Err(msg) => println("Invalid DATABASE_URL: ${msg}")
+        case Ok(baseCfg) =>
+            let cfg = baseCfg
+                |> Postgres.withMaxConnections(16)
+                |> Postgres.withMinIdle(2)
+                |> Postgres.withApplicationName("notes-app");
+            match Postgres.open(cfg) {
+                case Err(msg) => println("Postgres error: ${msg}")
+                case Ok(db) =>
+                    let _ = run {
+                        let _ = Migration.runAll(migrations(Db.dialect()));
+                        Schema.verifyAllStrict(TableCodec.toTableDef(noteCodec()) :: Nil, Nil)
+                    } with Postgres.runWith(db)
+                      with DbError.runToResult;
+
+                    let app = buildApp();
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with Postgres.runWith(db)
+                            with Logger.runWithIO
+                            with Clock.runWithIO;
+                    let _ = Server.serveWithShutdown(ServerConfig.local(8080), (() -> Postgres.close(db)) :: Nil, ioApp);
+                    ()
+            }
+    }</code></pre>
+        </div>
+
+        <h2 id="full-example">Complete runnable <code>src/Main.flix</code></h2>
+        <p>
+          Expand below to grab the complete SQLite WAL file and run <code>flix run</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>src/Main.flix · Complete runnable SQLite WAL + TableCodec + Schema app</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>src/Main.flix</span></div>
+            <pre><code class="language-flix">use Time.Clock
+use Util.Json.FromJson
+use Util.Json.Json
+use Util.Json.Json.{JArray, JBool, JObject, JString}
+use Util.Json.ToJson
+use weft::Weft.App
+use weft::Weft.Db
+use weft::Weft.Db.Sqlite
+use weft::Weft.DbError
+use weft::Weft.HttpError
+use weft::Weft.IntoResponse
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Req
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Sql.Col
+use weft::Weft.Sql.Dialect
+use weft::Weft.Sql.Insert
+use weft::Weft.Sql.Query
+use weft::Weft.Sql.Schema
+use weft::Weft.Sql.Table
+use weft::Weft.Sql.TableCodec
+use weft::Weft.Sql.Update
+use weft::Weft.SqlValue
+use weft::Weft.Status
+
+type alias Note = {
+    id        = Int64,
+    slug      = String,
+    title     = String,
+    archived  = Bool,
+    createdAt = Int64
+}
+
+def noteCodec(): TableCodec[Note] =
+    TableCodec.make("notes", id -> slug -> title -> arch -> ts -> {
+        id = id, slug = slug, title = title, archived = arch, createdAt = ts
+    })
+        |> TableCodec.id64("id", n -> n#id)
+        |> TableCodec.textField("slug", n -> n#slug)
+        |> TableCodec.textField("title", n -> n#title)
+        |> TableCodec.boolField("archived", n -> n#archived)
+        |> TableCodec.int64Field("created_at", n -> n#createdAt)
+        |> TableCodec.finish
+
+def migrations(dialect: Dialect): List[Migration] = {
+    let notesTable = TableCodec.toTableDef(noteCodec())
+        |> Schema.uniqueCols(None, "slug" :: Nil);
+    let createdIdx = Schema.createIndex("idx_notes_created_at", "notes", "created_at" :: Nil)
+        |> Schema.indexIfNotExists;
+    Schema.toMigration(1, "create_notes", dialect, notesTable :: Nil, createdIdx :: Nil) :: Nil
+}
+
+def noteToJson(n: Note): Json =
+    JObject(Map#{
+        "id"        => ToJson.toJson(n#id),
+        "slug"      => JString(n#slug),
+        "title"     => JString(n#title),
+        "archived"  => JBool(n#archived),
+        "createdAt" => ToJson.toJson(n#createdAt)
+    })
+
+def listActiveNotes(): Json \ {Db, DbError} = {
+    let q = TableCodec.read(noteCodec())
+        |> Query.whereEq("archived", SqlValue.bool(false))
+        |> Query.orderByDesc("created_at");
+    let notes = TableCodec.fetchAll(noteCodec(), q);
+    JObject(Map#{"notes" => JArray(List.toVector(List.map(noteToJson, notes)))})
+}
+
+def createNote(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Db, DbError, Clock} = {
+    let body = Req.jsonBody();
+    let slug = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("slug", body));
+    let title = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("title", body));
+    let id = Db.transactionHttp(() -> {
+        HttpError.ensure(not String.isEmpty(String.trim(title)), Status.badRequest(), "title is required");
+        TableCodec.insertRow(noteCodec(), {
+            id = 0i64, slug = slug, title = title, archived = false, createdAt = Clock.now()
+        }) |> Insert.insertAndGetId
+    });
+    IntoResponse.withStatus(Status.created(), JObject(Map#{"id" => ToJson.toJson(id)}))
+}
+
+def archiveNote(): Json \ {Req, HttpError, Db, DbError} = {
+    let id = Req.requireInt64Param("id");
+    let affected = Table.update(TableCodec.toTable(noteCodec()))
+        |> Col.setUpdate(Col.bool("archived"), true)
+        |> Update.whereEq("id", SqlValue.int64(id))
+        |> Update.execute;
+    HttpError.ensure(affected > 0, Status.notFound(), "Note #${id} not found");
+    JObject(Map#{"archived" => JBool(true)})
+}
+
+def buildApp(): App[{Db, Logger, Clock}] =
+    Router.empty()
+        |> Router.get("/notes", listActiveNotes)
+        |> Router.post("/notes", createNote)
+        |> Router.post("/notes/:id/archive", archiveNote)
+        |> Router.toApp
+        |> Middleware.dbErrorToHttpSafe
+        |> Middleware.errorJson
+        |> Middleware.requestLogger
+
+def main(): Unit \ IO = {
+    let cfg = Sqlite.fileConfig("data/notes.db")
+        |> Sqlite.withReadPoolSize(4)
+        |> Sqlite.withBusyTimeoutMs(5000);
+    match Sqlite.open(cfg) {
+        case Err(msg) => println("Failed to open SQLite: ${msg}")
+        case Ok(db) =>
+            let initRes = run {
+                let _ = Migration.runAll(migrations(Db.dialect()));
+                Schema.verifyAllStrict(TableCodec.toTableDef(noteCodec()) :: Nil, Nil)
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match initRes {
+                case Err((_, msg))   => println("Migration error: ${msg}")
+                case Ok(Err(drifts)) => println("Schema drift: ${String.intercalate(", ", drifts)}")
+                case Ok(Ok(())) =>
+                    println("Listening on http://127.0.0.1:8080/notes");
+                    let app = buildApp();
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with Sqlite.runWith(db)
+                            with Logger.runWithIO
+                            with Clock.runWithIO;
+                    let _ = Server.serveWithShutdown(ServerConfig.local(8080), (() -> Sqlite.close(db)) :: Nil, ioApp);
+                    ()
+            }
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>mkdir -p data &amp;&amp; flix run
+curl -i -X POST http://127.0.0.1:8080/notes \
+  -H "Content-Type: application/json" \
+  -d '{"slug":"hello-sql","title":"SQLite WAL + TableCodec"}'
+# Posting the same slug a second time returns 409 Conflict automatically:
+curl -i -X POST http://127.0.0.1:8080/notes \
+  -H "Content-Type: application/json" \
+  -d '{"slug":"hello-sql","title":"Duplicate slug"}'
+curl http://127.0.0.1:8080/notes
+curl -X POST http://127.0.0.1:8080/notes/1/archive</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-routing-views.html">
+            <small>← Previous · Guide 01</small>
+            <span>Routing, Views &amp; Forms</span>
+          </a>
+          <a class="pager-next" href="guide-auth.html">
+            <small>Next · Guide 03 →</small>
+            <span>Auth, Sessions, CSRF &amp; Security</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,540 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>05 · Database &amp; Real-Backend E2E Testing | Weft Guides</title>
+  <meta name="description" content="Run the exact same E2E scenarios against pure in-memory stores and real SQLite WAL or <2ms PostgreSQL rollback sessions, verify strict schema drift, and drain transactional outbox jobs.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part II · Verify · Guide 05 of 09</span>
+    <h1>Database &amp; Real-Backend E2E Testing</h1>
+    <p class="lead">
+      Pure tests prove your routes, auth, and business rules in microseconds—but they cannot catch a typo in a SQL query or a missing migration column. Here is how to run the exact same HTTP test against both pure handlers and real SQLite WAL, verify outbox jobs, and scale up to sub-2ms PostgreSQL rollback sessions.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-store">1. Pure &amp; SQL store handlers</a></li>
+          <li><a href="#step-dual">2. Dual-mode runner &amp; bridgePureApp</a></li>
+          <li><a href="#step-outbox">3. Schema checks &amp; outbox drain</a></li>
+          <li><a href="#step-postgres">4. &lt;2ms PostgreSQL rollback sessions</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a class="current" href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-store" style="margin-top:0;border-top:none;padding-top:0;">1. Pair pure and SQL handlers behind one domain effect</h2>
+        <p>
+          To run one HTTP test unchanged against an in-memory store and a real database, put persistence behind a domain effect (<code>NoteStore</code>) and use dialect-portable <code>Schema.toMigration</code> (from <a href="guide-database.html#step-migrations">Guide 02</a>) so the exact same migration works on SQLite and PostgreSQL:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>NoteStore effect + pure &amp; SQL implementations</span></div>
+          <pre><code class="language-flix">pub eff NoteStore {
+    def create(title: String): Int64
+    def count(): Int32
+}
+
+type alias NoteRow = { id = Int64, title = String }
+
+def noteCodec(): TableCodec[NoteRow] =
+    TableCodec.make("notes", id -> title -> { id = id, title = title })
+        |> TableCodec.id64("id", n -> n#id)
+        |> TableCodec.textField("title", n -> n#title)
+        |> TableCodec.finish
+
+def migrations(dialect: Dialect): List[Migration] =
+    Schema.toMigration(1, "create_notes", dialect, TableCodec.toTableDef(noteCodec()) :: Nil, Nil) :: Nil
+
+def runNoteStorePure(f: Unit -> a \ ef): a \ (ef - NoteStore) = region rc {
+    let nextId = Ref.fresh(rc, 1i64); // start at 1 to match SQL auto-increment sequences
+    let items = Ref.fresh(rc, Nil);
+    run { f() } with handler NoteStore {
+        def create(title, k) = {
+            let id = Ref.get(nextId);
+            Ref.put(id + 1i64, nextId);
+            Ref.transform(xs -> { id = id, title = title } :: xs, items);
+            k(id)
+        }
+        def count(k) = k(List.length(Ref.get(items)))
+    }
+}
+
+def runNoteStoreDb(f: Unit -> a \ ef): a \ (ef - NoteStore) + {Db, DbError} =
+    run { f() } with handler NoteStore {
+        def create(title, k) = {
+            let id = TableCodec.insertRow(noteCodec(), { id = 0i64, title = title }) |> Insert.insertAndGetId;
+            k(id)
+        }
+        def count(k) = k(List.length(TableCodec.all(noteCodec())))
+    }</code></pre>
+        </div>
+
+        <h2 id="step-dual">2. Dual-mode <code>BehaviorRunner.make</code> &amp; why <code>bridgePureApp</code> exists</h2>
+        <p>
+          Suppose you write a two-step E2E test: <code>POST /notes</code> to create a note, then <code>GET /notes/count</code> to verify the count is <code>1</code>.
+        </p>
+        <p>
+          On a real database, state naturally persists across requests in the SQLite pool. On a pure region-scoped handler like <code>runNoteStorePure</code>, if you naively wrote <code>req -&gt; runNoteStorePure(() -&gt; app(req))</code>, <strong>every request would allocate a fresh <code>Ref</code></strong>—so request #2 would see count <code>0</code>!
+        </p>
+        <p>
+          <code>BehaviorRunner.bridgePureApp</code> solves that cleanly: it hosts your entire pure handler stack <em>once</em> on a lightweight virtual thread for the duration of the scenario, passing <code>Request</code> and <code>Response</code> values over a synchronous handoff queue so <code>Ref</code> state survives across all HTTP calls while giving your test a uniform <code>App[IO]</code> signature:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Dual-mode runner (Pure + temporary SQLite WAL pool)</span></div>
+          <pre><code class="language-flix">def dualRunner(): DualRunner = {
+    let fixedNowMs = 1735689600000i64;
+    let app = buildNotesApp();
+    BehaviorRunner.make(
+        sc -> BehaviorRunner.bridgePureApp(
+            serve -> TestEffects.runWebInfra(fixedNowMs, 42i64, Map.empty(), () ->
+                JobStore.runPure(() ->
+                    JobQueue.runWithStore(() ->
+                        runNoteStorePure(() -> serve(app))
+                    )
+                )
+            ),
+            fixedNowMs,
+            sc
+        ),
+        sc -> DbTest.withTempWalDb("notes-wal", 4, db -> {
+            let migRes = run {
+                let _ = Migration.runAll(migrations(Db.dialect()));
+                JobStore.initSchema()
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match migRes {
+                case Err((_, msg)) => Assert.fail("Migration failed: ${msg}")
+                case Ok(()) =>
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with runNoteStoreDb
+                            with JobQueue.runWithDb
+                            with Sqlite.runWith(db)
+                            with DbError.runToHttpErrorSafe
+                            with HttpError.runAsJson
+                            with TestEffects.runSilentLogger
+                            with TestEffects.runFixedClock(fixedNowMs);
+                    let ctx: RunContext = { backend = Backend.Real, nowMs = fixedNowMs };
+                    sc(ctx, ioApp)
+            }
+        })
+    )
+}
+
+@Test
+pub def testDualModeCreateAndCount(): Unit \ {IO, Assert} =
+    dualRunner() |> BehaviorRunner.execute((_ctx, app) -> region rc {
+        let s = TestSession.make(rc);
+        let created = TestSession.postJson("/notes", JObject(Map#{"title" => JString("Dual mode")}), app, s);
+        TestAssert.created(created);
+        TestAssert.jsonPathEq("id", ToJson.toJson(1i64), created);
+
+        let countRes = TestSession.get("/notes/count", app, s);
+        TestAssert.ok(countRes);
+        TestAssert.jsonPathEq("count", ToJson.toJson(1), countRes)
+    })</code></pre>
+        </div>
+        <p>
+          By default (<code>E2E_MODE=both</code>), <code>BehaviorRunner.execute</code> runs your test back-to-back against Pure and SQLite WAL—automatically cleaning up the temporary <code>.db</code>, <code>-wal</code>, and <code>-shm</code> files afterward. Set <code>E2E_MODE=pure</code> during tight inner-loop editing or <code>E2E_MODE=real</code> in DB-focused CI jobs.
+        </p>
+
+        <h2 id="step-outbox">3. Verify live schema drift &amp; drain transactional outbox jobs</h2>
+        <p>
+          In our app, <code>POST /notes</code> also queues a confirmation email (<code>Mailer.queue</code>) and a webhook job (<code>JobQueue.dispatch("note.webhook", ...)</code>). In a real-DB test, two helpers in <code>Weft.DbTest</code> close the remaining gaps:
+        </p>
+        <ul>
+          <li><code>DbTest.assertSchemaStrict</code> checks every column in your <code>TableCodec</code>s against the migrated SQL catalog <em>and</em> fails the test if a migration created a table you forgot to cover.</li>
+          <li><code>DbTest.drainJobsRecording(db, reg)</code> (or <code>drainJobsRecordingPostgres</code>) executes every pending job in <code>_weft_jobs</code> under recording <code>Mailer</code> and <code>HttpClient</code> handlers, returning <code>(sentEmails, sentHttpRequests)</code> so you can verify async side effects end-to-end with zero external network calls.</li>
+        </ul>
+        <div class="code-card">
+          <div class="code-bar"><span>Strict schema check + draining queued emails &amp; webhooks</span></div>
+          <pre><code class="language-flix">@Test
+pub def testSchemaAndOutboxDrain(): Unit \ {IO, Assert} =
+    DbTest.withMigratedSqlite(migrations(Dialect.Sqlite), db -> {
+        let schemaRes = run {
+            JobStore.initSchema();
+            DbTest.assertSchemaStrict(TableCodec.toTableDef(noteCodec()) :: Nil)
+        } with Sqlite.runWith(db)
+          with DbError.runToResult;
+        match schemaRes {
+            case Err((_, msg)) => Assert.fail(msg)
+            case Ok(())        => ()
+        };
+
+        let app = buildNotesApp();
+        let ioApp: App[IO] = req ->
+            run { app(req) }
+                with runNoteStoreDb
+                with JobQueue.runWithDb
+                with Sqlite.runWith(db)
+                with DbError.runToHttpErrorSafe
+                with HttpError.runAsJson
+                with TestEffects.runSilentLogger
+                with TestEffects.runFixedClock(1735689600000i64);
+
+        let res = TestClient.postJson("/notes", JObject(Map#{"title" => JString("Outbox")}), ioApp);
+        TestAssert.created(res);
+
+        let reg = JobWorker.emptyRegistry()
+            |> Mailer.registerJobHandler
+            |> JobWorker.register("note.webhook", job -> {
+                let _ = Clock.now();
+                let _ = HttpClient.postJson("https://hooks.example.com/notes", Job.payload(job));
+                ()
+            });
+        let (emails, httpReqs) = DbTest.drainJobsRecording(db, reg);
+        TestAssert.eq("Queued confirmation emails", 1, List.length(emails));
+        TestAssert.eq("Queued webhook requests", 1, List.length(httpReqs))
+    })</code></pre>
+        </div>
+
+        <h2 id="step-postgres">4. When to drop pure fakes for &lt;2ms PostgreSQL rollback sessions</h2>
+        <p>
+          Dual-mode testing is great when domain effects are small, but once an application grows to 30+ tables with complex SQL joins and aggregations, hand-maintaining a second pure in-memory implementation of every store stops paying its own rent.
+        </p>
+        <p>
+          At that point, switch to <code>BehaviorRunner.makeReal</code> backed by <code>DbTest.withPostgresRollbackSession</code>:
+        </p>
+        <ul>
+          <li><strong>How it stays under 2ms per test:</strong> Weft migrates a named template database (<code>"notes_pg_v1"</code>) once per JVM, then wraps each test in a single outer transaction via <code>Postgres.runOnRollbackSession</code>. Every <code>Db.transactionHttp</code> inside your app automatically becomes a nested SQL <code>SAVEPOINT</code>, and on test exit Weft rolls back the outer transaction and resets touched sequences—no <code>TRUNCATE</code> locks, no container restarts.</li>
+          <li><strong>Zero-Docker locally:</strong> If <code>TEST_DATABASE_URL</code> is not set, Weft automatically boots an ephemeral local PostgreSQL server (with <code>fsync=off</code>) using your machine's <code>initdb</code>/<code>pg_ctl</code> binaries and shuts it down cleanly when <code>flix test</code> finishes. (Testing multi-connection concurrency or <code>FOR UPDATE SKIP LOCKED</code>? Use <code>DbTest.withTemplatePostgres</code>, which clones an isolated database via <code>CREATE DATABASE ... TEMPLATE</code> in ~15ms.)</li>
+        </ul>
+        <div class="code-card">
+          <div class="code-bar"><span>Real-only PostgreSQL harness (&lt;2ms/test)</span></div>
+          <pre><code class="language-flix">pub def postgresRunner(): DualRunner =
+    BehaviorRunner.makeReal(sc ->
+        DbTest.withPostgresRollbackSession(
+            "notes_pg_v1",
+            db -> {
+                let res = run {
+                    let _ = Migration.runAll(migrations(Db.dialect()));
+                    JobStore.initSchema()
+                } with Postgres.runWith(db)
+                  with DbError.runToResult;
+                match res {
+                    case Err((_, msg)) => Assert.fail("PG setup failed: ${msg}")
+                    case Ok(())        => ()
+                }
+            },
+            (_db, rollbackSession) -> {
+                let app = buildNotesApp();
+                let ioApp: App[IO] = req ->
+                    run { app(req) }
+                        with runNoteStoreDb
+                        with JobQueue.runWithDb
+                        with Postgres.runOnRollbackSession(rollbackSession)
+                        with DbError.runToHttpErrorSafe
+                        with HttpError.runAsJson
+                        with TestEffects.runSilentLogger
+                        with Clock.runWithIO;
+                let ctx: RunContext = { backend = Backend.Real, nowMs = 1735689600000i64 };
+                sc(ctx, ioApp)
+            }
+        )
+    )</code></pre>
+        </div>
+
+        <h2 id="full-example">Complete runnable <code>test/TestDbE2E.flix</code></h2>
+        <p>
+          Expand below to copy the complete file into <code>test/TestDbE2E.flix</code> and run <code>flix test</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>test/TestDbE2E.flix · Complete runnable dual-mode + outbox + Postgres harness</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>test/TestDbE2E.flix</span></div>
+            <pre><code class="language-flix">mod TestDbE2E {
+    use Time.Clock
+    use Util.Json.FromJson
+    use Util.Json.Json.{JObject, JString}
+    use Util.Json.ToJson
+    use weft::Weft.App
+    use weft::Weft.BehaviorRunner
+    use weft::Weft.BehaviorRunner.{Backend, DualRunner, RunContext}
+    use weft::Weft.Db
+    use weft::Weft.Db.Postgres
+    use weft::Weft.Db.Sqlite
+    use weft::Weft.DbError
+    use weft::Weft.DbTest
+    use weft::Weft.Email
+    use weft::Weft.HttpClient
+    use weft::Weft.HttpError
+    use weft::Weft.IntoResponse
+    use weft::Weft.Job
+    use weft::Weft.JobQueue
+    use weft::Weft.JobStore
+    use weft::Weft.JobWorker
+    use weft::Weft.Mailer
+    use weft::Weft.Middleware
+    use weft::Weft.Migration
+    use weft::Weft.Req
+    use weft::Weft.Router
+    use weft::Weft.Sql.Dialect
+    use weft::Weft.Sql.Insert
+    use weft::Weft.Sql.Schema
+    use weft::Weft.Sql.TableCodec
+    use weft::Weft.Status
+    use weft::Weft.TestAssert
+    use weft::Weft.TestClient
+    use weft::Weft.TestEffects
+    use weft::Weft.TestSession
+
+    pub eff NoteStore {
+        def create(title: String): Int64
+        def count(): Int32
+    }
+
+    type alias NoteRow = { id = Int64, title = String }
+
+    def noteCodec(): TableCodec[NoteRow] =
+        TableCodec.make("notes", id -> title -> { id = id, title = title })
+            |> TableCodec.id64("id", n -> n#id)
+            |> TableCodec.textField("title", n -> n#title)
+            |> TableCodec.finish
+
+    def migrations(dialect: Dialect): List[Migration] =
+        Schema.toMigration(1, "create_notes", dialect, TableCodec.toTableDef(noteCodec()) :: Nil, Nil) :: Nil
+
+    def runNoteStorePure(f: Unit -> a \ ef): a \ (ef - NoteStore) = region rc {
+        let nextId = Ref.fresh(rc, 1i64);
+        let items = Ref.fresh(rc, Nil);
+        run { f() } with handler NoteStore {
+            def create(title, k) = {
+                let id = Ref.get(nextId);
+                Ref.put(id + 1i64, nextId);
+                Ref.transform(xs -> { id = id, title = title } :: xs, items);
+                k(id)
+            }
+            def count(k) = k(List.length(Ref.get(items)))
+        }
+    }
+
+    def runNoteStoreDb(f: Unit -> a \ ef): a \ (ef - NoteStore) + {Db, DbError} =
+        run { f() } with handler NoteStore {
+            def create(title, k) = {
+                let id = TableCodec.insertRow(noteCodec(), { id = 0i64, title = title }) |> Insert.insertAndGetId;
+                k(id)
+            }
+            def count(k) = k(List.length(TableCodec.all(noteCodec())))
+        }
+
+    def buildNotesApp(): App[{NoteStore, JobQueue, Logger, Clock}] =
+        Router.empty()
+            |> Router.post("/notes", () -> {
+                let body = Req.jsonBody();
+                let title = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("title", body));
+                let id = NoteStore.create(title);
+                let _ = Mailer.queue(Email.make("noreply@example.com", "ada@example.com", "Created: ${title}"));
+                let _ = JobQueue.dispatch("note.webhook", JObject(Map#{"id" => ToJson.toJson(id)}));
+                IntoResponse.withStatus(Status.created(), JObject(Map#{"id" => ToJson.toJson(id)}))
+            })
+            |> Router.get("/notes/count", () -> JObject(Map#{"count" => ToJson.toJson(NoteStore.count())}))
+            |> Router.toApp
+            |> Middleware.errorJson
+            |> Middleware.requestLogger
+
+    def dualRunner(): DualRunner = {
+        let fixedNowMs = 1735689600000i64;
+        let app = buildNotesApp();
+        BehaviorRunner.make(
+            sc -> BehaviorRunner.bridgePureApp(
+                serve -> TestEffects.runWebInfra(fixedNowMs, 42i64, Map.empty(), () ->
+                    JobStore.runPure(() ->
+                        JobQueue.runWithStore(() ->
+                            runNoteStorePure(() -> serve(app))
+                        )
+                    )
+                ),
+                fixedNowMs,
+                sc
+            ),
+            sc -> DbTest.withTempWalDb("notes-wal", 4, db -> {
+                let migRes = run {
+                    let _ = Migration.runAll(migrations(Db.dialect()));
+                    JobStore.initSchema()
+                } with Sqlite.runWith(db)
+                  with DbError.runToResult;
+                match migRes {
+                    case Err((_, msg)) => Assert.fail("Migration failed: ${msg}")
+                    case Ok(()) =>
+                        let ioApp: App[IO] = req ->
+                            run { app(req) }
+                                with runNoteStoreDb
+                                with JobQueue.runWithDb
+                                with Sqlite.runWith(db)
+                                with DbError.runToHttpErrorSafe
+                                with HttpError.runAsJson
+                                with TestEffects.runSilentLogger
+                                with TestEffects.runFixedClock(fixedNowMs);
+                        let ctx: RunContext = { backend = Backend.Real, nowMs = fixedNowMs };
+                        sc(ctx, ioApp)
+                }
+            })
+        )
+    }
+
+    @Test
+    pub def testDualModeCreateAndCount(): Unit \ {IO, Assert} =
+        dualRunner() |> BehaviorRunner.execute((_ctx, app) -> region rc {
+            let s = TestSession.make(rc);
+            let created = TestSession.postJson("/notes", JObject(Map#{"title" => JString("Dual mode")}), app, s);
+            TestAssert.created(created);
+            TestAssert.jsonPathEq("id", ToJson.toJson(1i64), created);
+
+            let countRes = TestSession.get("/notes/count", app, s);
+            TestAssert.ok(countRes);
+            TestAssert.jsonPathEq("count", ToJson.toJson(1), countRes)
+        })
+
+    @Test
+    pub def testSchemaAndOutboxDrain(): Unit \ {IO, Assert} =
+        DbTest.withMigratedSqlite(migrations(Dialect.Sqlite), db -> {
+            let schemaRes = run {
+                JobStore.initSchema();
+                DbTest.assertSchemaStrict(TableCodec.toTableDef(noteCodec()) :: Nil)
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+            match schemaRes {
+                case Err((_, msg)) => Assert.fail(msg)
+                case Ok(())        => ()
+            };
+
+            let app = buildNotesApp();
+            let ioApp: App[IO] = req ->
+                run { app(req) }
+                    with runNoteStoreDb
+                    with JobQueue.runWithDb
+                    with Sqlite.runWith(db)
+                    with DbError.runToHttpErrorSafe
+                    with HttpError.runAsJson
+                    with TestEffects.runSilentLogger
+                    with TestEffects.runFixedClock(1735689600000i64);
+
+            let res = TestClient.postJson("/notes", JObject(Map#{"title" => JString("Outbox")}), ioApp);
+            TestAssert.created(res);
+
+            let reg = JobWorker.emptyRegistry()
+                |> Mailer.registerJobHandler
+                |> JobWorker.register("note.webhook", job -> {
+                    let _ = Clock.now();
+                    let _ = HttpClient.postJson("https://hooks.example.com/notes", Job.payload(job));
+                    ()
+                });
+            let (emails, httpReqs) = DbTest.drainJobsRecording(db, reg);
+            TestAssert.eq("Queued confirmation emails", 1, List.length(emails));
+            TestAssert.eq("Queued webhook requests", 1, List.length(httpReqs))
+        })
+
+    pub def postgresRunner(): DualRunner =
+        BehaviorRunner.makeReal(sc ->
+            DbTest.withPostgresRollbackSession(
+                "notes_pg_v1",
+                db -> {
+                    let res = run {
+                        let _ = Migration.runAll(migrations(Db.dialect()));
+                        JobStore.initSchema()
+                    } with Postgres.runWith(db)
+                      with DbError.runToResult;
+                    match res {
+                        case Err((_, msg)) => Assert.fail("PG setup failed: ${msg}")
+                        case Ok(())        => ()
+                    }
+                },
+                (_db, rollbackSession) -> {
+                    let app = buildNotesApp();
+                    let ioApp: App[IO] = req ->
+                        run { app(req) }
+                            with runNoteStoreDb
+                            with JobQueue.runWithDb
+                            with Postgres.runOnRollbackSession(rollbackSession)
+                            with DbError.runToHttpErrorSafe
+                            with HttpError.runAsJson
+                            with TestEffects.runSilentLogger
+                            with Clock.runWithIO;
+                    let ctx: RunContext = { backend = Backend.Real, nowMs = 1735689600000i64 };
+                    sc(ctx, ioApp)
+                }
+            )
+        )
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>flix test                # runs DualRunner across both Pure and SQLite WAL
+E2E_MODE=pure flix test  # runs only the in-memory Pure pass
+E2E_MODE=real flix test  # runs only the SQLite/PostgreSQL pass</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-testing-pure.html">
+            <small>← Previous · Guide 04</small>
+            <span>Unit, HTTP &amp; Pure Effect Testing</span>
+          </a>
+          <a class="pager-next" href="guide-testing-behaviors.html">
+            <small>Next · Guide 06 →</small>
+            <span>Living Behaviors &amp; Contract Fuzzing</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

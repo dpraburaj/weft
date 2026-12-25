@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>07 · Background Jobs, Outbox &amp; Scheduling | Weft Guides</title>
+  <meta name="description" content="Solve the dual-write problem with transactional SQL outbox jobs in Weft, build effect-polymorphic JobWorker registries with exponential backoff, and run persistent multi-node cron schedules.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part III · Scale &amp; Ship · Guide 07 of 09</span>
+    <h1>Background Jobs, Outbox &amp; Scheduling</h1>
+    <p class="lead">
+      You do not need a separate Redis or RabbitMQ cluster just to send confirmation emails, deliver webhooks, or run hourly cleanup tasks. Weft turns your existing SQLite WAL or PostgreSQL database into a transactional outbox and cron scheduler powered by Java 21 virtual threads.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-outbox">1. Transactional outbox writes</a></li>
+          <li><a href="#step-registry">2. JobWorker &amp; backoff retries</a></li>
+          <li><a href="#step-scheduler">3. Cron, leases &amp; overlap locks</a></li>
+          <li><a href="#step-workers">4. Virtual threads &amp; drain order</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a class="current" href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-outbox" style="margin-top:0;border-top:none;padding-top:0;">1. Eliminate dual-write bugs with a transactional outbox</h2>
+        <p>
+          Pushing jobs to an external broker during an HTTP request creates an unavoidable race: push <em>before</em> the SQL transaction commits and a rollback sends a confirmation email for an order that never existed; push <em>after</em> commit and a process crash or network blip leaves a paid order with no email at all.
+        </p>
+        <p>
+          Because <code>JobQueue.runWithDb</code> inserts job rows into <code>_weft_jobs</code> through the active <code>Db</code> effect, calling <code>JobQueue</code> inside <code>Db.transactionHttp</code> shares the exact same SQL transaction as your domain write—either both commit together, or both roll back:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Atomic order insert + deduplicated &amp; delayed jobs</span></div>
+          <pre><code class="language-flix">def createOrder(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Db, DbError, JobQueue} = {
+    let body = Req.jsonBody();
+    let email = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("email", body));
+    let orderId = Db.transactionHttp(() -> {
+        let id = Db.insertAndGetId("INSERT INTO orders (email) VALUES (?)", SqlValue.text(email) :: Nil);
+        let payload = JObject(Map#{"orderId" => ToJson.toJson(id), "email" => JString(email)});
+        let _ = JobQueue.dispatchUnique("order-confirm-${id}", "order.confirm", payload);
+        let _ = JobQueue.dispatchIn(86400000i64, "order.followup", payload);
+        id
+    });
+    IntoResponse.withStatus(Status.accepted(), JObject(Map#{"orderId" => ToJson.toJson(orderId)}))
+}</code></pre>
+        </div>
+        <ul>
+          <li><strong>Idempotency (<code>dispatchUnique</code>):</strong> Prevents duplicate active jobs sharing the same key (<code>"order-confirm-${id}"</code>) if a client retries or a scheduled task ticks twice.</li>
+          <li><strong>Delayed delivery (<code>dispatchIn</code>):</strong> Sets <code>run_at</code> 24 hours (`86_400_000` ms) in the future—workers simply ignore the row until its timestamp arrives.</li>
+        </ul>
+
+        <h2 id="step-registry">2. Build an effect-polymorphic <code>JobWorker.Registry</code></h2>
+        <p>
+          Just like HTTP routes accumulate effects on <code>Router[ef]</code>, background job handlers accumulate effects on <code>Registry[ef]</code>. Notice that <code>buildRegistry()</code> below has type <code>Registry[{Mailer, Cache, Clock, JobError}]</code>—zero <code>IO</code>, which is why we were able to test delayed jobs in &lt;1ms with a manual clock in <a href="guide-testing-pure.html#step-clock">Guide 04</a> and drain recorded emails in <a href="guide-testing-db.html#step-outbox">Guide 05</a>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Job registry covering every dispatched &amp; scheduled job kind</span></div>
+          <pre><code class="language-flix">def buildRegistry(): Registry[{Mailer, Cache, Clock, JobError}] =
+    JobWorker.emptyRegistry()
+        |> Mailer.registerJobHandler
+        |> JobWorker.register("order.confirm", job -> {
+            match FromJson.decodeAtKey("email", Job.payload(job)) {
+                case Err(err) => JobError.fail("Invalid payload: ${err}")
+                case Ok(toAddr) =>
+                    let mail = Email.make("orders@example.com", toAddr, "Order confirmed")
+                        |> Email.withText("Thanks for your order!");
+                    match Mailer.sendResult(mail) {
+                        case Ok(_)    => ()
+                        case Err(msg) => JobError.fail("Mail failed: ${msg}")
+                    }
+            }
+        })
+        |> JobWorker.register("order.followup", job -> {
+            match FromJson.decodeAtKey("email", Job.payload(job)) {
+                case Err(err) => JobError.fail("Invalid payload: ${err}")
+                case Ok(toAddr) =>
+                    let reminder = Email.make("orders@example.com", toAddr, "How is your order?")
+                        |> Email.withText("Let us know if everything arrived safely.");
+                    let _ = Mailer.sendResult(reminder);
+                    ()
+            }
+        })
+        |> JobWorker.register("cache.prune", _job -> {
+            let _ = Cache.pruneExpired(Clock.now());
+            ()
+        })</code></pre>
+        </div>
+        <p>
+          When a handler aborts with <code>JobError.fail("...")</code>, <code>JobWorker</code> increments the attempt counter and reschedules the job using exponential backoff (<code>retryBackoffMs * 2^(attempt - 1)</code>). Once <code>maxAttempts</code> (default `3`) is exhausted, the job transitions to <code>Dead</code> with its last error message preserved for inspection or one-click retry in <a href="guide-admin.html"><code>Weft.Admin</code> (Guide 08)</a>.
+        </p>
+
+        <h2 id="step-scheduler">3. Persistent schedules, crash recovery &amp; multi-node locks</h2>
+        <p>
+          In-memory timers forget everything when you deploy a new container—either skipping a daily job or firing it again on every restart. <code>Weft.Scheduler</code> records each task's last execution timestamp in <code>ScheduleStore</code> (<code>_weft_schedules</code>).
+        </p>
+        <p>
+          Three patterns belong in almost every production scheduler:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Recurring tasks with lease recovery &amp; overlap protection</span></div>
+          <pre><code class="language-flix">def buildScheduler(): Scheduler[{JobStore, JobQueue, Cache, Clock, Random, Abort}] =
+    Scheduler.empty()
+        |> Scheduler.task("reclaim-stale-jobs", Schedule.everyMinutes(5), () -> {
+            let _ = JobWorker.reclaimStale(300000i64);
+            ()
+        })
+        |> Scheduler.taskWithoutOverlapping("daily-digest", Schedule.dailyAt(8, 0), 60000i64, () -> ())
+        |> Scheduler.dispatchUniqueJob("prune-expired-cache", Schedule.hourly(), "cache.prune", JNull)</code></pre>
+        </div>
+        <ul>
+          <li><strong>Recovering crashed workers (<code>reclaimStale</code>):</strong> If a container is <code>SIGKILL</code>ed mid-job, that row stays in <code>Running</code>. Reclaiming rows older than 5 minutes (`300_000` ms) puts them back into <code>Pending</code>, and Weft's attempt-fenced completion ensures a slow zombie worker can never overwrite a reclaimed job's status.</li>
+          <li><strong>Multi-replica safety (<code>taskWithoutOverlapping</code>):</strong> Acquires an atomic TTL lock via <code>Cache</code> (use <code>Cache.runWithDb</code> or Redis across multiple nodes) so two server replicas never execute the same scheduled task concurrently.</li>
+          <li><strong>Handing heavy work to the queue (<code>dispatchUniqueJob</code>):</strong> Keep scheduler ticks fast by enqueuing a deduplicated job kind (<code>"cache.prune"</code>—registered in Step 2!) for the worker pool to execute with retries. You can also use full 5-field UTC cron expressions via <code>Schedule.cron("0 3 * * *")</code>.</li>
+        </ul>
+
+        <h2 id="step-workers">4. Boot virtual-thread workers &amp; drain in the right order</h2>
+        <p>
+          At startup, initialize <code>JobStore.initSchema()</code> and <code>ScheduleStore.initSchema()</code> once (on PostgreSQL, claiming jobs automatically uses <code>FOR UPDATE SKIP LOCKED</code> so concurrent worker threads across replicas never contend on the same row).
+        </p>
+        <p>
+          Pay close attention to the order of <code>hooks</code> passed to <code>Server.serveWithShutdown</code>:
+        </p>
+        <ol>
+          <li>Stop <code>schedHandle</code> first so no new periodic tasks are enqueued during shutdown.</li>
+          <li>Stop <code>workerHandle</code> second, waiting up to 10 seconds for in-flight jobs to finish and update <code>_weft_jobs</code>.</li>
+          <li>Close <code>Sqlite.close(db)</code> <strong>last</strong>—if you closed the database pool first, finishing workers would fail when marking their jobs <code>Completed</code>!</li>
+        </ol>
+        <div class="code-card">
+          <div class="code-bar"><span>Background loops &amp; ordered graceful shutdown</span></div>
+          <pre><code class="language-flix">let workerHandle = JobWorker.startBackground(workerCfg, () ->
+    match run {
+        JobWorker.runNext(workerCfg, reg)
+    } with Mailer.runLogging // swap for Mailer.runWithResend(apiKey) in production
+      with Cache.runInMemory(cache)
+      with JobStore.runWithDb
+      with Sqlite.runWith(db)
+      with DbError.runToResult
+      with Clock.runWithIO
+      with Logger.runWithIO {
+        case Ok(didWork) => didWork
+        case Err(_)      => false
+    }
+);
+
+let hooks =
+    (() -> { let _ = WorkerHandle.stopGracefully(5000i64, schedHandle); () }) ::
+    (() -> { let _ = WorkerHandle.stopGracefully(10000i64, workerHandle); () }) ::
+    (() -> Sqlite.close(db)) ::
+    Nil;</code></pre>
+        </div>
+
+        <h2 id="full-example">Complete runnable <code>src/Main.flix</code></h2>
+        <p>
+          Expand below to copy the complete file and run <code>mkdir -p data &amp;&amp; flix run</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>src/Main.flix · Complete runnable Outbox + JobWorker + Scheduler server</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>src/Main.flix</span></div>
+            <pre><code class="language-flix">use Time.Clock
+use Util.Json
+use Util.Json.FromJson
+use Util.Json.Json.{JNull, JObject, JString}
+use Util.Json.ToJson
+use weft::Weft.App
+use weft::Weft.Cache
+use weft::Weft.Db
+use weft::Weft.Db.Sqlite
+use weft::Weft.DbError
+use weft::Weft.Email
+use weft::Weft.HttpError
+use weft::Weft.IntoResponse
+use weft::Weft.Job
+use weft::Weft.JobError
+use weft::Weft.JobQueue
+use weft::Weft.JobStore
+use weft::Weft.JobWorker
+use weft::Weft.JobWorker.Registry
+use weft::Weft.Mailer
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Req
+use weft::Weft.Router
+use weft::Weft.Schedule
+use weft::Weft.Scheduler
+use weft::Weft.ScheduleStore
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Sql.Dialect
+use weft::Weft.Sql.Schema
+use weft::Weft.SqlValue
+use weft::Weft.Status
+use weft::Weft.WorkerHandle
+
+def migrations(dialect: Dialect): List[Migration] = {
+    let ordersTbl = Schema.createTable("orders")
+        |> Schema.column(Schema.idCol("id"))
+        |> Schema.column(Schema.textCol("email") |> Schema.notNull);
+    Schema.toMigration(1, "create_orders", dialect, ordersTbl :: Nil, Nil) :: Nil
+}
+
+def createOrder(): IntoResponse.WithStatus[Json] \ {Req, HttpError, Db, DbError, JobQueue} = {
+    let body = Req.jsonBody();
+    let email = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey("email", body));
+    let orderId = Db.transactionHttp(() -> {
+        let id = Db.insertAndGetId("INSERT INTO orders (email) VALUES (?)", SqlValue.text(email) :: Nil);
+        let payload = JObject(Map#{"orderId" => ToJson.toJson(id), "email" => JString(email)});
+        let _ = JobQueue.dispatchUnique("order-confirm-${id}", "order.confirm", payload);
+        let _ = JobQueue.dispatchIn(86400000i64, "order.followup", payload);
+        id
+    });
+    IntoResponse.withStatus(Status.accepted(), JObject(Map#{"orderId" => ToJson.toJson(orderId)}))
+}
+
+def buildRegistry(): Registry[{Mailer, Cache, Clock, JobError}] =
+    JobWorker.emptyRegistry()
+        |> Mailer.registerJobHandler
+        |> JobWorker.register("order.confirm", job -> {
+            match FromJson.decodeAtKey("email", Job.payload(job)) {
+                case Err(err) => JobError.fail("Invalid payload: ${err}")
+                case Ok(toAddr) =>
+                    let mail = Email.make("orders@example.com", toAddr, "Order confirmed")
+                        |> Email.withText("Thanks for your order!");
+                    match Mailer.sendResult(mail) {
+                        case Ok(_)    => ()
+                        case Err(msg) => JobError.fail("Mail failed: ${msg}")
+                    }
+            }
+        })
+        |> JobWorker.register("order.followup", job -> {
+            match FromJson.decodeAtKey("email", Job.payload(job)) {
+                case Err(err) => JobError.fail("Invalid payload: ${err}")
+                case Ok(toAddr) =>
+                    let reminder = Email.make("orders@example.com", toAddr, "How is your order?")
+                        |> Email.withText("Let us know if everything arrived safely.");
+                    let _ = Mailer.sendResult(reminder);
+                    ()
+            }
+        })
+        |> JobWorker.register("cache.prune", _job -> {
+            let _ = Cache.pruneExpired(Clock.now());
+            ()
+        })
+
+def buildScheduler(): Scheduler[{JobStore, JobQueue, Cache, Clock, Random, Abort}] =
+    Scheduler.empty()
+        |> Scheduler.task("reclaim-stale-jobs", Schedule.everyMinutes(5), () -> {
+            let _ = JobWorker.reclaimStale(300000i64);
+            ()
+        })
+        |> Scheduler.taskWithoutOverlapping("daily-digest", Schedule.dailyAt(8, 0), 60000i64, () -> ())
+        |> Scheduler.dispatchUniqueJob("prune-expired-cache", Schedule.hourly(), "cache.prune", JNull)
+
+def main(): Unit \ IO = {
+    match Sqlite.open(Sqlite.fileConfig("data/jobs.db")) {
+        case Err(msg) => println("DB error: ${msg}")
+        case Ok(db) =>
+            let _ = run {
+                let _ = Migration.runAll(migrations(Db.dialect()));
+                JobStore.initSchema();
+                ScheduleStore.initSchema()
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+
+            let cache = Cache.makeInMemory();
+            let sr = Random.makeSecure();
+            let workerCfg = JobWorker.defaultConfig()
+                |> JobWorker.withConcurrency(4)
+                |> JobWorker.withPollIntervalMs(200i64)
+                |> JobWorker.withRetryBackoffMs(2000i64);
+            let reg = buildRegistry();
+            let sched = buildScheduler();
+
+            let workerHandle = JobWorker.startBackground(workerCfg, () ->
+                match run {
+                    JobWorker.runNext(workerCfg, reg)
+                } with Mailer.runLogging
+                  with Cache.runInMemory(cache)
+                  with JobStore.runWithDb
+                  with Sqlite.runWith(db)
+                  with DbError.runToResult
+                  with Clock.runWithIO
+                  with Logger.runWithIO {
+                    case Ok(didWork) => didWork
+                    case Err(_)      => false
+                }
+            );
+
+            let schedHandle = Scheduler.startBackground(1000i64, () -> {
+                let res = run {
+                    Scheduler.tick(sched)
+                } with ScheduleStore.runWithDb
+                  with JobQueue.runWithDb
+                  with JobStore.runWithDb
+                  with Cache.runInMemory(cache)
+                  with Sqlite.runWith(db)
+                  with DbError.runToResult
+                  with Random.runWithSecure(sr)
+                  with Clock.runWithIO
+                  with Logger.runWithIO;
+                Result.getWithDefault(Nil, res)
+            });
+
+            let rawApp = Router.empty()
+                |> Router.post("/orders", createOrder)
+                |> Router.toApp;
+            let app = (req -> run { rawApp(req) } with JobQueue.runWithDb)
+                |> Middleware.dbErrorToHttpSafe
+                |> Middleware.errorJson
+                |> Middleware.requestLogger;
+
+            let ioApp: App[IO] = req ->
+                run { app(req) }
+                    with Sqlite.runWith(db)
+                    with Clock.runWithIO
+                    with Logger.runWithIO;
+
+            let hooks =
+                (() -> { let _ = WorkerHandle.stopGracefully(5000i64, schedHandle); () }) ::
+                (() -> { let _ = WorkerHandle.stopGracefully(10000i64, workerHandle); () }) ::
+                (() -> Sqlite.close(db)) ::
+                Nil;
+
+            println("Listening on http://127.0.0.1:8080");
+            let _ = Server.serveWithShutdown(ServerConfig.local(8080), hooks, ioApp);
+            ()
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>mkdir -p data &amp;&amp; flix run
+# Watch the background worker claim and log the confirmation email within 200ms:
+curl -i -X POST http://127.0.0.1:8080/orders \
+  -H "Content-Type: application/json" \
+  -d '{"email":"ada@example.com"}'</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-testing-behaviors.html">
+            <small>← Previous · Part II · Guide 06</small>
+            <span>Living Behaviors &amp; Contract Fuzzing</span>
+          </a>
+          <a class="pager-next" href="guide-admin.html">
+            <small>Next · Guide 08 →</small>
+            <span>Admin Console (Weft.Admin)</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

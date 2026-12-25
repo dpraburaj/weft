@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>09 · Production Deployment &amp; Observability | Weft Guides</title>
+  <meta name="description" content="Ship Weft to production on Java 21 virtual threads: accumulating boot config checks, pool lifecycle, liveness vs drain readiness probes, bounded Prometheus metrics, W3C tracing, hot PEM TLS, and graceful shutdown.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part III · Scale &amp; Ship · Guide 09 of 09</span>
+    <h1>Production Deployment &amp; Observability</h1>
+    <p class="lead">
+      Weft serves HTTP/1.1 and HTTP/2 on Undertow backed by Java 21 virtual threads, compiling down to a single self-contained JAR via <code>flix package</code>. This final guide puts together the production entrypoint: fail-fast config validation, shared resource pools, Kubernetes/LB drain probes, Prometheus + W3C observability, hot-reloading TLS, and zero-drop rollouts.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-config">1. Report every missing env var at boot</a></li>
+          <li><a href="#step-pools">2. Pool lifecycle &amp; drain probes</a></li>
+          <li><a href="#step-obs">3. Metrics cardinality, tracing &amp; logs</a></li>
+          <li><a href="#step-tls">4. Hardened ServerConfig, TLS &amp; drain</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a class="current" href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-config" style="margin-top:0;border-top:none;padding-top:0;">1. Report every missing env var in one boot check</h2>
+        <p>
+          Nothing wastes deploy time like crash-looping four times because your server panicked on missing <code>DATABASE_URL</code>, then panicked on missing <code>SESSION_SECRET</code>, then panicked on malformed <code>PORT</code>.
+        </p>
+        <p>
+          <code>Weft.Env</code> reads environment variables through Flix's <code>Sys.Env</code> effect and accumulates errors via <code>Weft.Validate</code>. Wrapping your boot loader in <code>Validate.toResult</code> checks every variable together and prints one complete summary on failure:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Accumulating startup config validation</span></div>
+          <pre><code class="language-flix">type alias BootConfig = {
+    dbUrl   = String,
+    port    = Int32,
+    tlsCert = Option[String],
+    tlsKey  = Option[String]
+}
+
+def loadConfig(): Result[ValidationError.ValidationErrors, BootConfig] \ Sys.Env =
+    Validate.toResult(() -> {
+        let dbUrl   = Env.require("DATABASE_URL");
+        let port    = Env.getIntOrDefault("PORT", 8080);
+        let tlsCert = Env.getNonEmpty("TLS_CERT_PATH");
+        let tlsKey  = Env.getNonEmpty("TLS_KEY_PATH");
+        { dbUrl = dbUrl, port = port, tlsCert = tlsCert, tlsKey = tlsKey }
+    })</code></pre>
+        </div>
+        <p>
+          Because <code>loadConfig()</code> only uses <code>Sys.Env</code>, you can even unit-test your production config validation purely in memory!
+        </p>
+
+        <h2 id="step-pools">2. Allocate pools once &amp; separate <code>/healthz</code> from <code>/readyz</code></h2>
+        <p>
+          One rule governs resource allocation in <code>main()</code>: <strong>allocate every stateful pool or client once outside <code>req -&gt; run { ... }</code></strong>. If you call <code>Postgres.open</code>, <code>HttpClient.makeJdk</code>, <code>Random.makeSecure</code>, or <code>Metrics.makeInMemory</code> inside the per-request closure, every incoming request creates (and leaks) its own connection pool and counters.
+        </p>
+        <p>
+          Next, mount two distinct health endpoints for your orchestrator or load balancer:
+        </p>
+        <ul>
+          <li><strong><code>/healthz</code> (<code>Health.livenessRoute</code>):</strong> Always fast <code>200 OK</code> while the JVM is alive. Never attach database checks to a liveness probe—otherwise a brief DB hiccup causes Kubernetes to restart every app pod at once, turning a blip into an outage.</li>
+          <li><strong><code>/readyz</code> (<code>Health.publicReadinessRouteWithDrain</code>):</strong> Pings PostgreSQL and checks <code>drainState</code>. As soon as <code>SIGTERM</code> arrives, <code>drainState</code> flips <code>/readyz</code> to <code>503 Service Unavailable</code> so the load balancer stops sending new traffic, without leaking raw SQL error strings in public probe responses.</li>
+        </ul>
+        <div class="code-card">
+          <div class="code-bar"><span>Shared startup resources + liveness, readiness &amp; Prometheus routes</span></div>
+          <pre><code class="language-flix">let httpClient = HttpClient.makeJdk();
+let sr         = Random.makeSecure();
+let metrics    = Metrics.makeInMemory();
+let rateStore  = RateLimiter.makeInMemory();
+let drainState = Health.makeDrainState();
+
+let readiness = Health.empty()
+    |> Health.checkPostgres("postgres", db);
+
+let baseRoutes = Router.empty()
+    |> Router.get("/notes/:id", () -> JObject(Map#{"status" => JString("ok")}))
+    |> Router.merge(Health.livenessRoute("/healthz"))
+    |> Router.merge(Health.publicReadinessRouteWithDrain("/readyz", drainState, readiness))
+    |> Router.merge(Metrics.routes("/metrics"))</code></pre>
+        </div>
+
+        <h2 id="step-obs">3. Bounded Prometheus cardinality, W3C tracing &amp; JSON logs</h2>
+        <p>
+          When stacking operational middleware around your app, watch out for three production subtleties:
+        </p>
+        <ul>
+          <li><strong>Metric label cardinality:</strong> Recording raw paths like <code>/notes/10482</code> as a Prometheus label creates a brand-new time series for every ID and eventually OOMs your metrics scraper. Pass a normalizer to <code>Metrics.middlewareWithPathLabel(normalizeMetricPath)</code> so <code>/notes/*</code> collapses into <code>/notes/:id</code>, and call <code>Metrics.recordPoolStats("postgres", Postgres.stats(db))</code> to export active/idle/waiting connection gauges.</li>
+          <li><strong>Correlated traces &amp; JSON logs:</strong> Place <code>Middleware.requestId</code> and <code>Tracing.middleware</code> (W3C <code>traceparent</code> propagation—use <code>Tracing.injectClientRequest</code> on outbound <code>HttpClient</code> calls) inside <code>Middleware.requestLoggerJson</code> so every structured log line includes request ID, trace ID, status, and latency.</li>
+          <li><strong>Exception &amp; proxy safety:</strong> <code>Middleware.recoverAbortNegotiated</code> catches unexpected Flix <code>Abort</code>s cleanly instead of dropping connections, while <code>RateLimiter.middlewareTrustedProxy</code> resolves real client IPs right-to-left against your load-balancer CIDRs.</li>
+        </ul>
+        <div class="code-card">
+          <div class="code-bar"><span>Production middleware ordering (inner to outer)</span></div>
+          <pre><code class="language-flix">def normalizeMetricPath(rawPath: String): String =
+    if (String.startsWith({prefix = "/notes/"}, rawPath)) "/notes/:id" else rawPath
+
+let app = baseRoutes
+    |> Router.toApp
+    |> Middleware.errorNegotiated
+    |> Middleware.recoverAbortNegotiated
+    |> RateLimiter.middlewareTrustedProxy("10.0.0.0/8" :: "127.0.0.1" :: Nil, RateLimiter.perMinute(120))
+    |> Compression.middleware
+    |> Middleware.securityHeaders
+    |> Middleware.requestId
+    |> Tracing.middleware
+    |> Metrics.middlewareWithPathLabel(normalizeMetricPath)
+    |> Middleware.timingHeader
+    |> Middleware.requestLoggerJson;</code></pre>
+        </div>
+
+        <h2 id="step-tls">4. Hardened <code>ServerConfig</code>, hot PEM TLS &amp; zero-drop drain</h2>
+        <p>
+          Configure Undertow with explicit body size caps, read/handler timeouts, HTTP/2, and <code>withExposeInternalErrors(false)</code>. If you terminate TLS directly in Weft rather than at an upstream proxy, <code>TlsConfig.withAutoReload(300000i64)</code> watches your Let's Encrypt PEM files every 5 minutes and hot-swaps renewed certificates on live connections without restarting the JVM.
+        </p>
+        <p>
+          Finally, wire <code>Server.serveWithShutdown</code>: when <code>SIGTERM</code> arrives during a deploy, Undertow stops accepting new sockets, waits up to <code>shutdownGraceSeconds</code> for in-flight requests to return, and runs each cleanup hook in order (isolating any individual hook failure so every pool still closes):
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Hardened ServerConfig, auto-reloading TLS &amp; shutdown sequence</span></div>
+          <pre><code class="language-flix">let baseServerCfg = ServerConfig.onPort(boot#port)
+    |> ServerConfig.withHttp2(true)
+    |> ServerConfig.withMaxBodyBytes(2097152)
+    |> ServerConfig.withReadTimeoutMs(10000i64)
+    |> ServerConfig.withHandlerTimeoutMs(30000i64)
+    |> ServerConfig.withShutdownGraceSeconds(15)
+    |> ServerConfig.withExposeInternalErrors(false);
+
+let serverCfg = match (boot#tlsCert, boot#tlsKey) {
+    case (Some(cert), Some(key)) =>
+        let tls = TlsConfig.pem(cert, key)
+            |> TlsConfig.withAutoReload(300000i64)
+            |> TlsConfig.withLogReloadEvents(true);
+        baseServerCfg |> ServerConfig.withTls(tls)
+    case _ => baseServerCfg
+};
+
+let shutdownHooks =
+    (() -> Health.markDraining(drainState)) ::
+    (() -> HttpClient.closeJdk(httpClient)) ::
+    (() -> Postgres.close(db)) ::
+    Nil;
+
+match Server.serveWithShutdown(serverCfg, shutdownHooks, ioApp) {
+    case Ok(())   => ()
+    case Err(msg) => println("Server failed: ${msg}")
+}</code></pre>
+        </div>
+
+        <h2 id="full-example">Complete runnable <code>src/Main.flix</code></h2>
+        <p>
+          Expand below to copy the complete production entrypoint:
+        </p>
+        <details class="code-drawer">
+          <summary><span>src/Main.flix · Complete runnable production entrypoint</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>src/Main.flix</span></div>
+            <pre><code class="language-flix">use Time.Clock
+use Util.Json.Json.{JObject, JString}
+use weft::Weft.App
+use weft::Weft.Compression
+use weft::Weft.Db.Postgres
+use weft::Weft.Env
+use weft::Weft.Health
+use weft::Weft.HttpClient
+use weft::Weft.Metrics
+use weft::Weft.Middleware
+use weft::Weft.Random
+use weft::Weft.RateLimiter
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.TlsConfig
+use weft::Weft.Tracing
+use weft::Weft.Validate
+use weft::Weft.ValidationError
+
+type alias BootConfig = {
+    dbUrl   = String,
+    port    = Int32,
+    tlsCert = Option[String],
+    tlsKey  = Option[String]
+}
+
+def loadConfig(): Result[ValidationError.ValidationErrors, BootConfig] \ Sys.Env =
+    Validate.toResult(() -> {
+        let dbUrl   = Env.require("DATABASE_URL");
+        let port    = Env.getIntOrDefault("PORT", 8080);
+        let tlsCert = Env.getNonEmpty("TLS_CERT_PATH");
+        let tlsKey  = Env.getNonEmpty("TLS_KEY_PATH");
+        { dbUrl = dbUrl, port = port, tlsCert = tlsCert, tlsKey = tlsKey }
+    })
+
+def normalizeMetricPath(rawPath: String): String =
+    if (String.startsWith({prefix = "/notes/"}, rawPath)) "/notes/:id" else rawPath
+
+def main(): Unit \ IO = {
+    let cfgRes = run { loadConfig() } with Sys.Env.runWithIO;
+    match cfgRes {
+        case Err(errs) =>
+            println("Startup config errors:\n${ValidationError.summary(errs)}")
+        case Ok(boot) =>
+            match Postgres.fromDatabaseUrl(boot#dbUrl) {
+                case Err(msg) => println("Invalid DATABASE_URL: ${msg}")
+                case Ok(pgBase) =>
+                    let pgCfg = pgBase
+                        |> Postgres.withMaxConnections(16)
+                        |> Postgres.withMinIdle(2)
+                        |> Postgres.withAcquireTimeoutMs(5000i64)
+                        |> Postgres.withApplicationName("weft-prod-service");
+                    match Postgres.open(pgCfg) {
+                        case Err(msg) => println("Postgres connection failed: ${msg}")
+                        case Ok(db) =>
+                            let httpClient = HttpClient.makeJdk();
+                            let sr         = Random.makeSecure();
+                            let metrics    = Metrics.makeInMemory();
+                            let rateStore  = RateLimiter.makeInMemory();
+                            let drainState = Health.makeDrainState();
+
+                            let readiness = Health.empty()
+                                |> Health.checkPostgres("postgres", db);
+
+                            let app = Router.empty()
+                                |> Router.get("/notes/:id", () -> JObject(Map#{"status" => JString("ok")}))
+                                |> Router.merge(Health.livenessRoute("/healthz"))
+                                |> Router.merge(Health.publicReadinessRouteWithDrain("/readyz", drainState, readiness))
+                                |> Router.merge(Metrics.routes("/metrics"))
+                                |> Router.toApp
+                                |> Middleware.errorNegotiated
+                                |> Middleware.recoverAbortNegotiated
+                                |> RateLimiter.middlewareTrustedProxy("10.0.0.0/8" :: "127.0.0.1" :: Nil, RateLimiter.perMinute(120))
+                                |> Compression.middleware
+                                |> Middleware.securityHeaders
+                                |> Middleware.requestId
+                                |> Tracing.middleware
+                                |> Metrics.middlewareWithPathLabel(normalizeMetricPath)
+                                |> Middleware.timingHeader
+                                |> Middleware.requestLoggerJson;
+
+                            let ioApp: App[IO] = req -> {
+                                run {
+                                    Metrics.recordPoolStats("postgres", Postgres.stats(db));
+                                    app(req)
+                                } with Metrics.runInMemory(metrics)
+                                  with Tracing.runLogging
+                                  with RateLimiter.runInMemory(rateStore)
+                                  with Random.runWithSecure(sr)
+                                  with Clock.runWithIO
+                                  with Logger.runWithIO
+                            };
+
+                            let baseServerCfg = ServerConfig.onPort(boot#port)
+                                |> ServerConfig.withHttp2(true)
+                                |> ServerConfig.withMaxBodyBytes(2097152)
+                                |> ServerConfig.withReadTimeoutMs(10000i64)
+                                |> ServerConfig.withHandlerTimeoutMs(30000i64)
+                                |> ServerConfig.withShutdownGraceSeconds(15)
+                                |> ServerConfig.withExposeInternalErrors(false);
+
+                            let serverCfg = match (boot#tlsCert, boot#tlsKey) {
+                                case (Some(cert), Some(key)) =>
+                                    let tls = TlsConfig.pem(cert, key)
+                                        |> TlsConfig.withAutoReload(300000i64)
+                                        |> TlsConfig.withLogReloadEvents(true);
+                                    baseServerCfg |> ServerConfig.withTls(tls)
+                                case _ => baseServerCfg
+                            };
+
+                            let shutdownHooks =
+                                (() -> Health.markDraining(drainState)) ::
+                                (() -> HttpClient.closeJdk(httpClient)) ::
+                                (() -> Postgres.close(db)) ::
+                                Nil;
+
+                            match Server.serveWithShutdown(serverCfg, shutdownHooks, ioApp) {
+                                case Ok(())   => ()
+                                case Err(msg) => println("Server failed: ${msg}")
+                            }
+                    }
+            }
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Build &amp; run in production</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code># 1. Run with no env vars to see accumulated boot validation output:
+flix run
+
+# 2. Package &amp; launch with PostgreSQL:
+flix build-jar
+DATABASE_URL="postgres://postgres:postgres@localhost:5432/notes" PORT=8080 \
+  java -Xmx512m -jar artifact/my-app.jar
+
+# 3. Verify liveness, readiness &amp; Prometheus metrics:
+curl http://127.0.0.1:8080/healthz
+curl http://127.0.0.1:8080/readyz
+curl http://127.0.0.1:8080/metrics</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-admin.html">
+            <small>← Previous · Guide 08</small>
+            <span>Admin Console (Weft.Admin)</span>
+          </a>
+          <a class="pager-next" href="examples.html">
+            <small>Explore Reference Apps →</small>
+            <span>Examples &amp; Weft Electronics</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>03 · Auth, Sessions, CSRF &amp; Security | Weft Guides</title>
+  <meta name="description" content="Secure browser sessions, CSRF rotation, compiler-enforced Auth vs OptionalAuth, HS256/JWKS JWT APIs, RBAC, HMAC webhook verification, and CIDR-safe rate limiting in Weft.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part I · Build · Guide 03 of 09</span>
+    <h1>Auth, Sessions, CSRF &amp; Security</h1>
+    <p class="lead">
+      Real apps rarely have just one auth mechanism: browsers use cookies and need CSRF protection, API clients send Bearer JWTs and need CORS, and webhook receivers verify HMAC signatures on raw bytes. Here is how to run all three cleanly in one Weft server.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-login">1. PBKDF2 login &amp; rotation</a></li>
+          <li><a href="#step-browser">2. Auth vs OptionalAuth</a></li>
+          <li><a href="#step-jwt-webhook">3. JWTs, RBAC &amp; webhooks</a></li>
+          <li><a href="#step-split">4. Split CSRF/CORS &amp; rate limit</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a class="current" href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-login" style="margin-top:0;border-top:none;padding-top:0;">1. Password login without session-fixation bugs</h2>
+        <p>
+          <code>Weft.Crypto</code> hashes passwords with PBKDF2-HMAC-SHA256 (600,000 iterations + per-password cryptographic salt by default) via <code>Crypto.hashPassword</code> and compares digests in constant time with <code>Crypto.verifyPassword</code>.
+        </p>
+        <p>
+          On the login form, <code>Csrf.hiddenInput()</code> renders a hidden <code>_csrf</code> field tied to the visitor's session. When credentials check out, look at what <code>Auth.loginSessionWithCsrfRotation("1")</code> does:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Login form &amp; credential check</span></div>
+          <pre><code class="language-flix">def loginPage(): View \ {Session, Random} =
+    View.page("Sign In", form(Vector#{
+        method("post"),
+        action("/login"),
+        Csrf.hiddenInput(),
+        input(Vector#{ type_("email"), name("email"), value("ada@example.com") }),
+        input(Vector#{ type_("password"), name("password"), value("secret") }),
+        button(Vector#{ type_("submit"), text("Sign In") })
+    }))
+
+def handleLogin(passwordHash: String): Response \ {Req, HttpError, Session, Random} = {
+    let email = Req.requireFormField("email");
+    let pass = Req.requireFormField("password");
+    if (email == "ada@example.com" and Crypto.verifyPassword(pass, passwordHash)) {
+        Auth.loginSessionWithCsrfRotation("1");
+        Response.seeOther("/account")
+    } else {
+        HttpError.unauthorized("Invalid email or password")
+    }
+}</code></pre>
+        </div>
+        <p>
+          If you reuse a visitor's pre-login session ID after sign-in, an attacker who planted a known session cookie beforehand (<em>session fixation</em>) now owns an authenticated session. <code>Auth.loginSessionWithCsrfRotation</code> mints a brand-new session ID, deletes the old store entry, and rotates the CSRF synchronizer token in one step.
+        </p>
+
+        <h2 id="step-browser">2. Compiler-enforced <code>Auth</code> vs <code>OptionalAuth</code></h2>
+        <p>
+          Many frameworks represent the current user as a nullable field on the request object, which means every protected handler is one forgotten <code>if user == null</code> check away from an auth bypass.
+        </p>
+        <p>
+          Weft splits authentication into two distinct effects:
+        </p>
+        <ul>
+          <li><strong><code>OptionalAuth</code></strong> (for public pages like <code>/</code>): <code>OptionalAuth.userName()</code> returns <code>Option[String]</code>, so guests are welcome while signed-in users see their name.</li>
+          <li><strong><code>Auth</code></strong> (for protected pages like <code>/account</code>): <code>Auth.userName()</code> returns <code>String</code>—never <code>Option</code>. If you mount <code>accountPage</code> without wrapping its router in an <code>Auth</code> middleware like <code>Auth.sessionOrRedirect("/login", loadUserById)</code>, the program <strong>does not compile</strong>.</li>
+        </ul>
+        <div class="code-card">
+          <div class="code-bar"><span>OptionalAuth homepage + Auth-protected account routes</span></div>
+          <pre><code class="language-flix">def loadUserById(uid: String): Option[Principal] =
+    if (uid == "1") Some(Auth.makePrincipal("1", "Ada", "member" :: "admin" :: Nil))
+    else None
+
+def accountPage(): View \ {Auth, Session, Random} =
+    View.pageWithHead(
+        "Account",
+        View.empty(),
+        div(Vector#{
+            Htmx.csrfHeadersAttr(Csrf.token()),
+            h1Text("Hello, ${Auth.userName()}"),
+            form(Vector#{
+                method("post"),
+                action("/logout"),
+                Csrf.hiddenInput(),
+                button(Vector#{ type_("submit"), text("Sign Out") })
+            })
+        })
+    )
+
+let publicRoutes = Router.empty()
+    |> Router.get("/", () -> {
+        let greeting = match OptionalAuth.userName() {
+            case Some(u) => "Signed in as ${u}"
+            case None    => "Guest visitor"
+        };
+        View.page("Home", pText(greeting))
+    })
+    |> Router.withMiddleware(OptionalAuth.session(loadUserById))
+    |> Router.get("/login", loginPage)
+    |> Router.post("/login", () -> handleLogin(passwordHash));
+
+let browserRoutes = Router.empty()
+    |> Router.get("/account", accountPage)
+    |> Router.post("/logout", () -> {
+        Auth.logoutSession();
+        Response.seeOther("/login")
+    })
+    |> Router.withMiddleware(Auth.sessionOrRedirect("/login", loadUserById));</code></pre>
+        </div>
+        <p>
+          Notice <code>Htmx.csrfHeadersAttr(Csrf.token())</code> on the container <code>div</code>: HTMX inherits <code>hx-headers</code> down the DOM tree, so any <code>hx-post</code> or <code>hx-delete</code> button inside <code>accountPage</code> sends <code>X-CSRF-Token</code> automatically without extra hidden inputs.
+        </p>
+
+        <h2 id="step-jwt-webhook">3. Stateless JWTs, role guards &amp; constant-time webhook checks</h2>
+        <p>
+          Notice that <code>Auth</code> is completely decoupled from <em>how</em> the user authenticated. On JSON API routes, <code>Jwt.hs256Auth</code> (or <code>Jwt.jwksAuth</code> when verifying RS256/EdDSA tokens from Auth0, Clerk, or Google) verifies the <code>Authorization: Bearer &lt;jwt&gt;</code> header, checks <code>exp</code>/<code>nbf</code> with clock-skew tolerance, and discharges the exact same <code>Auth</code> effect!
+        </p>
+        <p>
+          Below we also include a small <code>mintDemoJwt</code> helper (which <code>main()</code> prints on startup so you can test both an <code>admin</code> token and a non-admin <code>member</code> token against <code>Auth.guardRole("admin", ...)</code>) plus an HMAC webhook receiver:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>JWT minting/verification, RBAC &amp; HMAC webhook</span></div>
+          <pre><code class="language-flix">def mintDemoJwt(jwtSecret: String, sub: String, userName: String, roles: List[String], expEpochSec: Int64): String =
+    Jwt.claims()
+        |> Jwt.withSubject(sub)
+        |> Jwt.withClaim("name", JString(userName))
+        |> Jwt.withClaim("roles", JArray(List.toVector(List.map(JString, roles))))
+        |> Jwt.withExpiresAt(expEpochSec)
+        |> Jwt.signHs256(jwtSecret)
+
+let apiRoutes = Router.empty()
+    |> Router.get("/me", () -> JObject(Map#{"user" => JString(Auth.userName())}))
+    |> Router.delete("/admin/cache", Auth.guardRole("admin", () ->
+        IntoResponse.intoResponse(JObject(Map#{"cleared" => JString("ok")}))
+    ))
+    |> Router.withMiddleware(Jwt.hs256Auth(jwtSecret, Jwt.defaultValidation(), Jwt.toPrincipal));
+
+def handleWebhook(webhookSecret: String): Json \ {Req, HttpError} = {
+    let sig = Req.requireHeader("X-Webhook-Signature");
+    HttpError.ensure(
+        Crypto.verifyHmacHex(webhookSecret, Req.bodyBytes(), sig),
+        Status.unauthorized(),
+        "Invalid webhook signature"
+    );
+    JObject(Map#{"received" => JString("ok")})
+}</code></pre>
+        </div>
+        <p>
+          Always pass <code>Req.bodyBytes()</code> (the exact raw bytes off the wire) to <code>Crypto.verifyHmacHex</code>—if you parse JSON and re-serialize it first, whitespace or key-order differences will break valid signatures. (Need third-party browser OAuth/OIDC? <code>Weft.OAuth2</code> ships <code>OAuth2.github</code>, <code>OAuth2.google</code>, <code>OAuth2.startOidcAuth</code>, and <code>OAuth2.verifyIdToken</code>.)
+        </p>
+
+        <h2 id="step-split">4. Keep CSRF off stateless APIs &amp; defeat spoofed proxy IPs</h2>
+        <p>
+          A classic middleware mistake is wrapping one global <code>Csrf.protect</code> around the entire server—which immediately breaks webhooks and Bearer API clients with <code>403 Forbidden</code>, tempting someone to turn CSRF off everywhere.
+        </p>
+        <p>
+          Because an <code>App[ef]</code> is just a function <code>Request -&gt; Response \ ef</code>, build two clean pipelines—<code>webApp</code> (with <code>Session.middleware</code> + <code>Csrf.protect</code>) and <code>apiApp</code> (with <code>Cors.middleware(Cors.origins(...))</code> and JSON errors)—dispatch by path prefix, and wrap the combined app in shared edge defenses:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Split webApp / apiApp + CIDR-aware rate limiting</span></div>
+          <pre><code class="language-flix">let webApp = Router.empty()
+    |> Router.merge(publicRoutes)
+    |> Router.merge(browserRoutes)
+    |> Router.toApp
+    |> Middleware.maxBodySize(1048576)
+    |> Csrf.protect
+    |> Session.middleware(sessionCfg)
+    |> Middleware.errorNegotiated;
+
+let corsCfg = Cors.origins("http://localhost:3000" :: Nil)
+    |> Cors.withCredentials(true);
+
+let apiApp = Router.empty()
+    |> Router.scope("/api", apiRoutes)
+    |> Router.post("/webhooks/stripe", () -> handleWebhook("whsec_demo"))
+    |> Router.toApp
+    |> Middleware.maxBodySize(1048576)
+    |> Cors.middleware(corsCfg)
+    |> Middleware.errorJson;
+
+let combined: App[{SessionStore, Random, Clock}] = req ->
+    if (String.startsWith({prefix = "/api"}, Request.path(req)) or
+        String.startsWith({prefix = "/webhooks"}, Request.path(req)))
+        apiApp(req)
+    else
+        webApp(req);
+
+combined
+    |> RateLimiter.middlewareTrustedProxy("127.0.0.1" :: "10.0.0.0/8" :: Nil, RateLimiter.perMinute(60))
+    |> Middleware.securityHeaders
+    |> Middleware.requestLogger</code></pre>
+        </div>
+        <p>
+          Why does <code>RateLimiter.middlewareTrustedProxy</code> take a CIDR list? If a rate limiter blindly trusts the leftmost IP in <code>X-Forwarded-For</code>, any attacker can send <code>X-Forwarded-For: 203.0.113.9</code> with a fresh random IP on every request and bypass rate limiting completely. Weft only inspects forwarded headers when the direct socket peer matches your trusted load-balancer CIDRs, and walks <code>X-Forwarded-For</code> <strong>right-to-left</strong> to stop at the first untrusted client IP.
+        </p>
+
+        <h2 id="full-example">Complete runnable <code>src/Main.flix</code></h2>
+        <p>
+          Expand below to copy the complete file. On startup it prints ready-to-use <strong>Admin</strong> and <strong>Member</strong> JWTs so you can test every route right away:
+        </p>
+        <details class="code-drawer">
+          <summary><span>src/Main.flix · Complete runnable Session + CSRF + JWT + RBAC + Webhook app</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>src/Main.flix</span></div>
+            <pre><code class="language-flix">use Time.Clock
+use Util.Json.Json
+use Util.Json.Json.{JArray, JObject, JString}
+use weft::Weft.App
+use weft::Weft.Auth
+use weft::Weft.Auth.Principal
+use weft::Weft.Cookie.SameSite
+use weft::Weft.Cors
+use weft::Weft.Crypto
+use weft::Weft.Csrf
+use weft::Weft.Htmx
+use weft::Weft.HttpError
+use weft::Weft.IntoResponse
+use weft::Weft.Jwt
+use weft::Weft.Middleware
+use weft::Weft.OptionalAuth
+use weft::Weft.Random
+use weft::Weft.RateLimiter
+use weft::Weft.Req
+use weft::Weft.Request
+use weft::Weft.Response
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Session
+use weft::Weft.SessionStore
+use weft::Weft.Status
+use weft::Weft.View
+use weft::Weft.View.{
+    action, button, div, form, h1Text, input, method, name, pText, text, type_, value
+}
+
+def loadUserById(uid: String): Option[Principal] =
+    if (uid == "1") Some(Auth.makePrincipal("1", "Ada", "member" :: "admin" :: Nil))
+    else None
+
+def loginPage(): View \ {Session, Random} =
+    View.page("Sign In", form(Vector#{
+        method("post"),
+        action("/login"),
+        Csrf.hiddenInput(),
+        input(Vector#{ type_("email"), name("email"), value("ada@example.com") }),
+        input(Vector#{ type_("password"), name("password"), value("secret") }),
+        button(Vector#{ type_("submit"), text("Sign In") })
+    }))
+
+def handleLogin(passwordHash: String): Response \ {Req, HttpError, Session, Random} = {
+    let email = Req.requireFormField("email");
+    let pass = Req.requireFormField("password");
+    if (email == "ada@example.com" and Crypto.verifyPassword(pass, passwordHash)) {
+        Auth.loginSessionWithCsrfRotation("1");
+        Response.seeOther("/account")
+    } else {
+        HttpError.unauthorized("Invalid email or password")
+    }
+}
+
+def accountPage(): View \ {Auth, Session, Random} =
+    View.pageWithHead(
+        "Account",
+        View.empty(),
+        div(Vector#{
+            Htmx.csrfHeadersAttr(Csrf.token()),
+            h1Text("Hello, ${Auth.userName()}"),
+            form(Vector#{
+                method("post"),
+                action("/logout"),
+                Csrf.hiddenInput(),
+                button(Vector#{ type_("submit"), text("Sign Out") })
+            })
+        })
+    )
+
+def handleWebhook(webhookSecret: String): Json \ {Req, HttpError} = {
+    let sig = Req.requireHeader("X-Webhook-Signature");
+    HttpError.ensure(
+        Crypto.verifyHmacHex(webhookSecret, Req.bodyBytes(), sig),
+        Status.unauthorized(),
+        "Invalid webhook signature"
+    );
+    JObject(Map#{"received" => JString("ok")})
+}
+
+def mintDemoJwt(jwtSecret: String, sub: String, userName: String, roles: List[String], expEpochSec: Int64): String =
+    Jwt.claims()
+        |> Jwt.withSubject(sub)
+        |> Jwt.withClaim("name", JString(userName))
+        |> Jwt.withClaim("roles", JArray(List.toVector(List.map(JString, roles))))
+        |> Jwt.withExpiresAt(expEpochSec)
+        |> Jwt.signHs256(jwtSecret)
+
+def buildApp(passwordHash: String, jwtSecret: String): App[{SessionStore, RateLimiter, Random, Clock, Logger}] = {
+    let sessionCfg = Session.config("change-me-32-byte-session-secret!")
+        |> Session.withCookieName("app_sid")
+        |> Session.withSameSite(SameSite.Lax)
+        |> Session.withSecure(false);
+
+    let publicRoutes = Router.empty()
+        |> Router.get("/", () -> {
+            let greeting = match OptionalAuth.userName() {
+                case Some(u) => "Signed in as ${u}"
+                case None    => "Guest visitor"
+            };
+            View.page("Home", pText(greeting))
+        })
+        |> Router.withMiddleware(OptionalAuth.session(loadUserById))
+        |> Router.get("/login", loginPage)
+        |> Router.post("/login", () -> handleLogin(passwordHash));
+
+    let browserRoutes = Router.empty()
+        |> Router.get("/account", accountPage)
+        |> Router.post("/logout", () -> {
+            Auth.logoutSession();
+            Response.seeOther("/login")
+        })
+        |> Router.withMiddleware(Auth.sessionOrRedirect("/login", loadUserById));
+
+    let apiRoutes = Router.empty()
+        |> Router.get("/me", () -> JObject(Map#{"user" => JString(Auth.userName())}))
+        |> Router.delete("/admin/cache", Auth.guardRole("admin", () ->
+            IntoResponse.intoResponse(JObject(Map#{"cleared" => JString("ok")}))
+        ))
+        |> Router.withMiddleware(Jwt.hs256Auth(jwtSecret, Jwt.defaultValidation(), Jwt.toPrincipal));
+
+    let webApp = Router.empty()
+        |> Router.merge(publicRoutes)
+        |> Router.merge(browserRoutes)
+        |> Router.toApp
+        |> Middleware.maxBodySize(1048576)
+        |> Csrf.protect
+        |> Session.middleware(sessionCfg)
+        |> Middleware.errorNegotiated;
+
+    let corsCfg = Cors.origins("http://localhost:3000" :: Nil)
+        |> Cors.withCredentials(true);
+
+    let apiApp = Router.empty()
+        |> Router.scope("/api", apiRoutes)
+        |> Router.post("/webhooks/stripe", () -> handleWebhook("whsec_demo"))
+        |> Router.toApp
+        |> Middleware.maxBodySize(1048576)
+        |> Cors.middleware(corsCfg)
+        |> Middleware.errorJson;
+
+    let combined: App[{SessionStore, Random, Clock}] = req ->
+        if (String.startsWith({prefix = "/api"}, Request.path(req)) or
+            String.startsWith({prefix = "/webhooks"}, Request.path(req)))
+            apiApp(req)
+        else
+            webApp(req);
+
+    combined
+        |> RateLimiter.middlewareTrustedProxy("127.0.0.1" :: "10.0.0.0/8" :: Nil, RateLimiter.perMinute(60))
+        |> Middleware.securityHeaders
+        |> Middleware.requestLogger
+}
+
+def main(): Unit \ IO = {
+    let sr = Random.makeSecure();
+    let passwordHash = run { Crypto.hashPassword("secret") } with Random.runWithSecure(sr);
+    let jwtSecret = "change-me-32-byte-jwt-signing-key";
+    let nowSec = run { Clock.now() / 1000i64 } with Clock.runWithIO;
+    let adminJwt = mintDemoJwt(jwtSecret, "1", "Ada", "admin" :: Nil, nowSec + 3600i64);
+    let memberJwt = mintDemoJwt(jwtSecret, "2", "Bob", "member" :: Nil, nowSec + 3600i64);
+
+    println("Browser login: http://127.0.0.1:8080/login (ada@example.com / secret)");
+    println("Admin JWT:     ${adminJwt}");
+    println("Member JWT:    ${memberJwt}");
+
+    let sessionStore = SessionStore.makeInMemory();
+    let rateStore = RateLimiter.makeInMemory();
+    let app = buildApp(passwordHash, jwtSecret);
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with SessionStore.runInMemory(sessionStore)
+            with RateLimiter.runInMemory(rateStore)
+            with Random.runWithSecure(sr)
+            with Clock.runWithIO
+            with Logger.runWithIO;
+
+    let _ = Server.serve(ServerConfig.local(8080), ioApp);
+    ()
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>flix run
+# Paste the printed Member &amp; Admin JWTs from your terminal output:
+curl -i -H "Authorization: Bearer &lt;MEMBER_JWT&gt;" http://127.0.0.1:8080/api/me          # 200 OK {"user":"Bob"}
+curl -i -X DELETE -H "Authorization: Bearer &lt;MEMBER_JWT&gt;" http://127.0.0.1:8080/api/admin/cache # 403 Forbidden
+curl -i -X DELETE -H "Authorization: Bearer &lt;ADMIN_JWT&gt;"  http://127.0.0.1:8080/api/admin/cache # 200 OK {"cleared":"ok"}</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-database.html">
+            <small>← Previous · Guide 02</small>
+            <span>Database, SQL &amp; Migrations</span>
+          </a>
+          <a class="pager-next" href="guide-testing-pure.html">
+            <small>Next · Part II · Guide 04 →</small>
+            <span>Unit, HTTP &amp; Pure Effect Testing</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

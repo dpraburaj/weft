@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>01 · Routing, Views &amp; Forms | Weft Guides</title>
+  <meta name="description" content="Build a working Notes app with server-rendered Weft.View HTML, HTMX progressive enhancement, FormView validation, typed JSON Endpoints, and an in-memory NoteStore effect.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part I · Build · Guide 01 of 09</span>
+    <h1>Routing, Views &amp; Forms</h1>
+    <p class="lead">
+      We will build a working Notes app that serves both HTML/HTMX pages and a typed JSON API—starting from a small domain effect, sharing one <code>Codec</code> across forms and OpenAPI, and following the effect signature all the way to <code>main()</code>.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-effect">1. Start with a domain effect</a></li>
+          <li><a href="#step-codec">2. One Codec, four jobs</a></li>
+          <li><a href="#step-endpoint">3. Typed JSON Endpoints</a></li>
+          <li><a href="#step-views">4. Views, HTMX &amp; FormView</a></li>
+          <li><a href="#step-req-res">5. Ambient Req, Res &amp; errors</a></li>
+          <li><a href="#step-wire">6. Peel off effects to IO</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a class="current" href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-effect" style="margin-top:0;border-top:none;padding-top:0;">1. Start with a domain effect, not a database</h2>
+        <p>
+          In most web frameworks, every route handler either accepts a request/context god-object or pulls database clients out of a dependency-injection container. In Weft, a handler is a plain Flix function whose type signature lists the exact capabilities it uses.
+        </p>
+        <p>
+          We have not picked a database yet (that is <a href="guide-database.html">Guide 02</a>), and our HTTP handlers should not care. Define the two record types and a three-operation <code>NoteStore</code> effect:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Domain records &amp; NoteStore effect</span></div>
+          <pre><code class="language-flix">type alias NoteInput = { title = String, body = String }
+type alias Note      = { id = Int64, title = String, body = String }
+
+eff NoteStore {
+    def list(): List[Note]
+    def find(noteId: Int64): Option[Note]
+    def create(input: NoteInput): Note
+}</code></pre>
+        </div>
+        <p>
+          Any function marked <code>\ NoteStore</code> can call <code>NoteStore.list()</code> or <code>NoteStore.create(input)</code>, and the Flix compiler guarantees it cannot sneak in raw <code>IO</code>, network sockets, or SQL calls behind your back. At the bottom of the file we will plug in a 15-line in-memory handler so notes you submit in the browser actually stick around; later you can swap in SQLite or PostgreSQL without touching a single route.
+        </p>
+
+        <h2 id="step-codec">2. One <code>Codec</code>, four jobs</h2>
+        <p>
+          Web apps usually describe the same payload four times: a JSON parser, an HTML form validator, an OpenAPI schema, and test fixtures. When one changes, the others drift.
+        </p>
+        <p>
+          <code>Weft.Codec</code> collapses all four into one value. Look at how <code>Codec.obj</code> works: you pass a <em>curried</em> constructor function (<code>title -&gt; body -&gt; { title = title, body = body }</code>), and each <code>|&gt; Codec.reqField(...)</code> peels off one argument from left to right—supplying the wire field name, a record getter for encoding, and a field codec—until <code>Codec.finish</code> seals the finished <code>Codec[NoteInput]</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Bidirectional JSON + Form + OpenAPI codecs</span></div>
+          <pre><code class="language-flix">def noteInputCodec(): Codec[NoteInput] =
+    Codec.obj("NoteInput", title -> body -> { title = title, body = body })
+        |> Codec.reqField("title", r -> r#title, Codec.nonEmptyString())
+        |> Codec.reqField("body", r -> r#body, Codec.string())
+        |> Codec.finish
+
+def noteCodec(): Codec[Note] =
+    Codec.obj("Note", noteId -> title -> body -> { id = noteId, title = title, body = body })
+        |> Codec.reqField("id", r -> r#id, Codec.int64())
+        |> Codec.reqField("title", r -> r#title, Codec.nonEmptyString())
+        |> Codec.reqField("body", r -> r#body, Codec.string())
+        |> Codec.finish</code></pre>
+        </div>
+        <p>
+          If you reorder two fields or change <code>id</code> from <code>Int64</code> to <code>String</code>, the pipeline stops compiling immediately. And <code>Codec.nonEmptyString()</code> does more than reject blank strings at runtime—it also records <code>minLength: 1</code> in OpenAPI and tells <a href="guide-testing-behaviors.html"><code>ContractFuzz</code> (Guide 06)</a> how to synthesize both valid and invalid test payloads.
+        </p>
+
+        <h2 id="step-endpoint">3. Turn codecs into a typed JSON <code>Endpoint</code></h2>
+        <p>
+          You can always write raw JSON routes with <code>Router.post("/api/notes", ...)</code>, but wrapping your input and output codecs in an <code>Endpoint[NoteInput, Note]</code> removes all parsing boilerplate:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Declarative JSON contract</span></div>
+          <pre><code class="language-flix">def createNoteEp(): Endpoint[NoteInput, Note] =
+    Endpoint.post("/api/notes")
+        |> Endpoint.summary("Create a note")
+        |> Endpoint.tag("Notes")
+        |> Endpoint.jsonBody(noteInputCodec())
+        |> Endpoint.jsonResponse(Status.created(), noteCodec())</code></pre>
+        </div>
+        <p>
+          When we mount <code>createNoteEp()</code> with <code>Router.implement(createNoteEp(), NoteStore.create)</code> in Step 6, Weft parses the request body, accumulates every field error into a structured <code>422 Unprocessable Entity</code> response via the <code>ValidationError</code> effect if anything fails, calls <code>NoteStore.create</code> with a valid <code>NoteInput</code>, serializes the returned <code>Note</code> with HTTP <code>201 Created</code>, and adds the route to our OpenAPI 3.1 document.
+        </p>
+
+        <h2 id="step-views">4. Server-rendered HTML, HTMX &amp; <code>FormView</code></h2>
+        <p>
+          <code>Weft.View</code> is a pure Flix algebraic data type for HTML. Import the tag and attribute helpers from <code>Weft.View</code> (`li`, `ul`, `form`, `button`, `h1Text`, `strongText`, `hxPost`, etc.) so templates read like clean markup without string concatenation. Every string passed to <code>text(...)</code> or <code>strongText(...)</code> is HTML-escaped in a single pass, ruling out reflected XSS by construction.
+        </p>
+        <p>
+          For forms, <code>Weft.FormView</code> binds directly to the <code>noteInputCodec()</code> we already wrote—generating labeled inputs, preserving previously typed values when validation fails, and attaching <code>aria-invalid="true"</code> + inline field messages:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Idiomatic Weft.View components + HTMX form</span></div>
+          <pre><code class="language-flix">def renderNoteItem(n: Note): View =
+    li(Vector#{
+        id("note-${n#id}"),
+        strongText(n#title),
+        text(" — ${n#body}")
+    })
+
+def renderForm(fv: FormView[NoteInput]): View =
+    form(Vector#{
+        method("post"),
+        action("/notes"),
+        hxPost("/notes"),
+        hxTarget("#notes-list"),
+        hxSwap("beforeend"),
+        FormView.errorSummary(fv),
+        FormView.textField("title", "Title", fv),
+        FormView.textareaField("body", "Body", 4, fv),
+        button(Vector#{ type_("submit"), text("Save Note") })
+    })
+
+def renderNotesContent(notes: List[Note], fv: FormView[NoteInput]): View =
+    frag(Vector#{
+        h1Text("Notes"),
+        ul(Vector#{ id("notes-list"), each(notes, renderNoteItem) }),
+        renderForm(fv)
+    })</code></pre>
+        </div>
+        <p>
+          Look at why <code>renderForm</code> carries <em>both</em> <code>action("/notes")</code> and <code>hxPost("/notes")</code>. That gives us progressive enhancement with two small helpers from <code>Weft.Htmx</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>GET &amp; POST handlers supporting both browsers and HTMX</span></div>
+          <pre><code class="language-flix">def notesPage(): Response \ {Req, NoteStore} = {
+    let content = renderNotesContent(NoteStore.list(), FormView.empty(noteInputCodec()));
+    Htmx.pageOrFragment(() -> View.page("Notes", content), () -> content)
+}
+
+def submitNoteForm(): Response \ {Req, HttpError, NoteStore} = {
+    let fv = FormView.fromMap(noteInputCodec(), Req.formParams(), ValidationError.empty());
+    match FormView.decode(fv) {
+        case Ok(input) =>
+            let created = NoteStore.create(input);
+            Htmx.fragmentOrRedirect(renderNoteItem(created), "/notes")
+        case Err(errs) =>
+            let invalid = fv |> FormView.withErrors(errs);
+            let page = View.page("Notes", renderNotesContent(NoteStore.list(), invalid));
+            View.toResponseWithStatus(Status.unprocessableEntity(), page)
+    }
+}</code></pre>
+        </div>
+        <p>
+          Walk through what happens when a user submits that form:
+        </p>
+        <ul>
+          <li><strong>With HTMX active:</strong> HTMX sends <code>HX-Request: true</code>. On valid input, <code>Htmx.fragmentOrRedirect</code> returns just the new <code>&lt;li id="note-2"&gt;...&lt;/li&gt;</code> fragment, which HTMX appends straight into <code>#notes-list</code> without reloading the page.</li>
+          <li><strong>Plain HTML form / <code>curl</code>:</strong> With no <code>HX-Request</code> header, the exact same line returns a <code>303 See Other</code> redirect to <code>/notes</code> (classic Post-Redirect-Get), where <code>NoteStore.list()</code> now renders the newly saved note.</li>
+          <li><strong>Invalid input (blank title):</strong> <code>FormView.decode</code> returns the accumulated <code>ValidationErrors</code>. We attach them with <code>FormView.withErrors(errs)</code> and re-render the page with HTTP <code>422</code> so the user keeps the body text they already typed and sees the error next to the Title input.</li>
+        </ul>
+
+        <h2 id="step-req-res">5. Ambient <code>Req</code>, <code>Res</code> &amp; <code>HttpError</code></h2>
+        <p>
+          When you want to inspect URL parameters, short-circuit on missing rows, or add response headers without an <code>Endpoint</code>, you use three ambient effects—<code>Req</code>, <code>Res</code>, and <code>HttpError</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>GET /api/notes/:id</span></div>
+          <pre><code class="language-flix">def showNote(): IntoResponse.WithStatus[Json] \ {Req, Res, HttpError, NoteStore} = {
+    let noteId = Req.requireInt64Param("id");
+    let note = NoteStore.find(noteId)
+        |> HttpError.orNotFound("Note #${noteId} not found");
+    Res.setHeader("Cache-Control", "private, max-age=60");
+    IntoResponse.withStatus(Status.ok(), Codec.encode(noteCodec(), note))
+}</code></pre>
+        </div>
+        <p>
+          Every line stays flat—no nested <code>match</code> ladders:
+        </p>
+        <ul>
+          <li><code>Req.requireInt64Param("id")</code> parses <code>:id</code> or immediately aborts with <code>400 Bad Request</code> via <code>HttpError</code>.</li>
+          <li><code>HttpError.orNotFound(...)</code> unwraps <code>Some(note)</code> or aborts with <code>404 Not Found</code> on <code>None</code>.</li>
+          <li><code>Res.setHeader(...)</code> records an outgoing header in the ambient response context from anywhere in the call stack, while <code>IntoResponse</code> lets handlers return <code>String</code>, <code>Json</code>, <code>View</code>, or <code>WithStatus[a]</code> directly.</li>
+        </ul>
+
+        <h2 id="step-wire">6. Peel off effects one by one to <code>App[IO]</code></h2>
+        <p>
+          This is the mental model behind every Weft app: routes accumulate effects, and middleware + <code>run ... with</code> handlers peel those effects off one layer at a time until only <code>IO</code> remains for the HTTP server.
+        </p>
+        <p>
+          Watch the type signature shrink at each step:
+        </p>
+        <ol>
+          <li><strong>Router (<code>Router[{Req, Res, HttpError, ValidationError, NoteStore}]</code>):</strong> <code>Router.scope</code> groups sub-routers under <code>/notes</code> and <code>/api</code>, <code>Router.implement</code> mounts our typed endpoint, and <code>Router.toOpenApi</code> snapshots the OpenAPI 3.1 JSON right from the live router.</li>
+          <li><strong><code>Router.toApp</code>:</strong> Turns the router into a function <code>Request -&gt; Response \ ...</code>, discharging <code>Req</code> and <code>Res</code>.</li>
+          <li><strong><code>Middleware.validationErrorJson</code> &amp; <code>Middleware.errorNegotiated</code>:</strong> Peel off <code>ValidationError</code> (into <code>422</code> JSON) and <code>HttpError</code> (content-negotiating HTML error pages for browsers vs. JSON error payloads for API clients based on <code>Accept</code>).</li>
+          <li><strong><code>Middleware.timingHeader</code> &amp; <code>Middleware.requestLogger</code>:</strong> Wrap the finished response, adding <code>{Logger, Clock}</code> so we end up with <code>App[{NoteStore, Logger, Clock}]</code>.</li>
+          <li><strong>The <code>main()</code> edge (<code>App[IO]</code>):</strong> We write a tiny 15-line <code>runNoteStoreInMemory</code> handler backed by thread-safe <code>Weft.Cache</code> (reusing <code>Codec.list(noteCodec())</code>!) and discharge <code>NoteStore</code>, <code>Cache</code>, <code>Logger</code>, and <code>Clock</code> inside <code>req -&gt; run { app(req) } with ...</code>.</li>
+        </ol>
+        <div class="code-card">
+          <div class="code-bar"><span>Router composition, middleware stack &amp; IO edge</span></div>
+          <pre><code class="language-flix">def buildApp(): App[{NoteStore, Logger, Clock}] = {
+    let htmlRoutes = Router.empty()
+        |> Router.get("/", notesPage)
+        |> Router.post("/", submitNoteForm);
+
+    let apiRoutes = Router.empty()
+        |> Router.get("/notes/:id", showNote);
+
+    let router = Router.empty()
+        |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
+        |> Router.scope("/notes", htmlRoutes)
+        |> Router.scope("/api", apiRoutes)
+        |> Router.implement(createNoteEp(), NoteStore.create);
+
+    let specJson = OpenApi.toJson(Router.toOpenApi("Notes API", "1.0.0", router));
+    router
+        |> Router.get("/openapi.json", () -> specJson)
+        |> Router.toApp
+        |> Middleware.validationErrorJson
+        |> Middleware.errorNegotiated
+        |> Middleware.timingHeader
+        |> Middleware.requestLogger
+}
+
+def main(): Unit \ IO = {
+    let cache = Cache.makeInMemory(); // allocate shared state ONCE outside req -> ...
+    let app = buildApp();
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with runNoteStoreInMemory
+            with Cache.runInMemory(cache)
+            with Logger.runWithIO
+            with Clock.runWithIO;
+
+    println("Listening on http://127.0.0.1:8080/notes");
+    match Server.serve(ServerConfig.local(8080), ioApp) {
+        case Ok(())   => ()
+        case Err(msg) => println("Server error: ${msg}")
+    }
+}</code></pre>
+        </div>
+
+        <h2 id="full-example">Complete runnable <code>src/Main.flix</code></h2>
+        <p>
+          Expand below to copy the entire self-contained file into a Weft project (<code>flix install dpraburaj/weft</code>) and run <code>flix run</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>src/Main.flix · Complete runnable Notes app (SSR + HTMX + JSON + OpenAPI)</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>src/Main.flix</span></div>
+            <pre><code class="language-flix">use Time.Clock
+use Util.Json
+use Util.Json.Json.{JObject, JString}
+use weft::Weft.App
+use weft::Weft.Cache
+use weft::Weft.Codec
+use weft::Weft.Endpoint
+use weft::Weft.FormView
+use weft::Weft.Htmx
+use weft::Weft.HttpError
+use weft::Weft.IntoResponse
+use weft::Weft.Middleware
+use weft::Weft.OpenApi
+use weft::Weft.Req
+use weft::Weft.Res
+use weft::Weft.Response
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Status
+use weft::Weft.ValidationError
+use weft::Weft.View
+use weft::Weft.View.{
+    action, button, each, form, frag, h1Text, hxPost, hxSwap,
+    hxTarget, id, li, method, strongText, text, type_, ul
+}
+
+type alias NoteInput = { title = String, body = String }
+type alias Note      = { id = Int64, title = String, body = String }
+
+eff NoteStore {
+    def list(): List[Note]
+    def find(noteId: Int64): Option[Note]
+    def create(input: NoteInput): Note
+}
+
+def noteInputCodec(): Codec[NoteInput] =
+    Codec.obj("NoteInput", title -> body -> { title = title, body = body })
+        |> Codec.reqField("title", r -> r#title, Codec.nonEmptyString())
+        |> Codec.reqField("body", r -> r#body, Codec.string())
+        |> Codec.finish
+
+def noteCodec(): Codec[Note] =
+    Codec.obj("Note", noteId -> title -> body -> { id = noteId, title = title, body = body })
+        |> Codec.reqField("id", r -> r#id, Codec.int64())
+        |> Codec.reqField("title", r -> r#title, Codec.nonEmptyString())
+        |> Codec.reqField("body", r -> r#body, Codec.string())
+        |> Codec.finish
+
+def createNoteEp(): Endpoint[NoteInput, Note] =
+    Endpoint.post("/api/notes")
+        |> Endpoint.summary("Create a note")
+        |> Endpoint.tag("Notes")
+        |> Endpoint.jsonBody(noteInputCodec())
+        |> Endpoint.jsonResponse(Status.created(), noteCodec())
+
+def renderNoteItem(n: Note): View =
+    li(Vector#{
+        id("note-${n#id}"),
+        strongText(n#title),
+        text(" — ${n#body}")
+    })
+
+def renderForm(fv: FormView[NoteInput]): View =
+    form(Vector#{
+        method("post"),
+        action("/notes"),
+        hxPost("/notes"),
+        hxTarget("#notes-list"),
+        hxSwap("beforeend"),
+        FormView.errorSummary(fv),
+        FormView.textField("title", "Title", fv),
+        FormView.textareaField("body", "Body", 4, fv),
+        button(Vector#{ type_("submit"), text("Save Note") })
+    })
+
+def renderNotesContent(notes: List[Note], fv: FormView[NoteInput]): View =
+    frag(Vector#{
+        h1Text("Notes"),
+        ul(Vector#{ id("notes-list"), each(notes, renderNoteItem) }),
+        renderForm(fv)
+    })
+
+def notesPage(): Response \ {Req, NoteStore} = {
+    let content = renderNotesContent(NoteStore.list(), FormView.empty(noteInputCodec()));
+    Htmx.pageOrFragment(() -> View.page("Notes", content), () -> content)
+}
+
+def submitNoteForm(): Response \ {Req, HttpError, NoteStore} = {
+    let fv = FormView.fromMap(noteInputCodec(), Req.formParams(), ValidationError.empty());
+    match FormView.decode(fv) {
+        case Ok(input) =>
+            let created = NoteStore.create(input);
+            Htmx.fragmentOrRedirect(renderNoteItem(created), "/notes")
+        case Err(errs) =>
+            let invalid = fv |> FormView.withErrors(errs);
+            let page = View.page("Notes", renderNotesContent(NoteStore.list(), invalid));
+            View.toResponseWithStatus(Status.unprocessableEntity(), page)
+    }
+}
+
+def showNote(): IntoResponse.WithStatus[Json] \ {Req, Res, HttpError, NoteStore} = {
+    let noteId = Req.requireInt64Param("id");
+    let note = NoteStore.find(noteId)
+        |> HttpError.orNotFound("Note #${noteId} not found");
+    Res.setHeader("Cache-Control", "private, max-age=60");
+    IntoResponse.withStatus(Status.ok(), Codec.encode(noteCodec(), note))
+}
+
+def runNoteStoreInMemory(f: Unit -> a \ ef): a \ (ef - NoteStore) + {Cache, Clock} = {
+    let listCodec = Codec.list(noteCodec());
+    let readAll = () -> match Cache.getJson("notes") {
+        case Some(j) => Result.getWithDefault(Nil, Codec.decode(listCodec, j))
+        case None    => { id = 1i64, title = "Welcome", body = "Built with Weft.View" } :: Nil
+    };
+    run { f() } with handler NoteStore {
+        def list(k) = k(readAll())
+        def find(noteId, k) = k(List.find(n -> n#id == noteId, readAll()))
+        def create(input, k) = {
+            let current = readAll();
+            let nextId = Int32.toInt64(List.length(current) + 1);
+            let created = { id = nextId, title = input#title, body = input#body };
+            Cache.putForever("notes", Codec.encodeString(listCodec, List.append(current, created :: Nil)));
+            k(created)
+        }
+    }
+}
+
+def buildApp(): App[{NoteStore, Logger, Clock}] = {
+    let htmlRoutes = Router.empty()
+        |> Router.get("/", notesPage)
+        |> Router.post("/", submitNoteForm);
+
+    let apiRoutes = Router.empty()
+        |> Router.get("/notes/:id", showNote);
+
+    let router = Router.empty()
+        |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
+        |> Router.scope("/notes", htmlRoutes)
+        |> Router.scope("/api", apiRoutes)
+        |> Router.implement(createNoteEp(), NoteStore.create);
+
+    let specJson = OpenApi.toJson(Router.toOpenApi("Notes API", "1.0.0", router));
+    router
+        |> Router.get("/openapi.json", () -> specJson)
+        |> Router.toApp
+        |> Middleware.validationErrorJson
+        |> Middleware.errorNegotiated
+        |> Middleware.timingHeader
+        |> Middleware.requestLogger
+}
+
+def main(): Unit \ IO = {
+    let cache = Cache.makeInMemory();
+    let app = buildApp();
+    let ioApp: App[IO] = req ->
+        run { app(req) }
+            with runNoteStoreInMemory
+            with Cache.runInMemory(cache)
+            with Logger.runWithIO
+            with Clock.runWithIO;
+
+    println("Listening on http://127.0.0.1:8080/notes");
+    match Server.serve(ServerConfig.local(8080), ioApp) {
+        case Ok(())   => ()
+        case Err(msg) => println("Server error: ${msg}")
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>flix run
+# Open http://127.0.0.1:8080/notes in a browser and submit a note, or use curl:
+curl -i -X POST http://127.0.0.1:8080/api/notes \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Second note","body":"Persisted in NoteStore"}'
+curl http://127.0.0.1:8080/api/notes/2
+curl -i -X POST http://127.0.0.1:8080/api/notes \
+  -H "Content-Type: application/json" -d '{"title":"","body":"Triggers 422"}'
+curl http://127.0.0.1:8080/openapi.json</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guides.html">
+            <small>← Overview</small>
+            <span>All Guides</span>
+          </a>
+          <a class="pager-next" href="guide-database.html">
+            <small>Next · Guide 02 →</small>
+            <span>Database, SQL &amp; Migrations</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

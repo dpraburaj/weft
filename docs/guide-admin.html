@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>08 · Admin Console (Weft.Admin) | Weft Guides</title>
+  <meta name="description" content="Generate a secure backoffice console from your existing TableCodecs, form Codecs, domain effects, and job queues—with diff audit logs, Ops dashboards, and compiler-enforced RBAC.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part III · Scale &amp; Ship · Guide 08 of 09</span>
+    <h1>Admin Console (<code>Weft.Admin</code>)</h1>
+    <p class="lead">
+      Every growing app eventually needs an internal backoffice for support, operations, and content teams. Instead of maintaining a second internal React SPA, <code>Weft.Admin</code> turns the <code>TableCodec</code>s, form <code>Codec</code>s, domain effects, and job queues you already built into a full HTMX console.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-table">1. Auto-CRUD TableResource</a></li>
+          <li><a href="#step-resource">2. Domain-effect Resources</a></li>
+          <li><a href="#step-mount">3. Ops panels &amp; compiler RBAC</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a class="current" href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-table" style="margin-top:0;border-top:none;padding-top:0;">1. SQL CRUD from existing codecs (<code>Admin.TableResource</code>)</h2>
+        <p>
+          You already wrote a <code>TableCodec[Note]</code> in <a href="guide-database.html">Guide 02</a> and a form <code>Codec[NoteForm]</code> in <a href="guide-routing-views.html">Guide 01</a>. <code>TableResource.makeId64</code> (or <code>makeTextPk</code> for UUID/slug primary keys) connects them via two tiny projection functions—<code>(id, form) -&gt; row</code> and <code>row -&gt; form</code>—and generates paginated list views, detail views, validated create/edit forms, and delete confirmations:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Declarative TableResource with search, CSV export &amp; diff auditing</span></div>
+          <pre><code class="language-flix">let notesPanel =
+    TableResource.makeId64(
+        "notes", "Notes", "Note",
+        noteTableCodec(), noteFormCodec(),
+        "id", n -> n#id,
+        (id, f) -> { id = id, slug = f#slug, title = f#title, archived = f#archived },
+        n -> { slug = n#slug, title = n#title, archived = n#archived }
+    )
+        |> TableResource.withRowTitle(n -> n#title)
+        |> TableResource.withSearchable("slug" :: "title" :: Nil)
+        |> TableResource.withSortable("id" :: "title" :: Nil)
+        |> TableResource.withColumns(
+            Field.code("slug", "Slug", n -> n#slug) ::
+            Field.text("title", "Title", n -> n#title) ::
+            Field.boolBadge("archived", "Archived", n -> n#archived) ::
+            Nil
+        )
+        |> TableResource.withCsvExport
+        |> TableResource.withAudit
+        |> TableResource.toPanel;</code></pre>
+        </div>
+        <p>
+          Every capability above is hardened for real internal tooling:
+        </p>
+        <ul>
+          <li><strong>Explicit column allowlists:</strong> <code>withSearchable</code> and <code>withSortable</code> only permit columns you name—preventing URL query tampering from triggering unindexed table scans or SQL errors.</li>
+          <li><strong>Formula-injection-safe CSV:</strong> <code>withCsvExport</code> automatically neutralizes cells starting with <code>=</code>, <code>+</code>, <code>-</code>, or <code>@</code> so exported user input cannot execute formulas in Excel or Google Sheets.</li>
+          <li><strong>Before/after diff audit log:</strong> <code>withAudit</code> records the signed-in <code>Auth</code> principal alongside a JSON diff of changed fields in <code>_weft_admin_audit</code> (initialized once at boot via <code>Audit.initSchema()</code>). You can also enable <code>withOptimisticLock</code> (HTTP <code>409</code> when two admins edit the same row concurrently), <code>withChildRef</code> cascade previews, and sidebar <code>Admin.Filter</code> facets.</li>
+        </ul>
+
+        <h2 id="step-resource">2. Custom domain-effect panels (<code>Admin.Resource</code>)</h2>
+        <p>
+          Raw SQL CRUD is wrong whenever a change has business rules or side effects—refunding an order, toggling a feature flag in memory, or rotating an API key must go through your domain effect, not a direct <code>UPDATE</code> statement.
+        </p>
+        <p>
+          <code>Resource.make</code> gives you the exact same backoffice UI (tables, search, <code>Cmd+K</code> palette, typed <code>Action.withForm</code> modals, <code>Field.fkLookup</code> autocomplete, and HTMX <code>Inline.hasMany</code> child tables) backed by any Flix functions and effects you choose:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Custom effect-backed Resource</span></div>
+          <pre><code class="language-flix">let flagsRes = Resource.make(
+    "flags", "Feature Flags", "Flag",
+    p -> fst(p), s -> Some(s),
+    (_actor, lq) -> Types.makeListResult(
+        ("beta_search", "enabled") :: ("dark_mode", "enabled") :: Nil,
+        2i64, Types.queryPage(lq), Types.queryPerPage(lq)
+    ),
+    (_actor, k) -> Some((k, "enabled"))
+)
+    |> Resource.withColumns(
+        Field.code("key", "Flag", p -> fst(p)) ::
+        Field.text("state", "State", p -> snd(p)) ::
+        Nil
+    );</code></pre>
+        </div>
+
+        <h2 id="step-mount">3. Built-in <code>Ops</code> panels &amp; compiler-enforced RBAC</h2>
+        <p>
+          Alongside your own panels, <code>Weft.Admin.Ops</code> ships turnkey operational screens for your job queue (<code>Ops.jobsPanel()</code>—inspect errors, retry dead jobs, purge completed rows), cron schedules (<code>Ops.schedulesPanel(tasks)</code>), live health probes (<code>Ops.healthPanel(health)</code>), and the audit trail (<code>Ops.auditPanel()</code>)—plus <code>Cmd+K</code> global search across every registered panel.
+        </p>
+        <p>
+          Best of all, <code>Admin.toRouter(adminSite)</code> puts <code>Auth</code> in its return type. If someone mounts <code>/admin</code> and forgets to wrap it in authentication middleware, <strong>Flix refuses to compile the app</strong>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Mounting Admin behind RBAC + CSRF-protected POST login</span></div>
+          <pre><code class="language-flix">let adminSite = Admin.make("Notes Admin")
+    |> Admin.withBasePath("/admin")
+    |> Admin.withHomeLink("Sign-in Page", "/demo-login")
+    |> Admin.register("Content", notesPanel)
+    |> Admin.register("Config", Admin.panel(flagsRes))
+    |> Admin.register("Operations", Ops.jobsPanel())
+    |> Admin.register("Operations", Ops.healthPanel(health))
+    |> Admin.register("Operations", Ops.auditPanel());
+
+let adminRoutes = Admin.toRouter(adminSite)
+    |> Router.withMiddleware(Auth.guardRole("admin"))
+    |> Router.withMiddleware(Auth.sessionOrRedirect("/demo-login", loadAdmin));</code></pre>
+        </div>
+        <p>
+          Notice in the full example below that <code>/demo-login</code> renders an HTML <code>&lt;form method="post"&gt;</code> with <code>Csrf.hiddenInput()</code> and only calls <code>Auth.loginSessionWithCsrfRotation("1")</code> on <code>POST /demo-login</code>—never mutate session state on a <code>GET</code> request, where browser prefetching or an <code>&lt;img&gt;</code> tag could trigger it unintentionally.
+        </p>
+
+        <h2 id="full-example">Complete runnable <code>src/Main.flix</code></h2>
+        <p>
+          Expand below to copy the complete app, run <code>mkdir -p data &amp;&amp; flix run</code>, and open <code>http://127.0.0.1:8080/demo-login</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>src/Main.flix · Complete runnable Weft.Admin backoffice app</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>src/Main.flix</span></div>
+            <pre><code class="language-flix">use Time.Clock
+use weft::Weft.Admin
+use weft::Weft.Admin.Audit
+use weft::Weft.Admin.Field
+use weft::Weft.Admin.Ops
+use weft::Weft.Admin.Resource
+use weft::Weft.Admin.TableResource
+use weft::Weft.Admin.Types
+use weft::Weft.App
+use weft::Weft.Auth
+use weft::Weft.Auth.Principal
+use weft::Weft.Codec
+use weft::Weft.Cookie.SameSite
+use weft::Weft.Csrf
+use weft::Weft.Db
+use weft::Weft.Db.Sqlite
+use weft::Weft.DbError
+use weft::Weft.Health
+use weft::Weft.JobStore
+use weft::Weft.Middleware
+use weft::Weft.Migration
+use weft::Weft.Random
+use weft::Weft.Response
+use weft::Weft.Router
+use weft::Weft.Server
+use weft::Weft.ServerConfig
+use weft::Weft.Session
+use weft::Weft.SessionStore
+use weft::Weft.Sql.Dialect
+use weft::Weft.Sql.Schema
+use weft::Weft.Sql.TableCodec
+use weft::Weft.View
+use weft::Weft.View.{action, button, form, h1Text, method, pText, text, type_}
+
+type alias Note     = { id = Int64, slug = String, title = String, archived = Bool }
+type alias NoteForm = { slug = String, title = String, archived = Bool }
+
+def noteTableCodec(): TableCodec[Note] =
+    TableCodec.make("notes", id -> slug -> title -> arch -> {
+        id = id, slug = slug, title = title, archived = arch
+    })
+        |> TableCodec.id64("id", n -> n#id)
+        |> TableCodec.textField("slug", n -> n#slug)
+        |> TableCodec.textField("title", n -> n#title)
+        |> TableCodec.boolField("archived", n -> n#archived)
+        |> TableCodec.finish
+
+def noteFormCodec(): Codec[NoteForm] =
+    Codec.obj("NoteForm", slug -> title -> archOpt -> {
+        slug = slug, title = title, archived = Option.getWithDefault(false, archOpt)
+    })
+        |> Codec.reqField("slug", f -> f#slug, Codec.nonEmptyString())
+        |> Codec.reqField("title", f -> f#title, Codec.nonEmptyString())
+        |> Codec.optField("archived", f -> Some(f#archived), Codec.bool())
+        |> Codec.finish
+
+def migrations(dialect: Dialect): List[Migration] = {
+    let notesTbl = TableCodec.toTableDef(noteTableCodec())
+        |> Schema.uniqueCols(None, "slug" :: Nil);
+    Schema.toMigration(1, "create_notes", dialect, notesTbl :: Nil, Nil) :: Nil
+}
+
+def loadAdmin(uid: String): Option[Principal] =
+    if (uid == "1") Some(Auth.makePrincipal("1", "Ada Admin", "admin" :: Nil)) else None
+
+def demoLoginPage(): View \ {Session, Random} =
+    View.page("Admin Sign In", form(Vector#{
+        method("post"),
+        action("/demo-login"),
+        Csrf.hiddenInput(),
+        h1Text("Notes Backoffice"),
+        pText("Sign in as Ada Admin to explore /admin."),
+        button(Vector#{ type_("submit"), text("Sign in as Admin") })
+    }))
+
+def buildApp(db: Sqlite.Db): App[{Db, SessionStore, Random, Clock, Logger, IO}] = {
+    let notesPanel =
+        TableResource.makeId64(
+            "notes", "Notes", "Note",
+            noteTableCodec(), noteFormCodec(),
+            "id", n -> n#id,
+            (id, f) -> { id = id, slug = f#slug, title = f#title, archived = f#archived },
+            n -> { slug = n#slug, title = n#title, archived = n#archived }
+        )
+            |> TableResource.withRowTitle(n -> n#title)
+            |> TableResource.withSearchable("slug" :: "title" :: Nil)
+            |> TableResource.withSortable("id" :: "title" :: Nil)
+            |> TableResource.withColumns(
+                Field.code("slug", "Slug", n -> n#slug) ::
+                Field.text("title", "Title", n -> n#title) ::
+                Field.boolBadge("archived", "Archived", n -> n#archived) ::
+                Nil
+            )
+            |> TableResource.withCsvExport
+            |> TableResource.withAudit
+            |> TableResource.toPanel;
+
+    let flagsRes = Resource.make(
+        "flags", "Feature Flags", "Flag",
+        p -> fst(p), s -> Some(s),
+        (_actor, lq) -> Types.makeListResult(
+            ("beta_search", "enabled") :: ("dark_mode", "enabled") :: Nil,
+            2i64, Types.queryPage(lq), Types.queryPerPage(lq)
+        ),
+        (_actor, k) -> Some((k, "enabled"))
+    )
+        |> Resource.withColumns(
+            Field.code("key", "Flag", p -> fst(p)) ::
+            Field.text("state", "State", p -> snd(p)) ::
+            Nil
+        );
+
+    let health = Health.empty() |> Health.checkSqlite("sqlite", db);
+
+    let adminSite = Admin.make("Notes Admin")
+        |> Admin.withBasePath("/admin")
+        |> Admin.withHomeLink("Sign-in Page", "/demo-login")
+        |> Admin.register("Content", notesPanel)
+        |> Admin.register("Config", Admin.panel(flagsRes))
+        |> Admin.register("Operations", Ops.jobsPanel())
+        |> Admin.register("Operations", Ops.healthPanel(health))
+        |> Admin.register("Operations", Ops.auditPanel());
+
+    let adminRoutes = Admin.toRouter(adminSite)
+        |> Router.withMiddleware(Auth.guardRole("admin"))
+        |> Router.withMiddleware(Auth.sessionOrRedirect("/demo-login", loadAdmin));
+
+    let sessionCfg = Session.config("change-me-32-byte-admin-secret!!")
+        |> Session.withSecure(false)
+        |> Session.withSameSite(SameSite.Lax);
+
+    let rawApp = Router.empty()
+        |> Router.get("/demo-login", demoLoginPage)
+        |> Router.post("/demo-login", () -> {
+            Auth.loginSessionWithCsrfRotation("1");
+            Response.seeOther("/admin")
+        })
+        |> Router.merge(adminRoutes)
+        |> Router.toApp
+        |> Csrf.protect
+        |> Session.middleware(sessionCfg);
+
+    (req -> run { rawApp(req) } with JobStore.runWithDb)
+        |> Middleware.dbErrorToHttpSafe
+        |> Middleware.errorNegotiated
+        |> Middleware.requestLogger
+}
+
+def main(): Unit \ IO = {
+    match Sqlite.open(Sqlite.fileConfig("data/admin.db")) {
+        case Err(msg) => println("DB error: ${msg}")
+        case Ok(db) =>
+            let _ = run {
+                let _ = Migration.runAll(migrations(Db.dialect()));
+                JobStore.initSchema();
+                Audit.initSchema()
+            } with Sqlite.runWith(db)
+              with DbError.runToResult;
+
+            let sr = Random.makeSecure();
+            let sessionStore = SessionStore.makeInMemory();
+            let app = buildApp(db);
+            let ioApp: App[IO] = req ->
+                run { app(req) }
+                    with Sqlite.runWith(db)
+                    with SessionStore.runInMemory(sessionStore)
+                    with Random.runWithSecure(sr)
+                    with Clock.runWithIO
+                    with Logger.runWithIO;
+
+            println("Open http://127.0.0.1:8080/demo-login");
+            let _ = Server.serveWithShutdown(ServerConfig.local(8080), (() -> Sqlite.close(db)) :: Nil, ioApp);
+            ()
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>mkdir -p data &amp;&amp; flix run
+# Visit http://127.0.0.1:8080/demo-login, click "Sign in as Admin",
+# create/edit a Note, press Cmd+K to search, and inspect Operations -> Audit Log!</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-jobs.html">
+            <small>← Previous · Guide 07</small>
+            <span>Background Jobs, Outbox &amp; Scheduling</span>
+          </a>
+          <a class="pager-next" href="guide-production.html">
+            <small>Next · Guide 09 →</small>
+            <span>Production Deployment &amp; Observability</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>04 · Unit, HTTP &amp; Pure Effect Testing | Weft Guides</title>
+  <meta name="description" content="Write sub-millisecond zero-IO tests in Weft: stateless TestClient, stateful TestSession with cookies and auto-CSRF, TestEffects.runWebInfra, recording edge handlers, and manual virtual clocks.">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.33.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a class="active" href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <span class="guide-kicker">Part II · Verify · Guide 04 of 09</span>
+    <h1>Unit, HTTP &amp; Pure Effect Testing</h1>
+    <p class="lead">
+      Weft does not invent a custom test runner—it builds directly on Flix's native <code>@Test</code> annotation and <code>Assert</code> effect. Because a Weft app is just a function <code>Request -&gt; Response \ ef</code>, you can test full HTTP journeys, cookies, CSRF tokens, outbound webhooks, and delayed jobs in memory in under a millisecond.
+    </p>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#step-app">1. An IO-free app under test</a></li>
+          <li><a href="#step-client">2. Stateless TestClient &amp; runWebInfra</a></li>
+          <li><a href="#step-session">3. Cookies, CSRF &amp; TestSession</a></li>
+          <li><a href="#step-recording">4. Direct effect unit tests</a></li>
+          <li><a href="#step-clock">5. Virtual time travel</a></li>
+          <li><a href="#full-example">Complete runnable file</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Guides (01–09)</h4>
+          <ul>
+            <li><a href="guide-routing-views.html">01 · Routing, Views &amp; Forms</a></li>
+            <li><a href="guide-database.html">02 · Database &amp; Migrations</a></li>
+            <li><a href="guide-auth.html">03 · Auth &amp; Security</a></li>
+            <li><a class="current" href="guide-testing-pure.html">04 · Unit, HTTP &amp; Pure Tests</a></li>
+            <li><a href="guide-testing-db.html">05 · DB &amp; Real-Backend E2E</a></li>
+            <li><a href="guide-testing-behaviors.html">06 · Living Behaviors &amp; Fuzzing</a></li>
+            <li><a href="guide-jobs.html">07 · Jobs &amp; Scheduling</a></li>
+            <li><a href="guide-admin.html">08 · Admin Console</a></li>
+            <li><a href="guide-production.html">09 · Production &amp; Ops</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <div>
+        <h2 id="step-app" style="margin-top:0;border-top:none;padding-top:0;">1. An <code>IO</code>-free app under test</h2>
+        <p>
+          For pure domain functions (pricing math, parsers, codecs), plain Flix <code>@Test</code> + <code>Assert.assertEq</code> is all you ever need. Where Weft shines is testing your <em>actual HTTP layer</em>—routing, sessions, CSRF middleware, HTML escaping, and redirects—without opening a network port.
+        </p>
+        <p>
+          Look closely at the return type of <code>buildDemoApp()</code> below: <code>App[{SessionStore, Random, Clock, Logger}]</code>. Even though it signs session cookies, verifies CSRF tokens, renders HTML views, and logs requests, <strong><code>IO</code> is not in its effect signature</strong>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>App under test (real sessions &amp; CSRF, zero IO)</span></div>
+          <pre><code class="language-flix">def buildDemoApp(): App[{SessionStore, Random, Clock, Logger}] = {
+    let sessionCfg = Session.config("test-session-secret-32-bytes-long")
+        |> Session.withCookieName("app_sid")
+        |> Session.withSecure(false);
+    Router.empty()
+        |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
+        |> Router.get("/login", () -> View.page("Login", form(Vector#{
+            method("post"),
+            action("/login"),
+            Csrf.hiddenInput(),
+            input(Vector#{ name("email") }),
+            button(Vector#{ type_("submit"), text("Sign In") })
+        })))
+        |> Router.post("/login", () -> {
+            let email = Req.requireFormField("email");
+            Session.put("user_email", email);
+            Response.seeOther("/dashboard")
+        })
+        |> Router.get("/dashboard", () -> {
+            let email = Session.get("user_email") |> Option.getWithDefault("guest");
+            View.page("Dashboard", h1Text("Welcome, ${email}"))
+        })
+        |> Router.toApp
+        |> Csrf.protect
+        |> Session.middleware(sessionCfg)
+        |> Middleware.errorNegotiated
+        |> Middleware.requestLogger
+}</code></pre>
+        </div>
+
+        <h2 id="step-client">2. Stateless calls with <code>TestClient</code> &amp; <code>TestEffects.runWebInfra</code></h2>
+        <p>
+          You could write nine nested <code>with ...</code> lines to supply pure handlers for every web effect, or you can call <code>TestEffects.runWebInfra(nowMs, seed, staticAssets, f)</code>. In one expression it handles <code>Logger</code>, <code>Clock</code>, <code>Random</code>, <code>Tracing</code>, <code>Metrics</code>, <code>SessionStore</code>, <code>Cache</code>, <code>RateLimiter</code>, and <code>StaticStore</code> purely in memory, returning <code>(result, recordedTraceSpans)</code>.
+        </p>
+        <p>
+          Pair it with <code>TestClient</code> for single stateless requests and <code>TestAssert</code> for HTTP-aware assertions:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Stateless JSON check (Unit \ Assert — guaranteed pure)</span></div>
+          <pre><code class="language-flix">@Test
+pub def testHealthStateless(): Unit \ Assert = {
+    let app = buildDemoApp();
+    let (res, _spans) = TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () ->
+        TestClient.get("/health", app)
+    );
+    TestAssert.ok(res);
+    TestAssert.jsonPathEq("status", JString("ok"), res)
+}</code></pre>
+        </div>
+        <p>
+          Notice the test function's signature: <code>Unit \ Assert</code> (not <code>{IO, Assert}</code>). The Flix compiler mathematically guarantees this test cannot read the wall clock, touch disk, or open a socket. And if <code>TestAssert.ok</code> or <code>TestAssert.jsonPathEq</code> fails, it prints both the HTTP status code and a body preview so you never have to scatter debug <code>println</code>s to see why a `500` or `422` happened.
+        </p>
+
+        <h2 id="step-session">3. Multi-request browser flows with <code>TestSession</code> &amp; CSRF</h2>
+        <p>
+          Stateless calls break down as soon as you test real browser journeys: a user loads <code>GET /login</code> (receiving a session cookie and a hidden CSRF token), submits <code>POST /login</code>, and follows the redirect to <code>GET /dashboard</code>.
+        </p>
+        <p>
+          First, always verify the negative case—a raw <code>POST /login</code> without a CSRF token must fail with <code>403 Forbidden</code>. Then allocate a region-scoped browser with <code>TestSession.make(rc) |&gt; TestSession.withAutoCsrf(true)</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Testing both CSRF rejection and stateful cookie login</span></div>
+          <pre><code class="language-flix">@Test
+pub def testLoginJourneyAndCsrfPure(): Unit \ Assert = region rc {
+    let app = buildDemoApp();
+    let _ = TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () -> {
+        // 1. Forged POST without CSRF token is rejected with 403 Forbidden
+        let forged = TestClient.postForm("/login", ("email", "mallory@example.com") :: Nil, app);
+        TestAssert.forbidden(forged);
+
+        // 2. Stateful browser session extracts CSRF token & preserves Set-Cookie
+        let browser = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
+        let login = TestSession.submitLoginForm(
+            "/login",
+            ("email", "ada@example.com") :: Nil,
+            app,
+            browser
+        );
+        TestAssert.redirectsTo("/dashboard", login);
+
+        let page = TestSession.get("/dashboard", app, browser);
+        TestAssert.ok(page);
+        TestAssert.bodyContainsText("Welcome, ada@example.com", page)
+    });
+    ()
+}</code></pre>
+        </div>
+        <p>
+          Under the hood, <code>TestSession.submitLoginForm</code> fetches <code>GET /login</code>, stores the signed <code>Set-Cookie</code> in <code>browser</code>'s cookie jar, extracts the rendered CSRF token from the HTML form, and posts your credentials with matching cookie + token—just like a real browser, in ~2ms. (<code>TestAssert.bodyContainsText</code> also decodes HTML entities like <code>&amp;#39;</code> or <code>&amp;amp;</code> before matching so assertions read naturally.)
+        </p>
+
+        <h2 id="step-recording">4. Unit-testing effectful helpers directly (no Router needed)</h2>
+        <p>
+          Sometimes you want to test a domain helper that reads <code>Session</code> and calls a third-party webhook via <code>HttpClient</code> without spinning up an HTTP router at all.
+        </p>
+        <p>
+          Weft ships pure recording handlers for every external boundary—<code>HttpClient.runRecording</code>, <code>Mailer.runRecording</code>, <code>Storage.runRecording</code>, and <code>PubSub.runRecording</code>—each returning <code>(result, recordedCalls)</code> alongside <code>Session.runPure(initialMap, f)</code>:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Session.runPure + HttpClient.runRecording</span></div>
+          <pre><code class="language-flix">def notifyAccountSync(): Bool \ {Session, HttpClient} = {
+    let uid = Session.get("user_id") |> Option.getWithDefault("0");
+    match HttpClient.postJson("https://hooks.example.com/sync", JObject(Map#{"userId" => JString(uid)})) {
+        case Ok(resp) if HttpClient.resIsSuccess(resp) =>
+            Session.put("sync_status", "ok");
+            true
+        case _ => false
+    }
+}
+
+@Test
+pub def testSessionAndOutboundHttpPure(): Unit \ Assert = {
+    let okResp = HttpClient.okResponse("{\"accepted\":true}");
+    let ((ok, finalSession), sentReqs) =
+        HttpClient.runRecording(_req -> Ok(okResp), () ->
+            Session.runPure(Map#{"user_id" => "42"}, () -> notifyAccountSync())
+        );
+    Assert.assertTrue(ok);
+    Assert.assertEq(expected = 1, List.length(sentReqs));
+    Assert.assertEq(expected = Some("ok"), Map.get("sync_status", finalSession))
+}</code></pre>
+        </div>
+
+        <h2 id="step-clock">5. Jump through time with <code>TestEffects.runManualClock</code></h2>
+        <p>
+          Calling <code>Thread.sleep</code> in a test suite makes tests slow and flaky. Because every timer in Weft—session expiry, JWT <code>exp</code>, cache TTLs, rate-limit windows, job delays, and retry backoffs—reads time through Flix's <code>Time.Clock</code> effect, you control time from a local <code>Ref</code>.
+        </p>
+        <p>
+          Watch how we test a 5-second delayed email job in under 1 millisecond:
+        </p>
+        <div class="code-card">
+          <div class="code-bar"><span>Instant time travel for delayed background jobs</span></div>
+          <pre><code class="language-flix">@Test
+pub def testDelayedEmailJobWithManualClock(): Unit \ Assert = region rc {
+    let nowRef = Ref.fresh(rc, 1735689600000i64);
+    let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(1000i64);
+    let reg = JobWorker.emptyRegistry() |> Mailer.registerJobHandler;
+    let welcome = Email.make("noreply@example.com", "ada@example.com", "Welcome!")
+        |> Email.withText("Hello Ada");
+
+    let (_, sentEmails) = run {
+        Mailer.runRecording(() -> {
+            let _ = JobQueue.dispatchIn(5000i64, Mailer.jobKind(), Email.toJson(welcome));
+            // At t = 0s, the job is still scheduled in the future
+            Assert.assertEq(expected = 0, JobWorker.drain(cfg, reg));
+
+            // Advance virtual clock +5s -> job becomes eligible immediately
+            TestEffects.advanceSeconds(5i64, nowRef);
+            Assert.assertEq(expected = 1, JobWorker.drain(cfg, reg))
+        })
+    } with JobQueue.runWithStore
+      with JobStore.runPure
+      with TestEffects.runManualClock(nowRef)
+      with TestEffects.runSilentLogger;
+
+    Assert.assertEq(expected = 1, List.length(sentEmails))
+}</code></pre>
+        </div>
+
+        <h2 id="full-example">Complete runnable <code>test/TestPure.flix</code></h2>
+        <p>
+          Expand below to copy all four pure tests into <code>test/TestPure.flix</code> and run <code>flix test</code>:
+        </p>
+        <details class="code-drawer">
+          <summary><span>test/TestPure.flix · Complete runnable zero-IO test suite</span></summary>
+          <div class="code-card">
+            <div class="code-bar"><span>test/TestPure.flix</span></div>
+            <pre><code class="language-flix">mod TestPure {
+    use Time.Clock
+    use Util.Json.Json.{JObject, JString}
+    use weft::Weft.App
+    use weft::Weft.Csrf
+    use weft::Weft.Email
+    use weft::Weft.HttpClient
+    use weft::Weft.JobQueue
+    use weft::Weft.JobStore
+    use weft::Weft.JobWorker
+    use weft::Weft.Mailer
+    use weft::Weft.Middleware
+    use weft::Weft.Random
+    use weft::Weft.Req
+    use weft::Weft.Response
+    use weft::Weft.Router
+    use weft::Weft.Session
+    use weft::Weft.SessionStore
+    use weft::Weft.TestAssert
+    use weft::Weft.TestClient
+    use weft::Weft.TestEffects
+    use weft::Weft.TestSession
+    use weft::Weft.View
+    use weft::Weft.View.{action, button, form, h1Text, input, method, name, text, type_}
+
+    def buildDemoApp(): App[{SessionStore, Random, Clock, Logger}] = {
+        let sessionCfg = Session.config("test-session-secret-32-bytes-long")
+            |> Session.withCookieName("app_sid")
+            |> Session.withSecure(false);
+        Router.empty()
+            |> Router.get("/health", () -> JObject(Map#{"status" => JString("ok")}))
+            |> Router.get("/login", () -> View.page("Login", form(Vector#{
+                method("post"),
+                action("/login"),
+                Csrf.hiddenInput(),
+                input(Vector#{ name("email") }),
+                button(Vector#{ type_("submit"), text("Sign In") })
+            })))
+            |> Router.post("/login", () -> {
+                let email = Req.requireFormField("email");
+                Session.put("user_email", email);
+                Response.seeOther("/dashboard")
+            })
+            |> Router.get("/dashboard", () -> {
+                let email = Session.get("user_email") |> Option.getWithDefault("guest");
+                View.page("Dashboard", h1Text("Welcome, ${email}"))
+            })
+            |> Router.toApp
+            |> Csrf.protect
+            |> Session.middleware(sessionCfg)
+            |> Middleware.errorNegotiated
+            |> Middleware.requestLogger
+    }
+
+    @Test
+    pub def testHealthStateless(): Unit \ Assert = {
+        let app = buildDemoApp();
+        let (res, _spans) = TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () ->
+            TestClient.get("/health", app)
+        );
+        TestAssert.ok(res);
+        TestAssert.jsonPathEq("status", JString("ok"), res)
+    }
+
+    @Test
+    pub def testLoginJourneyAndCsrfPure(): Unit \ Assert = region rc {
+        let app = buildDemoApp();
+        let _ = TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () -> {
+            let forged = TestClient.postForm("/login", ("email", "mallory@example.com") :: Nil, app);
+            TestAssert.forbidden(forged);
+
+            let browser = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
+            let login = TestSession.submitLoginForm(
+                "/login",
+                ("email", "ada@example.com") :: Nil,
+                app,
+                browser
+            );
+            TestAssert.redirectsTo("/dashboard", login);
+
+            let page = TestSession.get("/dashboard", app, browser);
+            TestAssert.ok(page);
+            TestAssert.bodyContainsText("Welcome, ada@example.com", page)
+        });
+        ()
+    }
+
+    def notifyAccountSync(): Bool \ {Session, HttpClient} = {
+        let uid = Session.get("user_id") |> Option.getWithDefault("0");
+        match HttpClient.postJson("https://hooks.example.com/sync", JObject(Map#{"userId" => JString(uid)})) {
+            case Ok(resp) if HttpClient.resIsSuccess(resp) =>
+                Session.put("sync_status", "ok");
+                true
+            case _ => false
+        }
+    }
+
+    @Test
+    pub def testSessionAndOutboundHttpPure(): Unit \ Assert = {
+        let okResp = HttpClient.okResponse("{\"accepted\":true}");
+        let ((ok, finalSession), sentReqs) =
+            HttpClient.runRecording(_req -> Ok(okResp), () ->
+                Session.runPure(Map#{"user_id" => "42"}, () -> notifyAccountSync())
+            );
+        Assert.assertTrue(ok);
+        Assert.assertEq(expected = 1, List.length(sentReqs));
+        Assert.assertEq(expected = Some("ok"), Map.get("sync_status", finalSession))
+    }
+
+    @Test
+    pub def testDelayedEmailJobWithManualClock(): Unit \ Assert = region rc {
+        let nowRef = Ref.fresh(rc, 1735689600000i64);
+        let cfg = JobWorker.defaultConfig() |> JobWorker.withRetryBackoffMs(1000i64);
+        let reg = JobWorker.emptyRegistry() |> Mailer.registerJobHandler;
+        let welcome = Email.make("noreply@example.com", "ada@example.com", "Welcome!")
+            |> Email.withText("Hello Ada");
+
+        let (_, sentEmails) = run {
+            Mailer.runRecording(() -> {
+                let _ = JobQueue.dispatchIn(5000i64, Mailer.jobKind(), Email.toJson(welcome));
+                Assert.assertEq(expected = 0, JobWorker.drain(cfg, reg));
+
+                TestEffects.advanceSeconds(5i64, nowRef);
+                Assert.assertEq(expected = 1, JobWorker.drain(cfg, reg))
+            })
+        } with JobQueue.runWithStore
+          with JobStore.runPure
+          with TestEffects.runManualClock(nowRef)
+          with TestEffects.runSilentLogger;
+
+        Assert.assertEq(expected = 1, List.length(sentEmails))
+    }
+}</code></pre>
+          </div>
+        </details>
+
+        <h3>Run &amp; try it</h3>
+        <div class="code-card">
+          <div class="code-bar"><span>Terminal</span></div>
+          <pre><code>flix test</code></pre>
+        </div>
+
+        <nav class="guide-pager" aria-label="Guide navigation">
+          <a href="guide-auth.html">
+            <small>← Previous · Part I · Guide 03</small>
+            <span>Auth, Sessions, CSRF &amp; Security</span>
+          </a>
+          <a class="pager-next" href="guide-testing-db.html">
+            <small>Next · Guide 05 →</small>
+            <span>Database &amp; Real-Backend E2E Testing</span>
+          </a>
+        </nav>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.33.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="index.html">Home</a>
+        <a href="rationale.html">Rationale</a>
+        <a href="getting-started.html">Getting Started</a>
+        <a href="guides.html">Guides</a>
+        <a href="examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
