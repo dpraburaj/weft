@@ -20,6 +20,7 @@ fi
 
 PKG_DEST="$ROOT_DIR/book/app/lib/github/dpraburaj/weft/$WEFT_VER"
 mkdir -p "$PKG_DEST"
+rm -f "$ROOT_DIR/book/app/packages.lock"
 cp "$ROOT_DIR/artifact/package.fpkg" "$PKG_DEST/weft-${WEFT_VER}.fpkg"
 cp "$ROOT_DIR/artifact/flix.toml" "$PKG_DEST/weft-${WEFT_VER}.toml"
 

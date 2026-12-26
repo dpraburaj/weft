@@ -1,0 +1,9 @@
+build/
+artifact/
+lib/
+packages.lock
+crash_report_*.txt
+.env
+*.db
+*.db-wal
+*.db-shm

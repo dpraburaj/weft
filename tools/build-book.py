@@ -1123,6 +1123,12 @@ def build_all() -> Dict[Path, str]:
     for out_path, html_content in outputs.items():
         if "\x00" in html_content or "@@WEFT_TOK_" in html_content:
             raise AssertionError(f"Unexpanded inline placeholder token in {out_path.name}")
+        if 'href=\\"' in html_content or 'src=\\"' in html_content:
+            raise AssertionError(f"Escaped HTML attribute quote in {out_path.name}")
+    for top_doc in sorted((REPO_ROOT / "docs").glob("*.html")):
+        top_html = top_doc.read_text(encoding="utf-8")
+        if 'href=\\"' in top_html or 'src=\\"' in top_html:
+            raise AssertionError(f"Escaped HTML attribute quote in docs/{top_doc.name}")
     return outputs
 
 
