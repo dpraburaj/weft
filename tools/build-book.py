@@ -174,6 +174,38 @@ def estimate_reading_minutes(md_text: str) -> int:
     return max(5, round(words / 210))
 
 
+def split_table_row(line: str) -> List[str]:
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    cells: List[str] = []
+    cur: List[str] = []
+    in_code = False
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\" and i + 1 < len(s) and s[i + 1] == "|":
+            cur.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "|" and not in_code:
+            cells.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
+
+
 def slugify_heading(raw: str) -> str:
     clean = re.sub(r"`([^`]+)`", r"\1", raw)
     clean = re.sub(r"<[^>]+>", "", clean)
@@ -756,11 +788,11 @@ def parse_markdown_chapter(md_path: Path) -> Tuple[str, Optional[str], int, List
             continue
 
         if stripped.startswith("|") and i + 1 < n and re.match(r"^\|\s*[-:]+", filtered[i + 1].strip()):
-            headers = [c.strip() for c in stripped.strip("|").split("|")]
+            headers = split_table_row(stripped)
             i += 2
             rows_html: List[str] = []
             while i < n and filtered[i].strip().startswith("|"):
-                cells = [c.strip() for c in filtered[i].strip().strip("|").split("|")]
+                cells = split_table_row(filtered[i])
                 tds = "".join(f"<td>{render_inline(c, md_path)}</td>" for c in cells)
                 rows_html.append(f"<tr>{tds}</tr>")
                 i += 1
@@ -1125,6 +1157,14 @@ def build_all() -> Dict[Path, str]:
             raise AssertionError(f"Unexpanded inline placeholder token in {out_path.name}")
         if 'href=\\"' in html_content or 'src=\\"' in html_content:
             raise AssertionError(f"Escaped HTML attribute quote in {out_path.name}")
+        prose_only = re.sub(r"<(pre|code|script|style|svg)\b[^>]*>.*?</\1>", " ", html_content, flags=re.S)
+        prose_text = re.sub(r"<[^>]+>", " ", prose_only)
+        if "`" in prose_text:
+            raise AssertionError(f"Unrendered backtick in prose of {out_path.name}")
+        if "**" in prose_text:
+            raise AssertionError(f"Unrendered ** in prose of {out_path.name}")
+        if re.search(r"\\(?:mathcal|text|frac)\b", prose_text):
+            raise AssertionError(f"Unrendered LaTeX command in prose of {out_path.name}")
     for top_doc in sorted((REPO_ROOT / "docs").glob("*.html")):
         top_html = top_doc.read_text(encoding="utf-8")
         if 'href=\\"' in top_html or 'src=\\"' in top_html:

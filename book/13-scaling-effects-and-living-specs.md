@@ -55,7 +55,7 @@ let fullRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimit
 ```
 
 > [!TIP]
-> **Why Concrete Group Boundaries Keep Effect Inference $\mathcal{O}(1)$**
+> **Why Concrete Group Boundaries Keep Effect Inference *O*(1)**
 > Boolean unification over open polymorphic effect rows (`ef1 + ef2 - Auth + Session ...`) can grow super-linearly if dozens of polymorphic middleware transformations remain unresolved inside a single expression.
 >
 > Giving your 3–4 middleware-profile groups concrete `Router[{...}]` annotations acts as a **firewall for type inference**: Flix solves each 6-route group to a closed set of effects in microseconds, and merging four closed sets into `fullRouter` is simple set union. Even with 24 domain effects and 58 table codecs, `examples/ecommerce` type-checks from scratch in a few seconds.

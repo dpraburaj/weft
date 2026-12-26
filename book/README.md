@@ -56,7 +56,7 @@ Looking for a quick single-file API recipe instead of a cover-to-cover book? See
 - **[12 · Executable API Contracts, OpenAPI 3.1 & Generative Fuzzing](12-typed-apis-and-contract-fuzzing.md)** — Serving Bearer-JWT REST APIs over the same domain effects as HTML, deriving `/_docs/swagger` without YAML drift, and property-testing codec laws and endpoints with `ContractFuzz`.
 
 ### Part IV · Architecture at Scale & Production: Scaling Laws & Operational Craft
-- **[13 · Scaling to Twenty-Five Effects & Designing a Living Product Journey](13-scaling-effects-and-living-specs.md)** — Keeping Flix effect inference $\mathcal{O}(1)$ across 24+ bounded-context stores, when to trade pure fakes for `<2ms` PostgreSQL savepoint rollback sessions, and organising 139 behaviors into a 14-phase dependency DAG.
+- **[13 · Scaling to Twenty-Five Effects & Designing a Living Product Journey](13-scaling-effects-and-living-specs.md)** — Keeping Flix effect inference *O*(1) across 24+ bounded-context stores, when to trade pure fakes for `<2ms` PostgreSQL savepoint rollback sessions, and organising 139 behaviors into a 14-phase dependency DAG.
 - **[14 · Production Readiness & Zero-Downtime Operations](14-production-and-operations.md)** — Accumulating `Env` + `Validate` startup guards, pool lifetime discipline, `/healthz` liveness vs. draining `/readyz` readiness, bounded Prometheus cardinality, W3C tracing, and reverse-dependency shutdown.
 
 ---

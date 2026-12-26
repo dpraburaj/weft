@@ -18,7 +18,7 @@ Before a customer ever sees that product on a page, an engineer usually writes i
 6. **In mock-based unit tests**, configuring stubbed repositories to return canned objects when `productRepo.save(...)` is called with expected arguments.
 7. **In product and QA documentation**—a Confluence page, a ticket checklist, or a Gherkin `.feature` file describing what a merchant or shopper is supposed to experience.
 
-None of these seven artifacts were invented by careless engineers. Each one was introduced to solve a real problem. Yet the moment a domain concept lives in $N$ separate representations, you pay an $\mathcal{O}(N^2)$ **synchronization tax**. Rename `price` to `price_cents` or tighten a minimum-price rule from zero to one dollar, and six other descriptions silently begin to drift.
+None of these seven artifacts were invented by careless engineers. Each one was introduced to solve a real problem. Yet the moment a domain concept lives in *N* separate representations, you pay an *O*(*N*²) **synchronization tax**. Rename `price` to `price_cents` or tighten a minimum-price rule from zero to one dollar, and six other descriptions silently begin to drift.
 
 Worst of all, the seams *between* those seven descriptions are exactly where production outages hide:
 - The ORM entity expects a `BOOLEAN`, while an older SQLite migration created a nullable `TEXT` column.

@@ -194,10 +194,10 @@ Follow how each capability enters and leaves the type signature as a request tra
 | Stage | Signature / Transformation | What Happens |
 |---|---|---|
 | **1. Handler** | `Unit -> View \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore}` | Reads `:slug` via `Req`, queries `CatalogStore`, renders `View` (or aborts via `HttpError.notFound`). |
-| **2. Route Middleware** | `|> Router.withMiddleware(OptionalAuth.session(Accounts.loadPrincipal))` | Peels off `OptionalAuth` by inspecting the session cookie and calling `UserStore`. |
-| **3. Radix-Trie Compilation** | `|> Router.toApp` | Compiles all route patterns into an $\mathcal{O}(\text{path depth})$ trie and binds `Req` + `Res` per incoming `Request`, returning `App[ef + HttpError]`. |
-| **4. Error Negotiation** | `|> Middleware.errorNegotiated` | Catches any unhandled `HttpError` (`400`, `401`, `403`, `404`, `409`, `422`) and renders XSS-safe HTML for browsers or structured JSON for API clients, **eliminating `HttpError` from `App`**. |
-| **5. Session Layer** | `|> Session.middleware(sessionCfg)` | Verifies HMAC-signed session cookies against `SessionStore`, **eliminating `Session`**. |
+| **2. Route Middleware** | `\|> Router.withMiddleware(OptionalAuth.session(Accounts.loadPrincipal))` | Peels off `OptionalAuth` by inspecting the session cookie and calling `UserStore`. |
+| **3. Radix-Trie Compilation** | `\|> Router.toApp` | Compiles all route patterns into an *O*(path depth) trie and binds `Req` + `Res` per incoming `Request`, returning `App[ef + HttpError]`. |
+| **4. Error Negotiation** | `\|> Middleware.errorNegotiated` | Catches any unhandled `HttpError` (`400`, `401`, `403`, `404`, `409`, `422`) and renders XSS-safe HTML for browsers or structured JSON for API clients, **eliminating `HttpError` from `App`**. |
+| **5. Session Layer** | `\|> Session.middleware(sessionCfg)` | Verifies HMAC-signed session cookies against `SessionStore`, **eliminating `Session`**. |
 
 At every step, **middleware is not an untyped runtime interceptor chain hoping `req.locals["user"]` was populated earlier**. Middleware in Weft is an effect transformer whose before-and-after capability sets are proved by the Flix compiler.
 

@@ -38,7 +38,7 @@ pub type alias Product = {
 
 Three small details are worth committing to muscle memory right now:
 
-- **Explicit integer widths:** Flix never silently widens or truncates integers. Standard 32-bit `Int32` literals are unadorned (`10`, `0`), while 64-bit `Int64` literals carry an `i64` suffix (`8000i64`, `1i64`). Database primary keys, Unix millisecond timestamps, and monetary amounts in cents always use `Int64` so a high-volume store never overflows $2^{31} - 1$ cents (~$21.4 million).
+- **Explicit integer widths:** Flix never silently widens or truncates integers. Standard 32-bit `Int32` literals are unadorned (`10`, `0`), while 64-bit `Int64` literals carry an `i64` suffix (`8000i64`, `1i64`). Database primary keys, Unix millisecond timestamps, and monetary amounts in cents always use `Int64` so a high-volume store never overflows 2³¹ − 1 cents (~$21.4 million).
 - **Field projection uses `#`:** You read fields with `product#title` and `product#priceCents`. Reserving `#` for record projection keeps `.` unambiguous for module calls (`String.toLowerCase`, `List.filter`).
 - **Functional record update (`{ field = val | base }`):** Records are immutable values. When an order ships and you want a copy with an updated status and tracking number, you write:
 
