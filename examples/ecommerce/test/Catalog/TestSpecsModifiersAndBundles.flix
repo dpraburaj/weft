@@ -36,7 +36,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Admin sets custom EAV specification attributes, product type, and tax class verified on PDP.
     @Test
     pub def testAdminEditsProductEavSpecsTypeAndTaxClass(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin edits product EAV specs, type, and tax class", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.05 Configure product type, tax class, and EAV specification attributes (extends 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -68,7 +68,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Layered navigation filters catalog by EAV spec attribute facets.
     @Test
     pub def testShopperFiltersCatalogByEavSpecAttributeFacets(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper filters catalog by EAV spec attribute facets", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.03 Narrow catalog results using EAV specification attribute facets (builds on 02.05, 04.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper opens the storefront and sees EAV specification filter facets", () -> {
@@ -89,7 +89,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Single and multi-select modifiers with price deltas produce distinct cart lines and persist to order receipt.
     @Test
     pub def testSameProductWithDifferentModifiersCreatesSeparateCartLinesAndPersistsToOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Same product with different modifiers creates separate cart lines and persists to order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("05 Cart & Configuration", "Shopper", "05.02 Keep distinct product modifier choices as separate cart lines through checkout (builds on 02.06, 05.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper opens Pulse USB-C DAC and inspects available modifier groups", () -> {
@@ -135,7 +135,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Missing required modifier group or exceeding max_select returns 422 Unprocessable Entity.
     @Test
     pub def testMissingRequiredModifierOrExceedingMaxSelectionsReturns422(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Missing required modifier or exceeding max selections returns 422", (_ctx, app) -> region rc {
+        E2EHarness.behavior("05 Cart & Configuration", "Shopper", "05.07 Reject missing required modifiers or excess selections with 422 (validates 02.06, 05.02)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper opens the bundle product page", () -> {
@@ -161,7 +161,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Admin creates a required modifier group and options enforced and priced on storefront.
     @Test
     pub def testAdminCreatesRequiredModifierGroupAndOptionsEnforcedOnStorefront(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin creates required modifier group and options enforced on storefront", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.06 Define required modifier groups and paid add-on options enforced on storefront (extends 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -203,7 +203,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Shopper configures required and optional bundle components through checkout.
     @Test
     pub def testShopperConfiguresBundleRequiredAndOptionalComponentsThroughCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper configures bundle required and optional components through checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("05 Cart & Configuration", "Shopper", "05.03 Configure required and optional bundle components from cart through checkout (builds on 02.05, 05.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper opens the Creator Desk Starter Bundle page and reviews component options", () -> {
@@ -239,7 +239,7 @@ mod Tests.Catalog.SpecsModifiersAndBundles {
     /// Shopper adds multiple grouped product child quantities to cart in one POST /cart/grouped submit.
     @Test
     pub def testShopperAddsMultipleGroupedProductQuantitiesToCartInOneSubmit(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper adds multiple grouped product quantities to cart in one submit", (_ctx, app) -> region rc {
+        E2EHarness.behavior("05 Cart & Configuration", "Shopper", "05.04 Add multiple grouped child product quantities to cart in one submission (builds on 02.05, 05.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper opens the Studio Audio Essentials grouped product page", () -> {

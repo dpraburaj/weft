@@ -28,7 +28,7 @@ mod Tests.Api.AdminRestApi {
     /// JWT issuance rejects non-admins (401), paginates products by keyset cursor, creates product & adjusts inventory.
     @Test
     pub def testAdminRestApiRequiresJwtToCreateProductsAndAdjustInventory(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Admin REST API requires JWT to paginate products, create items, and adjust inventory", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.10 Authenticate via Admin JWT to paginate products, create items, and adjust stock (builds on 02.03, 02.09)", (_ctx, app) -> region rc {
             let api = TestSession.make(rc);
 
             Behavior.action("Reject non-admin token requests and unauthenticated product calls with 401", () -> {
@@ -71,7 +71,7 @@ mod Tests.Api.AdminRestApi {
     /// Fulfill an order, prevent duplicate fulfillment (409), and issue a partial refund via Admin REST API.
     @Test
     pub def testAdminRestApiFulfillsOrdersAndIssuesPartialRefund(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Admin REST API fulfills orders, prevents double fulfillment, and issues partial refunds", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.11 Fulfill orders, prevent duplicate fulfillment with 409, and refund via Admin REST API (builds on 10.04, 10.10, 14.10)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let api = TestSession.make(rc);
 
@@ -104,7 +104,7 @@ mod Tests.Api.AdminRestApi {
     /// Fetch store analytics and subscribe an outgoing webhook over the JWT Admin REST API.
     @Test
     pub def testAdminRestApiFetchesAnalyticsAndCreatesWebhooks(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Admin REST API fetches store analytics and creates webhook subscriptions", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.12 Fetch revenue analytics and register webhook subscriptions via Admin REST API (builds on 12.01, 14.10)", (_ctx, app) -> region rc {
             let api = TestSession.make(rc);
 
             let tok = Behavior.action("Mint an admin Bearer JWT via /api/auth/token", () -> {

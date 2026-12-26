@@ -7,7 +7,7 @@ mod Tests.StoreViews.StoreViewsAndCms {
     /// Admin creates a custom CAD store view and shopper switches USD -> EUR -> CAD with live conversion.
     @Test
     pub def testAdminCreatesStoreViewAndShopperSwitchesCurrencyLive(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Admin", "Admin creates a custom store view and shopper switches currencies live", (_ctx, app) -> region rc {
+        E2EHarness.behavior("01 Store Launch & Setup", "Admin", "01.05 Create regional store views with FX rates for live currency switching (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -42,7 +42,7 @@ mod Tests.StoreViews.StoreViewsAndCms {
     /// Admin updates `home_promo` static CMS block and storefront immediately renders updated banner.
     @Test
     pub def testAdminCreatesStaticCmsBlockAndStorefrontRendersIt(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Admin", "Admin updates a static CMS block and the storefront renders it immediately", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Admin", "03.01 Update a static CMS promotional block rendered live on the home page (builds on 01.02)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -65,7 +65,7 @@ mod Tests.StoreViews.StoreViewsAndCms {
     /// Admin creates published & draft CMS pages -> published renders 200, draft returns 404.
     @Test
     pub def testPublishedCmsPageRendersWhileDraftPageReturns404(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Published CMS page renders while draft page returns 404", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Shopper", "03.02 Render published CMS pages publicly while hiding drafts with 404 (extends 03.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 

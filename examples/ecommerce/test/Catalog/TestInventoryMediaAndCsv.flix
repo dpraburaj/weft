@@ -11,7 +11,7 @@ mod Tests.Catalog.InventoryMediaAndCsv {
     /// Multi-location inventory: Admin creates a warehouse location and adjusts variant stock ledger.
     @Test
     pub def testAdminAddsWarehouseLocationAndAdjustsVariantInventory(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin adds warehouse location and adjusts variant inventory", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.09 Add warehouse locations and record variant stock adjustments (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin signs in and adds Tokyo Warehouse as an inventory location", () -> {
@@ -39,7 +39,7 @@ mod Tests.Catalog.InventoryMediaAndCsv {
     /// Admin uploads a multipart gallery image to a product, serves it via /media/images/:id, and deletes it.
     @Test
     pub def testAdminUploadsServesAndDeletesProductGalleryImage(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin uploads, serves, and deletes a product gallery image", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.04 Upload, serve, and delete product gallery media with 404 after removal (extends 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -79,7 +79,7 @@ mod Tests.Catalog.InventoryMediaAndCsv {
     /// Admin exports the catalog to an RFC 4180 CSV file.
     @Test
     pub def testAdminExportsCatalogToCsv(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin exports product catalog to CSV", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.13 Export the product catalog to RFC 4180 CSV (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin signs in to the management console", () -> {
@@ -98,7 +98,7 @@ mod Tests.Catalog.InventoryMediaAndCsv {
     /// Admin bulk imports new products via RFC 4180 CSV and verifies storefront visibility.
     @Test
     pub def testAdminBulkImportsProductsViaCsv(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin bulk-imports new products from RFC 4180 CSV", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.12 Bulk-import new catalog products from RFC 4180 CSV (extends 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 

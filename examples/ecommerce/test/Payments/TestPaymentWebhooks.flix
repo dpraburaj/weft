@@ -13,7 +13,7 @@ mod Tests.Payments.PaymentWebhooks {
     /// Gateway-agnostic /webhooks/payments/generic verifies HMAC & reconciles order state while rejecting bad signature (401).
     @Test
     pub def testSignedPaymentWebhookReconcilesOrderWhileBadSignatureReturns401(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "API Client", "Signed payment webhook reconciles order while bad signature returns 401", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "API Client", "09.10 Reconcile authorized orders via signed payment webhooks and reject bad HMAC with 401 (extends 09.09)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let webhookClient = TestSession.make(rc);
             let admin = TestSession.make(rc);
@@ -57,7 +57,7 @@ mod Tests.Payments.PaymentWebhooks {
     /// Multi-provider gateway webhooks: Generic captures payment, Razorpay syncs partial refund, Stripe completes refund.
     @Test
     pub def testMultiProviderWebhooksCaptureViaGenericAndSyncRefundsViaRazorpayAndStripe(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "API Client", "Multi-provider webhooks capture via generic and sync refunds via Razorpay and Stripe", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "API Client", "09.11 Reconcile captures and partial or full refunds across Generic, Razorpay, and Stripe webhooks (extends 09.10)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let webhookClient = TestSession.make(rc);
             let admin = TestSession.make(rc);

@@ -7,7 +7,7 @@ mod Tests.Pricing.SellingPlansAndSubscriptions {
     /// Admin creates a Subscribe & Save selling plan, shopper checks out with discount, and manages the subscription lifecycle.
     @Test
     pub def testShopperSubscribesWithSellingPlanDiscountAndManagesContract(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Pricing & Subscriptions", "Shopper", "Shopper subscribes with a selling plan discount and manages contract lifecycle", (_ctx, app) -> region rc {
+        E2EHarness.behavior("11 Subscriptions & CRM", "Customer", "11.02 Subscribe via a selling plan discount and pause, resume, skip, or cancel contract (builds on 06.01, 09.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let cust = TestSession.make(rc);
 
@@ -92,7 +92,7 @@ mod Tests.Pricing.SellingPlansAndSubscriptions {
     /// Admin triggers live subscription billing renewal, generating a paid renewal order and rejecting paused contracts.
     @Test
     pub def testAdminRunsSubscriptionBillingRenewalAndGeneratesRenewalOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Pricing & Subscriptions", "Merchant Admin", "Admin executes subscription billing renewal and generates a live paid renewal order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("11 Subscriptions & CRM", "Admin", "11.03 Execute subscription billing renewal into a paid order and block paused contracts with 409 (extends 11.02)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 

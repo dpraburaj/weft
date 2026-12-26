@@ -7,7 +7,7 @@ mod Tests.Checkout.DraftOrdersReturnsAndRollbacks {
     /// B2B Draft Order: Admin creates draft order, sends invoice, and converts draft to live paid order.
     @Test
     pub def testAdminCreatesDraftOrderSendsInvoiceAndConvertsToLiveOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin creates draft order, sends invoice, and converts to live order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Admin", "09.08 Create a B2B draft order, send its invoice, and convert it to a live order (extends 09.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin creates a B2B draft order for Sound Design Studio", () -> {
@@ -36,7 +36,7 @@ mod Tests.Checkout.DraftOrdersReturnsAndRollbacks {
     /// Customer submits RMA return request -> Admin approves with refund & restock.
     @Test
     pub def testCustomerRequestsReturnAndAdminApprovesWithRefund(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Customer requests return and admin approves with refund", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Customer", "10.12 Submit a self-service return request and approve with refund and restock (builds on 09.01, 10.10)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -70,7 +70,7 @@ mod Tests.Checkout.DraftOrdersReturnsAndRollbacks {
     /// Declined payment token returns 422 and preserves cart items cleanly.
     @Test
     pub def testDeclinedCardRollsBackOrderAndKeepsCustomerCartIntact(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Declined card rolls back order and keeps customer cart intact", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Customer", "09.13 Roll back order atomically on declined card with 422 while preserving cart (protects 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
 
             Behavior.action("Customer logs in, adds Pulse USB-C DAC to cart, and opens checkout", () -> {
@@ -104,7 +104,7 @@ mod Tests.Checkout.DraftOrdersReturnsAndRollbacks {
     /// Concurrent stock depletion between add-to-cart and checkout returns 409 Conflict with zero partial state.
     @Test
     pub def testConcurrentStockDepletionBeforeCheckoutReturns409AndPreservesCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Concurrent stock depletion before checkout returns 409 and preserves cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Customer", "09.14 Reject checkout with 409 Conflict on concurrent stock depletion while preserving cart (protects 02.09, 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 

@@ -8,7 +8,7 @@ mod Tests.Auth.DigitalDownloadsAndReorder {
     /// Purchase digital product #11 -> unlock in /account/downloads -> download 5 times -> 6th returns 403.
     @Test
     pub def testPurchasingDigitalHandbookUnlocksDownloadAndEnforcesLimit(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Purchasing digital handbook unlocks download and enforces limit", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Customer", "10.05 Unlock digital downloads after purchase and enforce download limits with 403 (builds on 09.03)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             Behavior.action("Customer signs in, views digital handbook, and purchases it", () -> {
                 TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, ada));
@@ -53,7 +53,7 @@ mod Tests.Auth.DigitalDownloadsAndReorder {
     /// Customer places order, clicks One-Click Reorder, items restored to bag.
     @Test
     pub def testOneClickReorderRestoresPreviousOrderItemsIntoCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "One click reorder restores previous order items into cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("11 Subscriptions & CRM", "Customer", "11.01 Restore previous order items into cart with one-click reorder (builds on 05.01, 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let oid = Behavior.action("Customer signs in and places an order for two monitors", () -> {
                 TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, ada));

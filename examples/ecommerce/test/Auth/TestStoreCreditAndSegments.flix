@@ -7,7 +7,7 @@ mod Tests.Auth.StoreCreditAndSegments {
     /// Admin grants Store Credit to a customer, customer sees it on /account and redeems it at checkout.
     @Test
     pub def testAdminGrantsStoreCreditAndCustomerRedeemsAtCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customers & Loyalty", "Shopper", "Admin grants store credit and customer redeems it at checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Customer", "07.12 Grant customer store credit and redeem it against checkout balance (builds on 05.01, 06.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let cust = TestSession.make(rc);
 
@@ -69,7 +69,7 @@ mod Tests.Auth.StoreCreditAndSegments {
     /// Admin creates a dynamic Customer Segment and sees live rule evaluation match matching customers.
     @Test
     pub def testAdminCreatesCustomerSegmentAndEvaluatesLiveMembership(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customers & Loyalty", "Merchant Admin", "Admin creates dynamic customer segments and views live matching members", (_ctx, app) -> region rc {
+        E2EHarness.behavior("11 Subscriptions & CRM", "Admin", "11.05 Create dynamic customer segments and evaluate live matching members (builds on 11.04)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin opens Customer Segments and sees default evaluated segments", () -> {

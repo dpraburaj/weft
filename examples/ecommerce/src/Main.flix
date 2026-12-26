@@ -159,7 +159,7 @@ mod LiveServer {
         else if (String.startsWith({prefix = "/admin"}, pathOnly))
             Some(if (m == "GET") "Open admin page (${pathOnly})" else "Submit admin change (${pathOnly})")
         else if (pathOnly == "/api/auth/token" and m == "POST") Some("Mint Admin API JWT token")
-        else if (pathOnly == "/api/graphql" and m == "POST") Some("Run storefront GraphQL query")
+        else if ((pathOnly == "/graphql" or pathOnly == "/api/graphql") and m == "POST") Some("Run storefront GraphQL query")
         else if (String.startsWith({prefix = "/api"}, pathOnly))
             Some("Call ${m} ${pathOnly}")
         else
@@ -168,7 +168,7 @@ mod LiveServer {
 
     pub def behaviorPortalUi(): BehaviorUi =
         BehaviorUi.make("Weft Electronics", "1.0.0")
-            |> BehaviorUi.withSubtitle("Every behavior below is derived directly from live E2E tests against PostgreSQL.")
+            |> BehaviorUi.withSubtitle("Ordered as a dependency-aware product journey (01–14) from store launch to headless APIs — every behavior is proven live against PostgreSQL.")
             |> BehaviorUi.withRouter(AdminApiFeature.routes("docs-schema-only"))
             |> BehaviorUi.withStepHumanizer(humanizeStorefrontStep)
             |> BehaviorUi.withNavLink("Storefront", "/")

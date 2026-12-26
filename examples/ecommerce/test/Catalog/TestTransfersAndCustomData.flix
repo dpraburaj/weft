@@ -7,7 +7,7 @@ mod Tests.Catalog.TransfersAndCustomData {
     /// Admin creates an Inventory Transfer / PO, marks it in-transit, receives units, and sees variant stock increment.
     @Test
     pub def testAdminCreatesReceivesAndTracksInventoryTransferPurchaseOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Inventory", "Merchant Admin", "Admin creates, tracks in-transit, and receives an inventory transfer PO", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.10 Create, track in-transit, and receive a supplier purchase order transfer (extends 02.09)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin creates purchase order PO-2026-DAC for 15 units of variant #1", () -> {
@@ -52,7 +52,7 @@ mod Tests.Catalog.TransfersAndCustomData {
     /// Admin manages Metaobjects and Product Metafields and verifies visibility on PDP and Storefront GraphQL.
     @Test
     pub def testAdminManagesMetaobjectsAndProductMetafieldsExposedOnPdpAndGraphQl(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Inventory", "Merchant Admin", "Admin creates metaobjects and product metafields exposed on PDP and GraphQL", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.07 Define custom metaobjects and product metafields exposed on PDP and GraphQL (extends 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -109,7 +109,7 @@ mod Tests.Catalog.TransfersAndCustomData {
     /// Admin sets per-location stock levels and transfers inventory between San Francisco Hub and Berlin Logistics.
     @Test
     pub def testAdminSetsPerLocationLevelsAndTransfersStockBetweenWarehouses(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Inventory", "Merchant Admin", "Admin sets per-location stock levels and transfers units between warehouses", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.11 Allocate per-location stock levels and rebalance units between warehouses (extends 02.09, 02.10)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin allocates 20 units at San Francisco Hub and 5 units at Berlin Logistics", () -> {

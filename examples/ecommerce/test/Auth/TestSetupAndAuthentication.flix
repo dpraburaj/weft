@@ -8,7 +8,7 @@ mod Tests.Auth.SetupAndAuthentication {
     /// Fresh uninitialized store redirects `/` -> `/setup`, creates owner admin, then permanently locks `/setup`.
     @Test
     pub def testFreshStoreRunsFirstTimeSetupWizardAndLocksItDown(): Unit \ {IO, Assert} =
-        E2EHarness.behaviorFreshStore("Customer Accounts & Downloads", "Shopper", "Fresh store runs first time setup wizard and locks it down", (_ctx, app) -> region rc {
+        E2EHarness.behaviorFreshStore("01 Store Launch & Setup", "Admin", "01.01 Initialize a blank store via the setup wizard and lock /setup", (_ctx, app) -> region rc {
             let owner = TestSession.make(rc);
             Behavior.action("Visiting an uninitialized store redirects to /setup", () -> {
                 let rootRes = TestSession.get("/", app, owner);
@@ -45,7 +45,7 @@ mod Tests.Auth.SetupAndAuthentication {
     /// Register new account, log out, and sign back in cleanly.
     @Test
     pub def testCustomerRegistersLogsOutAndSignsBackIn(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer registers a new account, logs out, and signs back in", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Customer", "06.01 Register a customer account, sign out, and sign back in", (_ctx, app) -> region rc {
             let user = TestSession.make(rc);
             Behavior.action("Shopper registers a new customer account", () -> {
                 TestAssert.ok(TestSession.get("/register", app, user));
@@ -71,7 +71,7 @@ mod Tests.Auth.SetupAndAuthentication {
     /// Duplicate email registration and wrong password login attempts are rejected with 422.
     @Test
     pub def testDuplicateEmailRegistrationAndWrongPasswordAreRejected(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Duplicate email registration and invalid login credentials are rejected", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Customer", "06.08 Reject duplicate email registration and invalid login credentials with 422 (validates 06.01)", (_ctx, app) -> region rc {
             let user = TestSession.make(rc);
             Behavior.action("Customer registers an account, logs out, and opens the registration form", () -> {
                 TestAssert.ok(TestSession.get("/register", app, user));
@@ -100,7 +100,7 @@ mod Tests.Auth.SetupAndAuthentication {
     /// Login brute-force protection returns 429 Too Many Requests after threshold.
     @Test
     pub def testRepeatedFailedLoginsTrigger429RateLimiting(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Shopper", "Repeated failed logins trigger 429 rate limiting", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Guest", "06.09 Throttle repeated failed login attempts with 429 Too Many Requests (protects 06.01)", (_ctx, app) -> region rc {
             let attacker = TestSession.make(rc);
             Behavior.action("Client opens the login form", () -> {
                 TestAssert.ok(TestSession.get("/login", app, attacker))
@@ -120,7 +120,7 @@ mod Tests.Auth.SetupAndAuthentication {
     /// Password reset hides account existence (anti-enumeration) and rejects invalid reset tokens.
     @Test
     pub def testPasswordResetHidesAccountExistenceAndRejectsInvalidTokens(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Password reset hides account existence and rejects invalid tokens", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Guest", "06.07 Handle password reset without leaking account existence and reject invalid tokens (protects 06.01)", (_ctx, app) -> region rc {
             let guest = TestSession.make(rc);
             Behavior.action("Guest submits password reset requests for known and unknown emails with identical 303 redirects", () -> {
                 TestAssert.ok(TestSession.get("/forgot-password", app, guest));

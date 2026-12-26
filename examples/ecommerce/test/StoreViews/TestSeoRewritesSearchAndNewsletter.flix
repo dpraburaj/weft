@@ -10,7 +10,7 @@ mod Tests.StoreViews.SeoRewritesSearchAndNewsletter {
     /// Seeded 301 `/audio-cable` redirects and Admin creates custom 302 `/promo-audio` redirect.
     @Test
     pub def testSeeded301AndAdminCreated302UrlRewritesRedirectShoppers(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Seeded 301 and admin-created 302 URL rewrites redirect shoppers", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Shopper", "03.06 Redirect shoppers via permanent 301 and campaign 302 URL rewrites (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -38,7 +38,7 @@ mod Tests.StoreViews.SeoRewritesSearchAndNewsletter {
     /// Search synonym rewriting ('gan' -> 'charger'), hit logging, and search redirect URL rule.
     @Test
     pub def testSearchSynonymsMatchProductsTrackHitsAndSupportRedirectUrl(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Search synonyms match products, log hits, and support search redirect rules", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Shopper", "03.04 Match products via search synonyms, log search hits, and trigger redirect rules (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -68,7 +68,7 @@ mod Tests.StoreViews.SeoRewritesSearchAndNewsletter {
     /// Shopper subscribes to newsletter, Admin sees subscriber + token, shopper unsubscribes via token link.
     @Test
     pub def testShopperSubscribesToNewsletterAndUnsubscribesByToken(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Shopper", "Shopper subscribes to newsletter and unsubscribes via token link", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Shopper", "03.09 Subscribe to the storefront newsletter and unsubscribe via token link", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -112,7 +112,7 @@ mod Tests.StoreViews.SeoRewritesSearchAndNewsletter {
     /// Storefront serves robots.txt and XML sitemap for search crawlers.
     @Test
     pub def testSeoCrawlersServeRobotsTxtAndSitemapXml(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "Crawler", "Storefront serves robots.txt and XML sitemap for search crawlers", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Crawler", "03.07 Serve dynamic robots.txt and XML sitemap for search engine crawlers (builds on 01.04, 02.03, 02.08)", (_ctx, app) -> region rc {
             let bot = TestSession.make(rc);
 
             Behavior.action("Crawler fetches /robots.txt containing the Sitemap directive", () -> {
@@ -132,7 +132,7 @@ mod Tests.StoreViews.SeoRewritesSearchAndNewsletter {
     /// Product page embeds structured JSON-LD metadata and negotiates JSON via Accept header.
     @Test
     pub def testProductPageEmbedsJsonLdAndNegotiatesJsonAcceptHeader(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Store Views, Content & SEO", "API Client", "Product page embeds JSON-LD metadata and negotiates JSON via Accept header", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "API Client", "03.08 Embed Product JSON-LD structured data and negotiate JSON via Accept header (builds on 02.03)", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("HTML product page embeds structured application/ld+json metadata", () -> {

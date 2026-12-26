@@ -7,7 +7,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Admin publishes a blog article, keeps drafts hidden, and moderates reader comments.
     @Test
     pub def testAdminPublishesBlogArticleAndModeratesReaderComments(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Shopper", "Admin publishes blog articles and moderates reader comments", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Admin", "03.03 Publish blog articles, moderate reader comments, and hide drafts with 404 (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let reader = TestSession.make(rc);
 
@@ -74,7 +74,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Admin manages Navigation Menus exposed publicly on the storefront and via Storefront GraphQL.
     @Test
     pub def testAdminManagesNavigationMenusExposedOnStorefrontAndGraphQl(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Merchant Admin", "Admin manages storefront navigation menus exposed on home page and GraphQL", (_ctx, app) -> region rc {
+        E2EHarness.behavior("01 Store Launch & Setup", "Admin", "01.03 Manage storefront navigation menus exposed on the home page and GraphQL (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let visitor = TestSession.make(rc);
 
@@ -108,7 +108,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Admin updates Legal Policies exposed on storefront pages, XML sitemap, and Storefront GraphQL.
     @Test
     pub def testAdminUpdatesLegalPoliciesExposedOnStorefrontSitemapAndGraphQl(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Merchant Admin", "Admin updates legal policies exposed on storefront, sitemap, and GraphQL", (_ctx, app) -> region rc {
+        E2EHarness.behavior("01 Store Launch & Setup", "Admin", "01.04 Publish legal store policies across storefront, sitemap, and GraphQL (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let visitor = TestSession.make(rc);
 
@@ -144,7 +144,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Admin enables Password-Protected Storefront Mode; anonymous traffic redirects to /password while unlock and /healthz work.
     @Test
     pub def testAdminEnablesPasswordGateProtectingStorefrontWhileAllowingUnlockAndAdmin(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Merchant Admin", "Storefront password gate protects preview store until unlocked with valid passphrase", (_ctx, app) -> region rc {
+        E2EHarness.behavior("01 Store Launch & Setup", "Admin", "01.07 Gate a pre-launch storefront behind a passphrase and reject invalid unlocks (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let guest = TestSession.make(rc);
 
@@ -196,7 +196,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Shareable /discount/CODE links redirect safely and auto-apply the promo code to the cart.
     @Test
     pub def testShareableDiscountLinkAutoAppliesPromoToCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Shopper", "Shareable discount link redirects safely and auto-applies promo to cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Shopper", "07.08 Auto-apply a promo via shareable discount link while blocking open redirects (extends 07.05)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper clicks /discount/WELCOME10 and is redirected to the target product page", () -> {
@@ -224,7 +224,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Predictive live search suggestions JSON API returns matching products and blog articles.
     @Test
     pub def testPredictiveLiveSearchSuggestionsJson(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Shopper", "Predictive live search JSON returns matching products and blog articles", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Shopper", "03.05 Serve predictive live search suggestions across products and blog articles (builds on 02.03, 03.03)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper queries /search/suggest.json?q=DAC and receives matching product and blog slugs", () -> {
@@ -238,7 +238,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Shopper submits the storefront Contact Us form and Admin resolves it in the Inquiries Inbox.
     @Test
     pub def testShopperContactFormAndAdminInquiryInboxResolution(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Shopper", "Shopper submits contact inquiry and admin resolves it in the inbox", (_ctx, app) -> region rc {
+        E2EHarness.behavior("03 Content, Search & SEO", "Shopper", "03.10 Submit a storefront contact inquiry and resolve it in the admin inbox", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -271,7 +271,7 @@ mod Tests.StoreViews.BlogMenusPoliciesAndPasswordGate {
     /// Admin configures an international market with tax-inclusive pricing and custom duty rate.
     @Test
     pub def testAdminCreatesInternationalMarketWithCustomDutyAndTaxPricing(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Content, Policies & Access", "Merchant Admin", "Admin creates an international market with custom duty rate and tax-inclusive pricing", (_ctx, app) -> region rc {
+        E2EHarness.behavior("01 Store Launch & Setup", "Admin", "01.06 Configure international markets with import duty and tax-inclusive pricing (builds on 01.05)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin signs in and creates an APAC international market with 500 bps duty", () -> {

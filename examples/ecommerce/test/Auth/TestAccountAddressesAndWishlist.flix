@@ -7,7 +7,7 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     /// Customer updates profile and adds saved shipping address.
     @Test
     pub def testCustomerUpdatesProfileAndManagesSavedAddresses(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer updates profile and manages saved addresses", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Customer", "06.03 Update customer profile details and manage saved shipping addresses (builds on 06.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             Behavior.action("Customer signs in and opens account settings", () -> {
                 TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, cust));
@@ -36,7 +36,7 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     /// Authenticated change password in /account + login verification with new password.
     @Test
     pub def testCustomerChangesPasswordFromAccountPageAndLogsInWithNewPassword(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer changes password from account page and logs in with new password", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Customer", "06.06 Change account password with current-password validation and re-authenticate (builds on 06.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             Behavior.action("Customer signs in and opens account settings", () -> {
                 TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, cust));
@@ -74,7 +74,7 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     /// Customer saves product to wishlist, sees it on /wishlist, then removes it.
     @Test
     pub def testCustomerSavesAndRemovesItemsFromWishlist(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer saves and removes items from wishlist", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Customer", "06.04 Save and remove products in the personal customer wishlist (builds on 02.03, 06.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             Behavior.action("Customer signs in and opens Pulse USB-C DAC product page", () -> {
                 let _ = E2EHarness.login("ada@example.com", "tech123", app, cust);
@@ -99,7 +99,7 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     /// Wishlist Move-to-Cart and Add-All-to-Cart actions.
     @Test
     pub def testCustomerMovesSingleAndAllWishlistItemsDirectlyIntoCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer moves single and all wishlist items directly into cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("06 Customer Accounts", "Customer", "06.05 Move single or all saved wishlist items directly into the shopping cart (builds on 05.01, 06.04)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             Behavior.action("Customer signs in and saves two products to wishlist", () -> {
                 TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, cust));
@@ -129,7 +129,7 @@ mod Tests.Auth.AccountAddressesAndWishlist {
     /// Another signed-in customer cannot view or reorder someone else's order (403).
     @Test
     pub def testCustomerCannotViewAnotherCustomersOrderAndGets403(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Customer Accounts & Downloads", "Customer", "Customer cannot view another customers order and gets 403", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Customer", "10.15 Block customers from viewing another customer's order, invoice, or reorder with 403 (protects 06.01, 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let other = TestSession.make(rc);
             let oid = Behavior.action("Ada signs in and places an order", () -> {

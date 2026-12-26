@@ -29,7 +29,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Query storeConfig, storeViews, categories, collections, cmsBlocks, cmsPage & searchTerms.
     @Test
     pub def testGraphQlReturnsStoreConfigViewsCategoriesCollectionsAndCms(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "GraphQL returns store config, views, categories, collections, and CMS content", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.03 Query store config, views, categories, collections, and CMS via Storefront GraphQL (builds on 01.05, 02.01, 03.01)", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("Query store config, views, categories, collections, CMS blocks, pages, and search terms", () -> {
@@ -55,7 +55,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Query filtered products list & single downloadable product with EAV attributes, tiers & links.
     @Test
     pub def testGraphQlReturnsFilteredProductsWithSpecsTiersAndDownloads(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "GraphQL returns filtered products with specs, tier prices, and downloads", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.04 Query filtered products with EAV specs, tier prices, and downloads via GraphQL (builds on 02.05, 07.01, 10.05)", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("Query audio category products with attributes, tier prices, and variants", () -> {
@@ -85,7 +85,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Malformed JSON / syntax returns 400; unknown field returns GraphQL errors array.
     @Test
     pub def testGraphQlRejectsMalformedQueryWith400AndReportsUnknownField(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "GraphQL rejects malformed payloads with 400 and reports unknown fields", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.09 Reject malformed GraphQL payloads with 400 and report unknown fields (validates 14.03)", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("Reject malformed JSON and invalid GraphQL syntax with 400 Bad Request", () -> {
@@ -104,7 +104,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Headless GraphQL cart mutations: createEmptyCart, addSimpleProductsToCart with modifiers, applyCouponToCart.
     @Test
     pub def testGraphQlCartMutationsAddProductWithModifiersAndApplyCoupon(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "GraphQL cart mutations add products with modifiers and apply a coupon", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.05 Add configured items with modifiers and apply coupons via GraphQL cart mutations (builds on 05.02, 07.05)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             let cartId = Behavior.action("Inspect product modifier groups and create an empty headless cart", () -> {
@@ -147,7 +147,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Headless GraphQL newsletter subscription mutation.
     @Test
     pub def testGraphQlSubscribesEmailToNewsletter(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "GraphQL mutation subscribes an email address to the newsletter", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.08 Subscribe an email address to the newsletter via GraphQL mutation (builds on 03.09)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Subscribe headless@example.com via subscribeEmailToNewsletter mutation", () -> {
@@ -161,7 +161,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Full Headless GraphQL Cart & Checkout: add items, updateCartItems, removeItemFromCart, placeOrder.
     @Test
     pub def testHeadlessGraphQlUpdatesCartRemovesItemAndPlacesOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "Headless GraphQL client edits cart items and places a paid order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.06 Edit cart quantities, remove items, and place a paid order via headless GraphQL (builds on 09.01, 14.05)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             let (cartId, line1Id) = Behavior.action("Create a headless cart and add two audio products", () -> {
@@ -212,7 +212,7 @@ mod Tests.Api.StorefrontGraphQl {
     /// Headless GraphQL Customer Auth: generateCustomerToken and fetch authenticated customer profile & order history.
     @Test
     pub def testHeadlessGraphQlAuthenticatesCustomerAndFetchesOrders(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Storefront GraphQL & API", "API Client", "Headless GraphQL customer mints a JWT token and fetches profile and orders", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.07 Mint a customer JWT and query profile and order history via GraphQL (builds on 06.01, 14.06)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Place a headless order for Ada Lovelace so order history is populated", () -> {

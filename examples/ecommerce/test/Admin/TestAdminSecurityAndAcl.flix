@@ -11,7 +11,7 @@ mod Tests.Admin.SecurityAndAcl {
     /// Anonymous requests to /admin routes redirect to /login (303).
     @Test
     pub def testAnonymousVisitorRedirectsToLoginOnAdminRoutes(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Guest", "Anonymous visitor is redirected to login on admin routes", (_ctx, app) -> region rc {
+        E2EHarness.behavior("13 Admin Access & Console", "Guest", "13.10 Redirect anonymous visitors to /login on protected /admin routes (protects 01.01)", (_ctx, app) -> region rc {
             let anon = TestSession.make(rc);
 
             Behavior.action("Request the admin dashboard anonymously and confirm redirect to /login", () -> {
@@ -29,7 +29,7 @@ mod Tests.Admin.SecurityAndAcl {
     /// Regular customers receive 403 Forbidden on all protected /admin routes.
     @Test
     pub def testRegularCustomerReceivesForbiddenOnAdminRoutes(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Customer", "Regular customer receives 403 Forbidden on admin routes", (_ctx, app) -> region rc {
+        E2EHarness.behavior("13 Admin Access & Console", "Customer", "13.09 Block regular customer accounts from all /admin backoffice routes with 403 (protects 01.01, 06.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
 
             Behavior.action("Sign in as a regular storefront customer", () -> {
@@ -48,7 +48,7 @@ mod Tests.Admin.SecurityAndAcl {
     /// Admin creates a custom ACL permission role and assigns it to a staff user.
     @Test
     pub def testAdminCreatesCustomPermissionRoleAndAssignsIt(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin creates a custom ACL permission role and assigns it to staff", (_ctx, app) -> region rc {
+        E2EHarness.behavior("13 Admin Access & Console", "Admin", "13.01 Create custom ACL permission roles and assign them to staff accounts (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin and open the security roles screen", () -> {
@@ -78,7 +78,7 @@ mod Tests.Admin.SecurityAndAcl {
     /// Runtime Admin ACL: catalog_manager can access /admin/products & /admin/cms-blocks, but gets 403 on /admin/orders & /admin/security.
     @Test
     pub def testAdminDowngradedToCatalogManagerGets403OnOrdersAndSecurityRoutes(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Catalog manager accesses catalog tools but gets 403 on orders and security", (_ctx, app) -> region rc {
+        E2EHarness.behavior("13 Admin Access & Console", "Admin", "13.07 Restrict Catalog Managers to catalog modules and return 403 on orders and security (validates 13.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin and assign the catalog_manager role", () -> {
@@ -105,7 +105,7 @@ mod Tests.Admin.SecurityAndAcl {
     /// TOTP 2FA setup: generate Base32 secret -> reject wrong code -> verify live TOTP code & enable -> disable.
     @Test
     pub def testAdminSetsUpVerifiesEnablesAndDisablesTotpTwoFactorAuth(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin enrolls in TOTP 2FA, rejects an invalid code, enables, and disables it", (ctx, app) -> region rc {
+        E2EHarness.behavior("13 Admin Access & Console", "Admin", "13.02 Enroll in RFC 6238 TOTP 2FA, reject invalid codes, enable, and disable it (builds on 01.01)", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             let secret = Behavior.action("Sign in as admin and generate a new TOTP 2FA provisioning secret", () -> {
@@ -152,7 +152,7 @@ mod Tests.Admin.SecurityAndAcl {
     /// Admin with enabled TOTP is gated at /login/2fa before gaining /admin access.
     @Test
     pub def testAdminWithTotpEnabledMustPassTwoFactorChallengeBeforeAdminAccess(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin with TOTP enabled must pass 2FA challenge before admin access", (ctx, app) -> region rc {
+        E2EHarness.behavior("13 Admin Access & Console", "Admin", "13.03 Require TOTP 2FA challenge on sign-in before unlocking /admin access (extends 13.02)", (ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             let validCode = Behavior.action("Admin enables RFC 6238 TOTP 2FA on their account", () -> {

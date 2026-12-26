@@ -32,7 +32,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Percent and fixed promo codes do not stack and replace cleanly.
     @Test
     pub def testShopperAppliesPercentAndFixedPromoCodesWithoutStacking(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper applies percent and fixed promo codes without stacking", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Shopper", "07.06 Apply percent and fixed promo codes without stacking and reject unknown codes (extends 07.05)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             Behavior.action("Shopper adds three Pulse USB-C DAC units to cart", () -> {
                 TestAssert.ok(TestSession.get("/", app, shopper));
@@ -61,7 +61,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Apply GIFT-WE-5000 ($50 balance) to cart and redeem atomically at checkout.
     @Test
     pub def testShopperAppliesAndRedeemsGiftCardBalanceAtCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper applies and redeems gift card balance at checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Customer", "07.10 Redeem gift card balance to cover checkout total atomically (extends 07.09)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             Behavior.action("Customer signs in and adds a Pulse USB-C DAC to cart", () -> {
                 TestAssert.status(303, E2EHarness.login("ada@example.com", "tech123", app, cust));
@@ -95,7 +95,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Buy 2 Get 1 Free accessories auto-applies in cart and persists on order receipt.
     @Test
     pub def testBuyingThreeAccessoriesAutoAppliesBuyTwoGetOneFree(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Buying three accessories automatically applies Buy 2 Get 1 Free", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Shopper", "07.03 Auto-apply Buy 2 Get 1 Free cart rule and persist discount to order (builds on 05.01)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             Behavior.action("Shopper adds 3 OLED Power Meters and gets 1 free automatically (-$64.00)", () -> {
                 TestAssert.ok(TestSession.get("/products/oled-usbc-power-meter", app, shopper));
@@ -125,7 +125,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Admin creates and toggles a custom category cart price rule.
     @Test
     pub def testAdminCreatesAndTogglesCategoryCartPriceRule(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin creates and toggles a custom category cart price rule", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Admin", "07.04 Create and toggle a custom category cart price rule in admin (extends 07.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             Behavior.action("Admin signs in and opens the pricing rules page", () -> {
                 TestAssert.status(303, E2EHarness.login("admin@weftelectronics.com", "admin123", app, admin));
@@ -152,7 +152,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Admin creates a custom promo code that shoppers immediately apply in cart.
     @Test
     pub def testAdminCreatesPromoCodeThatShopperAppliesInCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin creates a custom promo code that a shopper applies in cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Admin", "07.05 Create a custom promo code that shoppers apply in the cart (builds on 05.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
             Behavior.action("Admin creates the LAUNCH25 25% off promo code", () -> {
@@ -182,7 +182,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Admin issues a new gift card that shoppers immediately apply in cart.
     @Test
     pub def testAdminIssuesGiftCardThatShopperAppliesInCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin issues a gift card that a shopper applies in cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Admin", "07.09 Issue a store gift card that shoppers apply to their cart (builds on 05.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
             Behavior.action("Admin issues the GIFT-VIP-1000 $10.00 gift card", () -> {
@@ -212,7 +212,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Order discount (WELCOME10) combines cleanly with shipping discount (FREESHIP).
     @Test
     pub def testShopperCombinesOrderPromoWithFreeShipping(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper combines an order promo with free shipping", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Shopper", "07.07 Stack an order discount promo code with a free-shipping promo code (extends 07.05)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             Behavior.action("Shopper adds two Pulse USB-C DAC units ($44.00) to cart", () -> {
                 TestAssert.ok(TestSession.get("/", app, shopper));
@@ -238,7 +238,7 @@ mod Tests.Cart.PromosGiftCardsAndBogo {
     /// Public gift card balance lookup returns remaining balance and 404 for unknown codes.
     @Test
     pub def testShopperChecksGiftCardBalanceAndInvalidCodeReturns404(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper checks live gift card balance and gets 404 for unknown codes", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Shopper", "07.11 Check live gift card balance and return 404 for unknown codes (extends 07.09)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             Behavior.action("Checking an active gift card code returns its $50.00 balance", () -> {
                 let okBal = TestSession.get("/gift-cards/balance?code=GIFT-WE-5000", app, shopper);

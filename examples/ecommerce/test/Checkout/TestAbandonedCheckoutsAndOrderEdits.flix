@@ -33,7 +33,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Shopper abandons checkout, admin sends recovery link, and fresh session recovers cart and completes purchase.
     @Test
     pub def testAbandonedCheckoutRecoveryRestoresCartAndMarksConverted(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Abandoned checkout recovery restores cart and converts to an order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Shopper", "09.07 Recover an abandoned checkout via tokenized link and convert it to an order (builds on 05.01, 09.01)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
             let recoveryBrowser = TestSession.make(rc);
@@ -98,7 +98,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Admin edits line items on an unfulfilled order and is blocked from editing after fulfillment.
     @Test
     pub def testAdminEditsUnfulfilledOrderAndBlocksEditsAfterFulfillment(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Admin edits unfulfilled order items and blocks edits once fulfilled", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.02 Edit unfulfilled order items with stock recalculation and block edits after fulfillment (builds on 09.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -170,7 +170,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Admin processes a return variant exchange from Pro Kit ($72) to Standard ($22) and credits the $50 difference to Store Credit.
     @Test
     pub def testAdminProcessesReturnVariantExchangeAndCreditsPriceDifference(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Return variant exchange adjusts inventory and credits price difference to store credit", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.14 Exchange a returned variant, adjust stock, and credit price difference to store credit (builds on 07.12, 10.12)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -221,7 +221,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Checkout captures optional shopper tip and UTM campaign attribution across receipts, invoices, and analytics.
     @Test
     pub def testCheckoutCapturesTipAndUtmCampaignAttribution(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Checkout captures shopper tip and UTM campaign attribution", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Shopper", "09.06 Capture optional shopper tip and UTM campaign attribution on checkout (extends 09.01)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -277,7 +277,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Printable packing slip shows item SKUs for warehouse fulfillment while omitting order prices.
     @Test
     pub def testPrintablePackingSlipListsItemsAndOmitsPrices(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Printable packing slip lists order SKUs while omitting prices", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.03 Generate a printable warehouse packing slip listing SKUs without prices (builds on 09.01)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -322,7 +322,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Admin applies bulk tags to orders and verifies tags appear in the reporting view.
     @Test
     pub def testAdminBulkTagsOrdersForReporting(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Admin bulk-tags orders for fulfillment and reporting", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.08 Bulk-tag orders for fulfillment queues and operational reporting (builds on 09.01)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -352,7 +352,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Market cross-border import duty applies dynamically in checkout preview and final order total.
     @Test
     pub def testCrossBorderMarketImportDutyAppliesAtCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Shopper", "Cross-border market import duty applies at checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Shopper", "09.05 Calculate and charge cross-border market import duty at checkout (builds on 01.06, 09.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let cust = TestSession.make(rc);
 
@@ -395,7 +395,7 @@ mod Tests.Checkout.AbandonedCheckoutsAndOrderEdits {
     /// Admin resolves an approved return by refunding directly to the customer's store credit ledger.
     @Test
     pub def testAdminRefundsReturnDirectlyToCustomerStoreCredit(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout & Post-Purchase", "Merchant Admin", "Admin refunds an approved return directly to customer store credit", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.13 Refund an approved return directly to customer store credit (builds on 07.12, 10.12)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let cust = TestSession.make(rc);
 

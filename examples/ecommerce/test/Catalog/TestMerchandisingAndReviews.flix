@@ -7,7 +7,7 @@ mod Tests.Catalog.MerchandisingAndReviews {
     /// Admin links Up-Sell and Cross-Sell products displayed on PDP and Cart.
     @Test
     pub def testStorefrontShowsUpSellOnProductPageAndCrossSellInCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Storefront shows up-sell on product page and cross-sell in cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.08 Surface up-sell upgrades on product pages and cross-sell companions in cart (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -41,7 +41,7 @@ mod Tests.Catalog.MerchandisingAndReviews {
     /// Shopper compares products side-by-side inspecting EAV specs, then removes one.
     @Test
     pub def testShopperComparesProductsSideBySideAndRemovesThem(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper compares products side by side and removes items", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.06 Compare products and EAV specifications side by side and remove items (builds on 02.05)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper adds two audio products to the comparison list", () -> {
@@ -69,7 +69,7 @@ mod Tests.Catalog.MerchandisingAndReviews {
     /// Recently Viewed shelf remembers visited products across session.
     @Test
     pub def testRecentlyViewedShelfRemembersVisitedProductsInSession(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Recently viewed shelf remembers visited products in session", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.07 Remember visited products on the session-backed Recently Viewed shelf (builds on 02.03)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper visits the Pulse USB-C DAC product detail page", () -> {
@@ -87,7 +87,7 @@ mod Tests.Catalog.MerchandisingAndReviews {
     /// Verified customer submits a product review via HTMX and admin moderates it.
     @Test
     pub def testShopperSubmitsProductReviewAndAdminModeratesIt(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper submits a product review and admin views it in moderation", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Customer", "04.09 Submit a verified-buyer product review and inspect it in admin moderation (builds on 02.03)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -118,7 +118,7 @@ mod Tests.Catalog.MerchandisingAndReviews {
     /// Shopper subscribes to back-in-stock and price-drop alerts; admin dispatches notifications.
     @Test
     pub def testShopperSubscribesToBackInStockAlertAndAdminNotifies(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper subscribes to back-in-stock and price alerts and admin dispatches notifications", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.10 Subscribe to back-in-stock and price-drop alerts and dispatch notifications (builds on 02.03, 02.09)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
             let admin = TestSession.make(rc);
 

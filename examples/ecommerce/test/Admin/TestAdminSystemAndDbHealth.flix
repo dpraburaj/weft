@@ -26,7 +26,7 @@ mod Tests.Admin.SystemAndDbHealth {
     /// Flush storefront cache, reindex a single indexer, and reindex all indexers.
     @Test
     pub def testAdminFlushesStorefrontCacheAndReindexesCatalogIndexers(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin flushes storefront cache and reindexes catalog indexers", (_ctx, app) -> region rc {
+        E2EHarness.behavior("12 Analytics & Operations", "Admin", "12.04 Flush storefront cache and run targeted or full catalog reindexing (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin and inspect registered catalog indexers", () -> {
@@ -56,7 +56,7 @@ mod Tests.Admin.SystemAndDbHealth {
     /// Observability liveness probe and Prometheus metrics endpoint respond OK.
     @Test
     pub def testHealthzAndPrometheusMetricsRespondOk(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Operator", "Healthz liveness probe and Prometheus metrics respond OK", (_ctx, app) -> region rc {
+        E2EHarness.behavior("12 Analytics & Operations", "Operator", "12.05 Monitor /healthz liveness probe and Prometheus /metrics counters", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("Check liveness probe at /healthz", () -> {
@@ -73,7 +73,7 @@ mod Tests.Admin.SystemAndDbHealth {
     /// Public storefront JSON API lists catalog products and collections.
     @Test
     pub def testPublicStorefrontJsonApiListsProductsAndCollections(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Public storefront JSON API lists products and collections", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.01 Fetch public storefront products and collections via JSON REST API (builds on 02.03, 02.08)", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("Fetch public product catalog JSON from /api/products", () -> {
@@ -90,7 +90,7 @@ mod Tests.Admin.SystemAndDbHealth {
     /// Catalog Server-Sent Events stream emits catalog summary updates.
     @Test
     pub def testCatalogSseStreamEmitsSummaryEvent(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "API Client", "Catalog SSE stream emits catalog summary events", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "API Client", "14.02 Stream live catalog summary events over Server-Sent Events (builds on 02.03)", (_ctx, app) -> region rc {
             let client = TestSession.make(rc);
 
             Behavior.action("Connect to /api/events/catalog and confirm catalog.summary SSE event", () -> {

@@ -19,7 +19,7 @@ mod Tests.Pricing.TaxClassesAndTableShipping {
     /// Per-product tax_class (exempt = 0%, taxable = 100%) enforced in checkout & order total.
     @Test
     pub def testExemptDigitalProductPaysZeroTaxInCaliforniaWhileTaxableItemPaysFullTax(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Customer", "Exempt digital product pays zero tax in California while taxable item pays full tax", (_ctx, app) -> region rc {
+        E2EHarness.behavior("08 Shipping & Tax", "Customer", "08.02 Exempt tax-free digital items while taxing physical goods in the same cart (builds on 02.05, 08.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper adds a tax-exempt digital manual and a taxable audio DAC to cart", () -> {
@@ -53,7 +53,7 @@ mod Tests.Pricing.TaxClassesAndTableShipping {
     /// Regional tax rules recalculate live via HTMX (OR = 0%, CA = 8.25%).
     @Test
     pub def testCheckoutRecalculatesRegionalSalesTaxLiveViaHtmx(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Checkout recalculates regional sales tax live via HTMX", (_ctx, app) -> region rc {
+        E2EHarness.behavior("08 Shipping & Tax", "Shopper", "08.01 Recalculate regional sales tax live via HTMX as destination changes (builds on 05.01)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper adds a taxable item to cart", () -> {
@@ -79,7 +79,7 @@ mod Tests.Pricing.TaxClassesAndTableShipping {
     /// Selecting 'tablerate' resolves weight/country shipping matrix ($6.50 US light parcel).
     @Test
     pub def testShopperSelectsWeightRegionTableRateShippingAtCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Shopper selects weight-region table rate shipping at checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("08 Shipping & Tax", "Shopper", "08.04 Resolve weight-and-region table-rate shipping options at checkout (builds on 05.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
 
             Behavior.action("Customer signs in and adds a light item to cart", () -> {
@@ -100,7 +100,7 @@ mod Tests.Pricing.TaxClassesAndTableShipping {
     /// Real variant weight_grams determines Table-Rate Shipping bracket (light vs heavy).
     @Test
     pub def testTableRateShippingCalculatesCostFromActualVariantWeightGrams(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Table-rate shipping calculates cost from actual variant weight in grams", (_ctx, app) -> region rc {
+        E2EHarness.behavior("08 Shipping & Tax", "Shopper", "08.05 Calculate table-rate shipping bracket from actual variant weights in grams (extends 08.04)", (_ctx, app) -> region rc {
             let light = TestSession.make(rc);
             let heavy = TestSession.make(rc);
 
@@ -126,7 +126,7 @@ mod Tests.Pricing.TaxClassesAndTableShipping {
     /// Admin creates a custom shipping rate and regional tax rule applied live in checkout summary.
     @Test
     pub def testAdminConfiguresCustomShippingRateAndTaxRuleAppliedAtCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin configures custom shipping rate and tax rule applied at checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("08 Shipping & Tax", "Admin", "08.06 Configure custom shipping rates and regional tax rules applied at checkout (extends 08.01, 08.04)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 

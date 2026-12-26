@@ -18,7 +18,7 @@ mod Tests.Payments.CardAuthorizationAndDrivers {
     /// Authorize-only checkout creates 'authorized' order, then Admin captures payment -> 'paid'.
     @Test
     pub def testAuthorizeOnlyCardPlacesPendingOrderAndAdminCapturesPayment(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Authorize-only card places pending order and admin captures payment", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Shopper", "09.09 Authorize payment without capture at checkout and capture funds in admin (extends 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 

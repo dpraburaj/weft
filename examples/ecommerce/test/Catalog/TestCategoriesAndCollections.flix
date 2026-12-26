@@ -7,7 +7,7 @@ mod Tests.Catalog.CategoriesAndCollections {
     /// Admin creates a new product category and verifies it in the admin list.
     @Test
     pub def testAdminCreatesProductCategory(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin creates a new product category", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.01 Create a top-level product category to organize the catalog (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Admin signs in and opens the category management page", () -> {
@@ -33,7 +33,7 @@ mod Tests.Catalog.CategoriesAndCollections {
     /// Shopper filters products by category, price range, availability, and sort order via HTMX grid.
     @Test
     pub def testShopperFiltersCatalogGridViaHtmx(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper filters catalog grid by category, price range, and availability", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.01 Filter the storefront catalog by category, price range, and stock via HTMX (builds on 02.01, 02.03)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper loads the storefront catalog", () -> {
@@ -51,7 +51,7 @@ mod Tests.Catalog.CategoriesAndCollections {
     /// Admin creates a hierarchical child sub-category displayed in storefront tree and GraphQL.
     @Test
     pub def testAdminCreatesChildSubCategoryDisplayedInStorefrontTreeAndGraphQl(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin creates child sub-category displayed in storefront tree and GraphQL", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.02 Nest child sub-categories into the storefront tree and GraphQL (extends 02.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -87,7 +87,7 @@ mod Tests.Catalog.CategoriesAndCollections {
     /// Parent category rollup filtering includes products assigned to child sub-categories.
     @Test
     pub def testFilteringByParentCategoryIncludesProductsFromChildSubCategories(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Filtering by parent category includes products from child sub-categories", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.02 Roll up child sub-category products when filtering by a parent category (builds on 02.02, 04.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -119,7 +119,7 @@ mod Tests.Catalog.CategoriesAndCollections {
     /// Shopper browses the storefront collections index and opens a smart collection.
     @Test
     pub def testShopperBrowsesSeededSmartCollections(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper browses storefront collections and views a smart collection", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.04 Browse storefront collections directory and dynamic smart collections (builds on 02.08)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper opens the storefront collections directory", () -> {
@@ -138,7 +138,7 @@ mod Tests.Catalog.CategoriesAndCollections {
     /// Admin creates a manual product collection published to the storefront.
     @Test
     pub def testAdminCreatesManualProductCollection(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin creates a manual product collection published to storefront", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.08 Curate and publish a manual product collection to the storefront (builds on 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 

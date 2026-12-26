@@ -13,7 +13,7 @@ mod Tests.Pricing.TierPricingAndCatalogRules {
     /// Buying 3+ units of Nova Studio (#2, base $24) auto-applies $21/unit ($63 total) in Cart & Checkout.
     @Test
     pub def testBuyingThreeUnitsAutoAppliesVolumeTierPriceInCartAndCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Shopper", "Buying three units auto-applies volume tier price in cart and checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Shopper", "07.01 Auto-apply volume tier pricing in cart and checkout for bulk quantities (builds on 05.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
 
             Behavior.action("Shopper signs in and adds 3 units of Nova Studio to cart", () -> {
@@ -48,7 +48,7 @@ mod Tests.Pricing.TierPricingAndCatalogRules {
     /// Admin creates a 10% off 'audio' Catalog Price Rule -> cart automatically discounts audio items.
     @Test
     pub def testAdminCategoryPriceRuleAutoDiscountsMatchingItemsInCart(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Admin", "Admin category price rule auto-discounts matching items in cart", (_ctx, app) -> region rc {
+        E2EHarness.behavior("07 Pricing & Promotions", "Admin", "07.02 Auto-discount matching category items via a catalog price rule (builds on 02.01, 05.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -74,7 +74,7 @@ mod Tests.Pricing.TierPricingAndCatalogRules {
     /// Assigning Ada to Wholesale (Group #2, tax_exempt=true) removes California sales tax.
     @Test
     pub def testWholesaleCustomerGroupPaysZeroTaxAtCheckout(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Cart, Pricing & Promotions", "Customer", "Wholesale customer group pays zero tax at checkout", (_ctx, app) -> region rc {
+        E2EHarness.behavior("08 Shipping & Tax", "Customer", "08.03 Exempt wholesale customer group members from regional sales tax (builds on 06.01, 08.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let ada = TestSession.make(rc);
 

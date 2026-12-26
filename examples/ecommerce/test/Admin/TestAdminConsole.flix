@@ -13,9 +13,9 @@ mod Tests.Admin.Console {
     @Test
     pub def testAdminConsoleDashboardGlobalSearchAndCategoriesCrud(): Unit \ {IO, Assert} =
         E2EHarness.behavior(
-            "Admin Console",
-            "Store Owner",
-            "Owner uses Weft.Admin console dashboard, global search, categories CRUD, cascade preview, FK lookup, and CSV export",
+            "13 Admin Access & Console",
+            "Admin",
+            "13.04 Use Admin Console dashboard, global search, categories CRUD, FK lookup, and CSV export (builds on 02.01)",
             (_ctx, app) -> region rc {
                 let s = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
                 Behavior.action("Sign in as admin and open /admin/console dashboard", () -> {
@@ -62,9 +62,9 @@ mod Tests.Admin.Console {
     @Test
     pub def testAdminConsoleProductsFieldsetsAndHtmxVariantsInline(): Unit \ {IO, Assert} =
         E2EHarness.behavior(
-            "Admin Console",
-            "Catalog Manager",
-            "Catalog Manager filters products by status and manages Product Variants inline via HTMX",
+            "13 Admin Access & Console",
+            "Admin",
+            "13.05 Filter products and manage product variants inline via HTMX in Admin Console (builds on 02.03, 13.04)",
             (_ctx, app) -> region rc {
                 let s = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
                 Behavior.action("Sign in and filter active products in Weft.Admin console", () -> {
@@ -101,9 +101,9 @@ mod Tests.Admin.Console {
     @Test
     pub def testAdminConsoleOrdersTypedRefundAndFulfillActionModals(): Unit \ {IO, Assert} =
         E2EHarness.behavior(
-            "Admin Console",
-            "Store Owner",
-            "Owner inspects an order and runs typed Issue Refund and Ship & Fulfill action modals backed by OrderStore",
+            "13 Admin Access & Console",
+            "Admin",
+            "13.06 Fulfill and refund orders via typed Admin Console action modals with activity log (builds on 10.04, 10.10, 13.04)",
             (_ctx, app) -> region rc {
                 let shopper = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
                 let admin = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
@@ -154,9 +154,9 @@ mod Tests.Admin.Console {
     @Test
     pub def testAdminConsoleEnforcesRoleAndAclPermissions(): Unit \ {IO, Assert} =
         E2EHarness.behavior(
-            "Admin Console",
-            "Security Auditor",
-            "Regular customers receive 403 on /admin/console and Catalog Managers cannot access /admin/console/orders",
+            "13 Admin Access & Console",
+            "Admin",
+            "13.08 Enforce role and ACL permissions across /admin/console resources with 403 (validates 13.04, 13.07)",
             (_ctx, app) -> region rc {
                 let customer = TestSession.make(rc) |> TestSession.withAutoCsrf(true);
                 let admin = TestSession.make(rc) |> TestSession.withAutoCsrf(true);

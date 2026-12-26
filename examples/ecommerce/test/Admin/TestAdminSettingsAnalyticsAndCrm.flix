@@ -8,7 +8,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin updates white-label store branding, accent color, and settings and sees them live on the storefront.
     @Test
     pub def testAdminUpdatesStoreBrandingSettings(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin updates store branding and settings reflected on the storefront", (_ctx, app) -> region rc {
+        E2EHarness.behavior("01 Store Launch & Setup", "Admin", "01.02 Customize store branding, hero copy, and accent theme live on the storefront (builds on 01.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -39,7 +39,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin downloads the orders CSV export from the backoffice.
     @Test
     pub def testAdminExportsOrdersCsv(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin exports orders as CSV", (_ctx, app) -> region rc {
+        E2EHarness.behavior("12 Analytics & Operations", "Admin", "12.02 Export order records to CSV for accounting and fulfillment (builds on 09.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin", () -> {
@@ -56,7 +56,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin views revenue analytics after a customer places an order.
     @Test
     pub def testAdminViewsStoreAnalytics(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin views store revenue analytics after an order is placed", (_ctx, app) -> region rc {
+        E2EHarness.behavior("12 Analytics & Operations", "Admin", "12.01 Track live store revenue and product analytics after orders are placed (builds on 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -77,7 +77,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin views customer CRM directory and updates customer tags and notes.
     @Test
     pub def testAdminUpdatesCustomerCrmProfile(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin updates customer CRM tags and notes", (_ctx, app) -> region rc {
+        E2EHarness.behavior("11 Subscriptions & CRM", "Admin", "11.04 Enrich customer CRM profiles with merchant tags and internal notes (builds on 06.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin and open the customer CRM directory", () -> {
@@ -106,7 +106,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin creates, toggles, and deletes outgoing webhook subscriptions from the backoffice UI.
     @Test
     pub def testAdminManagesOutgoingWebhookSubscriptionsInBackoffice(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Admin", "Admin manages outgoing webhook subscriptions in backoffice", (_ctx, app) -> region rc {
+        E2EHarness.behavior("14 APIs & Webhooks", "Admin", "14.13 Create, toggle, and delete outgoing webhook subscriptions in admin backoffice (complements 14.12)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin and create an outgoing orders/create webhook", () -> {
@@ -140,7 +140,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin exports catalog products and customer records as CSV files.
     @Test
     pub def testAdminExportsProductsAndCustomersCsv(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Merchant Admin", "Admin exports products and customers as CSV", (_ctx, app) -> region rc {
+        E2EHarness.behavior("12 Analytics & Operations", "Admin", "12.03 Export catalog products and customer lifetime-spend profiles to CSV (builds on 02.03, 06.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin", () -> {
@@ -165,7 +165,7 @@ mod Tests.Admin.SettingsAnalyticsAndCrm {
     /// Admin runs bulk product status updates to archive selected catalog products.
     @Test
     pub def testAdminBulkArchivesProducts(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Admin Security, Ops & REST API", "Merchant Admin", "Admin bulk archives selected products", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.14 Bulk-archive selected products from the catalog list (extends 02.03)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
 
             Behavior.action("Sign in as admin and open the products list", () -> {

@@ -25,7 +25,7 @@ mod Tests.Catalog.ProductsAndVariants {
     /// Admin creates a new product via multipart form, verifies storefront PDP, and inspects admin catalog list.
     @Test
     pub def testAdminCreatesUpdatesAndPublishesProductToStorefront(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Admin", "Admin creates and publishes a new product to the storefront", (_ctx, app) -> region rc {
+        E2EHarness.behavior("02 Catalog & Inventory", "Admin", "02.03 Create and publish a product to the storefront catalog (builds on 02.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -69,7 +69,7 @@ mod Tests.Catalog.ProductsAndVariants {
     /// HTMX variant switcher updates price, SKU, and replaces URL on product detail page.
     @Test
     pub def testShopperSwitchesProductVariantOnDetailPageViaHtmx(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper switches product variant on detail page via HTMX", (_ctx, app) -> region rc {
+        E2EHarness.behavior("04 Discovery & Browsing", "Shopper", "04.05 Switch product variants live on the product page via HTMX with URL sync (builds on 02.03)", (_ctx, app) -> region rc {
             let shopper = TestSession.make(rc);
 
             Behavior.action("Shopper opens Pulse USB-C DAC and sees the default variant and price", () -> {
@@ -91,7 +91,7 @@ mod Tests.Catalog.ProductsAndVariants {
     /// Min/Max Sale Qty policy rejects quantities outside configured bounds with 422.
     @Test
     pub def testProductEnforcesMinAndMaxOrderQuantities(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Product enforces minimum and maximum order quantities", (_ctx, app) -> region rc {
+        E2EHarness.behavior("05 Cart & Configuration", "Shopper", "05.06 Reject cart quantities below minimum or above maximum order limits with 422 (validates 05.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 
@@ -119,7 +119,7 @@ mod Tests.Catalog.ProductsAndVariants {
     /// Backorders allowed override permits ordering above available stock through checkout.
     @Test
     pub def testProductAllowsBackorderCheckoutWhenEnabled(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Catalog & Merchandising", "Shopper", "Shopper checks out backordered product when backorders are enabled", (_ctx, app) -> region rc {
+        E2EHarness.behavior("05 Cart & Configuration", "Shopper", "05.05 Allow adding and checking out backordered stock when backorders are enabled (builds on 02.09, 05.01)", (_ctx, app) -> region rc {
             let admin = TestSession.make(rc);
             let shopper = TestSession.make(rc);
 

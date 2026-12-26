@@ -23,7 +23,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     /// Guest places order, views tokenized receipt & invoice, and tracks via /track.
     @Test
     pub def testGuestCompletesCheckoutViewsReceiptInvoiceAndTracksOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Guest", "Guest completes checkout, views receipt and invoice, and tracks order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Guest", "09.01 Complete guest card checkout, view tokenized receipt and invoice, and track order (builds on 05.01, 08.01)", (_ctx, app) -> region rc {
             let guest = TestSession.make(rc);
             let loc = Behavior.action("Guest adds Pulse USB-C DAC and completes card checkout", () -> {
                 let _ = TestSession.get("/", app, guest);
@@ -67,7 +67,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     /// Submitting the same idempotency_key twice returns the exact same order without double-charging.
     @Test
     pub def testSubmittingSameIdempotencyKeyTwiceDoesNotCreateDuplicateOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Submitting same idempotency key twice does not create duplicate order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Shopper", "09.12 Prevent duplicate orders when the same checkout idempotency key is resubmitted (protects 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let fields =
                 ("customer_email", "ada@example.com") :: ("shipping_name", "Ada") ::
@@ -97,7 +97,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     /// Multi-currency Store View persists EUR currency code, converted total & exchange rate onto placed order.
     @Test
     pub def testSwitchingToEuStoreViewPersistsEuroCurrencyAndExchangeRateOnOrder(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Switching to EU store view persists EUR currency and exchange rate on order", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Shopper", "09.04 Persist EUR currency and exchange rate when checking out in the EU store view (builds on 01.05, 09.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Shopper switches to the EU store view and adds a Pulse USB-C DAC to cart", () -> {
@@ -131,7 +131,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     /// Separate billing vs shipping addresses persisted and displayed on order receipt.
     @Test
     pub def testGuestChecksOutWithSeparateBillingAndShippingAddresses(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Guest", "Guest checks out with separate billing and shipping addresses", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Guest", "09.02 Check out with distinct billing and shipping addresses recorded on receipt (extends 09.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Guest adds a Pulse USB-C DAC to cart", () -> {
@@ -168,7 +168,7 @@ mod Tests.Checkout.GuestAndMultiCurrencyCheckout {
     /// Digital-only cart auto-waives shipping fee ($0.00) and physical shipping address fields.
     @Test
     pub def testDigitalOnlyOrderAutoWaivesShippingFeeAndPhysicalAddress(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Customer", "Digital-only order waives shipping fee and physical address requirements", (_ctx, app) -> region rc {
+        E2EHarness.behavior("09 Checkout & Payments", "Customer", "09.03 Waive shipping fees and physical address fields for digital-only orders (builds on 02.05, 09.01)", (_ctx, app) -> region rc {
             let s = TestSession.make(rc);
 
             Behavior.action("Customer adds a digital manual to cart and opens checkout", () -> {

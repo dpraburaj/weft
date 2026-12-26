@@ -8,7 +8,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Paid checkout auto-generates INV-10001; Admin can issue an additional invoice and void it.
     @Test
     pub def testPaidOrderAutoIssuesFormalInvoiceAndAdminCanIssueOrVoidInvoices(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Shopper", "Paid order auto-issues a formal invoice and admin can issue or void invoices", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.01 Auto-issue numbered invoices for paid orders and issue or void invoices in admin (builds on 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -39,7 +39,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Admin creates fulfillment with carrier + tracking number visible on customer receipt.
     @Test
     pub def testAdminFulfillsOrderWithCarrierTrackingVisibleToCustomer(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin fulfills order with carrier tracking visible to customer", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.04 Fulfill an order with carrier tracking visible on the customer receipt (builds on 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -70,7 +70,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Admin issues numbered CM-10001 with positive goodwill adjustment & negative restocking fee.
     @Test
     pub def testAdminIssuesCreditMemoWithPositiveAndNegativeAdjustments(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin issues credit memo with positive and negative adjustments", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.11 Issue numbered credit memos with goodwill and restocking adjustments (builds on 10.01, 10.10)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -102,7 +102,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Partial refund -> partially_refunded; remaining refund -> refunded.
     @Test
     pub def testAdminIssuesPartialAndFullRefundsTrackingRefundedBalance(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin issues partial and full refunds tracking refunded balance", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.10 Issue partial and full refunds while tracking refunded balances and restock (builds on 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -137,7 +137,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Admin places an order on hold and subsequently releases the hold.
     @Test
     pub def testAdminPlacesOrderOnHoldAndReleasesHold(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin places an order on hold and releases the hold", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.07 Place an active order on hold and release the hold in backoffice (builds on 09.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -168,7 +168,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Admin posts a customer-visible status comment that renders on the customer's order receipt.
     @Test
     pub def testAdminPostsCustomerVisibleOrderUpdateDisplayedOnReceipt(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin posts a customer-visible order update displayed on receipt", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.06 Post customer-visible merchant order updates displayed on the order receipt (builds on 09.01)", (_ctx, app) -> region rc {
             let cust = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
@@ -201,7 +201,7 @@ mod Tests.Checkout.OrderFulfillmentAndSalesDocs {
     /// Admin cancels unfulfilled order with reason and restocks inventory.
     @Test
     pub def testAdminCancelsUnfulfilledOrderAndRestocksInventory(): Unit \ {IO, Assert} =
-        E2EHarness.behavior("Checkout, Payments & Fulfillment", "Admin", "Admin cancels unfulfilled order and restocks inventory", (_ctx, app) -> region rc {
+        E2EHarness.behavior("10 Fulfillment & Returns", "Admin", "10.09 Cancel an unfulfilled order and restock reserved inventory (builds on 02.09, 09.01)", (_ctx, app) -> region rc {
             let ada = TestSession.make(rc);
             let admin = TestSession.make(rc);
 
