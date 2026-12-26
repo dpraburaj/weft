@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Constant-time HMAC verification over raw wire bytes, why stateless endpoints belong outside cookie CSRF, and normalizing multi-provider events into idempotent state transitions.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part II · Identity, State &amp; Money · Chapter 09 of 14</span>
+        <span class="book-read-time">· ~7 min read</span>
+      </div>
+      <h1>Asynchronous Truth: Signed Webhooks &amp; Reconciliation</h1>
+      <p class="lead" style="margin-bottom:0">Constant-time HMAC verification over raw wire bytes, why stateless endpoints belong outside cookie CSRF, and normalizing multi-provider events into idempotent state transitions.</p>
+      <blockquote class="book-epigraph">Treat every inbound webhook as an untrusted rumor from the public internet until constant-time cryptography proves who signed the exact bytes on the wire.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-raw-bytes-constant-time-cryptography">1. Raw Bytes &amp; Constant-Time Cryptography</a></li>
+          <li><a href="#2-why-webhooks-belong-outside-cookie-csrf-middleware">2. Why Webhooks Belong Outside Cookie CSRF Middleware</a></li>
+          <li><a href="#3-normalizing-multi-provider-dialects-designing-for-at-least-once-delivery">3. Normalizing Multi-Provider Dialects &amp; Designing for At-Least-Once Delivery</a></li>
+          <li><a href="#4-proving-both-sides-of-webhook-trust-behavior-04-01">4. Proving Both Sides of Webhook Trust (Behavior 04.01)</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a class="current" href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Synchronous HTTP request/response cycles tell a comforting story: you send a request to a payment processor, wait two hundred milliseconds, and learn whether you got paid.</p>
+        <p>Real commerce rarely stays synchronous for long:</p>
+        <ul><li>A merchant configures <strong>authorize-only checkout</strong> (<code>tok_authorize_only</code>), capturing funds later from the gateway dashboard or warehouse scanner when custom hardware ships.</li><li>A European customer completes an asynchronous bank redirect (SEPA, iDEAL, UPI, or 3D-Secure) thirty seconds after leaving your tab—or closes their laptop mid-redirect while the bank settles the charge anyway.</li><li>A support agent issues a partial refund directly inside Stripe or Razorpay&#x27;s dashboard, and your local <code>orders</code> table needs to reflect <code>partially_refunded</code> without human double-entry.</li></ul>
+        <p>In all of these cases, truth arrives backwards: <strong>an external server initiates an HTTP <code>POST</code> to your public URL</strong>. Because anyone on the internet can <code>POST</code> arbitrary JSON to <code>/webhooks/payments</code>, webhook endpoints demand a strict three-part discipline:</p>
+        <ol><li><strong>Verify HMAC-SHA256 signatures in constant time over the exact raw request bytes</strong> before parsing JSON or touching domain state.</li><li><strong>Isolate stateless webhook routes from cookie-bound CSRF middleware</strong> while guaranteeing JSON error responses.</li><li><strong>Normalize vendor-specific payloads inside your <code>PaymentGateway</code> adapter</strong> so domain stores only reconcile canonical, idempotent state transitions.</li></ol>
+        <h2 id="1-raw-bytes-constant-time-cryptography" style="margin-top:0;border-top:none;padding-top:0;">1. Raw Bytes &amp; Constant-Time Cryptography</h2>
+        <p>Two subtle implementation bugs turn seemingly &quot;verified&quot; webhook endpoints into open doors or flaky integration nightmares:</p>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>Trap 1: Verifying Re-Serialized JSON Instead of Raw Wire Bytes</strong> Many web frameworks auto-parse <code>application/json</code> bodies into a <code>Map</code> or object inside global middleware, so developers call <code>Json.stringify(parsedBody)</code> before computing the expected HMAC.</p><p>That almost always fails in production. Cryptographic signatures sign the <strong>exact byte sequence</strong> transmitted over TCP—including whitespace, key order, and Unicode escaping (<code>\/</code> vs <code>/</code>). Re-serializing a parsed <code>Json</code> tree alters key order or spacing, causing valid Stripe and Razorpay webhooks to fail verification with <code>401</code>. Always read <code>Req.body()</code> (or <code>Req.bodyBytes()</code>) directly and verify the HMAC <em>before</em> calling <code>Json.parse</code>.</p></aside>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>Trap 2: Comparing Signatures with <code>==</code></strong> Ordinary string comparison (<code>computedHex == headerHex</code>) stops on the first mismatched character. Across thousands of requests, microsecond response-time differences allow an attacker to guess a valid HMAC byte by byte. Always use constant-time comparison (<code>Crypto.verifyHmacHex</code> or <code>Crypto.constantTimeEq</code>), whose runtime depends only on digest length, never on how many prefix bytes matched.</p></aside>
+        <p>Look at how <code>verifyWebhook</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Checkout.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Checkout.flix</code></a> avoids both traps:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def verifyWebhook(rawBody, sigHex, k) = {
+    let trimmedSig = String.trim(sigHex);
+    if (String.isEmpty(trimmedSig) or
+        not Crypto.verifyHmacHex(webhookSecret, Body.utf8Bytes(rawBody), trimmedSig))
+        k(Err(&quot;Invalid X-Webhook-Signature HMAC&quot;))
+    else match Json.parse(rawBody) {
+        case Err(e) =&gt; k(Err(&quot;Malformed JSON: ${e}&quot;))
+        case Ok(j) =&gt;
+            let ev  = Result.getWithDefault(&quot;&quot;, FromJson.decodeAtKey(&quot;event&quot;, j));
+            let gw  = Result.getWithDefault(&quot;&quot;, FromJson.decodeAtKey(&quot;gatewayRef&quot;, j));
+            let oid = Result.getWithDefault(0i64, FromJson.decodeAtKey(&quot;orderId&quot;, j));
+            k(Ok({ eventType = ev, gatewayRef = gw, orderId = oid }))
+    }
+}</code></pre></div>
+        <p>And the HTTP handler itself stays eleven lines long:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def paymentWebhookHandler(): Json \ {Req, HttpError, PaymentGateway, OrderStore} = {
+    let raw = Req.body();
+    let sig = Option.getWithDefault(&quot;&quot;, Req.header(&quot;X-Webhook-Signature&quot;));
+    match PaymentGateway.verifyWebhook(raw, sig) {
+        case Err(msg) =&gt; HttpError.unauthorized(msg)
+        case Ok(ev) =&gt;
+            let updated = if (ev#eventType == &quot;payment.succeeded&quot;)
+                OrderStore.markPaidByWebhook(ev#orderId, ev#gatewayRef)
+            else false;
+            JObject(Map#{
+                &quot;event&quot;   =&gt; JString(ev#eventType),
+                &quot;applied&quot; =&gt; JBool(updated)
+            })
+    }
+}</code></pre></div>
+        <p>If a signature is missing or tampered by even a single bit, <code>PaymentGateway.verifyWebhook</code> returns <code>Err(...)</code> and <code>HttpError.unauthorized</code> aborts with <code>401 Unauthorized</code> before <code>Json.parse</code> or <code>OrderStore</code> ever executes.</p>
+        <h3>Timestamped Signatures &amp; Replay Windows (<code>t=...,v1=...</code>)</h3>
+        <p>In <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/src/Features/Payments/PaymentGateway.flix" target="_blank" rel="noopener"><code>examples/ecommerce/src/Features/Payments/PaymentGateway.flix</code></a>, <code>verifyTimestampedHmac</code> extends raw HMAC verification to Stripe&#x27;s timestamped header scheme (<code>Stripe-Signature: t=1735689600,v1=&lt;hex&gt;</code>):</p>
+        <ol><li>It splits the header into <code>t=&lt;epochSeconds&gt;</code> and one or more <code>v1=&lt;hex&gt;</code> digests (supporting zero-downtime secret rotation when two active <code>v1</code> signatures are attached).</li><li>It signs <code>&quot;${ts}.${rawPayload}&quot;</code>—binding the timestamp cryptographically to the JSON body so an eavesdropper cannot alter <code>t</code> without invalidating <code>v1</code>.</li><li>Checking <code>Int64.abs(nowSec - ts) &lt;= 300i64</code> rejects captured payloads replayed more than five minutes later.</li></ol>
+        <h2 id="2-why-webhooks-belong-outside-cookie-csrf-middleware">2. Why Webhooks Belong Outside Cookie CSRF Middleware</h2>
+        <p>Beginners often enable a global <code>Csrf.protect</code> wrapper across their entire <code>App</code>, deploy to staging, and watch every Stripe webhook bounce with <code>403 Forbidden: Invalid CSRF token</code>. Worse, some respond by turning CSRF off globally.</p>
+        <p>Understanding <em>why</em> CSRF exists makes the right architecture obvious:</p>
+        <ul><li><strong>Cross-Site Request Forgery</strong> exploits <strong>ambient browser credentials</strong>: when a logged-in admin visits <code>evil.example</code>, their browser automatically attaches <code>Cookie: weft_desk_session=...</code> to cross-origin form posts aimed at your domain. CSRF tokens prove the form originated from your own rendered HTML.</li><li><strong>Stateless webhooks and Bearer APIs do not use cookies for authentication.</strong> Even if <code>evil.example</code> tricks an admin&#x27;s browser into <code>POST</code>ing to <code>/webhooks/payments</code>, the browser has no <code>X-Webhook-Signature</code> HMAC computed with <code>webhookSecret</code>, so <code>verifyWebhook</code> rejects it with <code>401</code>.</li></ul>
+        <p>That is why <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/App.flix" target="_blank" rel="noopener"><code>src/App.flix</code></a> separates <code>browserMuts</code> (wrapped in <code>Csrf.routeMiddleware</code>) from <code>statelessRoutes</code> (exempt from CSRF, wrapped in <code>Middleware.routeErrorJson</code>):</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">// Group 2: Browser form mutations -&gt; cookie-bound CSRF required
+let browserMuts =
+    Router.empty()
+        |&gt; Router.merge(authMuts)
+        |&gt; Router.merge(Checkout.csrfMutationRoutes() |&gt; Router.withMiddleware(Csrf.routeMiddleware(csrfCfg)))
+        |&gt; Router.merge(AdminAndApi.adminRoutes()     |&gt; Router.withMiddleware(Csrf.routeMiddleware(csrfCfg)));
+
+// Group 3: Stateless probes, HMAC webhooks &amp; Bearer REST API -&gt; no cookie auth, JSON errors
+let statelessRoutes =
+    Router.empty()
+        |&gt; Router.merge(Health.livenessRoute(&quot;/healthz&quot;))
+        |&gt; Router.merge(Metrics.routes(&quot;/metrics&quot;))
+        |&gt; Router.merge(Checkout.webhookRoutes() |&gt; Router.withMiddleware(Middleware.routeErrorJson))
+        |&gt; Router.merge(AdminAndApi.apiRoutes(sessionSecret));</code></pre></div>
+        <p>Each security boundary matches its exact authentication mechanism—zero global workarounds, zero weakened browser routes.</p>
+        <h2 id="3-normalizing-multi-provider-dialects-designing-for-at-least-once-delivery">3. Normalizing Multi-Provider Dialects &amp; Designing for At-Least-Once Delivery</h2>
+        <p>Payment providers never deliver webhooks <em>&quot;exactly once.&quot;</em> If your server takes 4.1 seconds to respond or a middlebox drops the <code>200 OK</code> TCP packet, Stripe and Razorpay retry the exact same event payload with exponential backoff for up to 72 hours. Events can also arrive out of order (<code>payment.captured</code> arriving half a second before <code>payment.authorized</code>).</p>
+        <p>Follow two rules when reconciling webhook events inside <code>OrderStore</code>:</p>
+        <ol><li><strong>Translate vendor event names into a canonical domain enum at the adapter edge.</strong> In <code>examples/ecommerce</code>, Stripe&#x27;s <code>&quot;payment_intent.succeeded&quot;</code>, Razorpay&#x27;s <code>&quot;payment.captured&quot;</code>, and Generic HTTP&#x27;s <code>&quot;payment.succeeded&quot;</code> all map inside their respective <code>PaymentGateway</code> drivers to a single <code>PaymentWebhookEventKind.PaymentSucceeded</code> variant:</li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub enum PaymentWebhookEventKind with Eq, ToString {
+    case PaymentSucceeded
+    case PaymentAuthorized
+    case PaymentFailed
+    case PaymentRefunded
+    case UnknownEvent(String)
+}</code></pre></div>
+        <p>Notice <code>case UnknownEvent(String)</code>. Gateways add new informational webhook event types regularly. Returning <code>200 OK</code> with <code>{&quot;applied&quot;: false}</code> on <code>UnknownEvent</code> tells the provider you received the notification cleanly, rather than returning <code>400</code> and triggering three days of useless retry storms.</p>
+        <ol><li><strong>Make state transitions idempotent (or deduplicated by <code>gatewayRef</code> / <code>event_id</code>).</strong> Setting <code>financial_status = &quot;paid&quot;</code> on an already-<code>paid</code> order is naturally idempotent. For additive transitions—such as syncing a <code>$7.00</code> partial refund via Razorpay followed by a <code>$15.00</code> refund via Stripe (proven in behavior <code>09.11</code> of <code>examples/ecommerce</code>)—record each external <code>gateway_ref</code> in <code>payment_transactions</code> with a uniqueness check so replaying the same refund webhook twice never double-credits <code>refunded_cents</code>.</li></ol>
+        <h2 id="4-proving-both-sides-of-webhook-trust-behavior-04-01">4. Proving Both Sides of Webhook Trust (<code>Behavior 04.01</code>)</h2>
+        <p>In <a href="https://github.com/dpraburaj/weft/blob/main/book/app/test/Tests.flix" target="_blank" rel="noopener"><code>Tests.flix</code></a>, <code>test0401SignedWebhookReconcilesAuthorizedOrderAndRejectsTampering</code> tests the full asynchronous cycle against both Pure and Real SQLite WAL handlers:</p>
+        <ol><li>A shopper checks out with <code>tok_authorize_only</code>, producing <code>/orders/1</code> with <code>Payment: authorized</code>.</li><li>An unsigned/tampered <code>POST /webhooks/payments</code> (<code>X-Webhook-Signature: deadbeef</code>) is rejected with <code>401 Unauthorized</code>, leaving the order untouched.</li><li>Signing the exact JSON payload with <code>Checkout.signWebhookPayload(testWebhookSecret(), payload)</code> returns <code>200 OK</code> and transitions <code>/orders/1</code> to <code>Payment: paid</code>.</li></ol>
+        <h3>Summary of Part II</h3>
+        <p>Across Chapters 06 through 09, we built the security and financial spine of <strong>Weft Desk</strong>:</p>
+        <ul><li>A self-locking <code>/setup</code> state machine, adaptive PBKDF2 hashing, dual session + CSRF rotation on login, and compiler-enforced <code>OptionalAuth</code> vs. <code>Auth</code>.</li><li>A <code>\ {}</code> integer-cent pricing core shared between cart previews and checkout charges.</li><li>Atomic, savepoint-backed <code>Db.transactionHttp</code> checkout with idempotency keys, <code>PaymentGateway</code> effect isolation, and automatic stock rollbacks on declined cards.</li><li>Constant-time raw-byte HMAC webhook verification isolated cleanly from cookie CSRF.</li></ul>
+        <p>In <strong>Part III</strong>, we move from <em>inbound</em> requests to <em>outbound</em> reliability (the Transactional Outbox, background workers, and cron schedules), operator tooling (<code>Weft.Admin</code>), and typed REST APIs with generative contract fuzzing.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="08-atomic-checkout-and-payments.html">
+            <small>← Previous · Chapter 08</small>
+            <span>Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</span>
+          </a>
+          <a id="book-next" class="pager-next" href="10-outbox-workers-and-cron.html">
+            <small>Next · Chapter 10 →</small>
+            <span>The Dual-Write Fallacy &amp; the Transactional Outbox</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

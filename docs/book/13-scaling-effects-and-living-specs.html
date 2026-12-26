@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Keeping effect inference O(1) in large routers, when to trade pure fakes for &lt;2ms PostgreSQL savepoint rollback sessions, and structuring 139 behaviors into a dependency DAG.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part IV · Architecture at Scale &amp; Production · Chapter 13 of 14</span>
+        <span class="book-read-time">· ~9 min read</span>
+      </div>
+      <h1>Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</h1>
+      <p class="lead" style="margin-bottom:0">Keeping effect inference O(1) in large routers, when to trade pure fakes for &lt;2ms PostgreSQL savepoint rollback sessions, and structuring 139 behaviors into a dependency DAG.</p>
+      <blockquote class="book-epigraph">Every architecture looks clean at three tables. You discover what an architecture is actually made of when you add the fiftieth table and the hundred-and-thirtieth user journey.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-twenty-four-cohesive-effects-constant-time-router-composition">1. Twenty-Four Cohesive Effects &amp; Constant-Time Router Composition</a></li>
+          <li><a href="#2-when-to-retire-pure-store-fakes-for-2ms-postgresql-rollback-sessions">2. When to Retire Pure Store Fakes for &lt;2ms PostgreSQL Rollback Sessions</a></li>
+          <li><a href="#3-information-architecture-for-living-specifications-from-test-dump-to-product-walkthrough">3. Information Architecture for Living Specifications: From Test Dump to Product Walkthrough</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a class="current" href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>A fair skeptic reading Chapters 03 through 12 might ask: <em>&quot;Sure, algebraic effects, pure store fakes, and living behaviors feel effortless in a 1,100-line companion project with three domain tables. What breaks when a team builds a real enterprise system?&quot;</em></p>
+        <p>To answer that question with evidence rather than speculation, we built <a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a> (<strong>Weft Electronics</strong>) inside the same repository: a 58-table, self-hostable commerce platform combining Magento-style catalog/pricing depth (configurable variants, EAV specification facets, paid modifier groups, bundles, grouped products, volume tiers, BOGO cart rules, multi-warehouse inventory transfers, numbered invoices, and credit memos) with Shopify-style merchant ergonomics (multi-currency store views, international duty markets, selling-plan subscriptions, abandoned-cart recovery, store credit, dynamic customer segments, blog/CMS, TOTP 2FA, module ACLs, GraphQL, JWT REST APIs, and <code>Weft.Admin</code>).</p>
+        <p>Pushing the architecture past fifty tables exposed <strong>three concrete scaling thresholds</strong>—and taught us the exact patterns that keep compilation instant, tests under seven seconds, and <code>/_behaviors</code> readable as a coherent product book.</p>
+        <h2 id="1-twenty-four-cohesive-effects-constant-time-router-composition" style="margin-top:0;border-top:none;padding-top:0;">1. Twenty-Four Cohesive Effects &amp; Constant-Time Router Composition</h2>
+        <p>When a codebase grows from three tables to fifty-eight, two opposite temptations appear:</p>
+        <ol><li><strong>The &quot;God Effect&quot; Temptation:</strong> Dumping 200 operations onto one <code>eff CommerceStore</code> so nobody has to think about boundaries. Within months, every route carries <code>\ CommerceStore</code>, destroying the principle of least privilege: a newsletter signup handler has the same static capabilities as a credit-memo refund handler.</li><li><strong>The Unbounded Pipeline Temptation:</strong> Merging thirty feature routers and fifteen middlewares in one 90-line unannotated <code>|&gt;</code> expression, forcing the compiler&#x27;s Boolean effect-unification solver to juggle dozens of open row variables simultaneously.</li></ol>
+        <p>Look at how <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/src/App.flix" target="_blank" rel="noopener"><code>examples/ecommerce/src/App.flix</code></a> avoids both extremes.</p>
+        <h3>Decompose Effects Along Bounded Contexts</h3>
+        <p>Instead of one monolithic repository, <code>examples/ecommerce</code> defines <strong>24 focused domain effects</strong>, each owning 4–10 cohesive operations over a single bounded context (<code>CatalogStore</code>, <code>InventoryStore</code>, <code>CollectionStore</code>, <code>ReviewStore</code>, <code>ShippingTaxStore</code>, <code>StoreSettingsStore</code>, <code>CartStore</code>, <code>UserStore</code>, <code>OrderStore</code>, <code>ReturnStore</code>, <code>DraftOrderStore</code>, <code>AnalyticsStore</code>, <code>WebhookStore</code>, <code>PricingRuleStore</code>, <code>StoreViewStore</code>, <code>ProductExtrasStore</code>, <code>SalesDocStore</code>, <code>AdminSecurityStore</code>, <code>ModifierStore</code>, <code>StoreCreditAndSegmentStore</code>, <code>PostPurchaseStore</code>, <code>TransferAndMetaStore</code>, <code>SubscriptionStore</code>, <code>ContentAndAccessStore</code>), plus <code>PaymentGateway</code> at the payment adapter edge.</p>
+        <p>Any individual route handler still declares <em>only</em> the two or three effects it touches:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">// A newsletter route cannot touch OrderStore, AdminSecurityStore, or PaymentGateway
+def subscribeHandler(): Response \ {Req, HttpError, ContentAndAccessStore}</code></pre></div>
+        <p>At the top of <code>App.flix</code>, a single <code>type alias DomainEffects = { ... }</code> names the union once for the outer composition root.</p>
+        <h3>Seal Intermediate Router Groups by Security Profile</h3>
+        <p>In <code>ShopApp.buildWithBaseUrl</code>, thirty feature route sets do not merge into one giant unannotated pipe. They merge in <strong>four concrete groups</strong> organized by authentication and CSRF profile:</p>
+        <ol><li><strong><code>publicReadRouter</code></strong> — Public storefront, catalog, SEO, blog, CMS, and setup reads wrapped in <code>OptionalAuth.session(...)</code>.</li><li><strong><code>storeMutRouter</code> &amp; <code>authMutRouter</code></strong> — Browser HTMX and form mutations wrapped in <code>Csrf.routeMiddleware(...)</code> (plus <code>RateLimiter</code> on authentication and 2FA endpoints).</li><li><strong><code>memberAndApiRouter</code></strong> — Signed-in customer account/subscription routes (<code>Auth.sessionOrRedirect</code>), checkout, and the JWT-authenticated Admin REST API.</li><li><strong><code>fullRouter</code></strong> — Combines the concrete groups with <code>/healthz</code>, <code>/metrics</code>, <code>/graphql</code>, <code>/webhooks/payments/:provider</code>, <code>Weft.Admin</code> (<code>/admin/console</code>), and <code>/admin</code>:</li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">let fullRouter: Router[{Req, HttpError, Session, Random, Clock, Cache, RateLimiter, Metrics, StaticStore} + DomainEffects] =
+    Router.empty()
+        |&gt; Router.merge(infraAndPublicRouter)
+        |&gt; Router.merge(memberAndApiRouter)
+        |&gt; Router.merge(AdminFeature.consoleRoutes(csrfCfg))
+        |&gt; Router.scope(&quot;/admin&quot;, adminRouter);</code></pre></div>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>Why Concrete Group Boundaries Keep Effect Inference $\mathcal{O}(1)$</strong> Boolean unification over open polymorphic effect rows (<code>ef1 + ef2 - Auth + Session ...</code>) can grow super-linearly if dozens of polymorphic middleware transformations remain unresolved inside a single expression.</p><p>Giving your 3–4 middleware-profile groups concrete <code>Router[{...}]</code> annotations acts as a <strong>firewall for type inference</strong>: Flix solves each 6-route group to a closed set of effects in microseconds, and merging four closed sets into <code>fullRouter</code> is simple set union. Even with 24 domain effects and 58 table codecs, <code>examples/ecommerce</code> type-checks from scratch in a few seconds.</p></aside>
+        <h2 id="2-when-to-retire-pure-store-fakes-for-2ms-postgresql-rollback-sessions">2. When to Retire Pure Store Fakes for <code>&lt;2ms</code> PostgreSQL Rollback Sessions</h2>
+        <p>In <strong>Weft Desk</strong> (<code>book/app/</code>), maintaining <code>Catalog.runPure</code>, <code>Accounts.runPure</code>, and <code>Checkout.runPure</code> took ~140 lines of code and gave us <code>Pure ✓</code> + <code>Real ✓</code> dual-mode execution with zero external processes.</p>
+        <p>Should you write 24 <code>runPure</code> handlers for a 58-table PostgreSQL commerce platform?</p>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>The Engineering Crossover Point: Dual-Mode vs. <code>BehaviorRunner.makeReal</code></strong> Always judge an abstraction by whether it <strong>subtracts</strong> maintenance or <strong>multiplies</strong> it:</p><p>- <strong>Keep Dual-Mode (<code>BehaviorRunner.make(runPure, runReal)</code>)</strong> when your domain stores have simple collection semantics (1–8 tables, key/slug lookups, state machines) or when your primary logic lives in HTTP orchestration, codecs, and external API adapters. Pure mode runs hundreds of scenarios in milliseconds with zero disk I/O. - <strong>Switch to Real-Database Rollback Sessions (<code>BehaviorRunner.makeReal</code> + <code>DbTest.withPostgresRollbackSession</code>)</strong> once your domain queries lean heavily on <strong>relational engine semantics</strong>: PostgreSQL CTEs, <code>RANK() OVER (...)</code> window analytics, hierarchical category rollups, EAV facet intersections, and 15-table transactional joins. Re-implementing SQL window functions and complex joins by hand in Flix <code>List</code> pipelines violates Single Source of Truth—you end up debugging discrepancies in your test fake rather than bugs in your product.</p></aside>
+        <p>How does <code>examples/ecommerce</code> run <strong>150 full-stack tests (139 living behaviors) against real PostgreSQL in 6.7 seconds</strong> without pure store fakes?</p>
+        <p>Open <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/test/Support/DbHarness.flix" target="_blank" rel="noopener"><code>examples/ecommerce/test/Support/DbHarness.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def withTestEnvDrain(f: (PostgresDb, DrainState, App[IO]) -&gt; Unit \ {IO, Assert}): Unit \ {IO, Assert} =
+    DbTest.withPostgresRollbackSession(&quot;ecommerce-seeded&quot;, setupSeededTemplate, (db, session) -&gt; {
+        let drainState = Health.makeDrainState();
+        let app = ShopApp.buildWithBaseUrl(Fixtures.testSecret(), 1000, Fixtures.testBaseUrl());
+        let wired = wireRollbackTestApp(db, session, drainState, Fixtures.defaultStaticAssets(), app);
+        f(db, drainState, wired)
+    })</code></pre></div>
+        <p>Look at the three pieces working together in <code>wireRollbackTestApp</code>:</p>
+        <ol><li><strong>One-time template initialization, zero Docker mandatory:</strong> <code>Weft.DbTest</code> connects to <code>TEST_DATABASE_URL</code> if set (0 ms startup in CI), or automatically boots an ephemeral local PostgreSQL server tuned with <code>fsync=off</code>. It runs all 58 table migrations and demo seed data <strong>once</strong> into a template database.</li><li><strong>Sub-2ms cleanup via <code>Postgres.runOnRollbackSession(session)</code>:</strong> Instead of cloning databases or running <code>TRUNCATE</code> across 58 tables after every test, each test checks out a pooled connection inside an uncommitted outer transaction. Every application call to <code>Db.transactionHttp</code> inside <code>OrderStore</code> becomes a nested SQL <code>SAVEPOINT</code> (Chapter 08). When the test finishes, a single <code>ROLLBACK</code> discards every inserted order, adjusted stock count, and mutated setting in <strong>under two milliseconds</strong>.</li><li><strong>Pure mocks strictly at external I/O edges:</strong> Notice algebraic effects are <em>still</em> doing heavy lifting. <code>SandboxDriver.runGateway</code> mocks Stripe/Razorpay, <code>Storage.runInMemory</code> mocks S3 object uploads, <code>StaticStore.runPureWith</code> serves static assets from memory, and <code>DbTest.drainJobsRecordingPostgresWith</code> captures emails and outbound webhooks without opening external sockets. <strong>100% of internal domain logic and PostgreSQL SQL runs for real; 0% of external network flakiness enters the suite.</strong></li></ol>
+        <h2 id="3-information-architecture-for-living-specifications-from-test-dump-to-product-walkthrough">3. Information Architecture for Living Specifications: From Test Dump to Product Walkthrough</h2>
+        <p>Here is a lesson we learned the hard way when <code>examples/ecommerce</code> crossed one hundred living behaviors.</p>
+        <p>If thirty test files name their <code>area</code> strings casually after technical folders—<code>&quot;Admin Console&quot;</code>, <code>&quot;Admin Security, Ops &amp; REST API&quot;</code>, <code>&quot;Cart, Pricing &amp; Promotions&quot;</code>, <code>&quot;Customer Accounts &amp; Downloads&quot;</code>—what happens when a new product manager or engineer opens <code>/_behaviors</code>?</p>
+        <p>Because <code>Weft.Behavior.loadAll</code> sorts records deterministically by <code>(area, title)</code>, <strong>&quot;Admin Console&quot;</strong> and <strong>&quot;Admin Security&quot;</strong> land at the very top of the page. Before the reader even knows how a blank store is initialized, how a product is published, or how a cart works, they are reading about TOTP 2FA challenges and catalog-manager <code>403</code> guards. Meanwhile, <em>&quot;Fresh store runs first-time setup wizard&quot;</em> sits buried halfway down the page under <em>&quot;Customer Accounts &amp; Downloads&quot;</em>.</p>
+        <p><strong>An executable specification only doubles as an onboarding guide when it is organised by the natural dependency DAG of the product domain.</strong></p>
+        <p>Look at the 14-phase product journey in <code>examples/ecommerce</code>:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 870 342" width="870" height="342" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 206.0 48.0 C 220.0 48.0, 220.0 48.0, 234.0 48.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 418.0 48.0 C 432.0 48.0, 432.0 48.0, 446.0 48.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 418.0 48.0 C 538.0 48.0, 538.0 48.0, 658.0 48.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 664.0 48.0 C 438.0 48.0, 438.0 130.0, 212.0 130.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 206.0 130.0 C 220.0 130.0, 220.0 130.0, 234.0 130.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 418.0 130.0 C 432.0 130.0, 432.0 130.0, 446.0 130.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 630.0 130.0 C 644.0 130.0, 644.0 130.0, 658.0 130.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 664.0 130.0 C 438.0 130.0, 438.0 212.0, 212.0 212.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 206.0 212.0 C 220.0 212.0, 220.0 212.0, 234.0 212.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 418.0 212.0 C 432.0 212.0, 432.0 212.0, 446.0 212.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 418.0 212.0 C 538.0 212.0, 538.0 212.0, 658.0 212.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 664.0 212.0 C 438.0 212.0, 438.0 294.0, 212.0 294.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 664.0 212.0 C 544.0 212.0, 544.0 294.0, 424.0 294.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="28.0" y="24.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="117.0" y="52.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">01 Store Launch &amp; Setup</text><rect x="240.0" y="24.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="329.0" y="52.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">02 Catalog &amp; Inventory</text><rect x="452.0" y="24.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="541.0" y="52.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">03 Content, Search &amp; SEO</text><rect x="664.0" y="24.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="753.0" y="52.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">04 Discovery &amp; Browsing</text><rect x="28.0" y="106.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="117.0" y="134.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">05 Cart &amp; Configuration</text><rect x="240.0" y="106.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="329.0" y="134.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">06 Customer Accounts</text><rect x="452.0" y="106.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="541.0" y="134.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">07 Pricing &amp; Promotions</text><rect x="664.0" y="106.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="753.0" y="134.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">08 Shipping &amp; Tax</text><rect x="28.0" y="188.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="117.0" y="216.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">09 Checkout &amp; Payments</text><rect x="240.0" y="188.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="329.0" y="216.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">10 Fulfillment &amp; Returns</text><rect x="452.0" y="188.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="541.0" y="216.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">11 Subscriptions &amp; CRM</text><rect x="664.0" y="188.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="753.0" y="208.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">12 Analytics &amp;</text><text x="753.0" y="224.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Operations</text><rect x="28.0" y="270.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="117.0" y="290.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">13 Admin Access &amp;</text><text x="117.0" y="306.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Console</text><rect x="240.0" y="270.0" width="178" height="48" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="329.0" y="298.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">14 APIs &amp; Webhooks</text></svg></div></figure>
+        <p>Follow five product-design principles whenever your behavior suite grows beyond a dozen scenarios:</p>
+        <h3>1. Zero-Padded Hierarchical Numbering (<code>01</code>, <code>01.01</code>, …, <code>14.13</code>)</h3>
+        <p>Prefix every phase (<code>&quot;01 Store Launch &amp; Setup&quot;</code>) and every behavior title (<code>&quot;01.01 Initialize a blank store via the setup wizard and lock /setup&quot;</code>) with two-digit zero-padded numbers. Lexicographical sorting by <code>(area, title)</code> then produces the <strong>exact</strong> intended reading sequence across <code>/_behaviors</code>, the left navigation sidebar, area/persona/search filters, <code>/_behaviors/spec.md</code>, and <code>/_behaviors/report.json</code>. Keep phase names concise (<code>&lt;= 25</code> characters) so they fit cleanly in the 252px portal sidebar without ellipsis truncation.</p>
+        <h3>2. Foundations Before Dependents, With Explicit Cross-References</h3>
+        <p>Never reference a concept before introducing it. In <code>examples/ecommerce</code>:</p>
+        <ul><li>Store views and FX rates appear in <code>01.05</code> <em>before</em> multi-currency EUR checkout in <code>09.04 (builds on 01.05, 09.01)</code>.</li><li>Store credit grants and checkout redemption appear in <code>07.12</code> <em>before</em> return refunds to store credit in <code>10.13 (builds on 07.12, 10.12)</code> and variant exchange credits in <code>10.14 (builds on 07.12, 10.12)</code>.</li></ul>
+        <p>Adding concise parenthetical edges—<code>(builds on 07.12)</code>, <code>(extends 09.01)</code>, <code>(validates 05.01)</code>, <code>(protects 06.01)</code>—turns the portal&#x27;s search box into a live dependency explorer: searching <code>?q=07.12</code> surfaces <code>07.12</code> alongside every downstream workflow that depends on store credit.</p>
+        <h3>3. Within Every Phase: Happy Path → Alternatives → Guards &amp; Failures</h3>
+        <p>Within <code>09 Checkout &amp; Payments</code>, a reader first encounters standard guest card checkout and order tracking (<code>09.01</code>), then distinct billing/shipping addresses, digital shipping waivers, EUR conversion, cross-border import duty, tipping, abandoned-cart recovery, B2B draft orders, and async capture/webhooks (<code>09.02</code>–<code>09.11</code>), and finally idempotency protection (<code>09.12</code>), declined-card atomic rollback (<code>09.13</code>), and concurrent stock depletion <code>409</code> (<code>09.14</code>). Primary intent always comes before boundary pathology.</p>
+        <h3>4. Maintain a Crisp Persona Vocabulary</h3>
+        <p>Avoid accidental persona drift (<code>&quot;Admin&quot;</code> in one file, <code>&quot;Merchant Admin&quot;</code> in another, <code>&quot;Store Owner&quot;</code> in a third), which fragments the portal&#x27;s <strong>Personas</strong> filter. Standardize on the true actors of your domain—for example: <code>Admin</code>, <code>Shopper</code>, <code>Customer</code>, <code>Guest</code>, <code>API Client</code>, <code>Crawler</code>, and <code>Operator</code>.</p>
+        <h3>5. Reading Order Must Never Become Execution Coupling</h3>
+        <p>Numbering <code>01.01</code> before <code>02.01</code> is purely for <strong>human comprehension</strong>. In code, <code>testAdminCreatesProductCategory</code> (<code>02.01</code>) and <code>testGuestCompletesCheckout</code> (<code>09.01</code>) remain 100% independent <code>@Test</code> functions that run in any order (or in parallel) inside their own isolated rollback sessions. Never pass mutable state from test <code>01.01</code> into test <code>01.02</code>.</p>
+        <h3>What We Learned at Scale</h3>
+        <ul><li><strong>24 small bounded-context effects</strong> + <strong>3–4 concrete router groups</strong> scale compile-time capability safety to 58+ tables without slowing type inference.</li><li><strong><code>DbTest.withPostgresRollbackSession</code></strong> + pure external edge handlers run 150 real PostgreSQL E2E tests in ~6.7 seconds without hand-maintaining SQL window-query fakes.</li><li><strong>Hierarchical lifecycle numbering + DAG cross-references</strong> turn 139 tests into a self-verifying product onboarding manual.</li></ul>
+        <p>One final step remains: taking our verified application into production and operating it with zero dropped requests.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="12-typed-apis-and-contract-fuzzing.html">
+            <small>← Previous · Chapter 12</small>
+            <span>Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</span>
+          </a>
+          <a id="book-next" class="pager-next" href="14-production-and-operations.html">
+            <small>Next · Chapter 14 →</small>
+            <span>Production Readiness &amp; Zero-Downtime Operations</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

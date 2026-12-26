@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Zero to Production with Flix &amp; Weft | The Weft Book</title>
+  <meta name="description" content="A 14-chapter software engineering book on building, verifying, and operating algebraic-effect web systems in Flix 0.82.3 and Weft v0.34.0.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">The Weft Book · 14 Chapters · ~117 Min Total</span>
+      </div>
+      <h1>Zero to Production with Flix &amp; Weft</h1>
+      <p class="lead" style="margin-bottom:0">
+        A first-principles engineering book on designing, verifying, and operating web systems with algebraic effects and virtual threads—walking from an empty directory to a multi-slice commerce platform whose end-to-end tests write the product specification.
+      </p>
+      <blockquote class="book-epigraph">
+        Complexity in web software rarely comes from the problem domain itself. It comes from maintaining five drifted descriptions of the same boundary—and trusting tests that never touch the real seams.
+      </blockquote>
+    </div>
+
+    <div class="meta-row">
+      <span>Flix 0.82.3+</span>
+      <span>Weft v0.34.0</span>
+      <span>JDK 21 Virtual Threads</span>
+      <span>Companion App: book/app/</span>
+      <span>58-Table Reference: examples/ecommerce/</span>
+    </div>
+
+    <aside class="aside-box aside-design">
+      <span class="aside-label">Three Ways to Read</span>
+      <p>
+        Read chapter by chapter below (use <code>←</code> and <code>→</code> arrow keys to turn pages), open the <a href="print.html">Single-Page Print &amp; PDF Edition</a> for offline reading, or browse the Markdown source directly on <a href="https://github.com/dpraburaj/weft/tree/main/book" target="_blank" rel="noopener">GitHub (<code>book/</code>)</a> alongside the CI-verified companion project in <a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a>. Need a quick single-file recipe instead? See the <a href="../guides.html">9-Guide Handbook</a>.
+      </p>
+    </aside>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part 0 · Foundations</span>
+        <h2>The Case for Effect-Typed Web Systems</h2>
+      </div>
+      <div class="guide-list">
+        <a class="guide-row" href="01-one-truth-small-effects.html">
+          <span class="guide-num">01</span>
+          <div>
+            <h3>One Truth, Small Effects, Real Tests <span class="book-read-time" style="font-weight:400">· 10 min</span></h3>
+            <p>Why software systems decay through duplicated representations, why mocked tests and slow container suites are two halves of the same compromise, and how algebraic effects + virtual threads change the design space.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="02-just-enough-flix.html">
+          <span class="guide-num">02</span>
+          <div>
+            <h3>Just Enough Flix for Systems &amp; Web Engineers <span class="book-read-time" style="font-weight:400">· 9 min</span></h3>
+            <p>Structural records, exhaustive sum types, curried pipelines, lexically scoped mutable regions, and the mechanics of algebraic effects and continuations.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part I · The First Vertical Slice</span>
+        <h2>Boundaries, Hypermedia &amp; Persistence</h2>
+      </div>
+      <div class="guide-list">
+        <a class="guide-row" href="03-vertical-slices-and-domain-effects.html">
+          <span class="guide-num">03</span>
+          <div>
+            <h3>Vertical Slices, Capability Boundaries &amp; Zero-IO Tests <span class="book-read-time" style="font-weight:400">· 9 min</span></h3>
+            <p>Organising by feature slice rather than technical layer, modeling domain stores without leaking SQL or IO, and running full HTTP request pipelines in memory in under five milliseconds.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="04-views-htmx-and-forms.html">
+          <span class="guide-num">04</span>
+          <div>
+            <h3>Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs <span class="book-read-time" style="font-weight:400">· 8 min</span></h3>
+            <p>HTML as an XSS-safe algebraic data type, progressive fragment negotiation, and how one bidirectional Codec drives JSON parsing, HTML forms, inline 422 feedback, and OpenAPI.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="05-persistence-and-living-behaviors.html">
+          <span class="guide-num">05</span>
+          <div>
+            <h3>Single-Truth Persistence &amp; Living Specifications <span class="book-read-time" style="font-weight:400">· 10 min</span></h3>
+            <p>Eliminating schema drift with TableCodec, writing dialect-portable migrations across SQLite WAL and PostgreSQL, dual-mode BehaviorRunner parity, and tests that publish a readable product spec.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part II · Identity, State &amp; Money</span>
+        <h2>Security, Invariants &amp; Transactional Integrity</h2>
+      </div>
+      <div class="guide-list">
+        <a class="guide-row" href="06-setup-sessions-and-auth.html">
+          <span class="guide-num">06</span>
+          <div>
+            <h3>Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense <span class="book-read-time" style="font-weight:400">· 9 min</span></h3>
+            <p>Self-locking first-run setup state machines, PBKDF2 cost tuning, why login must rotate both session IDs and CSRF secrets, and encoding authorization in the type system.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="07-carts-pricing-and-guards.html">
+          <span class="guide-num">07</span>
+          <div>
+            <h3>Functional Core, Effectful Shell: Pricing &amp; HTTP Guards <span class="book-read-time" style="font-weight:400">· 8 min</span></h3>
+            <p>Keeping financial arithmetic pure in integer cents and basis points, session-backed cart continuity, and the exact semantics of 403, 404, 409, and 422 boundaries.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="08-atomic-checkout-and-payments.html">
+          <span class="guide-num">08</span>
+          <div>
+            <h3>Atomic Checkout, Idempotency &amp; Pluggable Payment Effects <span class="book-read-time" style="font-weight:400">· 8 min</span></h3>
+            <p>Ports and adapters without DI ceremony, ordering stock reservation and external charges inside savepoint-backed transactions, idempotency keys, and proving declined-card rollbacks.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="09-webhooks-and-reconciliation.html">
+          <span class="guide-num">09</span>
+          <div>
+            <h3>Asynchronous Truth: Signed Webhooks &amp; Reconciliation <span class="book-read-time" style="font-weight:400">· 7 min</span></h3>
+            <p>Constant-time HMAC verification over raw wire bytes, why stateless endpoints belong outside cookie CSRF, and normalizing multi-provider events into idempotent state transitions.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part III · Async Work, Backoffice &amp; Contracts</span>
+        <h2>Outbox Reliability, Operator Tooling &amp; Fuzzing</h2>
+      </div>
+      <div class="guide-list">
+        <a class="guide-row" href="10-outbox-workers-and-cron.html">
+          <span class="guide-num">10</span>
+          <div>
+            <h3>The Dual-Write Fallacy &amp; the Transactional Outbox <span class="book-read-time" style="font-weight:400">· 8 min</span></h3>
+            <p>Why fire-and-forget queues lose messages, committing jobs atomically alongside domain rows, SKIP LOCKED worker leases, cron schedules, and deterministic outbox draining in tests.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="11-admin-console.html">
+          <span class="guide-num">11</span>
+          <div>
+            <h3>Operator Tooling Without Backdoors: Weft.Admin <span class="book-read-time" style="font-weight:400">· 6 min</span></h3>
+            <p>Why raw database GUIs corrupt domain invariants, deriving CRUD and typed action modals over domain effects, cascade impact previews, and field-level audit trails.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="12-typed-apis-and-contract-fuzzing.html">
+          <span class="guide-num">12</span>
+          <div>
+            <h3>Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing <span class="book-read-time" style="font-weight:400">· 7 min</span></h3>
+            <p>Serving stateless Bearer-JWT APIs over the same domain effects as HTML, deriving Swagger UI without YAML drift, and property-testing codecs and endpoints with ContractFuzz.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+
+    <section class="guide-part">
+      <div class="guide-part-head">
+        <span class="guide-part-label">Part IV · Architecture at Scale &amp; Production</span>
+        <h2>Scaling Laws &amp; Operational Craft</h2>
+      </div>
+      <div class="guide-list">
+        <a class="guide-row" href="13-scaling-effects-and-living-specs.html">
+          <span class="guide-num">13</span>
+          <div>
+            <h3>Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey <span class="book-read-time" style="font-weight:400">· 9 min</span></h3>
+            <p>Keeping effect inference O(1) in large routers, when to trade pure fakes for &lt;2ms PostgreSQL savepoint rollback sessions, and structuring 139 behaviors into a dependency DAG.</p>
+          </div>
+        </a>
+        <a class="guide-row" href="14-production-and-operations.html">
+          <span class="guide-num">14</span>
+          <div>
+            <h3>Production Readiness &amp; Zero-Downtime Operations <span class="book-read-time" style="font-weight:400">· 9 min</span></h3>
+            <p>Accumulating startup configuration checks, pool lifecycle discipline, liveness vs. draining readiness probes, bounded Prometheus cardinality, W3C tracing, and reverse-dependency shutdown.</p>
+          </div>
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

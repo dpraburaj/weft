@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>05 · Single-Truth Persistence &amp; Living Specifications | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Eliminating schema drift with TableCodec, writing dialect-portable migrations across SQLite WAL and PostgreSQL, dual-mode BehaviorRunner parity, and tests that publish a readable product spec.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part I · The First Vertical Slice · Chapter 05 of 14</span>
+        <span class="book-read-time">· ~10 min read</span>
+      </div>
+      <h1>Single-Truth Persistence &amp; Living Specifications</h1>
+      <p class="lead" style="margin-bottom:0">Eliminating schema drift with TableCodec, writing dialect-portable migrations across SQLite WAL and PostgreSQL, dual-mode BehaviorRunner parity, and tests that publish a readable product spec.</p>
+      <blockquote class="book-epigraph">An untested assumption about your database schema is a bug waiting for traffic; an unread specification is a lie waiting for a release.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-one-table-definition-four-jobs-weft-sql-tablecodec">1. One Table Definition, Four Jobs (Weft.Sql.TableCodec)</a></li>
+          <li><a href="#2-implementing-catalog-runwithdb">2. Implementing Catalog.runWithDb</a></li>
+          <li><a href="#3-dual-mode-verification-the-lifetime-subtlety-of-bridgepureapp">3. Dual-Mode Verification &amp; the Lifetime Subtlety of bridgePureApp</a></li>
+          <li><a href="#4-tests-that-double-as-product-onboarding-behaviors">4. Tests That Double as Product Onboarding (/_behaviors)</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a class="current" href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Two quiet divergences haunt relational web applications as they age.</p>
+        <p>The first is <strong>schema drift</strong>. Migration <code>001</code> creates a table; migration <code>014</code> alters a column in staging; a developer tweaks a query mapper in Flix or Kotlin; and a slight mismatch in column nullability or integer width goes unnoticed until a production query hits a row that triggers a runtime decode failure.</p>
+        <p>The second is <strong>specification drift</strong>. Product managers, QA engineers, and backend developers all care deeply about user journeys, yet they typically record those journeys in separate worlds—a Markdown PRD, a QA regression checklist, and an HTTP test file full of opaque assertions. Within weeks of launch, only the test code tells the truth about what the software actually does, and non-engineers cannot read the test code.</p>
+        <p>In this chapter we close Part I by solving both divergences at once:</p>
+        <ol><li>We bind our relational tables with <strong><code>Weft.Sql.TableCodec</code></strong> so typed queries, dialect-portable SQLite/PostgreSQL migrations, and strict two-way live schema verification (<code>DbTest.assertSchemaStrict</code>) derive from a single definition.</li><li>We pair our pure and SQLite WAL handlers inside <strong><code>Weft.BehaviorRunner</code></strong>, turning ordinary <code>@Test</code> functions into a <strong>Living Behavior Portal (<code>/_behaviors</code>)</strong> that Product, QA, and Engineering share from one source of truth.</li></ol>
+        <h2 id="1-one-table-definition-four-jobs-weft-sql-tablecodec" style="margin-top:0;border-top:none;padding-top:0;">1. One Table Definition, Four Jobs (<code>Weft.Sql.TableCodec</code>)</h2>
+        <p>Open <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Shared/Schema.flix" target="_blank" rel="noopener"><code>book/app/src/Shared/Schema.flix</code></a> and inspect <code>productsTable()</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def productsTable(): TableCodec[Product] =
+    TableCodec.make(&quot;products&quot;, id -&gt; slug -&gt; title -&gt; price -&gt; stock -&gt; active -&gt; {
+        id = id, slug = slug, title = title, priceCents = price, stock = stock, active = active
+    })
+        |&gt; TableCodec.id64(&quot;id&quot;, p -&gt; p#id)
+        |&gt; TableCodec.textField(&quot;slug&quot;, p -&gt; p#slug)
+        |&gt; TableCodec.textField(&quot;title&quot;, p -&gt; p#title)
+        |&gt; TableCodec.int64Field(&quot;price_cents&quot;, p -&gt; p#priceCents)
+        |&gt; TableCodec.intField(&quot;stock&quot;, p -&gt; p#stock)
+        |&gt; TableCodec.boolField(&quot;active&quot;, p -&gt; p#active)
+        |&gt; TableCodec.finish</code></pre></div>
+        <p>Look familiar? <code>TableCodec.make</code> uses the exact same curried arity-tracking pattern as <code>Codec.obj</code> from Chapter 02. Every column in <code>&quot;products&quot;</code> is bound once—pairing its SQL column name (<code>&quot;price_cents&quot;</code>), its SQL/JDBC type (<code>BIGINT</code> / <code>Int64</code>), its record projection (<code>p -&gt; p#priceCents</code>), and its positional decoder.</p>
+        <p>From that single value, Weft derives:</p>
+        <ol><li><strong>Type-safe <code>SELECT</code> queries (<code>TableCodec.read</code> + <code>TableCodec.fetchAll</code> / <code>fetchOne</code>):</strong> Every column in the <code>SELECT</code> list is projected in exact decoder order—no <code>SELECT *</code> breakage when column order differs across environments.</li><li><strong>Primary-key-aware <code>INSERT</code>s (<code>TableCodec.insertRow</code>):</strong> Automatically binds all non-<code>id64</code> columns as parameterized <code>?</code> placeholders and retrieves the database-generated <code>Int64</code> primary key via <code>Insert.insertAndGetId</code>.</li><li><strong>Dialect-portable DDL migrations (<code>TableCodec.toTableDef</code> + <code>Schema.toMigration</code>):</strong></li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def allTableDefs(): List[TableDef] =
+    (TableCodec.toTableDef(productsTable()) |&gt; Schema.uniqueCols(None, &quot;slug&quot; :: Nil)) ::
+    (TableCodec.toTableDef(usersTable())    |&gt; Schema.uniqueCols(None, &quot;email&quot; :: Nil)) ::
+    (TableCodec.toTableDef(ordersTable())   |&gt; Schema.uniqueCols(None, &quot;order_number&quot; :: Nil)) ::
+    Nil
+
+pub def migrations(dialect: Dialect): List[Migration] = {
+    let ordIdx = Schema.createIndex(&quot;idx_orders_idem&quot;, &quot;orders&quot;, &quot;idempotency_key&quot; :: Nil)
+        |&gt; Schema.indexIfNotExists;
+    Schema.toMigration(1, &quot;init_shop_schema&quot;, dialect, allTableDefs(), ordIdx :: Nil) :: Nil
+}</code></pre></div>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>The SQLite <code>AUTOINCREMENT</code> Portability Trap</strong> Hand-written SQL migrations frequently include <code>id INTEGER PRIMARY KEY AUTOINCREMENT</code> (valid on SQLite, syntax error on PostgreSQL) or <code>id BIGSERIAL PRIMARY KEY</code> with <code>BOOLEAN</code> literals <code>TRUE</code>/<code>FALSE</code> (valid on PostgreSQL, subtly different storage affinity on SQLite).</p><p>Passing <code>Db.dialect()</code> into <code>Schema.migrations(Db.dialect())</code> resolves those dialect differences mechanically: <code>TableCodec.id64</code> emits <code>INTEGER PRIMARY KEY</code> on SQLite and <code>BIGSERIAL PRIMARY KEY</code> on PostgreSQL, <code>TableCodec.boolField</code> handles <code>0</code>/<code>1</code> ↔ <code>Bool</code> on SQLite and native <code>BOOLEAN</code> on PostgreSQL, and <code>Migration.runAll</code> records SHA-256 migration checksums so tampered historical migrations fail fast on startup.</p></aside>
+        <ol><li><strong>Strict two-way schema drift verification (<code>Schema.verifyAllStrict</code> / <code>DbTest.assertSchemaStrict</code>):</strong></li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DbTest.assertSchemaStrict(Schema.allTableDefs())</code></pre></div>
+        <p>Unlike one-way checks that only test whether a query happens to succeed on three test rows, <code>assertSchemaStrict</code> introspects the live database metadata (<code>PRAGMA table_info</code> on SQLite; <code>information_schema.columns</code> on PostgreSQL) in <strong>both directions</strong>:</p>
+        <ul><li>Every table and column declared in <code>allTableDefs()</code> must exist in the live database with matching type affinity and <code>NOT NULL</code> constraint.</li><li>Every application table present in the live database (ignoring Weft&#x27;s internal <code>_weft_*</code> tables) must have a corresponding <code>TableDef</code> in <code>allTableDefs()</code>. Nobody can sneak an unverified raw table into a migration without registering its codec.</li></ul>
+        <h2 id="2-implementing-catalog-runwithdb">2. Implementing <code>Catalog.runWithDb</code></h2>
+        <p>With <code>Schema.productsTable()</code> in place, our database handler in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Catalog.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Catalog.flix</code></a> is straightforward, parameterized SQL builder code:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runWithDb(f: Unit -&gt; a \ ef): a \ (ef - CatalogStore) + {Db, DbError} =
+    run {
+        f()
+    } with handler CatalogStore {
+        def listActive(qRaw, k) = {
+            let tc = Schema.productsTable();
+            let allActive = TableCodec.read(tc)
+                |&gt; Query.whereEq(&quot;active&quot;, SqlValue.bool(true))
+                |&gt; Query.orderByAsc(&quot;id&quot;)
+                |&gt; TableCodec.fetchAll(tc);
+            let q = String.toLowerCase(String.trim(qRaw));
+            let filtered = if (String.isEmpty(q)) allActive
+                else List.filter(p -&gt;
+                    String.contains({substr = q}, String.toLowerCase(p#title)) or
+                    String.contains({substr = q}, String.toLowerCase(p#slug))
+                , allActive);
+            k(filtered)
+        }
+        def findBySlug(sl, k) = {
+            let tc = Schema.productsTable();
+            k(TableCodec.read(tc) |&gt; Query.whereEq(&quot;slug&quot;, SqlValue.text(sl)) |&gt; TableCodec.fetchOne(tc))
+        }
+        def findById(pid, k) = {
+            let tc = Schema.productsTable();
+            k(TableCodec.read(tc) |&gt; Query.whereEq(&quot;id&quot;, SqlValue.int64(pid)) |&gt; TableCodec.fetchOne(tc))
+        }
+        def create(inp, k) = ...
+        def deductStock(pid, qty, k) = ...
+    }</code></pre></div>
+        <p>Look at the outer effect delta: <code>(ef - CatalogStore) + {Db, DbError}</code>. Notice <code>Catalog.runWithDb</code> still does <strong>not</strong> mention <code>Sqlite</code> or <code>Postgres</code>. <code>Db</code> itself is an algebraic effect. Swapping from an embedded SQLite WAL file (<code>Sqlite.runWith(db)</code>) to a 20-connection PostgreSQL pool (<code>Postgres.runWith(pool)</code>) happens one layer further out in <code>Main.flix</code>—zero lines of <code>Catalog.runWithDb</code> change.</p>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>SQLite WAL vs. PostgreSQL: Choosing Your Production Engine</strong> Because <code>Weft.Db</code> supports both engines cleanly, pick based on deployment topology rather than framework limitations: - <strong>SQLite WAL (<code>Weft.Db.Sqlite</code> with <code>withReadPoolSize(4)</code>):</strong> Single-binary deployment, zero external database daemon, concurrent readers alongside a serialized writer, easily handling thousands of reads/sec and hundreds of transactional writes/sec on modern NVMe SSDs. Ideal for self-hosted appliances, single-node SaaS apps, edge deployments, and <code>book/app/</code>. - <strong>Pooled PostgreSQL (<code>Weft.Db.Postgres</code>):</strong> True multi-writer row-level concurrency, <code>FOR UPDATE SKIP LOCKED</code> multi-node job workers, rich CTE/window analytics, and zero-downtime horizontal app scaling across multiple machines. Ideal for multi-node production systems like <code>examples/ecommerce/</code>.</p></aside>
+        <h2 id="3-dual-mode-verification-the-lifetime-subtlety-of-bridgepureapp">3. Dual-Mode Verification &amp; the Lifetime Subtlety of <code>bridgePureApp</code></h2>
+        <p>Now open <a href="https://github.com/dpraburaj/weft/blob/main/book/app/test/Tests.flix" target="_blank" rel="noopener"><code>book/app/test/Tests.flix</code></a> and look at how <code>makeRunner</code> pairs our pure handler stack and our real SQLite WAL stack into a single <code>DualRunner</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def makeRunner(withOwner: Bool): DualRunner = {
+    let users = if (withOwner) seededOwner() :: Nil else Nil;
+    let runPure = sc -&gt;
+        BehaviorRunner.bridgePureApp(
+            serve -&gt; {
+                let app = DeskApp.build(testSecret(), 1000);
+                let _ = TestEffects.runWebInfra(fixedNowMs(), 42i64, Map.empty(), () -&gt;
+                    run { serve(app) }
+                        with Checkout.runPure
+                        with Catalog.runPure(seedProducts())
+                        with Accounts.runPure(users)
+                        with Checkout.runSandboxGateway(testWebhookSecret())
+                        with JobQueue.runWithStore
+                        with JobStore.runPure
+                );
+                ()
+            },
+            fixedNowMs(),
+            sc
+        );
+
+    let runReal = sc -&gt;
+        DbTest.withTempWalDb(&quot;weft-desk&quot;, 4, db -&gt; {
+            // Run migrations, seed catalog, wire LiveEdge.wireSqliteApp(db, ...)
+            ...
+            sc(ctx, ioApp)
+        });
+
+    BehaviorRunner.make(runPure, runReal)
+}</code></pre></div>
+        <p>Pause and study the placement of <code>run { serve(app) } with Catalog.runPure(...)</code> inside <code>bridgePureApp</code>. There is a profound lesson about stateful effect handlers right there.</p>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>Why <code>bridgePureApp</code> Runs Your Pure Stack on a Virtual Thread</strong> A multi-step E2E scenario makes <em>several</em> sequential HTTP requests (<code>POST /login</code>, <code>GET /admin/products/new</code>, <code>POST /admin/products</code>, <code>GET /products/desk-mat-wool</code>) and expects state created in request #3 to still exist in request #4.</p><p>In SQLite or PostgreSQL (<code>runReal</code>), durability across requests comes from the database <code>db</code> allocated outside <code>req -&gt; ...</code>. In pure mode (<code>runPure</code>), state lives inside the <code>region rc { let itemsRef = Ref.fresh(...); ... }</code> block of <code>Catalog.runPure</code> and <code>TestEffects.runWebInfra</code>.</p><p>If you mistakenly installed <code>Catalog.runPure</code> <em>inside</em> a per-request function (<code>req -&gt; run { app(req) } with Catalog.runPure(...)</code>), each HTTP request would enter and exit its own <code>region rc</code>, wiping <code>itemsRef</code> clean after every response. <code>BehaviorRunner.bridgePureApp</code> solves this cleanly: it enters your pure <code>run { ... } with ...</code> handler stack <strong>once</strong> on a lightweight virtual thread, hands the test scenario a standard <code>App[IO]</code> handle over a synchronous handoff queue, and keeps all pure <code>Ref</code> state alive across the entire user journey until the scenario finishes.</p></aside>
+        <p>When you run <code>flix test</code>:</p>
+        <ul><li>Default (<code>E2E_MODE=both</code>) runs every scenario against <strong>Pure</strong> first, then <strong>Real SQLite WAL</strong>, recording both timings (<code>Pure ✓ 2ms</code>, <code>Real ✓ 9ms</code>) and failing immediately if the two backends ever disagree.</li><li><code>E2E_MODE=pure flix test</code> runs only the zero-IO pass.</li><li><code>E2E_MODE=real flix test</code> runs only the database pass.</li></ul>
+        <h2 id="4-tests-that-double-as-product-onboarding-behaviors">4. Tests That Double as Product Onboarding (<code>/_behaviors</code>)</h2>
+        <p>Let&#x27;s look at how a single test in <code>Tests.flix</code> reads—both in Flix source and in the rendered <code>/_behaviors</code> portal:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">@Test
+pub def test0201HtmxCatalogSearchAndInline422FormValidation(): Unit \ {IO, Assert} =
+    behavior(
+        &quot;02 Catalog &amp; Discovery&quot;,
+        &quot;Admin&quot;,
+        &quot;02.01 Filter catalog via HTMX and validate new product form with inline 422 errors (builds on 01.01)&quot;,
+        (_ctx, app) -&gt; region rc {
+            let shopper = TestSession.make(rc) |&gt; TestSession.withAutoCsrf(true);
+            let admin = TestSession.make(rc) |&gt; TestSession.withAutoCsrf(true);
+
+            Behavior.action(&quot;Shopper filters catalog fragment via HX-Request&quot;, () -&gt; {
+                let fragReq = Request.get(&quot;/?q=Macropad&quot;) |&gt; Request.withHeader(&quot;HX-Request&quot;, &quot;true&quot;);
+                let frag = TestSession.send(fragReq, app, shopper);
+                TestAssert.ok(frag);
+                TestAssert.bodyContainsText(&quot;CNC Rotary Macropad&quot;, frag);
+                TestAssert.bodyNotContains(&quot;Studio USB-C DAC&quot;, frag)
+            });
+
+            Behavior.action(&quot;Admin receives inline 422 validation errors on invalid product form&quot;, () -&gt; {
+                let _ = TestSession.submitLoginForm(&quot;/login&quot;,
+                    (&quot;email&quot;, &quot;owner@weftdesk.dev&quot;) :: (&quot;password&quot;, &quot;admin1234&quot;) :: Nil, app, admin);
+                let _ = TestSession.get(&quot;/admin/products/new&quot;, app, admin);
+                let bad = TestSession.postForm(&quot;/admin/products&quot;,
+                    (&quot;slug&quot;, &quot;&quot;) :: (&quot;title&quot;, &quot;&quot;) :: (&quot;priceCents&quot;, &quot;10&quot;) :: (&quot;stock&quot;, &quot;5&quot;) :: Nil,
+                    app, admin
+                );
+                TestAssert.status(422, bad)
+            });
+
+            Behavior.action(&quot;Admin publishes a valid product and shopper views its detail page&quot;, () -&gt; {
+                let ok = TestSession.postForm(&quot;/admin/products&quot;,
+                    (&quot;slug&quot;, &quot;desk-mat-wool&quot;) :: (&quot;title&quot;, &quot;Merino Studio Desk Mat&quot;) ::
+                    (&quot;priceCents&quot;, &quot;4500&quot;) :: (&quot;stock&quot;, &quot;8&quot;) :: Nil,
+                    app, admin
+                );
+                TestAssert.redirectsTo(&quot;/products/desk-mat-wool&quot;, ok);
+                let pdp = TestSession.get(&quot;/products/desk-mat-wool&quot;, app, shopper);
+                TestAssert.ok(pdp);
+                TestAssert.bodyContainsText(&quot;Merino Studio Desk Mat&quot;, pdp);
+                TestAssert.bodyContainsText(&quot;$45.00&quot;, pdp)
+            })
+        }
+    )</code></pre></div>
+        <p>Notice how <code>Behavior.action</code> and <code>TestAssert.*</code> work together without global mutable state:</p>
+        <ul><li>Both <code>Behavior.action</code> and <code>TestAssert</code> carry only <code>\ Assert</code> (zero <code>IO</code>, zero thread-unsafe globals), so parallel test execution never tangles steps from concurrent tests.</li><li>Every sensitive form field or JSON key (<code>password</code>, <code>token</code>, <code>_csrf</code>, <code>secret</code>, <code>authorization</code>) is automatically redacted (<code>••••</code> / <code>[REDACTED]</code>) by <code>Weft.Behavior.redactPayload</code> before writing <code>build/behaviors/*.json</code>.</li><li>Mounting <code>BehaviorUi.serve(DeskApp.behaviorPortal(), coreIo)</code> in <code>Main.flix</code> serves the zero-JS specification portal at <code>/_behaviors</code>, a PR-diffable Markdown specification at <code>/_behaviors/spec.md</code>, and a machine-readable summary at <code>/_behaviors/report.json</code>.</li></ul>
+        <h3>Three Rules for Crisp Living Specifications</h3>
+        <ol><li><strong>One user journey per behavior card; one state outcome per <code>Behavior.action</code>.</strong> Never combine <code>200 OK</code> creation and a subsequent <code>404 Not Found</code> deletion check inside the same <code>Behavior.action</code>—give each step its own narrative headline so its verified checklist never looks self-contradictory.</li><li><strong>Order behaviors as a numbered product journey (<code>01</code>, <code>01.01</code>, <code>02</code>, <code>02.01</code>).</strong> Prefixing areas and titles with zero-padded hierarchical numbers keeps <code>/_behaviors</code> and <code>/_behaviors/spec.md</code> in natural onboarding order rather than alphabetical chaos.</li><li><strong>Prune stale JSON files when renaming titles:</strong> <code>Weft.Behavior</code> writes one file per slugged <code>&lt;area&gt;-&lt;title&gt;</code>, so run <code>rm -rf build/behaviors &amp;&amp; flix test</code> whenever you reorganise behavior titles.</li></ol>
+        <h3>Summary of Part I</h3>
+        <p>We have taken our first vertical slice all the way from a pure domain effect (<code>CatalogStore</code>) through XSS-safe HTMX hypermedia (<code>View</code>, <code>Htmx</code>, <code>Codec</code>, <code>FormView</code>) to dialect-portable SQL persistence (<code>TableCodec</code>, <code>assertSchemaStrict</code>) and dual-mode Living Behaviors (<code>BehaviorRunner</code>).</p>
+        <p>In <strong>Part II</strong>, we tackle the state machines where subtle bugs cost real money and security: Day-0 store bootstrap and session/CSRF fixation defense, pure integer-cent pricing, atomic checkout transactions with pluggable payment effects, and signed asynchronous webhooks.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="04-views-htmx-and-forms.html">
+            <small>← Previous · Chapter 04</small>
+            <span>Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</span>
+          </a>
+          <a id="book-next" class="pager-next" href="06-setup-sessions-and-auth.html">
+            <small>Next · Chapter 06 →</small>
+            <span>Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

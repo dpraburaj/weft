@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Organising by feature slice rather than technical layer, modeling domain stores without leaking SQL or IO, and running full HTTP request pipelines in memory in under five milliseconds.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part I · The First Vertical Slice · Chapter 03 of 14</span>
+        <span class="book-read-time">· ~9 min read</span>
+      </div>
+      <h1>Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</h1>
+      <p class="lead" style="margin-bottom:0">Organising by feature slice rather than technical layer, modeling domain stores without leaking SQL or IO, and running full HTTP request pipelines in memory in under five milliseconds.</p>
+      <blockquote class="book-epigraph">Organise software around the things that change together, and draw module boundaries around capabilities rather than storage engines.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-anatomy-of-an-effect-first-codebase">1. Anatomy of an Effect-First Codebase</a></li>
+          <li><a href="#2-designing-a-good-domain-effect-eff-catalogstore">2. Designing a Good Domain Effect (eff CatalogStore)</a></li>
+          <li><a href="#3-writing-the-pure-handler-catalog-runpure">3. Writing the Pure Handler (Catalog.runPure)</a></li>
+          <li><a href="#4-ambient-req-httperror-effect-accumulating-routers">4. Ambient Req, HttpError &amp; Effect-Accumulating Routers</a></li>
+          <li><a href="#5-five-millisecond-full-stack-http-tests-testeffects-runwebinfra">5. Five-Millisecond Full-Stack HTTP Tests (TestEffects.runWebInfra)</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a class="current" href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>When an engineer scaffolds a new web project, muscle memory usually creates four folders: <code>controllers/</code>, <code>services/</code>, <code>repositories/</code>, and <code>models/</code>.</p>
+        <p>For the first weekend, horizontal layering feels orderly. By month six, you discover a quiet pathology: <strong>almost no product change is horizontal</strong>. Adding product stock reservation touches <code>models/Product</code>, <code>repositories/ProductRepository</code>, <code>services/ProductService</code>, <code>controllers/ProductController</code>, and three parallel test directories. Worse, because every layer imports the types of the layer directly beneath it, SQL exceptions, JDBC connection lifecycles, and ORM quirks slowly seep upward until &quot;business logic&quot; is just glue code shuffling DTOs between HTTP and SQL.</p>
+        <p>In <strong>Weft Desk</strong> (<a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a>)—and at ten times the scale in <strong>Weft Electronics</strong> (<a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a>)—we invert both habits:</p>
+        <ol><li><strong>We group code into Vertical Feature Slices</strong> (<code>Features.Catalog</code>, <code>Features.Accounts</code>, <code>Features.Checkout</code>, <code>Features.AdminAndApi</code>) over a compact, pure <strong>Shared Kernel</strong> (<code>Shared.Domain</code>, <code>Shared.Schema</code>).</li><li><strong>Each slice defines its own domain effect first (<code>eff CatalogStore</code>)</strong>, keeping the entire HTTP application (<code>DeskApp.build</code>) decoupled from <code>Db</code>, <code>DbError</code>, SQLite, PostgreSQL, and <code>IO</code>.</li></ol>
+        <h2 id="1-anatomy-of-an-effect-first-codebase" style="margin-top:0;border-top:none;padding-top:0;">1. Anatomy of an Effect-First Codebase</h2>
+        <p>Let&#x27;s examine the full directory layout of <a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Architecture / Layout</span></div><pre><code>book/app/
+├── flix.toml                        # Flix 0.82.3 + Weft v0.34.0 dependency
+├── src/
+│   ├── Shared.flix                  # pub mod Shared {}
+│   ├── Shared/
+│   │   ├── Domain.flix              # Pure domain records, pricing math &amp; wire Codecs
+│   │   └── Schema.flix              # Single-definition TableCodecs &amp; migrations
+│   ├── Features.flix                # pub mod Features {}
+│   ├── Features/
+│   │   ├── Catalog.flix             # CatalogStore eff, pure/DB handlers, HTMX UI &amp; routes
+│   │   ├── Accounts.flix            # UserStore eff, /setup wizard &amp; session sign-in
+│   │   ├── Checkout.flix            # PaymentGateway, OrderStore, cart, webhooks &amp; jobs
+│   │   └── AdminAndApi.flix         # Weft.Admin console &amp; typed JWT REST API
+│   ├── App.flix                     # Composition root -&gt; App[AppEffects] (zero Db / IO)
+│   └── Main.flix                    # Production edge -&gt; SQLite/Postgres, workers, Undertow
+└── test/
+    └── Tests.flix                   # Dual-mode Pure &lt;-&gt; Real living behaviors &amp; fuzzing</code></pre></div>
+        <p>Follow the dependency arrows across those files:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 1000 358" width="1000" height="358" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 500.0 76.0 C 500.0 90.0, 500.0 90.0, 500.0 104.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 390.0 136.0 C 320.0 136.0, 320.0 222.0, 250.0 222.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 390.0 136.0 C 442.0 136.0, 442.0 222.0, 494.0 222.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 610.0 136.0 C 558.0 136.0, 558.0 222.0, 506.0 222.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 610.0 136.0 C 680.0 136.0, 680.0 222.0, 750.0 222.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 244.0 222.0 C 314.0 222.0, 314.0 308.0, 384.0 308.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 488.0 222.0 C 436.0 222.0, 436.0 308.0, 384.0 308.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 512.0 222.0 C 564.0 222.0, 564.0 308.0, 616.0 308.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 756.0 222.0 C 686.0 222.0, 686.0 308.0, 616.0 308.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="390.0" y="24.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="500.0" y="46.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Main.flix (IO Edge: Pools,</text><text x="500.0" y="62.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Workers, Undertow)</text><rect x="390.0" y="110.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="500.0" y="132.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">App.flix (DeskApp.build:</text><text x="500.0" y="148.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">App[AppEffects])</text><rect x="24.0" y="196.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="134.0" y="218.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Features.Catalog</text><text x="134.0" y="234.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">(CatalogStore)</text><rect x="268.0" y="196.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="378.0" y="226.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Features.Accounts (UserStore)</text><rect x="512.0" y="196.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="622.0" y="218.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Features.Checkout</text><text x="622.0" y="234.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">(OrderStore, PaymentGateway)</text><rect x="756.0" y="196.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="866.0" y="218.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Features.AdminAndApi (Console</text><text x="866.0" y="234.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">+ REST API)</text><rect x="390.0" y="282.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="500.0" y="312.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Shared.Domain &amp; Shared.Schema</text></svg></div></figure>
+        <p>Look closely at the boundary between <code>App.flix</code> and <code>Main.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">/// Focused domain effects — zero coupling to SQLite, PostgreSQL, Db, or IO.
+pub type alias DomainEffects = {
+    CatalogStore, UserStore, OrderStore, PaymentGateway
+}
+
+pub type alias AppEffects = DomainEffects + {
+    SessionStore, JobStore, RateLimiter, Metrics, Tracing, Random, Clock, Logger
+}
+
+pub def build(sessionSecret: String, pbkdf2Iterations: Int32): App[AppEffects]</code></pre></div>
+        <p><code>DeskApp.build</code> constructs the <strong>entire</strong> web application—public HTML pages, HTMX fragments, session cookies, CSRF verification, login rate limiting, checkout, HMAC payment webhooks, the <code>Weft.Admin</code> console, Prometheus <code>/metrics</code>, W3C tracing, and JWT REST endpoints—and its return type <code>App[AppEffects]</code> does not contain <code>Db</code>, <code>DbError</code>, <code>HttpClient</code>, or <code>IO</code>.</p>
+        <p>That single type signature enforces hexagonal architecture across every teammate and future pull request. If someone tries to slip a raw <code>Db.query(...)</code> or <code>File.read(...)</code> inside a route handler in <code>Catalog.flix</code>, <code>App.flix</code> refuses to compile.</p>
+        <h2 id="2-designing-a-good-domain-effect-eff-catalogstore">2. Designing a Good Domain Effect (<code>eff CatalogStore</code>)</h2>
+        <p>Not all effect interfaces are equal. A common beginner mistake when moving from OOP repositories to algebraic effects is creating a leaky &quot;CRUD wrapper&quot; that mirrors SQL mechanics (<code>beginTx()</code>, <code>selectWhere(sqlClause)</code>, <code>updateColumn(id, col, val)</code>). That gives you the ceremony of an abstraction with none of the architectural leverage.</p>
+        <p>A well-designed domain effect follows John Ousterhout&#x27;s rule for <strong>deep modules</strong>: <em>a small, intent-revealing surface hiding rich internal invariants</em>. Compare how we define <code>CatalogStore</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Catalog.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Catalog.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub eff CatalogStore {
+    def listActive(searchQuery: String): List[Product]
+    def findBySlug(slug: String): Option[Product]
+    def findById(productId: Int64): Option[Product]
+    def create(input: ProductInput): Result[String, Product]
+    def deductStock(productId: Int64, qty: Int32): Bool
+}</code></pre></div>
+        <p>Every operation states <strong>business intent</strong>, not storage plumbing:</p>
+        <ol><li><strong><code>listActive(searchQuery)</code></strong> encapsulates what &quot;visible on the storefront&quot; means (<code>active == true</code>, ordered deterministically, filtered case-insensitively across title and slug). Callers cannot forget the <code>active</code> predicate on one screen and leak draft products.</li><li><strong><code>create(input): Result[String, Product]</code></strong> turns a domain-level uniqueness violation (duplicate <code>slug</code>) into an explicit <code>Err(msg)</code> value that HTTP handlers map cleanly to <code>409 Conflict</code>, while unexpected infrastructure crashes (a dropped TCP socket to PostgreSQL) remain in <code>DbError</code> inside <code>runWithDb</code> and map automatically to a safe <code>500</code> at the outer edge.</li><li><strong><code>deductStock(productId, qty): Bool</code></strong> expresses an <strong>atomic reservation invariant</strong>: <em>&quot;Decrement stock by <code>qty</code> if and only if <code>qty &gt; 0</code> and at least <code>qty</code> units remain; tell me whether the reservation succeeded.&quot;</em> Callers never read <code>p#stock</code>, subtract in application memory, and write back a stale number.</li></ol>
+        <h2 id="3-writing-the-pure-handler-catalog-runpure">3. Writing the Pure Handler (<code>Catalog.runPure</code>)</h2>
+        <p>Before we touch SQLite or migrations, we implement <code>Catalog.runPure</code> using a region-scoped <code>Ref</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runPure(seedProducts: List[Product], f: Unit -&gt; a \ ef): a \ (ef - CatalogStore) =
+    region rc {
+        let nextId = Ref.fresh(rc, Int32.toInt64(List.length(seedProducts)) + 1i64);
+        let itemsRef = Ref.fresh(rc, seedProducts);
+        run {
+            f()
+        } with handler CatalogStore {
+            def listActive(qRaw, k) = {
+                let q = String.toLowerCase(String.trim(qRaw));
+                let matches = Ref.get(itemsRef) |&gt; List.filter(p -&gt;
+                    p#active and (
+                        String.isEmpty(q) or
+                        String.contains({substr = q}, String.toLowerCase(p#title)) or
+                        String.contains({substr = q}, String.toLowerCase(p#slug))
+                    )
+                );
+                k(matches)
+            }
+            def findBySlug(sl, k) =
+                k(Ref.get(itemsRef) |&gt; List.find(p -&gt; p#slug == sl))
+            def findById(pid, k) =
+                k(Ref.get(itemsRef) |&gt; List.find(p -&gt; p#id == pid))
+            def create(inp, k) = {
+                let existing = Ref.get(itemsRef);
+                if (List.exists(p -&gt; p#slug == inp#slug, existing))
+                    k(Err(&quot;Slug &#x27;${inp#slug}&#x27; already exists&quot;))
+                else {
+                    let pid = Ref.get(nextId);
+                    Ref.put(pid + 1i64, nextId);
+                    let created: Product = {
+                        id         = pid,
+                        slug       = inp#slug,
+                        title      = inp#title,
+                        priceCents = inp#priceCents,
+                        stock      = inp#stock,
+                        active     = true
+                    };
+                    Ref.put(List.append(existing, created :: Nil), itemsRef);
+                    k(Ok(created))
+                }
+            }
+            def deductStock(pid, qty, k) = {
+                let cur = Ref.get(itemsRef);
+                match List.find(p -&gt; p#id == pid, cur) {
+                    case Some(p) if qty &gt; 0 and p#stock &gt;= qty =&gt;
+                        let updated = List.map(x -&gt;
+                            if (x#id == pid) { stock = x#stock - qty | x } else x
+                        , cur);
+                        Ref.put(updated, itemsRef);
+                        k(true)
+                    case _ =&gt; k(false)
+                }
+            }
+        }
+    }</code></pre></div>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>Fake Fidelity Rule: Mirror Relational Constraints in <code>runPure</code></strong> Notice two small choices in <code>runPure</code>: 1. <code>create</code> checks <code>List.exists(p -&gt; p#slug == inp#slug, existing)</code>—mirroring the <code>UNIQUE(slug)</code> constraint we will put on the SQL table in Chapter 05. 2. <code>nextId</code> starts at <code>List.length(seedProducts) + 1i64</code>—mirroring <code>1</code>-based SQL auto-increment sequences.</p><p>A pure handler is a <strong>reference specification</strong> of your store&#x27;s observable semantics. Keep its invariants identical to your SQL handler so dual-mode tests (<code>E2E_MODE=both</code>) never need <code>if (ctx#backend == Backend.Pure)</code> branches.</p></aside>
+        <h2 id="4-ambient-req-httperror-effect-accumulating-routers">4. Ambient <code>Req</code>, <code>HttpError</code> &amp; Effect-Accumulating Routers</h2>
+        <p>Now look at how HTTP routes consume <code>CatalogStore</code>. In many web frameworks, every controller function accepts <code>(req: Request, ctx: AppContext)</code> and threads <code>ctx</code> manually down into every helper that needs a header, a path parameter, or a user ID.</p>
+        <p>In Weft, a route handler is a zero-argument thunk <code>Unit -&gt; a \ ef</code> where <code>a</code> implements the <code>IntoResponse</code> trait (<code>View</code>, <code>Json</code>, <code>String</code>, <code>Response</code>, or <code>IntoResponse.WithStatus[a]</code>):</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def productDetailHandler(): View \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore} = {
+    let sl = Req.requireParam(&quot;slug&quot;);
+    match CatalogStore.findBySlug(sl) {
+        case None    =&gt; HttpError.notFound(&quot;Product &#x27;${sl}&#x27; not found&quot;)
+        case Some(p) =&gt; renderProductPage(p, OptionalAuth.userName())
+    }
+}</code></pre></div>
+        <p>Follow how each capability enters and leaves the type signature as a request travels through Weft&#x27;s router pipeline:</p>
+        <table class="data-table"><thead><tr><th>Stage</th><th>Signature / Transformation</th><th>What Happens</th></tr></thead><tbody><tr><td><strong>1. Handler</strong></td><td><code>Unit -&gt; View \ {Req, HttpError, OptionalAuth, Session, Random, CatalogStore}</code></td><td>Reads <code>:slug</code> via <code>Req</code>, queries <code>CatalogStore</code>, renders <code>View</code> (or aborts via <code>HttpError.notFound</code>).</td></tr><tr><td><strong>2. Route Middleware</strong></td><td>`</td><td>&gt; Router.withMiddleware(OptionalAuth.session(Accounts.loadPrincipal))`</td><td>Peels off <code>OptionalAuth</code> by inspecting the session cookie and calling <code>UserStore</code>.</td></tr><tr><td><strong>3. Radix-Trie Compilation</strong></td><td>`</td><td>&gt; Router.toApp`</td><td>Compiles all route patterns into an $\mathcal{O}(\text{path depth})$ trie and binds <code>Req</code> + <code>Res</code> per incoming <code>Request</code>, returning <code>App[ef + HttpError]</code>.</td></tr><tr><td><strong>4. Error Negotiation</strong></td><td>`</td><td>&gt; Middleware.errorNegotiated`</td><td>Catches any unhandled <code>HttpError</code> (<code>400</code>, <code>401</code>, <code>403</code>, <code>404</code>, <code>409</code>, <code>422</code>) and renders XSS-safe HTML for browsers or structured JSON for API clients, <strong>eliminating <code>HttpError</code> from <code>App</code></strong>.</td></tr><tr><td><strong>5. Session Layer</strong></td><td>`</td><td>&gt; Session.middleware(sessionCfg)`</td><td>Verifies HMAC-signed session cookies against <code>SessionStore</code>, <strong>eliminating <code>Session</code></strong>.</td></tr></tbody></table>
+        <p>At every step, <strong>middleware is not an untyped runtime interceptor chain hoping <code>req.locals[&quot;user&quot;]</code> was populated earlier</strong>. Middleware in Weft is an effect transformer whose before-and-after capability sets are proved by the Flix compiler.</p>
+        <h2 id="5-five-millisecond-full-stack-http-tests-testeffects-runwebinfra">5. Five-Millisecond Full-Stack HTTP Tests (<code>TestEffects.runWebInfra</code>)</h2>
+        <p>Because <code>DeskApp.build</code> produces an <code>App[AppEffects]</code> with zero <code>IO</code>, we don&#x27;t need to wait until the whole database and server exist to test real HTTP behavior—including cookies, redirects, CSRF tokens, rate limiters, tracing spans, and error formatting.</p>
+        <p><code>Weft.TestEffects.runWebInfra(fixedNowMs, randomSeed, staticFiles, thunk)</code> installs deterministic, pure in-memory handlers for <strong>all eight web infrastructure effects</strong> (<code>SessionStore</code>, <code>Cache</code>, <code>RateLimiter</code>, <code>Metrics</code>, <code>Tracing</code>, <code>StaticStore</code>, <code>Random</code>, <code>Clock</code>, <code>Logger</code>) in a single call:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">let app = DeskApp.build(&quot;test-secret-32-bytes-minimum!!!!&quot;, 1000);
+
+let _ = TestEffects.runWebInfra(1735689600000i64, 42i64, Map.empty(), () -&gt;
+    run {
+        let okRes = TestClient.get(&quot;/products/cnc-macropad&quot;, app);
+        TestAssert.ok(okRes);
+        TestAssert.bodyContainsText(&quot;CNC Rotary Macropad&quot;, okRes);
+
+        let missing = TestClient.get(&quot;/products/does-not-exist&quot;, app);
+        TestAssert.status(404, missing)
+    } with Checkout.runPure
+      with Catalog.runPure(seedProducts())
+      with Accounts.runPure(seededOwner() :: Nil)
+      with Checkout.runSandboxGateway(&quot;whsec_test&quot;)
+      with JobQueue.runWithStore
+      with JobStore.runPure
+);</code></pre></div>
+        <p>Notice what ran during those two <code>TestClient.get</code> calls:</p>
+        <ul><li>The compiled radix-trie router matched <code>/products/:slug</code> and bound <code>slug = &quot;cnc-macropad&quot;</code>.</li><li><code>Session.middleware</code>, <code>OptionalAuth.session</code>, <code>Compression.middleware</code>, <code>Middleware.securityHeaders</code>, <code>Metrics.middleware</code>, and <code>Tracing.middleware</code> all executed in their exact production order.</li><li><code>Catalog.runPure</code> served the seeded product on the first request and returned <code>None</code> on the second, triggering <code>HttpError.notFound</code> → <code>Middleware.errorNegotiated</code> → <code>404 Not Found</code>.</li><li>Total elapsed wall-clock time: <strong>~1.5 milliseconds</strong>, with zero sockets, zero files, and zero flakiness.</li></ul>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>When to Use <code>TestClient</code> vs. <code>TestSession</code></strong> - <strong><code>TestClient</code></strong> is stateless: each <code>TestClient.get</code> / <code>TestClient.postJson</code> sends a single standalone <code>Request</code> without storing cookies. Reach for it when testing stateless JSON endpoints, health probes, or one-shot reads. - <strong><code>TestSession</code></strong> (<code>TestSession.make(rc) |&gt; TestSession.withAutoCsrf(true)</code>) acts like a lightweight in-memory browser tab: it persists <code>Set-Cookie</code> headers across calls, harvests CSRF tokens from rendered HTML forms/meta tags, and automatically attaches <code>X-CSRF-Token</code> on subsequent <code>POST</code>/<code>PUT</code>/<code>DELETE</code> requests. Reach for it whenever a scenario spans multiple user actions.</p></aside>
+        <h3>What We Proved</h3>
+        <ul><li>Grouping by <strong>vertical feature slice</strong> keeps domain effects, handlers, views, and routes cohesive in one file or folder.</li><li>Keeping <code>Db</code> and <code>IO</code> out of <code>App.flix</code> lets the compiler police architectural boundaries automatically.</li><li>Full-pipeline HTTP tests run in ~1–2 ms before a single database driver is even opened.</li></ul>
+        <p>Now let&#x27;s look inside the browser UI of our catalog slice—and see how <code>Weft.View</code>, HTMX, <code>Codec</code>, and <code>FormView</code> give us rich, interactive hypermedia without a JavaScript build toolchain.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="02-just-enough-flix.html">
+            <small>← Previous · Chapter 02</small>
+            <span>Just Enough Flix for Systems &amp; Web Engineers</span>
+          </a>
+          <a id="book-next" class="pager-next" href="04-views-htmx-and-forms.html">
+            <small>Next · Chapter 04 →</small>
+            <span>Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

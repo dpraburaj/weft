@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>14 · Production Readiness &amp; Zero-Downtime Operations | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Accumulating startup configuration checks, pool lifecycle discipline, liveness vs. draining readiness probes, bounded Prometheus cardinality, W3C tracing, and reverse-dependency shutdown.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part IV · Architecture at Scale &amp; Production · Chapter 14 of 14</span>
+        <span class="book-read-time">· ~9 min read</span>
+      </div>
+      <h1>Production Readiness &amp; Zero-Downtime Operations</h1>
+      <p class="lead" style="margin-bottom:0">Accumulating startup configuration checks, pool lifecycle discipline, liveness vs. draining readiness probes, bounded Prometheus cardinality, W3C tracing, and reverse-dependency shutdown.</p>
+      <blockquote class="book-epigraph">Production is not a place where your code goes after engineering finishes. Production is the final handler stack—where every implicit assumption about configuration, memory, clocks, and shutdown order meets reality.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-accumulating-startup-guards-weft-env-weft-validate">1. Accumulating Startup Guards (Weft.Env + Weft.Validate)</a></li>
+          <li><a href="#2-resource-lifetimes-once-per-process-vs-once-per-request">2. Resource Lifetimes: Once-Per-Process vs. Once-Per-Request</a></li>
+          <li><a href="#3-liveness-healthz-vs-draining-readiness-readyz">3. Liveness (/healthz) vs. Draining Readiness (/readyz)</a></li>
+          <li><a href="#4-reverse-dependency-graceful-shutdown">4. Reverse-Dependency Graceful Shutdown</a></li>
+          <li><a href="#5-observability-network-hardening-single-artifact-packaging">5. Observability, Network Hardening &amp; Single-Artifact Packaging</a></li>
+          <li><a href="#closing-reflections-the-discipline-of-subtraction">Closing Reflections: The Discipline of Subtraction</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a class="current" href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Throughout this book, we have pushed <code>IO</code> relentlessly outward: out of financial math (<code>\ {}</code>), out of domain stores (<code>CatalogStore</code>, <code>OrderStore</code>), out of external vendor integrations (<code>PaymentGateway</code>, <code>Mailer</code>, <code>HttpClient</code>), and out of <code>DeskApp.build</code> (<code>App[AppEffects]</code>).</p>
+        <p>Now we arrive at <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Main.flix" target="_blank" rel="noopener"><code>src/Main.flix</code></a>—the thin ~180-line outer shell where every abstract capability finally meets real operating-system resources. Because all side effects converge at this single file, operational hardening is not scattered across fifty classes; you can audit the entire production lifecycle of your server on two screens.</p>
+        <p>Let&#x27;s walk through the five operational invariants that separate a weekend prototype from a resilient production service.</p>
+        <h2 id="1-accumulating-startup-guards-weft-env-weft-validate" style="margin-top:0;border-top:none;padding-top:0;">1. Accumulating Startup Guards (<code>Weft.Env</code> + <code>Weft.Validate</code>)</h2>
+        <p>Few production postmortems are more preventable than the <strong>half-configured boot</strong>: a container starts up cleanly, passes <code>/healthz</code>, receives live traffic, and crashes twenty minutes later when the first checkout discovers <code>PAYMENT_WEBHOOK_SECRET</code> was misspelled—or worse, runs for months in production signed with <code>&quot;dev-default-secret&quot;</code>.</p>
+        <p>Look at <code>LiveEdge.loadConfig</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Main.flix" target="_blank" rel="noopener"><code>book/app/src/Main.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def loadConfig(): Result[String, BootConfig] \ Sys.Env = {
+    let appEnv = Env.getOrDefault(&quot;APP_ENV&quot;, &quot;development&quot;);
+    let port = Env.getIntOrDefault(&quot;PORT&quot;, 8080);
+    let dbPath = Env.getOrDefault(&quot;SQLITE_PATH&quot;, &quot;data/weft_desk.db&quot;);
+    let devSecret = &quot;dev-only-weft-desk-session-secret-32b&quot;;
+    let sessionSecret = Env.getOrDefault(&quot;SESSION_SECRET&quot;, devSecret);
+    let webhookSecret = Env.getOrDefault(&quot;WEBHOOK_SECRET&quot;, &quot;whsec_weft_desk_dev&quot;);
+    let webhookTarget = Env.getOrDefault(&quot;OUTGOING_WEBHOOK_URL&quot;, &quot;http://127.0.0.1:9999/hooks/orders&quot;);
+
+    match Validate.toResult(() -&gt; {
+        Validate.check(port &gt;= 1 and port &lt;= 65535, &quot;PORT&quot;, &quot;must be between 1 and 65535&quot;);
+        if (appEnv == &quot;production&quot;) {
+            Validate.check(sessionSecret != devSecret, &quot;SESSION_SECRET&quot;, &quot;must not use default dev secret in production&quot;);
+            let _ = Validate.minLength(&quot;SESSION_SECRET&quot;, 24, sessionSecret);
+            ()
+        } else ()
+    }) {
+        case Err(errs) =&gt; Err(ValidationError.summary(errs))
+        case Ok(()) =&gt;
+            Ok({
+                appEnv        = appEnv,
+                port          = port,
+                dbPath        = dbPath,
+                sessionSecret = sessionSecret,
+                webhookSecret = webhookSecret,
+                webhookTarget = webhookTarget
+            })
+    }
+}</code></pre></div>
+        <p>Two properties make this pattern worth copying into every service you ship:</p>
+        <ol><li><strong>All missing variables surface in one deploy log:</strong> <code>Validate.toResult</code> accumulates <em>every</em> failed check rather than crashing on the first missing variable, sparing operators four consecutive deploy-fail-fix cycles. In <code>examples/ecommerce/src/Shared/Config.flix</code>, <code>APP_ENV=production</code> simultaneously rejects default session secrets, secrets shorter than 24 characters, and the <code>sandbox</code> payment driver.</li><li><strong>Startup guards are unit-tested without touching <code>System.getenv</code>:</strong> Because <code>Weft.Env</code> reads through Flix&#x27;s <code>Sys.Env</code> effect, <code>Tests.flix</code> verifies both rejection and acceptance in one millisecond via <code>Env.runWithMap(Map#{&quot;APP_ENV&quot; =&gt; &quot;production&quot;}, LiveEdge.loadConfig)</code>.</li></ol>
+        <p>Immediately after opening SQLite WAL or PostgreSQL—and <strong>before</strong> binding the HTTP port—run <code>Migration.runAll(Schema.migrations(Db.dialect()))</code> followed by <code>Schema.verifyAllStrict(Schema.allTableDefs(), Nil)</code>. If a manual hotfix left a production table out of sync with your <code>TableCodec</code>s, the new binary aborts startup cleanly while the previous healthy container keeps serving traffic.</p>
+        <h2 id="2-resource-lifetimes-once-per-process-vs-once-per-request">2. Resource Lifetimes: Once-Per-Process vs. Once-Per-Request</h2>
+        <p>When wiring <code>run { app(req) } with ...</code> inside <code>Main.flix</code>, draw a bright line between <strong>stateful infrastructure handles</strong> (allocated <em>once</em> when the process boots) and <strong>stateless effect interpreters</strong> (wrapped around each incoming <code>req</code>):</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">// 1. Allocated ONCE per process boot (outside `req -&gt; ...`)
+let metricsStore = Metrics.makeInMemory();
+let drainState   = Health.makeDrainState();
+let jdkHttp      = HttpClient.makeJdk();
+let readiness    = Health.empty() |&gt; Health.checkSqlite(&quot;sqlite&quot;, db);
+
+// 2. Executed per virtual-thread HTTP request, sharing the long-lived handles above
+let coreIo: App[IO] = req -&gt;
+    if (Request.method(req) == Method.Get and Request.path(req) == &quot;/readyz&quot;) {
+        if (Health.isDraining(drainState))
+            Health.makeReport(false, true, Nil) |&gt; Health.reportToResponse
+        else
+            Clock.runWithIO(() -&gt; Health.evaluate(readiness)) |&gt; Health.reportToResponse
+    } else {
+        run { app(req) }
+            with Checkout.runWithDb
+            with Catalog.runWithDb
+            with Accounts.runWithDb
+            with Checkout.runSandboxGateway(webhookSecret)
+            with SessionStore.runWithDb
+            with JobQueue.runWithDb
+            with JobStore.runWithDb
+            with RateLimiter.runWithDb
+            with Metrics.runInMemory(metricsStore)
+            with Tracing.runLogging
+            with Sqlite.runWith(db)
+            with DbError.runToHttpErrorSafe
+            with HttpError.runAsHtml
+            with Random.runWithSecureRandom
+            with Clock.runWithIO
+            with Logger.runWithIO
+    };</code></pre></div>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>Never Allocate Pools or Metrics Registries Inside <code>req -&gt; ...</code></strong> Every statement inside <code>req -&gt; { ... }</code> runs on <em>every single HTTP request</em>. Allocating <code>Postgres.open(...)</code>, <code>HttpClient.makeJdk()</code>, or <code>Metrics.makeInMemory()</code> inside that lambda would open a brand-new connection pool per request, exhaust file descriptors under load, and reset your Prometheus counters on every scrape. Allocate pools and stores once in <code>main()</code>, pass their handles in, and close them in your shutdown hooks.</p></aside>
+        <h2 id="3-liveness-healthz-vs-draining-readiness-readyz">3. Liveness (<code>/healthz</code>) vs. Draining Readiness (<code>/readyz</code>)</h2>
+        <p>Orchestrators (Kubernetes, Nomad, Fly.io, AWS ALB, systemd wrappers) probe two endpoints with fundamentally different consequences. Confusing them turns minor database blips into full-fleet outages:</p>
+        <table class="data-table"><thead><tr><th>Probe</th><th>Question Answered</th><th>Orchestrator Action on <code>503</code></th><th>What It Must Check</th></tr></thead><tbody><tr><td><strong><code>GET /healthz</code></strong> (Liveness)</td><td><em>&quot;Is this JVM process alive and responsive?&quot;</em></td><td><strong><code>SIGKILL</code> &amp; restart container</strong></td><td><strong>Nothing external.</strong> <code>Health.livenessRoute(&quot;/healthz&quot;)</code> returns <code>200 OK</code> from memory immediately.</td></tr><tr><td><strong><code>GET /readyz</code></strong> (Readiness)</td><td><em>&quot;Should the load balancer route new requests to this replica right now?&quot;</em></td><td><strong>Stop sending new requests</strong> (leave container alive to finish work or recover)</td><td><strong><code>Health.isDraining(drainState)</code></strong> <em>and</em> live <code>Health.checkPostgres</code> / <code>Health.checkSqlite</code> ping.</td></tr></tbody></table>
+        <p>Why must <code>/healthz</code> never ping PostgreSQL? Imagine PostgreSQL undergoes a 4-second primary failover. If <code>/healthz</code> pings PostgreSQL, every application container fails liveness simultaneously and Kubernetes restarts your entire fleet at once—turning a 4-second pause into a 60-second cold-boot stampede. Keeping <code>/healthz</code> local and <code>/readyz</code> dependency-aware pauses traffic cleanly during the 4-second failover and resumes the instant <code>Postgres.ping</code> recovers.</p>
+        <h2 id="4-reverse-dependency-graceful-shutdown">4. Reverse-Dependency Graceful Shutdown</h2>
+        <p>What happens to an in-flight <code>POST /checkout</code> and an active background <code>JobWorker</code> when you deploy a new release and your container receives <code>SIGTERM</code>?</p>
+        <p>If you close the SQLite or PostgreSQL pool first, every in-flight HTTP request and mid-flight outbox job crashes with <code>Connection pool closed</code>. Look at the exact five-step shutdown sequence in <code>Main.flix</code>:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 460 444" width="460" height="444" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 230.0 76.0 C 230.0 90.0, 230.0 90.0, 230.0 104.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 230.0 162.0 C 230.0 176.0, 230.0 176.0, 230.0 190.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 230.0 248.0 C 230.0 262.0, 230.0 262.0, 230.0 276.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 230.0 334.0 C 230.0 348.0, 230.0 348.0, 230.0 362.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="120.0" y="24.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="230.0" y="40.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text)">1.</text><text x="230.0" y="54.0" text-anchor="middle" font-size="10.2" fill="var(--text-muted)">Health.markDraining(drainState)</text><text x="230.0" y="67.0" text-anchor="middle" font-size="10.2" fill="var(--text-muted)">-&gt; /readyz returns 503</text><rect x="120.0" y="110.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="230.0" y="132.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">2. Undertow drains in-flight</text><text x="230.0" y="148.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">HTTP requests (grace window)</text><rect x="120.0" y="196.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="230.0" y="212.0" text-anchor="middle" font-size="10.5" font-weight="600" fill="var(--text)">3.</text><text x="230.0" y="226.0" text-anchor="middle" font-size="10.2" fill="var(--text-muted)">WorkerHandle.stop(schedHandle)</text><text x="230.0" y="239.0" text-anchor="middle" font-size="10.2" fill="var(--text-muted)">&amp; stop(workerHandle)</text><rect x="120.0" y="282.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="230.0" y="304.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">4.</text><text x="230.0" y="320.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">HttpClient.closeJdk(jdkHttp)</text><rect x="120.0" y="368.0" width="220" height="52" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="230.0" y="390.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">5. Sqlite.close(db) /</text><text x="230.0" y="406.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Postgres.close(db) LAST</text></svg></div></figure>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">let srvCfg = ServerConfig.local(cfg#port)
+    |&gt; ServerConfig.withReadTimeoutMs(15000i64)
+    |&gt; ServerConfig.withHandlerTimeoutMs(30000i64)
+    |&gt; ServerConfig.withShutdownGraceSeconds(5);
+
+let hooks =
+    (() -&gt; Health.markDraining(drainState)) ::
+    (() -&gt; WorkerHandle.stop(schedHandle)) ::
+    (() -&gt; WorkerHandle.stop(workerHandle)) ::
+    (() -&gt; HttpClient.closeJdk(jdkHttp)) ::
+    (() -&gt; Sqlite.close(db)) ::
+    Nil;
+
+let _ = Server.serveWithShutdown(srvCfg, hooks, ioApp);</code></pre></div>
+        <p>Trace the choreography when <code>SIGTERM</code> arrives:</p>
+        <ol><li><strong><code>Health.markDraining(drainState)</code></strong> immediately flips <code>/readyz</code> to <code>503 Service Unavailable</code> (<code>{&quot;ok&quot;: false, &quot;draining&quot;: true}</code>), telling your load balancer or reverse proxy to stop sending new connections to this replica.</li><li><strong>Undertow stops accepting new requests</strong> and waits up to <code>withShutdownGraceSeconds(5)</code> for active virtual-thread HTTP handlers (such as an in-flight checkout) to finish and return their responses.</li><li><strong><code>WorkerHandle.stop(schedHandle)</code> and <code>WorkerHandle.stop(workerHandle)</code></strong> signal background loops to stop claiming new jobs while allowing any currently executing job to finish its transaction cleanly.</li><li><strong><code>HttpClient.closeJdk(jdkHttp)</code></strong> releases outbound HTTP keep-alive sockets.</li><li><strong><code>Sqlite.close(db)</code> / <code>Postgres.close(db)</code></strong> closes database connections <strong>last</strong>, after every HTTP handler, scheduler tick, and background worker has stopped touching SQL.</li></ol>
+        <h2 id="5-observability-network-hardening-single-artifact-packaging">5. Observability, Network Hardening &amp; Single-Artifact Packaging</h2>
+        <p>Before opening production traffic, verify four final edges in your composition pipeline:</p>
+        <h3>1. Bounded-Cardinality Metrics &amp; Distributed Tracing</h3>
+        <p>Notice how <code>DeskApp.build</code> layers <code>Metrics.middleware</code> and <code>Tracing.middleware</code>:</p>
+        <ul><li><strong>Cardinality safety:</strong> If a Prometheus middleware naively used raw request paths (<code>/orders/1</code>, <code>/orders/2</code>, …, <code>/orders/500000</code>) as a <code>path</code> label, unique time-series labels would grow without bound until Prometheus OOM-crashed. Weft&#x27;s <code>Metrics.middleware</code> bounds label cardinality safely by default (or groups by matched route template via <code>Metrics.middlewareWithPathLabel</code>), exporting latency histograms and status counters at <code>GET /metrics</code>.</li><li><strong>W3C <code>traceparent</code> continuity:</strong> <code>Tracing.middleware</code> extracts incoming W3C <code>traceparent</code> headers (or mints a fresh 128-bit <code>trace_id</code>), propagates the active span context across child operations and outbound <code>HttpClient</code> calls, and emits structured JSON span logs via <code>Tracing.runLogging</code>.</li></ul>
+        <h3>2. Guarding <code>/_behaviors</code> &amp; <code>/_docs/swagger</code> in Production</h3>
+        <p>Serving your Living Behavior specification and Swagger UI directly from the running binary guarantees documentation can never lag behind deployed code. On public consumer storefronts where internal admin workflows should remain private to staff and CI, attach a constant-time Bearer token guard in <code>Main.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DeskApp.behaviorPortal()
+    |&gt; BehaviorUi.withBearerToken(cfg#opsDocsToken)</code></pre></div>
+        <p>Empty tokens fail closed (<code>401 Unauthorized</code>), while authorized engineers and CI pipelines can still fetch <code>/_behaviors</code> and <code>/_behaviors/report.json</code> against staging or production.</p>
+        <h3>3. Reverse Proxies, Trusted CIDRs &amp; Hot-Reloading TLS</h3>
+        <ul><li><strong>Behind Caddy, Nginx, Cloudflare, Fly.io, or AWS ALB:</strong> Bind <code>ServerConfig.host(&quot;0.0.0.0&quot;, cfg#port)</code>, ensure <code>Session.withSecure(true)</code> is enabled so session cookies travel exclusively over HTTPS, and pass your proxy subnet CIDRs to <code>Req.clientIp(trustedProxies)</code> so <code>RateLimiter</code> throttles real client IPs rather than trusting spoofable <code>X-Forwarded-For</code> headers from the open internet.</li><li><strong>Direct TLS termination on Undertow:</strong> Attach <code>ServerConfig.withTls(TlsConfig.pem(certPath, keyPath) |&gt; TlsConfig.withHotReload)</code> to serve HTTP/2 + TLS 1.3 directly from the JVM, reloading renewed Let&#x27;s Encrypt PEM certificates without restarting the process.</li></ul>
+        <h3>4. Packaging &amp; Shipping a Self-Contained JAR</h3>
+        <p>Building and launching your verified application requires no container-specific magic—just JDK 21+:</p>
+        <div class="code-card"><div class="code-bar"><span>Terminal</span></div><pre><code># 1. Run pure tests, real DB E2E living behaviors, schema drift &amp; ContractFuzz
+flix test
+
+# 2. Bundle Flix bytecode, Weft, Undertow, and JDBC drivers into one fat JAR
+flix build-fatjar
+
+# 3. Boot in production
+APP_ENV=production \
+PORT=8080 \
+SESSION_SECRET=&quot;$(openssl rand -hex 32)&quot; \
+WEBHOOK_SECRET=&quot;$(openssl rand -hex 32)&quot; \
+java -jar artifact/*.jar</code></pre></div>
+        <h2 id="closing-reflections-the-discipline-of-subtraction">Closing Reflections: The Discipline of Subtraction</h2>
+        <p>Look back at what we built across these fourteen chapters—and, just as importantly, at what we <em>never had to build</em>:</p>
+        <ul><li>We never configured a reflection-based dependency injection container; <strong>Flix&#x27;s effect rows wired every capability at compile time</strong>.</li><li>We never colored our codebase with <code>async</code> and <code>await</code>; <strong>JDK 21 virtual threads gave sequential code non-blocking concurrency</strong>.</li><li>We never maintained parallel JSON DTOs, form validators, OpenAPI YAML files, and fuzz generators; <strong>one <code>Codec</code> drove all four</strong>.</li><li>We never let SQL tables drift silently from application types; <strong>one <code>TableCodec</code> drove queries, portable migrations, admin panels, and <code>assertSchemaStrict</code></strong>.</li><li>We never accepted slow mocked tests or stale Confluence specs; <strong>our fast Pure and Real E2E tests wrote <code>/_behaviors</code> themselves</strong>.</li></ul>
+        <p>Great software engineering is rarely about adding one more framework layer to manage the mess created by the previous three. It is about choosing primitives strong enough that redundant layers can be deleted altogether—leaving behind small, honest functions whose types say everything they do, and tests fast and real enough to prove it on every save.</p>
+        <p>Now open <a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a> or <a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a>, run <code>flix test</code>, and build something worth reading.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="13-scaling-effects-and-living-specs.html">
+            <small>← Previous · Chapter 13</small>
+            <span>Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</span>
+          </a>
+          <a id="book-next" class="pager-next" href="index.html">
+            <small>Completed · All 14 Chapters →</small>
+            <span>Back to Book Overview</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

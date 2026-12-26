@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Self-locking first-run setup state machines, PBKDF2 cost tuning, why login must rotate both session IDs and CSRF secrets, and encoding authorization in the type system.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part II · Identity, State &amp; Money · Chapter 06 of 14</span>
+        <span class="book-read-time">· ~9 min read</span>
+      </div>
+      <h1>Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</h1>
+      <p class="lead" style="margin-bottom:0">Self-locking first-run setup state machines, PBKDF2 cost tuning, why login must rotate both session IDs and CSRF secrets, and encoding authorization in the type system.</p>
+      <blockquote class="book-epigraph">Authentication is not a boolean flag on a request. It is a state transition across trust levels—and every trust transition must invalidate the credentials of the previous level.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-modeling-identity-behind-eff-userstore">1. Modeling Identity Behind eff UserStore</a></li>
+          <li><a href="#2-the-self-locking-setup-state-machine">2. The Self-Locking /setup State Machine</a></li>
+          <li><a href="#3-session-fixation-pre-login-csrf-fixation-guest-state-continuity">3. Session Fixation, Pre-Login CSRF Fixation &amp; Guest State Continuity</a></li>
+          <li><a href="#4-encoding-authorization-in-types-optionalauth-vs-auth">4. Encoding Authorization in Types: OptionalAuth vs. Auth</a></li>
+          <li><a href="#5-selective-csrf-brute-force-throttling-429">5. Selective CSRF &amp; Brute-Force Throttling (429)</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a class="current" href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Every self-hostable application faces an awkward first minute of existence: <strong>Day Zero</strong>, when the binary boots against a freshly migrated, completely empty database.</p>
+        <p>Teams usually cut one of two dangerous corners on Day Zero:</p>
+        <ol><li>They seed a default <code>admin@localhost</code> / <code>admin123</code> account in migration <code>001</code> and print a warning in the README reminding operators to change it—a warning automated port scanners exploit within four minutes of a public deploy.</li><li>They require operators to run an out-of-band CLI script over SSH (<code>./manage.py createsuperuser</code>) before the web UI even renders, breaking one-click container deployments on Fly.io, Railway, or Kubernetes.</li></ol>
+        <p>A cleaner design treats store initialization as an explicit <strong>two-state lifecycle (<code>Uninitialized</code> → <code>Initialized</code>)</strong>:</p>
+        <ul><li>While <strong>no administrator exists</strong>, visiting <code>/</code> redirects to a guided browser <strong>First-Run Setup Wizard (<code>/setup</code>)</strong> protected by CSRF and <code>Codec</code> validation.</li><li>The instant <code>POST /setup</code> creates that initial owner account, the store transitions <strong>irreversibly</strong> to <code>Initialized</code>: <code>GET /setup</code> redirects away (<code>303 See Other</code>), and any subsequent <code>POST /setup</code> is rejected with <code>403 Forbidden</code>.</li></ul>
+        <p>In this chapter we build <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Accounts.flix" target="_blank" rel="noopener"><code>Features.Accounts</code></a> and unpack four security boundaries that belong in every serious web system: self-locking bootstrap, adaptive PBKDF2 password hashing, <strong>dual session + CSRF rotation across privilege elevation</strong>, and encoding anonymous-vs-authenticated callers in the type system (<code>OptionalAuth</code> vs. <code>Auth</code>).</p>
+        <h2 id="1-modeling-identity-behind-eff-userstore" style="margin-top:0;border-top:none;padding-top:0;">1. Modeling Identity Behind <code>eff UserStore</code></h2>
+        <p>As in Part I, our authentication routes never import SQL tables or JDBC drivers directly. They depend exclusively on a four-operation <code>UserStore</code> effect:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub eff UserStore {
+    def hasOwner(): Bool
+    def createUser(email: String, displayName: String, passwordHash: String, role: String): Result[String, User]
+    def findByEmail(email: String): Option[User]
+    def findById(userId: Int64): Option[User]
+}
+
+pub def loadPrincipal(idStr: String): Option[Principal] \ UserStore =
+    Int64.fromString(idStr)
+        |&gt; Option.flatMap(UserStore.findById)
+        |&gt; Option.map(u -&gt; Auth.makePrincipal(&quot;${u#id}&quot;, u#email, u#role :: Nil))</code></pre></div>
+        <p>Notice two quiet safeguards inside both <code>Accounts.runPure</code> and <code>Accounts.runWithDb</code>:</p>
+        <ol><li><strong>Canonical email normalization (<code>String.toLowerCase(String.trim(emRaw))</code>):</strong> Emails are normalized <em>inside the store handler</em> on both <code>createUser</code> and <code>findByEmail</code>. A user who registers as <code>Ada@Example.com</code> and later signs in from a mobile keyboard that auto-capitalizes <code>ADA@example.com</code> matches reliably, and nobody can register a duplicate account by varying letter case.</li><li><strong>Effect-polymorphic principal loading:</strong> Look at the signature of <code>loadPrincipal</code>: <code>String -&gt; Option[Principal] \ UserStore</code>. When Weft&#x27;s <code>OptionalAuth.session(Accounts.loadPrincipal)</code> or <code>Auth.sessionOrRedirect(&quot;/login&quot;, Accounts.loadPrincipal)</code> reads a <code>user_id</code> from a verified session cookie, it calls <code>loadPrincipal</code>—propagating <code>UserStore</code> (never <code>Db</code> or <code>IO</code>) into the router&#x27;s effect set. If an administrator&#x27;s account is revoked or downgraded in <code>UserStore</code>, their very next HTTP request reflects the updated role immediately rather than trusting stale claims baked into an old cookie.</li></ol>
+        <h2 id="2-the-self-locking-setup-state-machine">2. The Self-Locking <code>/setup</code> State Machine</h2>
+        <p>Let&#x27;s trace both legs of <code>/setup</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Accounts.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Accounts.flix</code></a>:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 1094 178" width="1094" height="178" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 190.0 89.0 C 214.0 89.0, 214.0 89.0, 238.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 410.0 89.0 C 434.0 89.0, 434.0 51.0, 458.0 51.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 630.0 51.0 C 654.0 51.0, 654.0 89.0, 678.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 850.0 89.0 C 874.0 89.0, 874.0 89.0, 898.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 410.0 89.0 C 434.0 89.0, 434.0 127.0, 458.0 127.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="24.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="107.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">GET / on Fresh DB</text><rect x="244.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="327.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">UserStore.hasOwner()?</text><rect x="464.0" y="24.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="547.0" y="55.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">303 -&gt; GET /setup</text><rect x="684.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="767.0" y="85.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">POST /setup (FormView</text><text x="767.0" y="101.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">+ PBKDF2)</text><rect x="904.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="987.0" y="85.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Create Owner + Rotate</text><text x="987.0" y="101.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Session/CSRF</text><rect x="464.0" y="100.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="547.0" y="123.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">POST /setup -&gt; 403</text><text x="547.0" y="139.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Forbidden</text><rect x="410.0" y="61.0" width="48" height="18" rx="9" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.1" /><text x="434.0" y="73.5" text-anchor="middle" font-size="10" font-weight="600" fill="var(--accent)">false</text><rect x="413.5" y="99.0" width="41" height="18" rx="9" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.1" /><text x="434.0" y="111.5" text-anchor="middle" font-size="10" font-weight="600" fill="var(--accent)">true</text></svg></div></figure>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def setupGetHandler(): Response \ {Session, Random, UserStore} =
+    if (UserStore.hasOwner())
+        Response.seeOther(&quot;/&quot;)
+    else {
+        let fv = FormView.empty(Domain.setupCodec()) |&gt; FormView.withSessionCsrf;
+        View.toResponse(Catalog.shell(&quot;First-Run Store Setup&quot;, None, section(Vector#{
+            h1Text(&quot;Initialize Your Store&quot;),
+            form(Vector#{
+                method(&quot;post&quot;),
+                action(&quot;/setup&quot;),
+                FormView.csrfInput(fv),
+                FormView.textField(&quot;storeName&quot;, &quot;Store Name&quot;, fv),
+                FormView.emailField(&quot;email&quot;, &quot;Owner Admin Email&quot;, fv),
+                FormView.passwordField(&quot;password&quot;, &quot;Owner Password (8+ chars)&quot;, fv),
+                button(Vector#{ type_(&quot;submit&quot;), text(&quot;Launch Store&quot;) })
+            })
+        })))
+    }
+
+def setupPostHandler(pbkdf2Iterations: Int32): Response \ {Req, HttpError, Session, Random, UserStore} = {
+    HttpError.ensure(not UserStore.hasOwner(), Status.forbidden(), &quot;Store is already initialized&quot;);
+    let fv = FormView.fromMap(Domain.setupCodec(), Req.formParams(), ValidationError.empty())
+        |&gt; FormView.withSessionCsrf;
+    match FormView.decode(fv) {
+        case Err(errs) =&gt;
+            let errFv = FormView.withErrors(errs, fv);
+            View.toResponse(Catalog.shell(&quot;First-Run Store Setup&quot;, None, section(Vector#{
+                h1Text(&quot;Initialize Your Store&quot;),
+                FormView.errorSummary(errFv)
+            }))) |&gt; Response.withStatus(Status.unprocessableEntity())
+        case Ok(inp) =&gt;
+            let pwHash = Crypto.hashPasswordWithIterations(pbkdf2Iterations, inp#password);
+            match UserStore.createUser(inp#email, inp#storeName, pwHash, &quot;admin&quot;) {
+                case Err(msg) =&gt; HttpError.conflict(msg)
+                case Ok(owner) =&gt;
+                    Session.put(&quot;store_name&quot;, inp#storeName);
+                    Auth.loginSessionWithCsrfRotation(&quot;${owner#id}&quot;);
+                    Response.seeOther(&quot;/admin/console&quot;)
+            }
+    }
+}</code></pre></div>
+        <h3>Parameterizing Password Hashing Cost</h3>
+        <p>Notice <code>pbkdf2Iterations: Int32</code> is injected from <code>DeskApp.build(sessionSecret, pbkdf2Iterations)</code> rather than hardcoded inside <code>Accounts.flix</code>:</p>
+        <ul><li><strong>In production (<code>Main.flix</code>):</strong> We pass <code>Crypto.defaultPasswordIterations()</code> (high-work-factor PBKDF2-HMAC-SHA256 with a cryptographically random salt drawn from the <code>Random</code> effect, stored alongside its iteration count so <code>Crypto.verifyPassword</code> verifies in constant time).</li><li><strong>In E2E test harnesses (<code>Tests.flix</code>):</strong> We pass <code>1000</code> iterations. Every test still runs the real PBKDF2 key-derivation algorithm, salt encoding, and constant-time comparison—zero bypassed auth shortcuts—while keeping 150 login-heavy E2E tests under seven seconds.</li></ul>
+        <h2 id="3-session-fixation-pre-login-csrf-fixation-guest-state-continuity">3. Session Fixation, Pre-Login CSRF Fixation &amp; Guest State Continuity</h2>
+        <p>Look at the single most important security call in <code>setupPostHandler</code> and <code>loginPostHandler</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">Auth.loginSessionWithCsrfRotation(&quot;${u#id}&quot;);</code></pre></div>
+        <p>Why isn&#x27;t <code>Session.put(&quot;_user_id&quot;, &quot;${u#id}&quot;)</code> enough when logging a user in?</p>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>The Dual Fixation Vulnerability</strong> Suppose a user visits a store over public Wi-Fi or on a shared terminal before logging in. Their browser already holds an anonymous session ID (<code>sid_anon</code>) and a CSRF token (<code>csrf_anon</code>) bound to that session.</p><p>1. <strong>Session Fixation:</strong> If an attacker knows or planted <code>sid_anon</code> before login, and <code>POST /login</code> merely attaches <code>user_id = 1</code> to <code>sid_anon</code> without minting a fresh session ID and deleting <code>sid_anon</code> in <code>SessionStore</code>, <code>sid_anon</code> suddenly becomes an authenticated admin cookie in the attacker&#x27;s hands. 2. <strong>Pre-Login CSRF Fixation:</strong> Even if you rotate the session ID, if you copy the old <code>_csrf</code> token verbatim into the newly authenticated session, any pre-login CSRF token leaked before authentication remains valid for privileged <code>POST /admin/*</code> mutations.</p><p><code>Auth.loginSessionWithCsrfRotation</code> closes both holes atomically: it marks the session for ID regeneration in <code>SessionStore</code>, generates a fresh cryptographic <code>_csrf</code> token via <code>Random</code>, binds the authenticated principal ID, <strong>and preserves benign application keys</strong> (such as <code>cart_pid</code>, <code>cart_qty</code>, and <code>store_name</code>) across the transition so a guest shopper&#x27;s cart survives login intact.</p></aside>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>Why Automated Browser Tests Must <code>GET</code> a Form Page After Sign-In</strong> Understanding CSRF rotation explains a subtle behavior you will see when writing <code>TestSession</code> tests with <code>TestSession.withAutoCsrf(true)</code>.</p><p>When <code>TestSession</code> submits <code>POST /login</code>, the server rotates <code>_csrf</code> inside the session and returns an empty <code>303 See Other</code> redirect (<code>Location: /admin/console</code>). The rotated CSRF token has not appeared in any HTML response body yet—so <code>TestSession</code> still holds the <em>pre-login</em> token until it performs a <code>GET</code> on an HTML page containing a <code>&lt;form&gt;</code> (or CSRF <code>&lt;meta&gt;</code> tag), exactly as a real human browser does when following the <code>303</code> redirect. When your tests mirror real browser navigation (<code>POST /login</code> → <code>GET /admin/console/orders/1/actions/fulfill</code> → <code>POST .../fulfill</code>), CSRF rotation is verified end-to-end rather than papered over.</p></aside>
+        <h2 id="4-encoding-authorization-in-types-optionalauth-vs-auth">4. Encoding Authorization in Types: <code>OptionalAuth</code> vs. <code>Auth</code></h2>
+        <p>In untyped middleware stacks, public pages and admin endpoints read from the same nullable field (<code>req.user</code>). Forget to mount the auth guard on a new <code>/admin/export</code> route, and <code>req.user</code> is <code>null</code>—either crashing with a <code>NullPointerException</code> or, far worse, silently exporting every customer row because nobody checked <code>req.user != null</code>.</p>
+        <p>Weft splits caller identity into <strong>two incompatible effects</strong>:</p>
+        <ul><li><strong><code>OptionalAuth</code></strong> (<code>OptionalAuth.current(): Option[Principal]</code>, <code>OptionalAuth.userName(): Option[String]</code>): Expresses <em>&quot;this page renders for guests and adapts when someone is signed in&quot;</em> (for example, showing <code>&quot;Signed in (owner@weftdesk.dev)&quot;</code> vs. <code>&quot;Sign In&quot;</code> in the top navigation bar). Discharged by <code>OptionalAuth.session(Accounts.loadPrincipal)</code>.</li><li><strong><code>Auth</code></strong> (<code>Auth.current(): Principal</code>, <code>Auth.requireRole(&quot;admin&quot;)</code>): Expresses <em>&quot;this handler cannot execute unless a verified principal exists.&quot;</em> Discharged by <code>Auth.sessionOrRedirect(&quot;/login&quot;, Accounts.loadPrincipal)</code> for browser routes, or <code>Jwt.hs256Auth(...)</code> / <code>Auth.bearer(...)</code> for stateless APIs.</li></ul>
+        <p>Look at how <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/AdminAndApi.flix" target="_blank" rel="noopener"><code>AdminAndApi.adminRoutes()</code></a> layers role and session middlewares:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">Router.empty()
+    |&gt; Router.get(&quot;/admin/products/new&quot;, Catalog.newProductPage)
+    |&gt; Router.post(&quot;/admin/products&quot;, Catalog.createProductSubmit)
+    |&gt; Router.merge(Admin.toRouter(site))
+    |&gt; Router.withMiddleware(Auth.guardRole(&quot;admin&quot;))
+    |&gt; Router.withMiddleware(Auth.sessionOrRedirect(&quot;/login&quot;, Accounts.loadPrincipal))</code></pre></div>
+        <p>Trace the order of execution on an incoming <code>GET /admin/console</code>:</p>
+        <ol><li><strong><code>Auth.sessionOrRedirect</code> (outermost wrapper)</strong> runs first. If the visitor has no valid session cookie, it immediately returns <code>303 See Other -&gt; /login</code> without running anything inside. If a session exists, it loads the <code>Principal</code> from <code>UserStore</code> and provides the <code>Auth</code> effect to the inner layer.</li><li><strong><code>Auth.guardRole(&quot;admin&quot;)</code> (inner wrapper)</strong> inspects <code>Auth.current()</code>. If a regular storefront customer (<code>role == &quot;customer&quot;</code>) tries to visit <code>/admin/console</code>, <code>guardRole</code> raises <code>HttpError.forbidden(...)</code> (<code>403 Forbidden</code>) before any admin handler executes.</li><li><strong>Admin handler (innermost)</strong> runs with a compiler-proven <code>admin</code> principal.</li></ol>
+        <p>If a future developer creates a new admin router that calls <code>Auth.current()</code> and forgets to wrap it in <code>Auth.sessionOrRedirect</code> or <code>Jwt.hs256Auth</code>, <code>Auth</code> leaks into <code>DeskApp.build</code>&#x27;s return signature—and <strong>the application fails to compile</strong>. Forgotten authentication checks become syntax errors rather than CVEs.</p>
+        <h2 id="5-selective-csrf-brute-force-throttling-429">5. Selective CSRF &amp; Brute-Force Throttling (<code>429</code>)</h2>
+        <p>Finally, look at how <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/App.flix" target="_blank" rel="noopener"><code>src/App.flix</code></a> composes CSRF protection and rate limiting around <code>Accounts.mutationRoutes</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">let loginThrottle = RateLimiter.perMinute(10) |&gt; RateLimiter.withPrefix(&quot;login&quot;);
+let authMuts =
+    Accounts.mutationRoutes(pbkdf2Iterations)
+        |&gt; Router.withMiddleware(Csrf.routeMiddleware(csrfCfg))
+        |&gt; Router.withMiddleware(RateLimiter.routeMiddleware(
+            loginThrottle,
+            () -&gt; Option.getWithDefault(&quot;local&quot;, Req.header(&quot;X-Real-IP&quot;))
+        ));</code></pre></div>
+        <p>Notice the ordering and scoping decisions here:</p>
+        <ol><li><strong><code>RateLimiter.routeMiddleware</code> wraps <code>Csrf.routeMiddleware</code> on the outside:</strong> An automated credential-stuffing bot hammering <code>POST /login</code> hits <code>429 Too Many Requests</code> (with standard <code>Retry-After</code> and <code>X-RateLimit-*</code> headers) <em>before</em> burning CPU cycles on PBKDF2 hashing or database lookups.</li><li><strong>Route-group CSRF rather than blanket global CSRF:</strong> Browser state-changing routes (<code>authMuts</code>, <code>Checkout.csrfMutationRoutes()</code>, <code>AdminAndApi.adminRoutes()</code>) carry <code>Csrf.routeMiddleware(csrfCfg)</code> alongside <code>SameSite.Lax</code> HttpOnly cookies. Stateless machine-to-machine routes (<code>/webhooks/payments</code> and <code>/api/*</code>, Chapters 09 and 12) live in <code>statelessRoutes</code>, where authentication comes from explicit cryptographic headers (<code>X-Webhook-Signature</code> or <code>Authorization: Bearer</code>) rather than ambient browser cookies.</li></ol>
+        <h3>What We Proved (<code>Behavior 01.01</code>)</h3>
+        <p>In <a href="https://github.com/dpraburaj/weft/blob/main/book/app/test/Tests.flix" target="_blank" rel="noopener"><code>Tests.flix</code></a>, <code>test0101FirstRunSetupWizardInitializesAndLocks</code> verifies the entire Day-Zero lifecycle across both Pure and Real SQLite WAL backends:</p>
+        <ol><li>Visiting <code>GET /</code> on an uninitialized store redirects to <code>/setup</code>.</li><li>Submitting <code>/setup</code> creates the owner, rotates session and CSRF credentials, and lands on <code>/admin/console</code>.</li><li>Re-submitting <code>POST /setup</code> a second time is rejected with <code>403 Forbidden</code>.</li></ol>
+        <p>With identity and session boundaries locked down, Chapter 07 turns to financial arithmetic and inventory guards.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="05-persistence-and-living-behaviors.html">
+            <small>← Previous · Chapter 05</small>
+            <span>Single-Truth Persistence &amp; Living Specifications</span>
+          </a>
+          <a id="book-next" class="pager-next" href="07-carts-pricing-and-guards.html">
+            <small>Next · Chapter 07 →</small>
+            <span>Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

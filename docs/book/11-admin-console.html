@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>11 · Operator Tooling Without Backdoors: Weft.Admin | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Why raw database GUIs corrupt domain invariants, deriving CRUD and typed action modals over domain effects, cascade impact previews, and field-level audit trails.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part III · Async Work, Backoffice &amp; Contracts · Chapter 11 of 14</span>
+        <span class="book-read-time">· ~6 min read</span>
+      </div>
+      <h1>Operator Tooling Without Backdoors: Weft.Admin</h1>
+      <p class="lead" style="margin-bottom:0">Why raw database GUIs corrupt domain invariants, deriving CRUD and typed action modals over domain effects, cascade impact previews, and field-level audit trails.</p>
+      <blockquote class="book-epigraph">An admin console that edits raw database columns behind your domain&#x27;s back is not an operations tool—it is a bug generator with root credentials.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-choosing-the-right-resource-abstraction-tableresource-vs-resource">1. Choosing the Right Resource Abstraction: TableResource vs. Resource</a></li>
+          <li><a href="#2-zero-duplication-catalog-management">2. Zero-Duplication Catalog Management</a></li>
+          <li><a href="#3-state-transitions-instead-of-raw-column-edits-action-withform">3. State Transitions Instead of Raw Column Edits (Action.withForm)</a></li>
+          <li><a href="#4-built-in-operations-panels-granular-rbac">4. Built-In Operations Panels &amp; Granular RBAC</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a class="current" href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Every real business runs on internal tooling. Five minutes after your first paying customer checks out, someone on the team needs to search orders by email, print a CSV for accounting, add a product variant, ship an order with a DHL tracking number, issue a partial goodwill refund, or check whether an outbox job failed.</p>
+        <p>Historically, engineering teams have faced an unpleasant fork in the road:</p>
+        <ol><li><strong>Hand-build custom internal pages for every table.</strong> Internal CRUD views, search filters, pagination controls, CSV exporters, and modal forms swallow 30–40% of product engineering time—and still end up half-finished because customer-facing work always wins sprint planning.</li><li><strong>Point an off-the-shelf database admin GUI directly at PostgreSQL.</strong> You get instant tables on Tuesday, and corrupted domain state by Friday: a support rep changes <code>orders.financial_status</code> from <code>&quot;paid&quot;</code> to <code>&quot;refunded&quot;</code> in a raw text input without calling <code>PaymentGateway.refund</code>, without restocking inventory, without creating a credit memo, and without recording who made the change.</li></ol>
+        <p><code>Weft.Admin</code> resolves this tension by generating a calm, high-density, zero-JS HTMX backoffice <strong>directly over your existing <code>Codec</code>s and domain store effects</strong> (<code>CatalogStore</code>, <code>OrderStore</code>), complemented by built-in operations panels for your job queue, schedules, health probes, and field-level audit trail.</p>
+        <h2 id="1-choosing-the-right-resource-abstraction-tableresource-vs-resource" style="margin-top:0;border-top:none;padding-top:0;">1. Choosing the Right Resource Abstraction: <code>TableResource</code> vs. <code>Resource</code></h2>
+        <p><code>Weft.Admin</code> intentionally offers two levels of resource binding so you never have to compromise domain boundaries for convenience:</p>
+        <table class="data-table"><thead><tr><th>Builder</th><th>Effect Footprint</th><th>Right Use Case</th></tr></thead><tbody><tr><td><strong><code>Admin.TableResource</code></strong></td><td><code>\ {Db, DbError}</code> (derived from <code>TableCodec[row]</code> + <code>Codec[form]</code>)</td><td>Pure configuration or reference tables (tax rates, redirects, feature flags, tags) where direct SQL CRUD + search + CSV export + automatic field-level diff auditing (<code>_weft_admin_audit</code>) <em>is</em> the entire domain rule.</td></tr><tr><td><strong><code>Admin.Resource</code></strong></td><td><strong><code>\ YourDomainEffects</code></strong> (e.g., <code>\ {CatalogStore}</code>, <code>\ {OrderStore}</code>)</td><td>Core domain aggregates where creation, deletion, or lifecycle transitions must flow through domain store invariants—and run unchanged in <strong>both Pure and Real</strong> E2E tests.</td></tr></tbody></table>
+        <p>In <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/AdminAndApi.flix" target="_blank" rel="noopener"><code>book/app/src/Features/AdminAndApi.flix</code></a>, both <code>productsResource()</code> and <code>ordersResource()</code> use <code>Admin.Resource</code> over <code>CatalogStore</code> and <code>OrderStore</code>. That means our entire <code>/admin/console</code> carries <strong>zero raw <code>Db</code> coupling</strong> and is verified across both pure memory and real SQLite WAL in <code>Tests.flix</code>.</p>
+        <h2 id="2-zero-duplication-catalog-management">2. Zero-Duplication Catalog Management</h2>
+        <p>Look at <code>productsResource()</code> in <code>Features/AdminAndApi.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def productsResource(): Resource[Int64, Product, ProductInput, CatalogStore] =
+    Resource.make(
+        &quot;products&quot;, &quot;Products&quot;, &quot;Product&quot;,
+        p -&gt; &quot;${p#id}&quot;, Int64.fromString,
+        (_actor, lq) -&gt; {
+            let items = CatalogStore.listActive(Types.querySearch(lq));
+            Types.makeListResult(items, Int32.toInt64(List.length(items)), Types.queryPage(lq), Types.queryPerPage(lq))
+        },
+        (_actor, pid) -&gt; CatalogStore.findById(pid)
+    )
+        |&gt; Resource.withRowTitle(p -&gt; p#title)
+        |&gt; Resource.withSearchable(true)
+        |&gt; Resource.withColumns(
+            Field.link(&quot;title&quot;, &quot;Product&quot;, p -&gt; p#title) ::
+            Field.code(&quot;slug&quot;, &quot;Slug&quot;, p -&gt; p#slug) ::
+            Field.text(&quot;price&quot;, &quot;Price&quot;, p -&gt; Domain.formatUsd(p#priceCents)) ::
+            Field.text(&quot;stock&quot;, &quot;Stock&quot;, p -&gt; &quot;${p#stock}&quot;) ::
+            Nil
+        )
+        |&gt; Resource.withForm(Domain.productInputCodec(), p -&gt; {
+            slug = p#slug, title = p#title, priceCents = p#priceCents, stock = p#stock
+        })
+        |&gt; Resource.onCreate((_actor, inp) -&gt;
+            CatalogStore.create(inp) |&gt; Result.map(p -&gt; p#id)
+        )
+        |&gt; Resource.withCsvExport</code></pre></div>
+        <p>Count what we did <em>not</em> have to write:</p>
+        <ul><li><strong>No duplicate form schema:</strong> <code>Resource.withForm(Domain.productInputCodec(), ...)</code> reuses the exact <code>Codec[ProductInput]</code> from Chapter 04. Every constraint (<code>slug</code> non-empty, <code>priceCents &gt;= 100</code>) renders labeled HTML inputs and returns inline <code>422</code> field errors automatically.</li><li><strong>No bypassed uniqueness rules:</strong> <code>Resource.onCreate</code> delegates straight to <code>CatalogStore.create(inp)</code>.</li><li><strong>Formula-injection-safe CSV export:</strong> <code>|&gt; Resource.withCsvExport</code> exposes <code>/admin/console/products/export.csv</code>, neutralizing spreadsheet formula prefixes (<code>=</code>, <code>+</code>, <code>-</code>, <code>@</code>) automatically so exported user strings can never execute macros in Excel or Google Sheets.</li><li><strong>Global <code>Cmd+K</code> search:</strong> Because <code>withSearchable(true)</code> is enabled, searching <code>&quot;Macropad&quot;</code> in <code>/admin/console/_search?q=Macropad</code> finds matching catalog items across every registered panel instantly.</li></ul>
+        <h2 id="3-state-transitions-instead-of-raw-column-edits-action-withform">3. State Transitions Instead of Raw Column Edits (<code>Action.withForm</code>)</h2>
+        <p>Now look at how <code>ordersResource()</code> handles order fulfillment. Notice we deliberately do <strong>not</strong> attach <code>Resource.onUpdate</code> to let staff hand-edit <code>total_cents</code> or type <code>&quot;shipped_ish&quot;</code> into <code>fulfillment_status</code>. An order in <code>Weft.Admin</code> is a read-only ledger view equipped with explicit, typed <strong>Domain Action Modals</strong>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def ordersResource(): Resource[Int64, Order, FulfillInput, OrderStore] = {
+    let shipAction = Action.withForm(&quot;fulfill&quot;, &quot;Ship &amp; Fulfill&quot;, Domain.fulfillCodec(), (ord, inp) -&gt;
+        match OrderStore.fulfillOrder(ord#id, inp#carrier, inp#trackingNumber) {
+            case Ok(updated) =&gt; ActionOutcome.OkMessage(&quot;Fulfilled ${updated#orderNumber} (${updated#trackingNumber})&quot;)
+            case Err(msg)    =&gt; ActionOutcome.ErrMessage(msg)
+        }
+    )
+        |&gt; Action.withTone(Tone.Primary)
+        |&gt; Action.visibleWhen(o -&gt; o#fulfillmentStatus != &quot;fulfilled&quot;);
+
+    Resource.make(
+        &quot;orders&quot;, &quot;Orders&quot;, &quot;Order&quot;,
+        o -&gt; &quot;${o#id}&quot;, Int64.fromString,
+        (_actor, lq) -&gt; {
+            let all = OrderStore.listOrders();
+            Types.makeListResult(all, Int32.toInt64(List.length(all)), Types.queryPage(lq), Types.queryPerPage(lq))
+        },
+        (_actor, oid) -&gt; OrderStore.findOrder(oid)
+    )
+        |&gt; Resource.withRowTitle(o -&gt; o#orderNumber)
+        |&gt; Resource.withColumns(
+            Field.link(&quot;orderNumber&quot;, &quot;Order&quot;, o -&gt; o#orderNumber) ::
+            Field.text(&quot;customerEmail&quot;, &quot;Customer&quot;, o -&gt; o#customerEmail) ::
+            Field.text(&quot;total&quot;, &quot;Total&quot;, o -&gt; Domain.formatUsd(o#totalCents)) ::
+            Field.code(&quot;financialStatus&quot;, &quot;Payment&quot;, o -&gt; o#financialStatus) ::
+            Field.code(&quot;fulfillmentStatus&quot;, &quot;Fulfillment&quot;, o -&gt; o#fulfillmentStatus) ::
+            Nil
+        )
+        |&gt; Resource.withRowAction(shipAction)
+        |&gt; Resource.withCsvExport
+}</code></pre></div>
+        <p>Trace what <code>Action.withForm(&quot;fulfill&quot;, &quot;Ship &amp; Fulfill&quot;, Domain.fulfillCodec(), ...)</code> gives operators and engineers:</p>
+        <ol><li><strong>Context-sensitive visibility (<code>Action.visibleWhen</code>):</strong> On an unfulfilled order (<code>/admin/console/orders/1</code>), the primary <strong>Ship &amp; Fulfill</strong> button appears in the header. Once fulfilled, the button disappears automatically—while the underlying <code>OrderStore.fulfillOrder</code> <em>still</em> enforces the server-side invariant if someone replays the <code>POST</code> URL.</li><li><strong>Codec-validated modal UI:</strong> Clicking <strong>Ship &amp; Fulfill</strong> opens <code>/admin/console/orders/1/actions/fulfill</code> with inputs derived from <code>Domain.fulfillCodec()</code> (<code>carrier</code> and <code>trackingNumber</code>), returning HTTP <code>422</code> with inline field errors if either box is submitted blank.</li><li><strong>Shared business logic:</strong> Submitting valid tracking data calls <code>OrderStore.fulfillOrder</code>—the exact same domain effect operation our REST API will call in Chapter 12.</li></ol>
+        <aside class="aside-box aside-design"><span class="aside-label">Design Note</span><p><strong>Advanced <code>Weft.Admin</code> Capabilities in <code>examples/ecommerce</code></strong> Open <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/src/Features/Admin/AdminConsole.flix" target="_blank" rel="noopener"><code>examples/ecommerce/src/Features/Admin/AdminConsole.flix</code></a> to see how <code>Weft.Admin</code> scales to complex relational graphs: - <strong>HTMX Inline Sub-Tables (<code>Inline.hasMany</code>):</strong> Manage <code>ProductVariant</code> rows inline directly inside <code>/admin/console/products/:id</code> via zero-reload HTMX swaps (<code>/admin/console/products/1/inlines/variants</code>). - <strong>Live Facet Counts (<code>Filter.select</code> + <code>Types.withFacetCounts</code>):</strong> One-click status pills (<code>paid (42)</code>, <code>partially_refunded (3)</code>, <code>unfulfilled (7)</code>). - <strong>Cascade Impact Previews (<code>Resource.withImpactPreview</code>):</strong> Warns operators how many dependent products belong to a category before allowing deletion. - <strong>Foreign-Key Autocomplete (<code>Resource.withLookup</code> + <code>Field.fkLookup</code>):</strong> Replaces 10,000-option <code>&lt;select&gt;</code> dropdowns with debounced HTMX search pickers.</p></aside>
+        <h2 id="4-built-in-operations-panels-granular-rbac">4. Built-In Operations Panels &amp; Granular RBAC</h2>
+        <p>Mounting our resources alongside live operational visibility takes ten lines:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def adminRoutes(): Router[{Req, HttpError, Session, Random, Clock, JobStore, CatalogStore, OrderStore, UserStore}] = {
+    let site = Admin.make(&quot;Weft Desk Console&quot;)
+        |&gt; Admin.withBasePath(&quot;/admin/console&quot;)
+        |&gt; Admin.withHomeLink(&quot;Storefront&quot;, &quot;/&quot;)
+        |&gt; Admin.register(&quot;Catalog&quot;, Admin.panel(productsResource()))
+        |&gt; Admin.register(&quot;Commerce&quot;, Admin.panel(ordersResource()))
+        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobsPanel());
+
+    Router.empty()
+        |&gt; Router.get(&quot;/admin/products/new&quot;, Catalog.newProductPage)
+        |&gt; Router.post(&quot;/admin/products&quot;, Catalog.createProductSubmit)
+        |&gt; Router.merge(Admin.toRouter(site))
+        |&gt; Router.withMiddleware(Auth.guardRole(&quot;admin&quot;))
+        |&gt; Router.withMiddleware(Auth.sessionOrRedirect(&quot;/login&quot;, Accounts.loadPrincipal))
+}</code></pre></div>
+        <p>Look at the effect row of <code>adminRoutes()</code>:</p>
+        <ul><li>Because we registered <code>Ops.jobsPanel()</code>, the compiler automatically added <strong><code>JobStore</code> and <code>Clock</code></strong> to <code>adminRoutes()</code>&#x27;s signature—reminding <code>Main.flix</code> and <code>Tests.flix</code> to wire <code>JobStore</code>. (You can likewise register <code>Ops.schedulesPanel()</code>, <code>Ops.healthPanel(readiness)</code>, and <code>Ops.auditPanel()</code>.)</li><li>Outer <code>Auth.sessionOrRedirect</code> + <code>Auth.guardRole(&quot;admin&quot;)</code> lock every console route behind authenticated admin sessions, while per-resource <code>Resource.requirePermission</code> lets larger teams restrict <code>catalog_manager</code> staff from opening <code>orders</code> (<code>403 Forbidden</code>, verified in <code>examples/ecommerce</code> behavior <code>13.08</code>).</li></ul>
+        <p>We now have two human interfaces—the storefront and the operator console—talking to <code>CatalogStore</code> and <code>OrderStore</code>. In Chapter 12, we add a third interface for machines: a stateless JWT REST API whose OpenAPI 3.1 docs and property-based fuzz tests derive automatically from the codecs we already wrote.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="10-outbox-workers-and-cron.html">
+            <small>← Previous · Chapter 10</small>
+            <span>The Dual-Write Fallacy &amp; the Transactional Outbox</span>
+          </a>
+          <a id="book-next" class="pager-next" href="12-typed-apis-and-contract-fuzzing.html">
+            <small>Next · Chapter 12 →</small>
+            <span>Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

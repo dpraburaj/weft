@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>01 · One Truth, Small Effects, Real Tests | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Why software systems decay through duplicated representations, why mocked tests and slow container suites are two halves of the same compromise, and how algebraic effects + virtual threads change the design space.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part 0 · Foundations · Chapter 01 of 14</span>
+        <span class="book-read-time">· ~10 min read</span>
+      </div>
+      <h1>One Truth, Small Effects, Real Tests</h1>
+      <p class="lead" style="margin-bottom:0">Why software systems decay through duplicated representations, why mocked tests and slow container suites are two halves of the same compromise, and how algebraic effects + virtual threads change the design space.</p>
+      <blockquote class="book-epigraph">Simplicity is not the absence of capability. It is the absence of redundant representations of the same fact.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-ambient-authority-why-mainstream-codebases-drift-toward-mocks">1. Ambient Authority: Why Mainstream Codebases Drift Toward Mocks</a></li>
+          <li><a href="#2-pragmatic-subtraction-collapsing-seven-artifacts-into-three">2. Pragmatic Subtraction: Collapsing Seven Artifacts into Three</a></li>
+          <li><a href="#3-dissolving-the-speed-vs-fidelity-testing-dilemma">3. Dissolving the Speed-vs-Fidelity Testing Dilemma</a></li>
+          <li><a href="#4-how-this-book-works-two-real-codebases-one-arc">4. How This Book Works: Two Real Codebases, One Arc</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a class="current" href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Trace the life of a single four-field concept—say, a product with a URL slug, a title, a price in cents, and an inventory count—through a mature production web codebase.</p>
+        <p>Before a customer ever sees that product on a page, an engineer usually writes it down seven times:</p>
+        <ol><li><strong>In a database migration</strong>, as <code>CREATE TABLE products (...)</code> with column types and <code>NOT NULL</code> constraints.</li><li><strong>In an ORM entity or row mapper</strong>, repeating every column name and nullability rule in host-language annotations.</li><li><strong>In a JSON request DTO</strong>, adding deserialization tags and validation rules for API callers.</li><li><strong>In an HTML form handler</strong>, parsing string inputs and assembling per-field error messages when a staff member leaves a box blank.</li><li><strong>In an OpenAPI specification</strong>, maintaining YAML schemas so client teams know what the endpoint accepts and returns.</li><li><strong>In mock-based unit tests</strong>, configuring stubbed repositories to return canned objects when <code>productRepo.save(...)</code> is called with expected arguments.</li><li><strong>In product and QA documentation</strong>—a Confluence page, a ticket checklist, or a Gherkin <code>.feature</code> file describing what a merchant or shopper is supposed to experience.</li></ol>
+        <p>None of these seven artifacts were invented by careless engineers. Each one was introduced to solve a real problem. Yet the moment a domain concept lives in $N$ separate representations, you pay an $\mathcal{O}(N^2)$ <strong>synchronization tax</strong>. Rename <code>price</code> to <code>price_cents</code> or tighten a minimum-price rule from zero to one dollar, and six other descriptions silently begin to drift.</p>
+        <p>Worst of all, the seams <em>between</em> those seven descriptions are exactly where production outages hide:</p>
+        <ul><li>The ORM entity expects a <code>BOOLEAN</code>, while an older SQLite migration created a nullable <code>TEXT</code> column.</li><li>The HTML form enforces a minimum price of <code>100</code> cents, while the JSON API accepts <code>-500</code>.</li><li>The mocked unit tests pass in twelve milliseconds because the mock happily returns <code>Ok(order)</code>, unaware that in real SQL a declined credit card leaves ten units of deducted inventory stranded in a committed row.</li><li>The product specification says uninitialized stores lock <code>/setup</code> after the founder creates an account, while the route table quietly still accepts <code>POST /setup</code> from anyone who knows the URL.</li></ul>
+        <p>This book is about building web software without that synchronization tax. We will use <strong>Flix</strong>—a functional and imperative programming language on the JVM with first-class <strong>algebraic effects</strong>—and <strong>Weft</strong>, a web framework built around two modern runtime realities: <strong>compile-time effect rows</strong> and <strong>JDK 21 virtual threads</strong>.</p>
+        <p>Even if your day job stays in Rust, Go, Kotlin, TypeScript, or Elixir, the architectural ideas in these fourteen chapters transfer directly. What Flix gives us is a type checker strict enough to turn good architectural intentions into mechanical guarantees.</p>
+        <h2 id="1-ambient-authority-why-mainstream-codebases-drift-toward-mocks" style="margin-top:0;border-top:none;padding-top:0;">1. Ambient Authority: Why Mainstream Codebases Drift Toward Mocks</h2>
+        <p>Why do conventional web stacks require dependency-injection containers, reflection proxies, and elaborate mocking libraries in the first place?</p>
+        <p>The root cause is <strong>ambient authority over side effects</strong>. In Java, Go, Python, TypeScript, C#, and Rust, any ordinary function may read the system clock, generate random bytes, open a TCP socket, read environment variables, or query a global connection pool without declaring that fact in its type signature. Take a seemingly innocent function signature:</p>
+        <div class="code-card"><div class="code-bar"><span>Architecture / Layout</span></div><pre><code>computeTotals(cart: Cart, promoCode: String) -&gt; PricingSummary</code></pre></div>
+        <p>In almost every mainstream language, that signature makes a promise about <em>data</em> (<code>Cart</code> and <code>String</code> go in; <code>PricingSummary</code> comes out) and makes <strong>zero promises about behavior</strong>. Six months into a deadline crunch, nothing in the compiler stops a well-meaning developer from querying a promotional feature flag over HTTP or logging an analytics event inside <code>computeTotals</code>. Once one hidden side effect slips in, every caller of <code>computeTotals</code> transitively inherits a network or database dependency. Soon, testing a ten-line discount rule requires booting a test container or wiring three layers of mock interfaces.</p>
+        <h3>The Async Coloring Tax</h3>
+        <p>Ambient I/O creates a second tax in high-concurrency servers. Because traditional OS threads consume ~1 MB of stack memory and block expensive kernel resources while waiting on sockets, languages without lightweight runtime fibers split the world into two incompatible colors of functions: synchronous (<code>T</code>) and asynchronous (<code>Promise&lt;T&gt;</code>, <code>Future&lt;Output = T&gt;</code>, <code>suspend</code>). One database read deep in a helper forces <code>async</code> and <code>await</code> up through thirty call sites, duplicating standard library combinators and complicating transaction boundaries.</p>
+        <h3>Changing Both Axes at Once</h3>
+        <p>Flix and JDK 21 remove both taxes simultaneously:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 616 496" width="616" height="496" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><rect x="28" y="18" width="252" height="460" rx="8" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-dasharray="5,4" stroke-width="1.2" /><text x="42" y="40" font-size="11" font-weight="700" fill="var(--text-muted)">AMBIENT IO + COLORED ASYNC</text><rect x="336" y="18" width="252" height="460" rx="8" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-dasharray="5,4" stroke-width="1.2" /><text x="350" y="40" font-size="11" font-weight="700" fill="var(--text-muted)">ALGEBRAIC EFFECTS + VIRTUAL THREADS</text><path d="M 154.0 108.0 C 154.0 120.0, 154.0 120.0, 154.0 132.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 154.0 108.0 C 154.0 162.0, 154.0 162.0, 154.0 216.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 154.0 192.0 C 154.0 246.0, 154.0 246.0, 154.0 300.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 462.0 108.0 C 462.0 120.0, 462.0 120.0, 462.0 132.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 462.0 276.0 C 462.0 288.0, 462.0 288.0, 462.0 300.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 462.0 192.0 C 462.0 288.0, 462.0 288.0, 462.0 384.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="46.0" y="54.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="154.0" y="77.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Unrestricted Side Effects in</text><text x="154.0" y="93.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Any Function</text><rect x="46.0" y="138.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="154.0" y="161.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Runtime DI Graphs &amp;</text><text x="154.0" y="177.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Reflection Mocks</text><rect x="46.0" y="222.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="154.0" y="245.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">async / await Function</text><text x="154.0" y="261.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Coloring</text><rect x="46.0" y="306.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="154.0" y="329.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Fast Fake Unit Tests OR Slow</text><text x="154.0" y="345.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Container Suites</text><rect x="354.0" y="54.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="462.0" y="77.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Capabilities Tracked in</text><text x="462.0" y="93.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Effect Rows</text><rect x="354.0" y="138.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="462.0" y="161.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Compile-Time Handler</text><text x="462.0" y="177.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Composition</text><rect x="354.0" y="222.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="462.0" y="245.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">JDK 21 Virtual Threads on</text><text x="462.0" y="261.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Undertow</text><rect x="354.0" y="306.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="462.0" y="329.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Direct-Style Code Without</text><text x="462.0" y="345.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Blocking OS Threads</text><rect x="354.0" y="390.0" width="216" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="462.0" y="413.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Identical HTTP Suite Runs</text><text x="462.0" y="429.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Pure (&lt;5ms) &amp; Real SQL</text></svg></div></figure>
+        <ol><li><strong>Direct-style concurrency via JDK 21 virtual threads.</strong> Every HTTP request arriving at Weft&#x27;s Undertow server executes on its own lightweight virtual thread. When a JDBC query or outbound HTTP call waits on network bytes, the JVM parks the virtual thread in a few hundred bytes of heap and frees the carrier OS thread automatically. You write ordinary, sequential functions—<code>let user = UserStore.findById(id)</code>—with high throughput and no <code>async</code>/<code>await</code> ceremony.</li><li><strong>Capabilities instead of ambient <code>IO</code>.</strong> In Flix, a function with no effect annotation (<code>def computeTotals(...): PricingSummary</code>) is <strong>mathematically pure</strong>. The compiler forbids it from reading the clock, generating random numbers, or touching a database. If a function needs capabilities, it names them explicitly after a backslash:</li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def placeCheckoutHandler(): Response \ {Req, HttpError, Session, CatalogStore, OrderStore}</code></pre></div>
+        <p>Read that signature as an architectural contract verified on every compile. <code>placeCheckoutHandler</code> can inspect the incoming HTTP request (<code>Req</code>), short-circuit with an HTTP error (<code>HttpError</code>), read or clear session keys (<code>Session</code>), look up products (<code>CatalogStore</code>), and place an order (<code>OrderStore</code>). It <strong>cannot</strong> touch raw SQL (<code>Db</code>), send emails directly (<code>Mailer</code>), open raw files (<code>IO</code>), or bypass <code>OrderStore</code> to talk to Stripe.</p>
+        <aside class="aside-box aside-design"><span class="aside-label">Design Note</span><p><strong>Effects Are Not Monads in Disguise</strong> If you have seen Haskell&#x27;s monad transformers (<code>ReaderT Env (ExceptT AppErr (StateT s IO)) a</code>), algebraic effects solve the same problem without the rigid layer cake. Effect rows in Flix are <strong>unordered sets</strong> (<code>{Req, Session, CatalogStore}</code> equals <code>{CatalogStore, Req, Session}</code>). Two functions that use overlapping subsets of effects compose directly by ordinary function call; the compiler simply takes the set union of their effects.</p></aside>
+        <h2 id="2-pragmatic-subtraction-collapsing-seven-artifacts-into-three">2. Pragmatic Subtraction: Collapsing Seven Artifacts into Three</h2>
+        <p>Once capabilities are explicit values and types, we can apply a ruthless design heuristic across the entire web stack:</p>
+        <p><strong>Whenever two artifacts in your repository describe the same boundary, delete one and derive it mechanically from the other.</strong></p>
+        <p>Look back at our seven product representations from the opening page. In a Weft application, four of them disappear completely, leaving three executable sources of truth:</p>
+        <table class="data-table"><thead><tr><th>Boundary</th><th>Redundant Artifacts Deleted</th><th>Single Executable Truth in Weft</th></tr></thead><tbody><tr><td><strong>1. Wire &amp; Form Contracts</strong></td><td>Separate JSON DTOs, form parsers, hand-edited OpenAPI YAML, and manual fuzz inputs</td><td><strong><code>Weft.Codec[a]</code></strong> + <strong><code>Weft.Endpoint[req, res]</code></strong> — one value decodes JSON, decodes/encodes HTML forms, renders <code>FormView</code> inputs with inline <code>422</code> errors, emits OpenAPI 3.1 (<code>/_docs/swagger</code>), and synthesizes valid/invalid <code>ContractFuzz</code> payloads.</td></tr><tr><td><strong>2. Relational Schema</strong></td><td>Separate ORM models, hand-written column mappers, dialect forks, and ad-hoc schema checks</td><td><strong><code>Weft.Sql.TableCodec[row]</code></strong> — one value drives typed <code>Weft.Sql.*</code> queries, generates portable SQLite and PostgreSQL migrations, powers <code>Weft.Admin</code> panels, and verifies two-way live database parity (<code>DbTest.assertSchemaStrict</code>).</td></tr><tr><td><strong>3. Product Specification</strong></td><td>Separate Gherkin DSLs, outdated QA spreadsheets, and mocked controller tests</td><td><strong><code>Weft.BehaviorRunner</code></strong> — standard <code>@Test</code> HTTP journeys run against pure and real backends and publish an interactive specification portal (<code>/_behaviors</code>), PR-diffable Markdown (<code>/_behaviors/spec.md</code>), and JSON reports.</td></tr></tbody></table>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>Why Not Collapse <code>Codec</code> and <code>TableCodec</code> into One Mega-Model?</strong> Frameworks like Rails ActiveRecord or exposed ORM entities try to collapse wire contracts and database rows into a single class. Experience teaches that <em>that</em> subtraction goes one step too far: your public JSON/form contract (<code>ProductInput</code>) and your internal persistence row (<code>Product</code> with <code>id</code>, <code>active</code>, audit timestamps, or internal cost columns) evolve on different schedules. Exposing storage rows directly on the wire causes mass-assignment vulnerabilities and breaks API clients whenever you refactor a table. Keeping <strong>wire codecs</strong> (<code>Codec</code>) and <strong>storage codecs</strong> (<code>TableCodec</code>) distinct—while making each the <em>sole</em> authority for its own boundary—is the clean cut.</p></aside>
+        <h2 id="3-dissolving-the-speed-vs-fidelity-testing-dilemma">3. Dissolving the Speed-vs-Fidelity Testing Dilemma</h2>
+        <p>Every engineering team eventually confronts the testing triangle:</p>
+        <ul><li><strong>Mocked unit tests</strong> are fast (milliseconds) and deterministic, so developers run them constantly. Unfortunately, mocks encode <em>your assumptions</em> about how collaborators behave. If your mock <code>OrderRepo</code> doesn&#x27;t enforce a <code>UNIQUE</code> index on <code>order_number</code>, or your mock <code>Session</code> doesn&#x27;t rotate its CSRF token on login, your unit tests pass while production breaks.</li><li><strong>Real-infrastructure end-to-end tests</strong> test the true seams—routing, middleware order, cookie signing, CSRF headers, SQL migrations, transactions, and HTML escaping. Traditionally, they require booting HTTP servers, Docker containers, and table-truncation scripts, slowing a 150-test suite to several minutes. Once a suite crosses thirty seconds, engineers stop running it before every commit.</li></ul>
+        <p>Algebraic effects dissolve that dilemma because <strong>an entire Weft web application (<code>App[AppEffects]</code>) is a pure value of type <code>Request -&gt; Response \ AppEffects</code></strong>.</p>
+        <p>There is no hidden singleton state, no port binding inside <code>DeskApp.build</code>, and no <code>IO</code> effect anywhere in your routes or middlewares. That gives you two complementary execution modes for the <strong>exact same multi-request HTTP test</strong>:</p>
+        <ol><li><strong>Pure In-Memory Mode (<code>E2E_MODE=pure</code>):</strong> We peel off domain effects (<code>Catalog.runPure</code>, <code>Checkout.runPure</code>) with region-scoped in-memory <code>Ref</code>s and peel off web infrastructure (<code>SessionStore</code>, <code>RateLimiter</code>, <code>Metrics</code>, <code>Tracing</code>, <code>Random</code>, <code>Clock</code>) in a single call to <code>TestEffects.runWebInfra</code>. The entire HTTP router, cookie signer, CSRF middleware, form decoder, and HTML renderer run in memory in <strong>fractions of a millisecond per request</strong>.</li><li><strong>Real Database Mode (<code>E2E_MODE=real</code>):</strong> We peel off the exact same <code>App[AppEffects]</code> against a real SQLite WAL pool (<code>DbTest.withTempWalDb</code>) or a real PostgreSQL connection wrapped in a nested-savepoint rollback session (<code>DbTest.withPostgresRollbackSession</code>). Every migration, foreign key, unique index, and transaction rollback executes against the real database engine—and cleans up in <strong>under two milliseconds</strong>.</li></ol>
+        <p>In <strong>Weft Desk</strong> (<a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a>), our entire nine-test suite—running every user journey across <em>both</em> Pure and Real SQLite WAL backends, verifying strict two-way schema parity, draining the transactional outbox, and generatively fuzzing every REST endpoint—completes in <strong>~0.8 seconds</strong>. In <strong>Weft Electronics</strong> (<a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a>), 150 tests (139 living behaviors) execute against live PostgreSQL across 58 tables in <strong>~6.7 seconds</strong>.</p>
+        <h2 id="4-how-this-book-works-two-real-codebases-one-arc">4. How This Book Works: Two Real Codebases, One Arc</h2>
+        <p>Ideas in software architecture only prove their worth against stateful, messy details: partial form failures, CSRF token rotation across login redirects, concurrent stock depletion, declined credit cards mid-transaction, tampered webhook signatures, dual-write race conditions, and zero-downtime process draining.</p>
+        <p>Throughout Chapters 03 to 14, we follow two real, compiled codebases in this repository:</p>
+        <ul><li><strong>Primary Spine — <em>Weft Desk</em> (<a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a>):</strong> A ~1,100-line multi-slice hardware storefront and backoffice built specifically for this book. It is small enough to read cover-to-cover in an afternoon, yet complete enough to run a self-locking <code>/setup</code> wizard, HTMX catalog filtering, inline <code>422</code> form validation, volume + coupon pricing, atomic checkout with idempotency and declined-card rollbacks, HMAC-verified webhooks, a transactional outbox worker, a <code>Weft.Admin</code> console, a JWT REST API with Swagger UI, and a five-phase Living Behavior specification. Every code anchor in <code>book/app/</code> is compiled and tested in CI on every commit.</li><li><strong>Scale Reference — <em>Weft Electronics</em> (<a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a>):</strong> When a chapter introduces a pattern in miniature—such as <code>PaymentGateway</code>, <code>Weft.Admin</code> action modals, router grouping, or living behavior organisation—we also inspect how that exact pattern scales to 58 PostgreSQL tables, five payment drivers (<code>Stripe</code>, <code>Razorpay</code>, <code>Generic HTTP</code>, <code>Manual</code>, <code>Sandbox</code>), and 139 living behaviors (<code>01.01</code> through <code>14.13</code>).</li></ul>
+        <h3>What We Subtracted</h3>
+        <ul><li><strong>Ambient <code>IO</code></strong> in domain and HTTP handlers, replaced by explicit capability sets.</li><li><strong><code>async</code>/<code>await</code> coloring</strong>, replaced by direct-style functions running on JDK 21 virtual threads.</li><li><strong>Duplicate wire, schema, and specification artifacts</strong>, replaced by <code>Codec</code>, <code>TableCodec</code>, and <code>BehaviorRunner</code>.</li></ul>
+        <p>Before we design our first vertical slice in Chapter 03, Chapter 02 will give you complete fluency in the six Flix language constructs that make all of this tick.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="index.html">
+            <small>← Book Overview</small>
+            <span>Table of Contents</span>
+          </a>
+          <a id="book-next" class="pager-next" href="02-just-enough-flix.html">
+            <small>Next · Chapter 02 →</small>
+            <span>Just Enough Flix for Systems &amp; Web Engineers</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

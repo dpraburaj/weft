@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Serving stateless Bearer-JWT APIs over the same domain effects as HTML, deriving Swagger UI without YAML drift, and property-testing codecs and endpoints with ContractFuzz.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part III · Async Work, Backoffice &amp; Contracts · Chapter 12 of 14</span>
+        <span class="book-read-time">· ~7 min read</span>
+      </div>
+      <h1>Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</h1>
+      <p class="lead" style="margin-bottom:0">Serving stateless Bearer-JWT APIs over the same domain effects as HTML, deriving Swagger UI without YAML drift, and property-testing codecs and endpoints with ContractFuzz.</p>
+      <blockquote class="book-epigraph">Documentation that is not in the execution path will eventually lie; example tests only check the inputs you remembered to fear.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-declaring-endpoint-contracts-over-existing-codecs">1. Declaring Endpoint Contracts Over Existing Codecs</a></li>
+          <li><a href="#2-stateless-jwt-middleware-multi-protocol-reuse">2. Stateless JWT Middleware &amp; Multi-Protocol Reuse</a></li>
+          <li><a href="#3-property-based-verification-with-weft-contractfuzz">3. Property-Based Verification with Weft.ContractFuzz</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a class="current" href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>When teams add a REST API alongside a web application, two forms of rot usually set in within a quarter.</p>
+        <p>First, <strong>documentation drift</strong>: someone maintains an <code>openapi.yaml</code> file by hand (or decorates controllers with stringly typed Swagger comments that the compiler never checks against actual response encoders). Second, <strong>happy-path blindness</strong>: engineers write three integration tests with polite JSON inputs (<code>{&quot;priceCents&quot;: 4500}</code>), never testing what happens when a client sends <code>{&quot;priceCents&quot;: -1}</code>, <code>{&quot;priceCents&quot;: &quot;forty-five&quot;}</code>, <code>{&quot;slug&quot;: &quot;&quot;}</code>, a truncated JSON string, or a request missing its <code>Authorization: Bearer</code> header. One unexpected shape triggers an unhandled <code>500</code> page in the middle of the night.</p>
+        <p>In Weft, an API specification is <strong>not</strong> a passive document sitting beside your router. An <strong><code>Endpoint[req, res]</code></strong> is an executable value constructed from your <code>Codec</code>s. Mounting it onto a <code>Router</code> makes one declaration do three jobs simultaneously:</p>
+        <ol><li><strong>Drive runtime parsing, validation (<code>422</code>), and serialization</strong>—your handler receives an already-decoded <code>req</code> value and returns <code>res</code> directly.</li><li><strong>Emit live OpenAPI 3.1 JSON (<code>/_docs/openapi.json</code>) and Swagger UI (<code>/_docs/swagger</code>)</strong> guaranteed to match the wire types.</li><li><strong>Feed <code>Weft.ContractFuzz</code></strong>—a deterministic property-based fuzzer that tests codec round-trip laws, auth guards, malformed payloads, constraint boundaries, and response schema conformance in pure memory in milliseconds.</li></ol>
+        <h2 id="1-declaring-endpoint-contracts-over-existing-codecs" style="margin-top:0;border-top:none;padding-top:0;">1. Declaring <code>Endpoint</code> Contracts Over Existing <code>Codec</code>s</h2>
+        <p>Open <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/AdminAndApi.flix" target="_blank" rel="noopener"><code>book/app/src/Features/AdminAndApi.flix</code></a>. Notice that <strong>every single payload <code>Codec</code> already exists</strong> in <code>Shared.Domain</code> (<code>tokenRequestCodec</code>, <code>tokenResponseCodec</code>, <code>productInputCodec</code>, <code>productCodec</code>, <code>fulfillCodec</code>):</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def issueTokenEp(): Endpoint[TokenRequest, TokenResponse] =
+    Endpoint.post(&quot;/api/auth/token&quot;)
+        |&gt; Endpoint.summary(&quot;Mint an HS256 Admin API Bearer JWT&quot;)
+        |&gt; Endpoint.tag(&quot;Auth&quot;)
+        |&gt; Endpoint.jsonBody(Domain.tokenRequestCodec())
+        |&gt; Endpoint.jsonResponse(Status.ok(), Domain.tokenResponseCodec())
+        |&gt; Endpoint.errorResponse(Status.unauthorized(), &quot;Invalid admin credentials&quot;)
+
+pub def listProductsEp(): Endpoint[Unit, List[Product]] =
+    Endpoint.get(&quot;/api/admin/products&quot;)
+        |&gt; Endpoint.summary(&quot;List active catalog products&quot;)
+        |&gt; Endpoint.tag(&quot;Catalog&quot;)
+        |&gt; Endpoint.bearerAuth
+        |&gt; Endpoint.jsonResponse(Status.ok(), Codec.list(Domain.productCodec()) |&gt; Codec.withName(&quot;ProductList&quot;))
+
+pub def createProductEp(): Endpoint[ProductInput, Product] =
+    Endpoint.post(&quot;/api/admin/products&quot;)
+        |&gt; Endpoint.summary(&quot;Publish a new catalog product&quot;)
+        |&gt; Endpoint.tag(&quot;Catalog&quot;)
+        |&gt; Endpoint.bearerAuth
+        |&gt; Endpoint.jsonBody(Domain.productInputCodec())
+        |&gt; Endpoint.jsonResponse(Status.created(), Domain.productCodec())
+        |&gt; Endpoint.errorResponse(Status.conflict(), &quot;Duplicate product slug&quot;)
+
+pub def fulfillOrderEp(): Endpoint[FulfillInput, Json] =
+    Endpoint.post(&quot;/api/admin/orders/:id/fulfill&quot;)
+        |&gt; Endpoint.summary(&quot;Fulfill an order with carrier tracking&quot;)
+        |&gt; Endpoint.tag(&quot;Orders&quot;)
+        |&gt; Endpoint.bearerAuth
+        |&gt; Endpoint.pathParam(&quot;id&quot;, OpenApi.int64Schema(), &quot;Order ID&quot;)
+        |&gt; Endpoint.jsonBody(Domain.fulfillCodec())
+        |&gt; Endpoint.jsonResponse(Status.ok(), Codec.json() |&gt; Codec.withName(&quot;FulfillReceipt&quot;))
+        |&gt; Endpoint.errorResponse(Status.notFound(), &quot;Order not found&quot;)
+        |&gt; Endpoint.errorResponse(Status.conflict(), &quot;Order already fulfilled&quot;)</code></pre></div>
+        <p>Look closely at <code>Endpoint.bearerAuth</code> on the three <code>/api/admin/*</code> endpoints. That call is <strong>not</strong> decorative documentation. It simultaneously:</p>
+        <ul><li>Emits <code>security: [{&quot;bearerAuth&quot;: []}]</code> in the generated OpenAPI 3.1 document so Swagger UI attaches <code>Authorization: Bearer &lt;jwt&gt;</code> headers interactively.</li><li>Instructs <code>ContractFuzz.assertContracts</code> that an unauthenticated request to this endpoint <strong>must</strong> be rejected with <code>401 Unauthorized</code> or <code>403 Forbidden</code>—turning a forgotten JWT middleware into an immediate test failure.</li></ul>
+        <h2 id="2-stateless-jwt-middleware-multi-protocol-reuse">2. Stateless JWT Middleware &amp; Multi-Protocol Reuse</h2>
+        <p>Now look at how <code>apiRoutes(jwtSecret)</code> implements those four contracts over <code>UserStore</code>, <code>CatalogStore</code>, and <code>OrderStore</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def apiRoutes(jwtSecret: String): Router[{Req, Clock, CatalogStore, OrderStore, UserStore}] = {
+    let jwtVal = Jwt.defaultValidation() |&gt; Jwt.withExpectedIssuer(&quot;weft-desk&quot;);
+
+    let tokenRouter: Router[{Req, Clock, UserStore}] =
+        Router.empty()
+            |&gt; Router.implement(issueTokenEp(), inp -&gt;
+                match UserStore.findByEmail(inp#email) {
+                    case Some(u) if u#role == &quot;admin&quot; and Crypto.verifyPassword(inp#password, u#passwordHash) =&gt;
+                        let tok = mintAdminJwt(jwtSecret, Clock.now(), u#id, u#email);
+                        { token = tok, tokenType = &quot;Bearer&quot;, expiresIn = 86400i64 }
+                    case _ =&gt;
+                        HttpError.unauthorized(&quot;Invalid admin credentials&quot;)
+                }
+            )
+            |&gt; Router.withMiddleware(Middleware.routeValidationErrorJson)
+            |&gt; Router.withMiddleware(Middleware.routeErrorJson);
+
+    let protectedBase =
+        Router.empty()
+            |&gt; Router.implement(listProductsEp(), _ -&gt; CatalogStore.listActive(&quot;&quot;))
+            |&gt; Router.implement(createProductEp(), inp -&gt;
+                match CatalogStore.create(inp) {
+                    case Ok(p)    =&gt; p
+                    case Err(msg) =&gt; HttpError.conflict(msg)
+                }
+            )
+            |&gt; Router.implement(fulfillOrderEp(), inp -&gt; {
+                let oid = Req.requireInt64Param(&quot;id&quot;);
+                match OrderStore.fulfillOrder(oid, inp#carrier, inp#trackingNumber) {
+                    case Ok(ord) =&gt;
+                        JObject(Map#{
+                            &quot;orderId&quot;           =&gt; ToJson.toJson(ord#id),
+                            &quot;orderNumber&quot;       =&gt; JString(ord#orderNumber),
+                            &quot;fulfillmentStatus&quot; =&gt; JString(ord#fulfillmentStatus),
+                            &quot;trackingNumber&quot;    =&gt; JString(ord#trackingNumber)
+                        })
+                    case Err(msg) =&gt;
+                        if (String.contains({substr = &quot;not found&quot;}, msg)) HttpError.notFound(msg)
+                        else HttpError.conflict(msg)
+                }
+            });
+
+    let protectedApi: Router[{Req, Clock, CatalogStore, OrderStore}] =
+        protectedBase
+            |&gt; Router.withMiddleware(Auth.guardRole(&quot;admin&quot;))
+            |&gt; Router.withMiddleware(Jwt.hs256Auth(jwtSecret, jwtVal, Jwt.toPrincipal))
+            |&gt; Router.withMiddleware(Middleware.routeValidationErrorJson)
+            |&gt; Router.withMiddleware(Middleware.routeErrorJson);
+
+    Router.empty()
+        |&gt; Router.merge(tokenRouter)
+        |&gt; Router.merge(protectedApi)
+}</code></pre></div>
+        <p>Pause and admire how <code>Router.implement</code> and the four route middlewares compose:</p>
+        <ol><li><strong>Zero manual JSON decoding:</strong> Inside <code>Router.implement(createProductEp(), inp -&gt; ...)</code>, Weft parses the raw request body as JSON (raising <code>400 Bad Request</code> on broken syntax), runs <code>Domain.productInputCodec()</code> (raising <code>ValidationError</code> on invalid fields), invokes your lambda with a typed <code>ProductInput</code>, and serializes the returned <code>Product</code> with HTTP <code>201 Created</code> (<code>Endpoint.jsonResponse(Status.created(), ...)</code>).</li><li><strong>Scoped JSON error boundaries:</strong> Wrapping <code>protectedApi</code> with <code>Middleware.routeValidationErrorJson</code> and <code>Middleware.routeErrorJson</code> discharges <code>ValidationError</code> (into structured <code>422</code> field error JSON) and <code>HttpError</code> (into structured error JSON) <em>right at the API router boundary</em>—so API clients always receive JSON even if they forget to send <code>Accept: application/json</code>.</li><li><strong>Time-checked JWT verification (<code>\ Clock</code>):</strong> Notice <code>Jwt.hs256Auth</code> adds <code>Clock</code> to <code>protectedApi</code>. Why? Because verifying a JWT&#x27;s <code>exp</code> and <code>nbf</code> claims depends on the current epoch time. Making that clock read explicit via <code>Clock</code> means your pure unit tests control token expiration deterministically without waiting 24 hours.</li><li><strong>Live Swagger UI in one line:</strong> Passing <code>|&gt; BehaviorUi.withRouter(AdminAndApi.apiRoutes(&quot;docs-schema-only&quot;))</code> in <code>DeskApp.behaviorPortal()</code> extracts every <code>EndpointMeta</code> from the router and serves <code>/_docs/openapi.json</code> and <code>/_docs/swagger</code> automatically.</li></ol>
+        <h2 id="3-property-based-verification-with-weft-contractfuzz">3. Property-Based Verification with <code>Weft.ContractFuzz</code></h2>
+        <p>Example-based E2E tests (<code>test0501</code>) prove that a valid admin token fulfills order <code>#2</code> and returns <code>409 Conflict</code> on a duplicate fulfillment attempt. Now let&#x27;s prove <strong>universal properties</strong> across all codecs and endpoints using <code>Weft.ContractFuzz</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/test/Tests.flix" target="_blank" rel="noopener"><code>book/app/test/Tests.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">@Test
+pub def testCodecLawsAndApiContractFuzzing(): Unit \ Assert = {
+    ContractFuzz.assertCodecLawful(42i64, 25, Domain.productInputCodec());
+    ContractFuzz.assertCodecLawful(43i64, 25, Domain.fulfillCodec());
+
+    let apiRouter = AdminAndApi.apiRoutes(testSecret());
+    let app = DeskApp.build(testSecret(), 1000);
+    let jwt = AdminAndApi.mintAdminJwt(testSecret(), fixedNowMs(), 1i64, &quot;owner@weftdesk.dev&quot;);
+    let fuzzCfg = ContractFuzz.defaultConfig()
+        |&gt; ContractFuzz.withSamples(12)
+        |&gt; ContractFuzz.withBearer(jwt)
+        |&gt; ContractFuzz.withPathParam(&quot;id&quot;, &quot;1&quot;);
+
+    let _ = TestEffects.runWebInfra(fixedNowMs(), 99i64, Map.empty(), () -&gt; {
+        let pureApp = req -&gt;
+            run { app(req) }
+                with Checkout.runPure
+                with Catalog.runPure(seedProducts())
+                with Accounts.runPure(seededOwner() :: Nil)
+                with Checkout.runSandboxGateway(testWebhookSecret())
+                with JobQueue.runWithStore
+                with JobStore.runPure;
+        let _ = ContractFuzz.assertContracts(fuzzCfg, pureApp, apiRouter);
+        ()
+    });
+    ()
+}</code></pre></div>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>What <code>assertCodecLawful</code> and <code>assertContracts</code> Actually Prove</strong> Notice the test signature: <strong><code>Unit \ Assert</code> (zero <code>IO</code>)</strong>—running dozens of generated HTTP calls in <strong>~58 milliseconds</strong> with a deterministic PRNG seed (<code>42i64</code>, <code>99i64</code>) so any failure reproduces identically on every machine:</p><p>1. <strong><code>ContractFuzz.assertCodecLawful(seed, count, codec)</code></strong> walks the constraint tree of <code>codec</code> (<code>nonEmptyString</code>, <code>maxLength(64)</code>, <code>minInt64(100i64)</code>, <code>minInt(0)</code>) to synthesize <code>count</code> valid domain values <code>x</code>, verifying <strong>both</strong> the JSON round-trip law (<code>decode(encode(x)) == Ok(x)</code>) and the HTML form round-trip law (<code>decodeFormMap(encodeFormMap(x)) == Ok(x)</code>), plus verifying that synthesized constraint-violating payloads (<code>priceCents = 99</code>, <code>slug = &quot;&quot;</code>) are always rejected with <code>Err(...)</code>. 2. <strong><code>ContractFuzz.assertContracts(fuzzCfg, pureApp, apiRouter)</code></strong> inspects every <code>Endpoint</code> registered on <code>apiRouter</code> and runs four automated sweeps against <code>pureApp</code>: - <strong>Unauthenticated sweep:</strong> Strips <code>Authorization</code> on every <code>Endpoint.bearerAuth</code> route and asserts HTTP <code>401</code> or <code>403</code>. - <strong>Malformed syntax sweep:</strong> Sends broken JSON (<code>&quot;{bad&quot;</code>) and wrong root types (<code>&quot;[]&quot;</code>) to <code>jsonBody</code> routes and asserts HTTP <code>400</code> or <code>422</code> (never <code>500</code>). - <strong>Boundary-violation sweep:</strong> Mutates each required field to violate its declared <code>Codec</code> constraints and asserts HTTP <code>422</code>. - <strong>Valid-sample sweep:</strong> Sends <code>count</code> valid generated payloads with the configured Bearer JWT, asserts no <code>5xx</code> status ever occurs, and whenever the endpoint returns its declared success status (<code>200</code>/<code>201</code>), decodes the response body back through the endpoint&#x27;s response <code>Codec</code> to prove the handler never emits undocumented or mistyped JSON.</p></aside>
+        <h3>Summary of Part III</h3>
+        <p>Our companion <strong>Weft Desk</strong> application is now feature-complete:</p>
+        <ul><li>Outbound emails and signed ERP webhooks commit atomically via the SQL <strong>Transactional Outbox</strong> (<code>JobQueue</code> + <code>JobWorker</code>) and drain deterministically in tests.</li><li>Operators manage products, orders, and job queues through <strong><code>Weft.Admin</code></strong> (<code>/admin/console</code>) without bypassing <code>CatalogStore</code> or <code>OrderStore</code>.</li><li>External integrations call a <strong>Bearer-JWT REST API</strong> (<code>/api/*</code>) whose runtime validation, OpenAPI 3.1 docs (<code>/_docs/swagger</code>), and generative <code>ContractFuzz</code> suite all derive from the exact same <code>Codec</code>s.</li></ul>
+        <p>In <strong>Part IV</strong>, we step back from our 4-slice companion app to examine what happens when you scale this architecture 10×—to 25+ effects, 58 PostgreSQL tables, 139 living behaviors, and zero-downtime production deployments.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="11-admin-console.html">
+            <small>← Previous · Chapter 11</small>
+            <span>Operator Tooling Without Backdoors: Weft.Admin</span>
+          </a>
+          <a id="book-next" class="pager-next" href="13-scaling-effects-and-living-specs.html">
+            <small>Next · Chapter 13 →</small>
+            <span>Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

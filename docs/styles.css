@@ -733,3 +733,163 @@ li { margin-bottom: 8px; }
   .mobile-menu-btn { display: inline-block; }
   .data-table td:first-child { white-space: normal; }
 }
+
+/* Book Typography, Semantic Asides & Inline SVG Diagrams */
+.book-header {
+  margin-bottom: 30px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+.book-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.book-read-time {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+.book-epigraph {
+  margin: 18px 0 0;
+  padding: 12px 18px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-muted);
+  font-style: italic;
+  font-size: 0.96rem;
+  line-height: 1.65;
+  max-width: 66ch;
+}
+.book-prose p {
+  font-size: 16px;
+  line-height: 1.78;
+  margin: 0 0 18px;
+  max-width: 68ch;
+}
+.book-prose ul,
+.book-prose ol {
+  font-size: 15.75px;
+  line-height: 1.74;
+  max-width: 68ch;
+  margin: 0 0 20px;
+}
+.book-prose li {
+  margin-bottom: 9px;
+}
+.book-prose h2 {
+  margin: 50px 0 16px;
+  padding-top: 26px;
+  font-size: 1.36rem;
+}
+.book-prose h3 {
+  margin: 30px 0 10px;
+  font-size: 1.07rem;
+}
+
+.aside-box {
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 6px;
+  padding: 14px 18px;
+  margin: 22px 0;
+  background: var(--bg-subtle);
+  max-width: 68ch;
+  font-size: 0.93rem;
+  line-height: 1.66;
+}
+.aside-label {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  margin-bottom: 5px;
+}
+.aside-box p:last-child {
+  margin-bottom: 0;
+}
+.aside-design {
+  border-left-color: var(--accent);
+}
+.aside-design .aside-label {
+  color: var(--accent);
+}
+.aside-hood {
+  border-left-color: #7c3aed;
+}
+.aside-hood .aside-label {
+  color: #7c3aed;
+}
+[data-theme="dark"] .aside-hood {
+  border-left-color: #c084fc;
+}
+[data-theme="dark"] .aside-hood .aside-label {
+  color: #c084fc;
+}
+.aside-tradeoff {
+  border-left-color: var(--ok);
+}
+.aside-tradeoff .aside-label {
+  color: var(--ok);
+}
+.aside-failure {
+  background: var(--warn-bg);
+  border-left-color: var(--warn-border);
+  color: var(--warn-text);
+}
+.aside-failure .aside-label {
+  color: var(--warn-border);
+}
+
+.svg-figure {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  margin: 22px 0 26px;
+  background: var(--bg-code);
+}
+.svg-wrap {
+  padding: 18px 16px;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+}
+.svg-wrap svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  font-family: var(--font-sans);
+}
+
+/* Print / PDF Edition */
+.print-chapter {
+  margin-top: 56px;
+  padding-top: 30px;
+  border-top: 2px solid var(--border-strong);
+}
+
+@media print {
+  .site-header,
+  .site-footer,
+  .docs-toc,
+  .guide-pager,
+  .copy-inline-btn,
+  .no-print {
+    display: none !important;
+  }
+  .docs-layout {
+    display: block;
+  }
+  .print-chapter {
+    page-break-before: always;
+    border-top: none;
+    margin-top: 0;
+    padding-top: 0;
+  }
+  pre, .code-card, .svg-figure, .aside-box, .callout, .notice, table {
+    page-break-inside: avoid;
+  }
+}

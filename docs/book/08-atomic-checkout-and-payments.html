@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Ports and adapters without DI ceremony, ordering stock reservation and external charges inside savepoint-backed transactions, idempotency keys, and proving declined-card rollbacks.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part II · Identity, State &amp; Money · Chapter 08 of 14</span>
+        <span class="book-read-time">· ~8 min read</span>
+      </div>
+      <h1>Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</h1>
+      <p class="lead" style="margin-bottom:0">Ports and adapters without DI ceremony, ordering stock reservation and external charges inside savepoint-backed transactions, idempotency keys, and proving declined-card rollbacks.</p>
+      <blockquote class="book-epigraph">At the boundary where money changes hands and inventory leaves the shelf, &quot;almost atomic&quot; is another word for corrupted books.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-ports-adapters-without-ceremony-eff-paymentgateway">1. Ports &amp; Adapters Without Ceremony: eff PaymentGateway</a></li>
+          <li><a href="#2-anatomy-of-an-atomic-idempotent-checkout-transaction">2. Anatomy of an Atomic, Idempotent Checkout Transaction</a></li>
+          <li><a href="#3-preserving-user-recovery-on-checkout-failure">3. Preserving User Recovery on Checkout Failure</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a class="current" href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Checkout is the crucible of a web architecture. Every shortcut that seemed harmless in a read-heavy blog or catalog page fails under pressure the moment a customer taps <strong>Pay Now</strong>:</p>
+        <ul><li><strong>The Double-Tap Duplicate:</strong> A commuter on high-latency train Wi-Fi taps <strong>Pay Now</strong>, waits three seconds with no response, and taps it again. Without idempotency, your server charges their Visa card twice and creates two orders.</li><li><strong>The Ghosted-Inventory Bug:</strong> Your handler decrements <code>products.stock</code> from <code>10</code> to <code>0</code> in SQL, calls the payment gateway, and receives <code>&quot;Card declined — insufficient funds&quot;</code>. Your error branch returns <code>422</code> to the user—and forgets to compensate the SQL update. All ten units vanish from your store without a single dollar collected.</li><li><strong>The Last-Unit Race:</strong> Two shoppers both added the final DAC to their carts five minutes ago. Both submit <code>/checkout</code> within ten milliseconds of each other. If your code does <code>SELECT stock</code> in application memory followed by an unconditional <code>INSERT INTO orders</code>, both checkouts succeed and your warehouse owes two boxes from one unit of physical stock.</li><li><strong>The Hardwired SDK:</strong> Your <code>OrderService</code> imports Stripe&#x27;s HTTP client directly, scattering <code>sk_test_...</code> mocks and network stubs across forty unrelated order, fulfillment, and analytics tests.</li></ul>
+        <p>In <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Checkout.flix" target="_blank" rel="noopener"><code>Features.Checkout</code></a>, we solve all four problems in ~80 lines of direct-style Flix by combining <strong>a provider-agnostic <code>PaymentGateway</code> effect</strong>, <strong>idempotency keys</strong>, and <strong>savepoint-aware <code>Db.transactionHttp</code></strong>.</p>
+        <h2 id="1-ports-adapters-without-ceremony-eff-paymentgateway" style="margin-top:0;border-top:none;padding-top:0;">1. Ports &amp; Adapters Without Ceremony: <code>eff PaymentGateway</code></h2>
+        <p>Alistair Cockburn&#x27;s <strong>Hexagonal Architecture (Ports and Adapters)</strong> has one timeless goal: <em>keep business rules ignorant of external vendors so the core can be driven equally by users, automated tests, or alternative adapters.</em></p>
+        <p>In class-based languages, hexagonal architecture earned an unfortunate reputation for ceremony—interfaces, adapter classes, DTO translators, and DI module wiring files. In Flix, a port is a ten-line <code>eff</code> declaration:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub type alias ChargeReceipt = {
+    gatewayRef      = String,
+    financialStatus = String   // &quot;paid&quot; | &quot;authorized&quot;
+}
+
+pub type alias WebhookEvent = {
+    eventType  = String,
+    gatewayRef = String,
+    orderId    = Int64
+}
+
+pub eff PaymentGateway {
+    def charge(amountCents: Int64, token: String, idempotencyKey: String): Result[String, ChargeReceipt]
+    def verifyWebhook(rawBody: String, signatureHeader: String): Result[String, WebhookEvent]
+}</code></pre></div>
+        <p>Look at what <code>OrderStore</code> depends on: <strong>only <code>PaymentGateway</code>, <code>ChargeReceipt</code>, and <code>WebhookEvent</code></strong>. Nowhere in <code>OrderStore</code> do the words <code>Stripe</code>, <code>Razorpay</code>, <code>HttpClient</code>, or <code>IO</code> appear.</p>
+        <p>For local development and dual-mode tests, <code>runSandboxGateway</code> provides deterministic magic payment tokens (<code>tok_visa_ok</code> → <code>&quot;paid&quot;</code>, <code>tok_authorize_only</code> → <code>&quot;authorized&quot;</code>, <code>tok_declined</code> → <code>Err(&quot;Card was declined by issuer&quot;)</code>) with zero network calls:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runSandboxGateway(webhookSecret: String, f: Unit -&gt; a \ ef): a \ (ef - PaymentGateway) =
+    region rc {
+        let seqRef = Ref.fresh(rc, 1000i64);
+        run {
+            f()
+        } with handler PaymentGateway {
+            def charge(_amountCents, token, _idemKey, k) = {
+                let n = Ref.get(seqRef);
+                Ref.put(n + 1i64, seqRef);
+                if (token == &quot;tok_declined&quot;)
+                    k(Err(&quot;Card was declined by issuer&quot;))
+                else if (token == &quot;tok_authorize_only&quot;)
+                    k(Ok({ gatewayRef = &quot;pay_auth_${n}&quot;, financialStatus = &quot;authorized&quot; }))
+                else
+                    k(Ok({ gatewayRef = &quot;pay_ok_${n}&quot;, financialStatus = &quot;paid&quot; }))
+            }
+            def verifyWebhook(rawBody, sigHex, k) = ...
+        }
+    }</code></pre></div>
+        <p>When you scale to real payment processors—as in <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/src/Features/Payments/PaymentGateway.flix" target="_blank" rel="noopener"><code>examples/ecommerce/src/Features/Payments/</code></a>—each provider (<code>StripeDriver</code>, <code>RazorpayDriver</code>, <code>GenericHttpDriver</code>, <code>PaymentGateway.runManual</code>) is simply an alternative handler function <code>(ef - PaymentGateway) + HttpClient</code> plugged into <code>Main.flix</code> via a five-line <code>match</code> on <code>PAYMENT_PROVIDER</code>. Your checkout transaction, refund rules, admin modals, and 139 E2E tests do not change by a single character.</p>
+        <h2 id="2-anatomy-of-an-atomic-idempotent-checkout-transaction">2. Anatomy of an Atomic, Idempotent Checkout Transaction</h2>
+        <p>Now study <code>OrderStore.placeOrder</code> inside <code>Checkout.runWithDb</code> (<a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Checkout.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Checkout.flix</code></a>):</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def placeOrder(email, pid, qty, promo, payTok, idemKey, k) = {
+    let tc = Schema.ordersTable();
+    let res = Db.transactionHttp(() -&gt; {
+        // Step 1: Idempotency short-circuit
+        let existing = if (String.isEmpty(idemKey)) None
+            else TableCodec.read(tc)
+                |&gt; Query.whereEq(&quot;idempotency_key&quot;, SqlValue.text(idemKey))
+                |&gt; TableCodec.fetchOne(tc);
+        match existing {
+            case Some(prev) =&gt; Ok(prev)
+            case None =&gt;
+                match CatalogStore.findById(pid) {
+                    case None =&gt; Err(PlaceOrderError.ProductNotFound)
+                    case Some(prod) =&gt;
+                        // Step 2: Reserve stock BEFORE calling the external gateway
+                        if (not CatalogStore.deductStock(pid, qty))
+                            Err(PlaceOrderError.InsufficientStock(prod#stock))
+                        else {
+                            let totals = Domain.computeTotals(prod#priceCents, qty, promo);
+                            // Step 3: Authorize / capture payment
+                            match PaymentGateway.charge(totals#totalCents, payTok, idemKey) {
+                                case Err(msg) =&gt;
+                                    // Abort transaction so Step 2 rolls back atomically
+                                    HttpError.unprocessable(msg)
+                                case Ok(receipt) =&gt;
+                                    // Step 4: Persist Order + Transactional Outbox job together
+                                    let oid = TableCodec.insertRow(tc, draft) |&gt; Insert.insertAndGetId;
+                                    let ordNum = &quot;WD-${1000i64 + oid}&quot;;
+                                    let _ = Table.update(TableCodec.toTable(tc))
+                                        |&gt; Col.setUpdate(Col.text(&quot;order_number&quot;), ordNum)
+                                        |&gt; Update.whereEq(&quot;id&quot;, SqlValue.int64(oid))
+                                        |&gt; Update.execute;
+                                    let saved = { id = oid, orderNumber = ordNum | draft };
+                                    let _ = JobQueue.dispatchUnique(&quot;order-confirm-${oid}&quot;, &quot;order.confirmed&quot;, ...);
+                                    Ok(saved)
+                            }
+                        }
+                }
+        }
+    });
+    k(res)
+}</code></pre></div>
+        <p>Every ordering choice in those four steps exists to close a specific race or failure window:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Sequence Diagram</span></div><div class="svg-wrap"><svg viewBox="0 0 792 746" width="792" height="746" role="img" aria-label="Sequence diagram"><defs><marker id="seq-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><line x1="84" y1="60" x2="84" y2="728" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1.2" /><line x1="240" y1="60" x2="240" y2="728" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1.2" /><line x1="396" y1="60" x2="396" y2="728" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1.2" /><line x1="552" y1="60" x2="552" y2="728" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1.2" /><line x1="708" y1="60" x2="708" y2="728" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1.2" /><rect x="18" y="22" width="132" height="38" rx="6" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="84" y="45" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Shopper</text><rect x="174" y="22" width="132" height="38" rx="6" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="240" y="45" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Db.transactionHttp</text><rect x="330" y="22" width="132" height="38" rx="6" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="396" y="38" text-anchor="middle" font-size="11" font-weight="600" fill="var(--text)">CatalogStore</text><text x="396" y="52" text-anchor="middle" font-size="10.5" fill="var(--text-muted)">(SQL)</text><rect x="486" y="22" width="132" height="38" rx="6" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="552" y="45" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">PaymentGateway</text><rect x="642" y="22" width="132" height="38" rx="6" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="708" y="45" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">JobQueue (Outbox)</text><text x="162.0" y="79" text-anchor="middle" font-size="11.5" fill="var(--text)">POST /checkout (idempotency_key, payment_token)</text><line x1="84" y1="86" x2="233" y2="86" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#seq-arrow)" /><text x="318.0" y="117" text-anchor="middle" font-size="11.5" fill="var(--text)">Lookup idempotency_key (return existing Order if replay)</text><line x1="240" y1="124" x2="389" y2="124" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#seq-arrow)" /><text x="318.0" y="155" text-anchor="middle" font-size="11.5" fill="var(--text)">deductStock(productId, qty)</text><line x1="240" y1="162" x2="389" y2="162" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#seq-arrow)" /><line x1="18" y1="190" x2="774" y2="190" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1" /><rect x="18" y="190" width="250" height="19" rx="3" fill="var(--bg-subtle)" /><text x="26" y="203" font-size="10.5" font-weight="700" fill="var(--text-muted)">[ALT] Stock &lt; qty</text><text x="318.0" y="221" text-anchor="middle" font-size="11.5" fill="var(--text)">false</text><line x1="396" y1="228" x2="247" y2="228" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arrow)" /><text x="162.0" y="259" text-anchor="middle" font-size="11.5" fill="var(--text)">409 Conflict (Card never charged; cart intact)</text><line x1="240" y1="266" x2="91" y2="266" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arrow)" /><line x1="18" y1="294" x2="774" y2="294" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1" /><rect x="18" y="294" width="250" height="19" rx="3" fill="var(--bg-subtle)" /><text x="26" y="307" font-size="10.5" font-weight="700" fill="var(--text-muted)">[ELSE] Stock reserved</text><text x="396.0" y="325" text-anchor="middle" font-size="11.5" fill="var(--text)">charge(totalCents, token, idempotencyKey)</text><line x1="240" y1="332" x2="545" y2="332" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#seq-arrow)" /><line x1="18" y1="360" x2="774" y2="360" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1" /><rect x="18" y="360" width="250" height="19" rx="3" fill="var(--bg-subtle)" /><text x="26" y="373" font-size="10.5" font-weight="700" fill="var(--text-muted)">[ALT] Card declined</text><text x="396.0" y="391" text-anchor="middle" font-size="11.5" fill="var(--text)">Err(&quot;Card was declined&quot;)</text><line x1="552" y1="398" x2="247" y2="398" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arrow)" /><rect x="186" y="422" width="264" height="26" rx="4" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1" /><text x="318.0" y="439" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">HttpError.unprocessable aborts TX -&gt; ROLLBACK stock</text><text x="162.0" y="463" text-anchor="middle" font-size="11.5" fill="var(--text)">422 Unprocessable Entity (Stock restored; cart intact)</text><line x1="240" y1="470" x2="91" y2="470" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arrow)" /><line x1="18" y1="498" x2="774" y2="498" stroke="var(--border-strong)" stroke-dasharray="4,4" stroke-width="1" /><rect x="18" y="498" width="250" height="19" rx="3" fill="var(--bg-subtle)" /><text x="26" y="511" font-size="10.5" font-weight="700" fill="var(--text-muted)">[ELSE] Payment succeeded or authorized</text><text x="396.0" y="529" text-anchor="middle" font-size="11.5" fill="var(--text)">Ok(receipt)</text><line x1="552" y1="536" x2="247" y2="536" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arrow)" /><text x="318.0" y="567" text-anchor="middle" font-size="11.5" fill="var(--text)">INSERT INTO orders</text><line x1="240" y1="574" x2="389" y2="574" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#seq-arrow)" /><text x="474.0" y="605" text-anchor="middle" font-size="11.5" fill="var(--text)">INSERT INTO _weft_jobs (order.confirmed)</text><line x1="240" y1="612" x2="701" y2="612" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#seq-arrow)" /><rect x="186" y="636" width="576" height="26" rx="4" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1" /><text x="474.0" y="653" text-anchor="middle" font-size="11" font-weight="600" fill="var(--ok)">Atomic COMMIT of stock, order, and outbox job</text><text x="162.0" y="677" text-anchor="middle" font-size="11.5" fill="var(--text)">303 See Other -&gt; /orders/:id</text><line x1="240" y1="684" x2="91" y2="684" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5,4" marker-end="url(#seq-arrow)" /></svg></div></figure>
+        <h3>Why Step 2 (Stock Reservation) Must Precede Step 3 (Charging the Card)</h3>
+        <p>Imagine reversing Steps 2 and 3—charging the customer&#x27;s credit card <em>first</em>, and only then checking whether inventory is still available. When two shoppers race for the last unit, both credit cards get charged real money, one SQL stock update fails, and now your error handler has to issue an immediate emergency refund over the network (which can itself time out).</p>
+        <p>Reserving stock inside the database transaction <em>before</em> calling <code>PaymentGateway.charge</code> means:</p>
+        <ul><li>If stock was depleted milliseconds earlier, <code>deductStock</code> returns <code>false</code>, <code>PaymentGateway.charge</code> is <strong>never called</strong>, and the shopper receives a clean <code>409 Conflict</code> with zero money touched.</li><li>If stock <em>is</em> available, the database holds that reservation while <code>PaymentGateway.charge</code> runs (forwarding <code>idempotencyKey</code> upstream to Stripe/Razorpay as well so network retries to the PSP never double-charge).</li><li>If <code>PaymentGateway.charge</code> declines, raising <code>HttpError.unprocessable(msg)</code> inside <code>Db.transactionHttp</code> <strong>rolls back the entire SQL transaction automatically</strong>, releasing the reserved stock back to <code>10</code>.</li></ul>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>How <code>Db.transactionHttp</code> Works Even Inside Rollback Test Sessions</strong> Standard JDBC <code>conn.setAutoCommit(false)</code> / <code>conn.rollback()</code> breaks if you nest one transaction inside another—or if your entire E2E test runs inside an outer PostgreSQL rollback session (<code>DbTest.withPostgresRollbackSession</code>).</p><p><code>Weft.Db</code> tracks transaction depth per connection automatically: - At depth <code>0</code>, <code>Db.transactionHttp</code> begins a top-level SQL transaction (<code>BEGIN</code> / <code>COMMIT</code> / <code>ROLLBACK</code>). - At depth <code>&gt; 0</code>, <code>Db.transactionHttp</code> issues a named SQL savepoint (<code>SAVEPOINT _weft_sp_1</code>), releasing it on normal completion and executing <code>ROLLBACK TO SAVEPOINT _weft_sp_1</code> whenever <code>DbError</code> <em>or</em> <code>HttpError</code> is raised inside the block—before re-raising <code>HttpError</code> to <code>Middleware.errorNegotiated</code>.</p><p>That is why <code>test0302DeclinedCardRollsBackStock</code> works identically whether running against pure in-memory <code>Ref</code>s, a file-backed SQLite WAL database, or a PostgreSQL rollback test session.</p></aside>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>Connection Pool Sizing When Calling External Gateways Inside Transactions</strong> Calling <code>PaymentGateway.charge</code> inside <code>Db.transactionHttp</code> keeps stock reservation and order creation simple and atomic, at one operational cost: the JDBC connection remains checked out for the ~150–400 ms duration of the PSP HTTP call.</p><p>Always set a bounded timeout on your payment <code>HttpClient</code> (e.g., <code>HttpClient.withTimeoutMs(8000i64)</code>) so a hung upstream gateway can never hold database connections indefinitely. At flash-sale volumes (thousands of concurrent checkouts per second), split reservation into an explicit two-phase <code>inventory_reservations</code> row with a 5-minute TTL expired by <code>Weft.Scheduler</code>, keeping each SQL transaction under 2 ms.</p></aside>
+        <h2 id="3-preserving-user-recovery-on-checkout-failure">3. Preserving User Recovery on Checkout Failure</h2>
+        <p>Look at the HTTP route handler <code>placeCheckoutHandler</code> in <code>Features/Checkout.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">match OrderStore.placeOrder(email, p#id, qty, promo, payTok, idemKey) {
+    case Ok(ord) =&gt;
+        Session.remove(&quot;cart_pid&quot;);
+        Session.remove(&quot;cart_qty&quot;);
+        Session.remove(&quot;cart_promo&quot;);
+        Response.seeOther(&quot;/orders/${ord#id}&quot;)
+    case Err(PlaceOrderError.ProductNotFound) =&gt;
+        HttpError.notFound(&quot;Product not found&quot;)
+    case Err(PlaceOrderError.InsufficientStock(avail)) =&gt;
+        HttpError.conflict(&quot;Insufficient stock (${avail} remaining)&quot;)
+    case Err(PlaceOrderError.PaymentDeclined(reason)) =&gt;
+        HttpError.unprocessable(reason)
+}</code></pre></div>
+        <p>Notice <em>when</em> the session cart keys (<code>cart_pid</code>, <code>cart_qty</code>, <code>cart_promo</code>) are cleared: <strong>only inside <code>case Ok(ord)</code></strong>. When a card declines (<code>422</code>) or concurrent stock depletes (<code>409</code>), the shopper&#x27;s cart and promo code remain untouched in their session so they can swap cards or adjust quantity without rebuilding their cart from scratch.</p>
+        <h3>What We Proved (<code>Behaviors 03.01</code> &amp; <code>03.02</code>)</h3>
+        <ul><li>Submitting <code>/checkout</code> twice with <code>idempotency_key = &quot;idem-order-1&quot;</code> returns <code>/orders/1</code> both times without duplicate charges or double stock deduction.</li><li>Attempting checkout for all <code>10</code> units of <code>cnc-macropad</code> with <code>tok_declined</code> returns <code>422 Unprocessable Entity</code> and leaves <code>Stock: 10</code> verified on <code>/products/cnc-macropad</code>.</li></ul>
+        <p>What if the payment gateway returns <code>&quot;authorized&quot;</code> (for example, manual fraud review, 3D-Secure, or delayed capture) and notifies us minutes later over HTTP that funds have settled? Chapter 09 shows how to verify and reconcile asynchronous payment webhooks safely.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="07-carts-pricing-and-guards.html">
+            <small>← Previous · Chapter 07</small>
+            <span>Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</span>
+          </a>
+          <a id="book-next" class="pager-next" href="09-webhooks-and-reconciliation.html">
+            <small>Next · Chapter 09 →</small>
+            <span>Asynchronous Truth: Signed Webhooks &amp; Reconciliation</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

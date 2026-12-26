@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="HTML as an XSS-safe algebraic data type, progressive fragment negotiation, and how one bidirectional Codec drives JSON parsing, HTML forms, inline 422 feedback, and OpenAPI.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part I · The First Vertical Slice · Chapter 04 of 14</span>
+        <span class="book-read-time">· ~8 min read</span>
+      </div>
+      <h1>Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</h1>
+      <p class="lead" style="margin-bottom:0">HTML as an XSS-safe algebraic data type, progressive fragment negotiation, and how one bidirectional Codec drives JSON parsing, HTML forms, inline 422 feedback, and OpenAPI.</p>
+      <blockquote class="book-epigraph">Parse at the boundary into a type that cannot lie; render back from that type without ever concatenating raw strings.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-html-as-an-algebraic-data-type-weft-view">1. HTML as an Algebraic Data Type (Weft.View)</a></li>
+          <li><a href="#2-one-url-for-initial-loads-and-live-swaps-htmx-pageorfragment">2. One URL for Initial Loads and Live Swaps (Htmx.pageOrFragment)</a></li>
+          <li><a href="#3-parse-don-t-validate-one-codec-across-four-boundaries">3. Parse, Don&#x27;t Validate: One Codec Across Four Boundaries</a></li>
+          <li><a href="#4-humane-form-error-recovery-with-weft-formview">4. Humane Form Error Recovery with Weft.FormView</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a class="current" href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Somewhere over the past decade, building a four-field web form acquired the logistical footprint of a distributed systems project.</p>
+        <p>To let a merchant publish a product and filter a catalog table without full-page flashes, teams routinely spin up two separate programs: a backend JSON server and a client-side single-page application with its own router, bundler, GraphQL or REST client cache, client-side validation schema, optimistic state reducer, and hydration lifecycle. Almost immediately, half of engineering velocity goes into keeping two representations of the same screen synchronized across an HTTP wire.</p>
+        <p>Browsers, meanwhile, already ship with a mature hypermedia engine—and <strong>HTMX</strong> extends HTML&#x27;s native <code>&lt;a&gt;</code> and <code>&lt;form&gt;</code> primitives so <em>any</em> element can issue an HTTP request and swap the returned HTML fragment directly into the DOM.</p>
+        <p>When the server speaks HTML natively, three things collapse back into one:</p>
+        <ol><li><strong>Templates become pure, typed Flix expressions (<code>Weft.View</code>)</strong>—eliminating string-template syntax errors and reflected XSS by construction.</li><li><strong>Full pages and live partial updates share a single route (<code>Weft.Htmx</code>)</strong>—eliminating parallel &quot;UI-only JSON&quot; endpoints.</li><li><strong>One bidirectional <code>Weft.Codec[a]</code> drives form decoding, inline <code>422</code> field feedback (<code>Weft.FormView</code>), JSON APIs, and OpenAPI schemas</strong>—eliminating four drifted validation rulesets.</li></ol>
+        <p>Let&#x27;s examine how these three pieces work together in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Catalog.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Catalog.flix</code></a>.</p>
+        <h2 id="1-html-as-an-algebraic-data-type-weft-view" style="margin-top:0;border-top:none;padding-top:0;">1. HTML as an Algebraic Data Type (<code>Weft.View</code>)</h2>
+        <p>Traditional web frameworks treat HTML templates as external text files interpreted at runtime (<code>products/index.html.erb</code>, <code>catalog.jinja2</code>). External template languages carry two structural flaws:</p>
+        <ul><li><strong>Second-class composition:</strong> Extracting a helper or passing a typed callback inside a <code>.erb</code> or <code>.hbs</code> file requires learning an ad-hoc mini-language whose errors only surface when that branch renders at runtime.</li><li><strong>String-concatenation XSS traps:</strong> One misplaced <code>raw(...)</code> or unescaped attribute interpolation turns user-supplied product text into executable JavaScript in every visitor&#x27;s browser.</li></ul>
+        <p>In Weft, HTML is not a string template; it is a pure Flix algebraic data type called <code>View</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def renderProductGrid(products: List[Product]): View =
+    div(Vector#{
+        id(&quot;catalog-grid&quot;),
+        if (List.isEmpty(products))
+            pText(&quot;No matching products in catalog.&quot;)
+        else
+            ul(Vector#{
+                View.each(products, p -&gt;
+                    li(Vector#{
+                        id(&quot;product-${p#id}&quot;),
+                        a(Vector#{ href(&quot;/products/${p#slug}&quot;), strongText(p#title) }),
+                        text(&quot; — ${Domain.formatUsd(p#priceCents)} &quot;),
+                        codeText(&quot;(${p#stock} in stock)&quot;)
+                    })
+                )
+            })
+    })</code></pre></div>
+        <p>Notice the ergonomic design choice inside <code>div(Vector#{ ... })</code> and <code>a(Vector#{ ... })</code>: <strong>attributes and child elements are both values of type <code>View</code></strong>.</p>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>How Single-Vector Elements Stay Fast and XSS-Safe</strong> Many typed HTML libraries force a two-list call on every tag—<code>div(cls(&quot;card&quot;) :: id(&quot;x&quot;) :: Nil, h1(Nil, text(&quot;Hi&quot;) :: Nil) :: Nil)</code>—which clutters markup with empty <code>Nil</code> lists whenever an element has no attributes.</p><p>In <code>Weft.View</code>, an attribute constructor like <code>href(&quot;/products/${p#slug}&quot;)</code> produces an attribute variant of <code>View</code>, while <code>strongText(p#title)</code> produces an element variant. During <code>View.render</code>, a single linear pass partitions attributes into the opening tag (<code>&lt;a href=&quot;...&quot;&gt;</code>) and streams child nodes into a pre-sized buffer—escaping <code>&amp;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&quot;</code>, and <code>&#x27;</code> on every text and attribute value automatically. Void elements (<code>&lt;input&gt;</code>, <code>&lt;meta&gt;</code>, <code>&lt;img&gt;</code>, <code>&lt;br&gt;</code>) never emit invalid closing tags, and layout composition is just ordinary Flix function application (<code>Catalog.shell(title, userOpt, bodyView)</code>).</p></aside>
+        <h2 id="2-one-url-for-initial-loads-and-live-swaps-htmx-pageorfragment">2. One URL for Initial Loads and Live Swaps (<code>Htmx.pageOrFragment</code>)</h2>
+        <p>Consider the catalog search bar at the top of <code>GET /</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Catalog.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Catalog.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def homeHandler(hasOwnerFn: Unit -&gt; Bool \ ef): Response \ {Req, OptionalAuth, CatalogStore} + ef =
+    if (not hasOwnerFn())
+        Response.seeOther(&quot;/setup&quot;)
+    else {
+        let q = Req.queryParam(&quot;q&quot;) |&gt; Option.getWithDefault(&quot;&quot;);
+        let items = CatalogStore.listActive(q);
+        let who = OptionalAuth.userName();
+        Htmx.pageOrFragment(
+            () -&gt; shell(&quot;Weft Desk — Catalog&quot;, who, section(Vector#{
+                h1Text(&quot;Precision Desk Hardware&quot;),
+                form(Vector#{
+                    method(&quot;get&quot;),
+                    action(&quot;/&quot;),
+                    hxGet(&quot;/&quot;),
+                    hxTarget(&quot;#catalog-grid&quot;),
+                    input(Vector#{ type_(&quot;search&quot;), name(&quot;q&quot;), value(q), placeholder(&quot;Filter hardware...&quot;) }),
+                    button(Vector#{ type_(&quot;submit&quot;), text(&quot;Filter&quot;) })
+                }),
+                renderProductGrid(items)
+            })),
+            () -&gt; renderProductGrid(items)
+        )
+    }</code></pre></div>
+        <p>Trace what happens across three different clients hitting <code>GET /?q=Macropad</code>:</p>
+        <ol><li><strong>A first-time visitor pasting <code>https://shop.example/?q=Macropad</code> into their address bar (or a crawler, or a browser with JS blocked):</strong> The request carries no <code>HX-Request: true</code> header. <code>Htmx.pageOrFragment</code> evaluates the <em>first</em> thunk and returns the complete <code>&lt;!DOCTYPE html&gt;</code> document including <code>&lt;head&gt;</code>, navigation bar, search input pre-filled with <code>&quot;Macropad&quot;</code>, and <code>#catalog-grid</code>.</li><li><strong>An interactive user typing into the search form with HTMX loaded:</strong> Submitting the form sends <code>GET /?q=Macropad</code> with <code>HX-Request: true</code>. <code>Htmx.pageOrFragment</code> evaluates <em>only</em> the second thunk (<code>() -&gt; renderProductGrid(items)</code>), skipping the outer layout and returning the 300-byte <code>&lt;div id=&quot;catalog-grid&quot;&gt;...&lt;/div&gt;</code> fragment for instant DOM replacement.</li><li><strong>Browser Back / Forward history restoration (<code>HX-History-Restore-Request: true</code>):</strong> <code>Htmx.wantsFragment()</code> recognizes history-restore requests and automatically falls back to the full page thunk so browser navigation never renders a naked fragment without its layout shell.</li></ol>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>When Hypermedia Fits—and When to Add a Client Island</strong> Server-rendered <code>Weft.View</code> + HTMX excels whenever the <strong>server owns the authoritative state</strong>: catalogs, faceted search, carts, checkout tax/shipping recalculation, multi-step wizards, and dense admin consoles (<code>examples/ecommerce</code> runs zero custom JavaScript across all 58 tables).</p><p>Where does HTMX <em>not</em> fit? High-frequency local pointer interactions where network round-trips break physical feel: freehand canvas drawing, waveform audio editors, collaborative CRDT text cursors, or offline-first field apps. Even in those systems, 85% of surrounding screens (auth, billing, settings, admin, dashboards) remain simpler as server-rendered hypermedia wrapping a focused JS island on the one canvas page that needs it.</p></aside>
+        <h2 id="3-parse-don-t-validate-one-codec-across-four-boundaries">3. Parse, Don&#x27;t Validate: One <code>Codec</code> Across Four Boundaries</h2>
+        <p>In Alexis King&#x27;s classic essay <em>&quot;Parse, don&#x27;t validate&quot;</em>, the core insight is simple: validation checks a bag of untyped strings and returns <code>Bool</code> (forcing downstream code to trust that someone checked earlier), whereas <strong>parsing</strong> consumes untyped input and either returns a structured domain value (<code>Ok(ProductInput)</code>) or a structured proof of every failure (<code>Err(ValidationErrors)</code>).</p>
+        <p>In <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Shared/Domain.flix" target="_blank" rel="noopener"><code>book/app/src/Shared/Domain.flix</code></a>, <code>productInputCodec()</code> defines that boundary parser once:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def productInputCodec(): Codec[ProductInput] =
+    Codec.obj(&quot;ProductInput&quot;, slug -&gt; title -&gt; price -&gt; stock -&gt; {
+        slug = slug, title = title, priceCents = price, stock = stock
+    })
+        |&gt; Codec.reqField(&quot;slug&quot;, r -&gt; r#slug, Codec.nonEmptyString() |&gt; Codec.maxLength(64))
+        |&gt; Codec.reqField(&quot;title&quot;, r -&gt; r#title, Codec.nonEmptyString() |&gt; Codec.maxLength(120))
+        |&gt; Codec.reqField(&quot;priceCents&quot;, r -&gt; r#priceCents, Codec.int64() |&gt; Codec.minInt64(100i64))
+        |&gt; Codec.reqField(&quot;stock&quot;, r -&gt; r#stock, Codec.int32() |&gt; Codec.minInt(0))
+        |&gt; Codec.finish</code></pre></div>
+        <p>Because <code>Codec[ProductInput]</code> pairs a <strong>decoder</strong>, an <strong>encoder</strong>, <strong>field constraint metadata</strong>, and a <strong>deterministic sample generator</strong>, Weft derives four traditionally separate subsystems from those nine lines:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 420 330" width="420" height="330" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 190.0 165.0 C 207.0 165.0, 207.0 51.0, 224.0 51.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 190.0 165.0 C 207.0 165.0, 207.0 127.0, 224.0 127.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 190.0 165.0 C 207.0 165.0, 207.0 203.0, 224.0 203.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 190.0 165.0 C 207.0 165.0, 207.0 279.0, 224.0 279.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="24.0" y="138.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="107.0" y="169.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Domain.productInputCodec()</text><rect x="230.0" y="24.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="47.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">HTML Form Decoder &amp;</text><text x="313.0" y="63.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">FormView (422)</text><rect x="230.0" y="100.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="123.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Weft.Admin Create /</text><text x="313.0" y="139.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Edit Panel</text><rect x="230.0" y="176.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="199.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">REST Endpoint JSON</text><text x="313.0" y="215.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Parser &amp; Serializer</text><rect x="230.0" y="252.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="275.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">OpenAPI 3.1 Schema &amp;</text><text x="313.0" y="291.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">ContractFuzz Generator</text></svg></div></figure>
+        <p>Notice an important UX property of <code>Codec.decode</code> and <code>Codec.decodeFormMap</code>: <strong>error accumulation</strong>. Unlike monadic short-circuit parsers that fail on field #1 (<code>&quot;slug is required&quot;</code>) and force the user to play whack-a-mole across four form submissions, <code>ObjCodec</code> is applicative—it evaluates <em>every</em> field independently and collects all violations into a single <code>ValidationErrors</code> map (<code>slug</code>, <code>title</code>, and <code>priceCents</code> together).</p>
+        <h2 id="4-humane-form-error-recovery-with-weft-formview">4. Humane Form Error Recovery with <code>Weft.FormView</code></h2>
+        <p>Let&#x27;s trace what happens when an administrator submits the &quot;Publish Catalog Product&quot; form in <code>src/Features/Catalog.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def renderNewProductForm(fv: FormView[ProductInput]): View =
+    form(Vector#{
+        id(&quot;new-product-form&quot;),
+        method(&quot;post&quot;),
+        action(&quot;/admin/products&quot;),
+        hxPost(&quot;/admin/products&quot;),
+        hxTarget(&quot;#new-product-form&quot;),
+        hxSwap(&quot;outerHTML&quot;),
+        FormView.csrfInput(fv),
+        FormView.errorSummary(fv),
+        FormView.textField(&quot;slug&quot;, &quot;URL Slug&quot;, fv),
+        FormView.textField(&quot;title&quot;, &quot;Product Title&quot;, fv),
+        FormView.numberField(&quot;priceCents&quot;, &quot;Price (cents)&quot;, fv),
+        FormView.numberField(&quot;stock&quot;, &quot;Initial Stock&quot;, fv),
+        button(Vector#{ type_(&quot;submit&quot;), text(&quot;Publish Product&quot;) })
+    })
+
+pub def createProductSubmit(): Response \ {Req, HttpError, Session, Random, CatalogStore} = {
+    let baseFv = FormView.fromMap(Domain.productInputCodec(), Req.formParams(), ValidationError.empty())
+        |&gt; FormView.withSessionCsrf;
+    match FormView.decode(baseFv) {
+        case Err(valErrs) =&gt;
+            let errView = renderNewProductForm(FormView.withErrors(valErrs, baseFv));
+            if (Htmx.wantsFragment())
+                Htmx.fragmentWithStatus(Status.unprocessableEntity(), errView)
+            else
+                View.toResponse(shell(&quot;New Product&quot;, Some(&quot;admin&quot;), errView))
+                    |&gt; Response.withStatus(Status.unprocessableEntity())
+        case Ok(inp) =&gt;
+            match CatalogStore.create(inp) {
+                case Ok(created) =&gt; Htmx.redirectOrSeeOther(&quot;/products/${created#slug}&quot;)
+                case Err(dupMsg) =&gt;
+                    Response.text(dupMsg) |&gt; Response.withStatus(Status.conflict())
+            }
+    }
+}</code></pre></div>
+        <p>Every detail of a well-behaved HTML form is handled cleanly in those twenty lines:</p>
+        <ol><li><strong>Preserved user input:</strong> If the merchant typed a 90-word title and <code>stock = 8</code>, but accidentally typed <code>priceCents = 10</code> (below the <code>100i64</code> minimum), <code>baseFv</code> retains the raw <code>Map[String, String]</code> from <code>Req.formParams()</code>. The re-rendered <code>&lt;input&gt;</code> boxes still hold their title and stock; nothing is wiped out.</li><li><strong>Accessible inline diagnostics (<code>422 Unprocessable Entity</code>):</strong> <code>FormView.withErrors(valErrs, baseFv)</code> attaches <code>aria-invalid=&quot;true&quot;</code> and per-field error messages directly beneath the offending inputs, plus a screen-reader-friendly <code>FormView.errorSummary(fv)</code> at the top.</li><li><strong>CSRF continuity across re-renders:</strong> <code>|&gt; FormView.withSessionCsrf</code> embeds the current session&#x27;s hidden <code>_csrf</code> token into the re-rendered <code>422</code> fragment, so fixing the price and clicking <strong>Publish Product</strong> a second time succeeds without a <code>403</code> token error.</li><li><strong>Clean HTMX vs. standard POST redirect:</strong> When validation and <code>CatalogStore.create(inp)</code> succeed, <code>Htmx.redirectOrSeeOther(&quot;/products/${created#slug}&quot;)</code> responds with <code>HX-Redirect</code> for HTMX requests (navigating the browser cleanly to the new product page) and <code>303 See Other</code> (Post/Redirect/Get, preventing browser-refresh double submissions) for standard form posts.</li></ol>
+        <h3>What We Subtracted</h3>
+        <ul><li><strong>External string templates and reflected-XSS surface</strong>, replaced by <code>Weft.View</code>.</li><li><strong>Duplicate JSON endpoints for UI widgets</strong>, replaced by <code>Htmx.pageOrFragment</code>.</li><li><strong>Separate form parsers and lost user input on validation errors</strong>, replaced by <code>Codec</code> + <code>FormView</code>.</li></ul>
+        <p>Our catalog slice now renders, validates, and updates cleanly in memory. In Chapter 05, we connect it to real relational storage without sacrificing our five-millisecond feedback loop—and turn our tests into a living product specification.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="03-vertical-slices-and-domain-effects.html">
+            <small>← Previous · Chapter 03</small>
+            <span>Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</span>
+          </a>
+          <a id="book-next" class="pager-next" href="05-persistence-and-living-behaviors.html">
+            <small>Next · Chapter 05 →</small>
+            <span>Single-Truth Persistence &amp; Living Specifications</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

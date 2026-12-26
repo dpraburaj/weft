@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>10 · The Dual-Write Fallacy &amp; the Transactional Outbox | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Why fire-and-forget queues lose messages, committing jobs atomically alongside domain rows, SKIP LOCKED worker leases, cron schedules, and deterministic outbox draining in tests.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part III · Async Work, Backoffice &amp; Contracts · Chapter 10 of 14</span>
+        <span class="book-read-time">· ~8 min read</span>
+      </div>
+      <h1>The Dual-Write Fallacy &amp; the Transactional Outbox</h1>
+      <p class="lead" style="margin-bottom:0">Why fire-and-forget queues lose messages, committing jobs atomically alongside domain rows, SKIP LOCKED worker leases, cron schedules, and deterministic outbox draining in tests.</p>
+      <blockquote class="book-epigraph">Whenever a business event must update your database and notify the outside world, you do not have a messaging problem—you have a transaction boundary problem.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-atomic-enqueueing-inside-db-transactionhttp">1. Atomic Enqueueing Inside Db.transactionHttp</a></li>
+          <li><a href="#2-effect-polymorphic-workers-jobworker-registry">2. Effect-Polymorphic Workers (JobWorker.Registry)</a></li>
+          <li><a href="#3-draining-the-outbox-deterministically-in-tests">3. Draining the Outbox Deterministically in Tests</a></li>
+          <li><a href="#4-persistent-periodic-tasks-weft-scheduler">4. Persistent Periodic Tasks (Weft.Scheduler)</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a class="current" href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>An order just succeeded in SQL. Two things need to happen next: your customer expects a confirmation email, and the merchant&#x27;s warehouse ERP expects an HMAC-signed <code>order.confirmed</code> webhook.</p>
+        <p>The most common way engineers implement those two side effects is also one of the most reliable sources of silent production data loss. Either they perform the network calls <strong>synchronously inside the HTTP request</strong> (so a slow SMTP relay or hung ERP server stalls <code>/checkout</code> for thirty seconds and turns a completed payment into a <code>504 Gateway Timeout</code>), or they reach for an external Redis / RabbitMQ queue and write a <strong>dual write</strong>:</p>
+        <div class="code-card"><div class="code-bar"><span>Architecture / Layout</span></div><pre><code>// Dual-Write Attempt A: Commit SQL first, then enqueue in Redis
+db.commit(order)
+// &lt;--- What if the process is OOM-killed, deployed, or loses Redis TCP right here?
+redis.lpush(&quot;jobs&quot;, orderConfirmedPayload)</code></pre></div>
+        <p>If the process dies or the network blips on that single line between <code>db.commit</code> and <code>redis.lpush</code>, the order row is committed, the customer&#x27;s card was charged, and the confirmation email and warehouse shipment webhook <strong>vanish forever</strong>. Reversing the two lines (<code>redis.lpush</code> before <code>db.commit</code>) is worse: a fast Redis worker picks up the job in two milliseconds, queries SQL before <code>db.commit</code> finishes (or after <code>db.commit</code> fails), and either crashes on a missing order or emails a receipt for a rolled-back purchase.</p>
+        <p>Distributed-systems literature has a clean, battle-tested answer to the dual-write fallacy: the <strong>Transactional Outbox</strong>. Instead of coordinating two independent storage engines without two-phase commit, you write the outgoing job <strong>into a table inside the exact same relational database and transaction</strong> as your domain mutation.</p>
+        <p>Weft builds the Transactional Outbox directly into <code>Weft.JobQueue</code>, <code>Weft.JobStore</code>, <code>Weft.JobWorker</code>, and <code>Weft.Scheduler</code>—giving you durable background jobs, exponential-backoff retries, multi-node concurrency, cron schedules, and deterministic <code>&lt;50ms</code> test draining without deploying a second infrastructure daemon.</p>
+        <h2 id="1-atomic-enqueueing-inside-db-transactionhttp" style="margin-top:0;border-top:none;padding-top:0;">1. Atomic Enqueueing Inside <code>Db.transactionHttp</code></h2>
+        <p>Look back at Step 4 of <code>OrderStore.placeOrder</code> in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Checkout.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Checkout.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">let oid = TableCodec.insertRow(tc, draft) |&gt; Insert.insertAndGetId;
+let ordNum = &quot;WD-${1000i64 + oid}&quot;;
+let _ = Table.update(TableCodec.toTable(tc))
+    |&gt; Col.setUpdate(Col.text(&quot;order_number&quot;), ordNum)
+    |&gt; Update.whereEq(&quot;id&quot;, SqlValue.int64(oid))
+    |&gt; Update.execute;
+let saved = { id = oid, orderNumber = ordNum | draft };
+
+// Transactional Outbox: commits or rolls back WITH the orders row
+let _ = JobQueue.dispatchUnique(
+    &quot;order-confirm-${oid}&quot;,
+    &quot;order.confirmed&quot;,
+    JObject(Map#{
+        &quot;orderId&quot;       =&gt; ToJson.toJson(oid),
+        &quot;orderNumber&quot;   =&gt; JString(ordNum),
+        &quot;customerEmail&quot; =&gt; JString(email),
+        &quot;totalCents&quot;    =&gt; ToJson.toJson(saved#totalCents)
+    })
+);
+Ok(saved)</code></pre></div>
+        <p>Trace why the dual-write gap is now physically impossible:</p>
+        <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 832 178" width="832" height="178" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 190.0 89.0 C 207.0 89.0, 207.0 51.0, 224.0 51.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 190.0 89.0 C 207.0 89.0, 207.0 127.0, 224.0 127.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 396.0 51.0 C 413.0 51.0, 413.0 89.0, 430.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 396.0 127.0 C 413.0 127.0, 413.0 89.0, 430.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 602.0 89.0 C 619.0 89.0, 619.0 89.0, 636.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="24.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="107.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Db.transactionHttp</text><rect x="230.0" y="24.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="55.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">INSERT INTO orders</text><rect x="230.0" y="100.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="131.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">INSERT INTO _weft_jobs</text><rect x="436.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="519.0" y="85.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Single Atomic SQL</text><text x="519.0" y="101.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">COMMIT</text><rect x="642.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="725.0" y="85.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">JobWorker Claims &amp;</text><text x="725.0" y="101.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Delivers</text></svg></div></figure>
+        <p>When <code>JobQueue.runWithDb</code> handles <code>JobQueue</code>:</p>
+        <ol><li><code>JobQueue.dispatchUnique(&quot;order-confirm-${oid}&quot;, &quot;order.confirmed&quot;, payload)</code> executes a parameterized <code>INSERT INTO _weft_jobs</code> <strong>sharing the active JDBC connection</strong> of <code>Db.transactionHttp</code>.</li><li>Until the outer transaction commits, no background worker can see the uncommitted <code>_weft_jobs</code> row—so a worker can <strong>never</strong> race ahead and query an order before <code>orders</code> is visible.</li><li>If the transaction rolls back for any reason, the <code>_weft_jobs</code> row vanishes alongside the <code>orders</code> row. If the transaction commits, <strong>both</strong> rows hit stable WAL storage atomically.</li><li><code>dispatchUnique</code> attaches a deduplication key (<code>&quot;order-confirm-${oid}&quot;</code>), guaranteeing at most one active job per order even if upstream enqueue logic runs twice.</li></ol>
+        <h2 id="2-effect-polymorphic-workers-jobworker-registry">2. Effect-Polymorphic Workers (<code>JobWorker.Registry</code>)</h2>
+        <p>Once <code>_weft_jobs</code> holds our committed work, how should background workers execute it?</p>
+        <p>In many job libraries, worker callbacks are <code>Job -&gt; Unit \ IO</code> black boxes that instantiate their own SMTP clients and HTTP sockets internally. Testing those workers means mocking globals or running local network servers.</p>
+        <p>In Weft, <strong><code>JobWorker.Registry[ef]</code> is polymorphic in the effects its handlers require</strong>. Look at <code>Checkout.registerJobs</code> in <code>Features/Checkout.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def registerJobs(
+    outgoingWebhookUrl: String,
+    outgoingSecret: String,
+    reg: Registry[ef]
+): Registry[ef + {Mailer, HttpClient, Clock, JobError}] =
+    reg |&gt; JobWorker.register(&quot;order.confirmed&quot;, job -&gt; {
+        let payload = Job.payload(job);
+        let emailAddr = Result.getWithDefault(&quot;customer@example.com&quot;, FromJson.decodeAtKey(&quot;customerEmail&quot;, payload));
+        let ordNum = Result.getWithDefault(&quot;WD-1001&quot;, FromJson.decodeAtKey(&quot;orderNumber&quot;, payload));
+
+        let mail = Email.make(&quot;orders@weftdesk.dev&quot;, emailAddr, &quot;Order ${ordNum} confirmed&quot;)
+            |&gt; Email.withText(&quot;Thank you for your Weft Desk order ${ordNum}.&quot;);
+        MailError.runToJobError(() -&gt; {
+            let _ = Mailer.send(mail);
+            ()
+        });
+
+        let rawJson = Json.toCompactString(payload);
+        let sig = Crypto.hmacSha256Hex(outgoingSecret, rawJson);
+        let req = HttpClient.postJsonReq(outgoingWebhookUrl, payload)
+            |&gt; HttpClient.withHeader(&quot;X-Weft-Signature&quot;, sig)
+            |&gt; HttpClient.withHeader(&quot;X-Weft-Timestamp&quot;, &quot;${Clock.now()}&quot;);
+        let _ = HttpClient.send(req);
+        ()
+    })</code></pre></div>
+        <p>Read that type signature carefully: <code>Registry[ef + {Mailer, HttpClient, Clock, JobError}]</code>.</p>
+        <ul><li>In <strong>production (<code>Main.flix</code>)</strong>, we satisfy <code>Mailer</code> with <code>Mailer.runWithResend(apiKey)</code> (or <code>Mailer.runLogging</code>), <code>HttpClient</code> with <code>HttpClient.runWithJdkClient(jdkHttp)</code>, and <code>JobStore</code> with <code>JobStore.runWithDb</code>.</li><li>In <strong>automated tests (<code>Tests.flix</code>)</strong>, <code>DbTest.drainJobsRecording</code> satisfies <code>Mailer</code> and <code>HttpClient</code> with pure recording handlers that capture every dispatched <code>Email</code> and outbound <code>ClientRequest</code> into two lists—zero network sockets opened.</li></ul>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>How Workers Coordinate Across Nodes (<code>SKIP LOCKED</code>, Backoff &amp; Stale Leases)</strong> Under the hood, <code>JobWorker.runNext</code> and <code>JobStore.runWithDb</code> solve three operational problems that trip up homemade SQL polling loops:</p><p>1. <strong>Lock-free multi-worker claiming:</strong> On PostgreSQL, claiming the next runnable job uses <code>SELECT ... FROM _weft_jobs WHERE status = &#x27;queued&#x27; AND run_at &lt;= ? ORDER BY run_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED</code>, transitioning it atomically to <code>running</code> with a worker lease timestamp. Four application containers running <code>JobWorker.withConcurrency(2)</code> process eight jobs in parallel without ever claiming the same row or blocking each other on row locks. (On SQLite WAL, Weft uses an atomic immediate-mode compare-and-claim update.) 2. <strong>Exponential backoff &amp; dead-letter isolation:</strong> When a handler raises <code>JobError.fail(...)</code> (for instance, <code>MailError.runToJobError</code> on a transient <code>503</code> from Resend, or an ERP webhook returning HTTP <code>502</code> in <code>examples/ecommerce</code>&#x27;s <code>CheckoutJobs.flix</code>), <code>JobWorker</code> records the error message, increments <code>attempts</code>, schedules <code>run_at</code> further in the future with exponential backoff, and transitions exhausted jobs (<code>attempts &gt;= maxAttempts</code>) to <code>dead</code> so one poison message never starves healthy traffic. 3. <strong>Crash recovery (<code>JobWorker.reclaimStale</code>):</strong> If a container is hard-killed (<code>SIGKILL</code>) while a job is <code>running</code>, its lease expires and <code>reclaimStale(300000i64)</code> returns the job to <code>queued</code> automatically.</p></aside>
+        <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>Split Independent External Side Effects into Separate Job Kinds in Production</strong> In our compact <code>book/app/</code> example, one <code>&quot;order.confirmed&quot;</code> handler sends both the customer email and the outbound ERP webhook so you can see both <code>Mailer</code> and <code>HttpClient</code> in twenty lines.</p><p>Notice how <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/src/Features/Checkout/CheckoutJobs.flix" target="_blank" rel="noopener"><code>examples/ecommerce/src/Features/Checkout/CheckoutJobs.flix</code></a> refines this for real production scale: it enqueues <code>&quot;order.confirmation_email&quot;</code> and <code>&quot;webhook.deliver&quot;</code> as <strong>two independent outbox jobs</strong> inside the checkout transaction. Why? Because if the customer&#x27;s email succeeds in 80 ms while the merchant&#x27;s ERP server is down for ten minutes, retrying <code>&quot;webhook.deliver&quot;</code> three times will never send the customer three duplicate confirmation emails. Always give each external side effect its own retry unit.</p></aside>
+        <h2 id="3-draining-the-outbox-deterministically-in-tests">3. Draining the Outbox Deterministically in Tests</h2>
+        <p>Sleep-based async tests (<code>Thread.sleep(1000)</code> waiting for a background thread to poll SQL) are slow when they pass and flaky on busy CI runners when they fail.</p>
+        <p>Because <code>JobWorker.startBackground</code> is only started in <code>main()</code>—never inside <code>wireSqliteApp</code> or <code>DeskApp.build</code>—your tests control time and worker execution explicitly via <code>DbTest.drainJobsRecording</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">@Test
+pub def testStrictSqliteSchemaDriftAndTransactionalOutboxDrain(): Unit \ {IO, Assert} =
+    DbTest.withTempWalDb(&quot;weft-desk-outbox&quot;, 2, db -&gt; region rc {
+        ...
+        let chk = TestSession.postForm(&quot;/checkout&quot;,
+            (&quot;email&quot;, &quot;buyer@example.com&quot;) :: (&quot;payment_token&quot;, &quot;tok_visa_ok&quot;) :: Nil,
+            ioApp, s);
+        TestAssert.redirectsTo(&quot;/orders/1&quot;, chk);
+
+        let reg = JobWorker.emptyRegistry()
+            |&gt; Checkout.registerJobs(&quot;https://erp.example.com/hooks/orders&quot;, &quot;whsec_outbox_123&quot;);
+        let (emails, webhookReqs) = DbTest.drainJobsRecording(db, reg);
+
+        TestAssert.eq(&quot;Confirmation email sent from outbox&quot;, 1, List.length(emails));
+        TestAssert.eq(&quot;Signed outgoing webhook sent from outbox&quot;, 1, List.length(webhookReqs))
+    })</code></pre></div>
+        <p><code>drainJobsRecording</code> steps through <code>_weft_jobs</code> synchronously on the test thread until the queue is empty, returning every recorded <code>Email</code> and <code>ClientRequest</code> for exact header, body, and HMAC assertions in <strong>~34 milliseconds</strong>.</p>
+        <h2 id="4-persistent-periodic-tasks-weft-scheduler">4. Persistent Periodic Tasks (<code>Weft.Scheduler</code>)</h2>
+        <p>Cron jobs configured in external OS crontabs or Kubernetes <code>CronJob</code> YAML drift away from application code and cannot reuse your domain effects directly. <code>Weft.Scheduler</code> lets you declare interval and UTC cron tasks as typed Flix values inside <code>App.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def maintenanceScheduler(): Scheduler[{SessionStore, RateLimiter, JobStore, Clock}] =
+    Scheduler.empty()
+        |&gt; Scheduler.task(&quot;prune_expired_sessions&quot;, Schedule.everyMinutes(15), () -&gt; {
+            let _ = SessionStore.pruneExpired(Clock.now());
+            ()
+        })
+        |&gt; Scheduler.task(&quot;prune_expired_rate_limits&quot;, Schedule.everyMinutes(15), () -&gt; {
+            let _ = RateLimiter.pruneExpired(Clock.now());
+            ()
+        })</code></pre></div>
+        <p>When driven by <code>ScheduleStore.runWithDb</code> in <code>Main.flix</code>, <code>_weft_schedules</code> persists each named task&#x27;s <code>last_run_at</code> and <code>next_run_at</code> in SQL. Even if you run four replicas of your server behind a load balancer, only the replica that atomically advances <code>next_run_at</code> executes the 15-minute prune tick—and in pure unit tests, advancing <code>TestEffects.runManualClock</code> lets you verify a nightly or weekly cron schedule without waiting a single millisecond of real time.</p>
+        <h3>What We Subtracted</h3>
+        <ul><li><strong>External message-broker infrastructure (Redis/RabbitMQ) for transactional app jobs</strong>, replaced by SQL-backed <code>JobQueue</code> + <code>JobStore</code>.</li><li><strong>Dual-write message-loss windows</strong>, closed by enqueueing inside <code>Db.transactionHttp</code>.</li><li><strong>Flaky <code>Thread.sleep</code> worker tests</strong>, replaced by synchronous <code>DbTest.drainJobsRecording</code>.</li></ul>
+        <p>Now that orders, payments, and background jobs are running reliably, operators need a rich backoffice to inspect products, search orders, ship packages, and monitor <code>_weft_jobs</code>—without opening a backdoor around our domain invariants. That is Chapter 11.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="09-webhooks-and-reconciliation.html">
+            <small>← Previous · Chapter 09</small>
+            <span>Asynchronous Truth: Signed Webhooks &amp; Reconciliation</span>
+          </a>
+          <a id="book-next" class="pager-next" href="11-admin-console.html">
+            <small>Next · Chapter 11 →</small>
+            <span>Operator Tooling Without Backdoors: Weft.Admin</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>

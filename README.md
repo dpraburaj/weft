@@ -10,6 +10,7 @@
 A **full-featured, batteries-included web framework** for **Flix (0.82.3+)** built around **algebraic effects**, **effect polymorphism**, and **Java 21 virtual threads**.
 
 - **Website & Docs:** [dpraburaj.github.io/weft](https://dpraburaj.github.io/weft/)
+- **The Weft Book (01–14):** [Zero to Production with Flix & Weft](https://dpraburaj.github.io/weft/book/) ([GitHub Markdown `book/`](book/) · [Runnable Companion App `book/app/`](book/app/))
 - **Guides (01–09):** [All Guides](https://dpraburaj.github.io/weft/guides.html) — Build ([01 Routing & Views](https://dpraburaj.github.io/weft/guide-routing-views.html) · [02 Database](https://dpraburaj.github.io/weft/guide-database.html) · [03 Auth](https://dpraburaj.github.io/weft/guide-auth.html)) · Verify ([04 Pure Tests](https://dpraburaj.github.io/weft/guide-testing-pure.html) · [05 DB E2E](https://dpraburaj.github.io/weft/guide-testing-db.html) · [06 Living Behaviors & Fuzzing](https://dpraburaj.github.io/weft/guide-testing-behaviors.html)) · Scale ([07 Jobs](https://dpraburaj.github.io/weft/guide-jobs.html) · [08 Admin](https://dpraburaj.github.io/weft/guide-admin.html) · [09 Production](https://dpraburaj.github.io/weft/guide-production.html))
 - **Design Principles:** [PHILOSOPHY.md](PHILOSOPHY.md)
 - **Living Behavior Testing Guide:** [BEHAVIOR_TESTING.md](BEHAVIOR_TESTING.md)

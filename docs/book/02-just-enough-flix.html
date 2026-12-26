@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>02 · Just Enough Flix for Systems &amp; Web Engineers | Zero to Production with Flix &amp; Weft</title>
+  <meta name="description" content="Structural records, exhaustive sum types, curried pipelines, lexically scoped mutable regions, and the mechanics of algebraic effects and continuations.">
+  <link rel="icon" type="image/png" href="../favicon.png">
+  <link rel="stylesheet" href="../styles.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="../index.html">
+        <span>Weft</span>
+        <span class="brand-version">v0.34.0</span>
+      </a>
+      <nav id="nav-links" class="nav-links" aria-label="Main navigation">
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a class="active" href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+      </nav>
+      <div class="nav-actions">
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+        <button id="mobile-menu-btn" class="icon-btn mobile-menu-btn" type="button" aria-label="Toggle menu">Menu</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="book-header">
+      <div class="book-meta-bar">
+        <span class="guide-kicker" style="margin-bottom:0">Part 0 · Foundations · Chapter 02 of 14</span>
+        <span class="book-read-time">· ~9 min read</span>
+      </div>
+      <h1>Just Enough Flix for Systems &amp; Web Engineers</h1>
+      <p class="lead" style="margin-bottom:0">Structural records, exhaustive sum types, curried pipelines, lexically scoped mutable regions, and the mechanics of algebraic effects and continuations.</p>
+      <blockquote class="book-epigraph">A good notation makes valid programs read like plain intent, and makes invalid states awkward even to state.</blockquote>
+    </div>
+
+    <div class="docs-layout">
+      <aside class="docs-toc" aria-label="Table of contents">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-structural-records-exact-numeric-types">1. Structural Records &amp; Exact Numeric Types</a></li>
+          <li><a href="#2-sum-types-enum-option-result-exhaustiveness">2. Sum Types (enum), Option, Result &amp; Exhaustiveness</a></li>
+          <li><a href="#3-currying-pipelines-compile-time-arity-tracking">3. Currying, Pipelines (|&gt;) &amp; Compile-Time Arity Tracking</a></li>
+          <li><a href="#4-scoped-mutability-with-regions-region-rc">4. Scoped Mutability with Regions (region rc)</a></li>
+          <li><a href="#5-algebraic-effects-resumptions-demystifying-eff-and-k">5. Algebraic Effects &amp; Resumptions: Demystifying eff and k</a></li>
+          <li><a href="#6-three-flix-idioms-that-save-hours">6. Three Flix Idioms That Save Hours</a></li>
+        </ul>
+
+        <div class="guide-series">
+          <h4>Book (01–14)</h4>
+          <ul>
+            <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
+            <li><a class="current" href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+            <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
+            <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
+            <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+            <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
+            <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
+            <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
+            <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+            <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
+            <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
+            <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+            <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
+            <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
+          </ul>
+        </div>
+      </aside>
+
+      <article class="book-prose">
+        <p>Learning a new framework on top of an unfamiliar language can feel like learning chess while someone explains the rules in a second language. Fortunately, Flix is deliberately conservative everywhere <em>except</em> its effect system. If you have written Rust, Kotlin, Scala, OCaml, F#, Elixir, or TypeScript, most of Flix&#x27;s surface syntax will feel like an old friend within twenty minutes.</p>
+        <p>You do not need type-level gymnastics or category theory to read or write idiomatic Weft code. Everything in <a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a> and <a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a> rests on <strong>six everyday constructs</strong>:</p>
+        <ol><li><strong>Structural records</strong> for domain data.</li><li><strong>Algebraic data types (<code>enum</code>)</strong> and exhaustive pattern matching for states and errors.</li><li><strong>Curried pipelines (<code>|&gt;</code>)</strong> for declarative builders.</li><li><strong>File-mirrored modules</strong> for namespace hygiene.</li><li><strong>Lexically scoped regions (<code>region rc</code>)</strong> for local mutable state without global leaks.</li><li><strong>Algebraic effects (<code>eff</code>, <code>\</code>, <code>run ... with ...</code>)</strong> for capabilities and control flow.</li></ol>
+        <p>Let&#x27;s examine each one, including what happens underneath on the JVM.</p>
+        <h2 id="1-structural-records-exact-numeric-types" style="margin-top:0;border-top:none;padding-top:0;">1. Structural Records &amp; Exact Numeric Types</h2>
+        <p>Domain entities in Weft are plain <strong>structural records</strong>. Rather than declaring nominal data classes with getters, setters, and constructors, you describe the record&#x27;s fields directly and optionally give that shape a readable <code>type alias</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub type alias Product = {
+    id         = Int64,
+    slug       = String,
+    title      = String,
+    priceCents = Int64,
+    stock      = Int32,
+    active     = Bool
+}</code></pre></div>
+        <p>Three small details are worth committing to muscle memory right now:</p>
+        <ul><li><strong>Explicit integer widths:</strong> Flix never silently widens or truncates integers. Standard 32-bit <code>Int32</code> literals are unadorned (<code>10</code>, <code>0</code>), while 64-bit <code>Int64</code> literals carry an <code>i64</code> suffix (<code>8000i64</code>, <code>1i64</code>). Database primary keys, Unix millisecond timestamps, and monetary amounts in cents always use <code>Int64</code> so a high-volume store never overflows $2^{31} - 1$ cents (~$21.4 million).</li><li><strong>Field projection uses <code>#</code>:</strong> You read fields with <code>product#title</code> and <code>product#priceCents</code>. Reserving <code>#</code> for record projection keeps <code>.</code> unambiguous for module calls (<code>String.toLowerCase</code>, <code>List.filter</code>).</li><li><strong>Functional record update (<code>{ field = val | base }</code>):</strong> Records are immutable values. When an order ships and you want a copy with an updated status and tracking number, you write:</li></ul>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">let shipped = { fulfillmentStatus = &quot;fulfilled&quot;, trackingNumber = &quot;DHL:101&quot; | order };</code></pre></div>
+        <p><code>order</code> is untouched; <code>shipped</code> shares every other field cleanly.</p>
+        <aside class="aside-box aside-design"><span class="aside-label">Design Note</span><p><strong>Row Polymorphism on Records</strong> Because records are structural, you can even write functions polymorphic over <em>any</em> record containing <code>id</code> and <code>slug</code>: <code>def toSlugKey(r: { id = Int64, slug = String | rest }): String = &quot;${r#id}:${r#slug}&quot;</code>. You rarely need to write open row variables (<code>| rest</code>) in application code, but seeing <code>{ slug = String | r0 }</code> in a compiler message simply means <em>&quot;a record with at least <code>slug: String</code> and possibly other fields.&quot;</em></p></aside>
+        <h2 id="2-sum-types-enum-option-result-exhaustiveness">2. Sum Types (<code>enum</code>), <code>Option</code>, <code>Result</code> &amp; Exhaustiveness</h2>
+        <p>Flix eliminates two billion-dollar sources of production <code>500</code>s at the language level: there is <strong>no <code>null</code></strong> in normal Flix code, and domain functions do <strong>not</strong> throw unchecked exceptions.</p>
+        <ul><li><strong>Absence</strong> is represented by <code>Option[a]</code>: either <code>Some(value)</code> or <code>None</code>.</li><li><strong>Recoverable failure</strong> is represented by <code>Result[e, a]</code>: either <code>Ok(value)</code> or <code>Err(error)</code>. Notice the error parameter <code>e</code> comes <em>first</em>—so partial application like <code>Result.map(p -&gt; p#id)</code> transforms the <code>Ok</code> side naturally.</li></ul>
+        <p>When a domain operation can fail for several distinct business reasons, avoid returning vague <code>Result[String, Order]</code> strings that callers have to regex-match. Declare a closed <code>enum</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub enum PlaceOrderError {
+    case ProductNotFound
+    case InsufficientStock(Int32)
+    case PaymentDeclined(String)
+}</code></pre></div>
+        <p>At the HTTP boundary, pattern matching translates each domain outcome into its exact HTTP status:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">match OrderStore.placeOrder(email, p#id, qty, promo, payTok, idemKey) {
+    case Ok(ord) =&gt;
+        Response.seeOther(&quot;/orders/${ord#id}&quot;)
+    case Err(PlaceOrderError.ProductNotFound) =&gt;
+        HttpError.notFound(&quot;Product not found&quot;)
+    case Err(PlaceOrderError.InsufficientStock(avail)) =&gt;
+        HttpError.conflict(&quot;Insufficient stock (${avail} remaining)&quot;)
+    case Err(PlaceOrderError.PaymentDeclined(reason)) =&gt;
+        HttpError.unprocessable(reason)
+}</code></pre></div>
+        <p>If six months later you add <code>case StoreClosedForMaintenance</code> to <code>PlaceOrderError</code>, the Flix compiler immediately flags every <code>match</code> across your HTTP routes, Admin Console modals, and REST APIs until each one decides how to present that new state.</p>
+        <h2 id="3-currying-pipelines-compile-time-arity-tracking">3. Currying, Pipelines (<code>|&gt;</code>) &amp; Compile-Time Arity Tracking</h2>
+        <p>Flix has no OOP method-chaining syntax (<code>builder.foo().bar()</code>), because values and functions live in modules rather than on objects. Instead, Flix uses the <strong>pipe operator (<code>|&gt;</code>)</strong>, which passes the value on the left as the <strong>last argument</strong> of the function on the right:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">// `x |&gt; f(a, b)` is pure syntactic sugar for `f(a, b, x)`
+let clean = rawCode
+    |&gt; String.trim
+    |&gt; String.toUpperCase;</code></pre></div>
+        <p>Every builder in Weft (<code>Router</code>, <code>Codec</code>, <code>TableCodec</code>, <code>Endpoint</code>, <code>Admin</code>, <code>ServerConfig</code>) takes the builder state as its final parameter so configurations read top-to-bottom like prose.</p>
+        <h3>How <code>Codec.obj</code> Counts Your Fields at Compile Time</h3>
+        <p>Look at a two-field <code>Codec</code> from <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Shared/Domain.flix" target="_blank" rel="noopener"><code>book/app/src/Shared/Domain.flix</code></a>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def fulfillCodec(): Codec[FulfillInput] =
+    Codec.obj(&quot;FulfillInput&quot;, car -&gt; trk -&gt; { carrier = car, trackingNumber = trk })
+        |&gt; Codec.reqField(&quot;carrier&quot;, r -&gt; r#carrier, Codec.nonEmptyString())
+        |&gt; Codec.reqField(&quot;trackingNumber&quot;, r -&gt; r#trackingNumber, Codec.nonEmptyString())
+        |&gt; Codec.finish</code></pre></div>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>How <code>ObjCodec[whole, ctor]</code> Prevents Forgotten Fields Without Macros</strong> Many languages rely on runtime reflection or fragile codegen macros to derive serializers. Weft uses a tiny two-parameter phantom type <code>ObjCodec[whole, ctor]</code> instead: 1. <code>Codec.obj(&quot;FulfillInput&quot;, car -&gt; trk -&gt; ...)</code> starts with type <code>ObjCodec[FulfillInput, String -&gt; (String -&gt; FulfillInput)]</code>. Notice <code>ctor</code> still awaits two <code>String</code> arguments. 2. The first <code>Codec.reqField(&quot;carrier&quot;, ...)</code> supplies a <code>Codec[String]</code> for decoding (consuming the first <code>String -&gt;</code> parameter) and a getter <code>r -&gt; r#carrier</code> for encoding, returning <code>ObjCodec[FulfillInput, String -&gt; FulfillInput]</code>. 3. The second <code>Codec.reqField(&quot;trackingNumber&quot;, ...)</code> consumes the remaining <code>String -&gt;</code>, returning <code>ObjCodec[FulfillInput, FulfillInput]</code>. 4. <code>Codec.finish</code> has signature <code>ObjCodec[whole, whole] -&gt; Codec[whole]</code>—it <strong>only compiles when both type parameters unify (<code>whole == ctor</code>)</strong>.</p><p>Add a third field to <code>FulfillInput</code>&#x27;s constructor and forget a <code>reqField</code> or <code>optField</code>, or swap an <code>Int32</code> codec with an <code>Int64</code> field, and <code>Codec.finish</code> refuses to type-check at compile time—zero reflection, zero macros.</p></aside>
+        <h2 id="4-scoped-mutability-with-regions-region-rc">4. Scoped Mutability with Regions (<code>region rc</code>)</h2>
+        <p>Functional purity at function boundaries does not mean building everything out of slow linked-list copies internally. Sometimes the clearest way to write an in-memory store fake, a <code>StringBuilder</code>, or a stateful browser test session (<code>TestSession</code>) is a mutable reference cell <code>Ref</code>.</p>
+        <p>Unrestricted mutable references break purity because a reference could be stashed in a global variable or returned out of a function, creating invisible shared state across threads. Flix solves this with <strong>regions</strong> (inspired by Rust lifetimes, without borrow-checker ceremony on immutable data):</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">def sumSquares(xs: List[Int32]): Int32 = region rc {
+    let acc = Ref.fresh(rc, 0);
+    List.forEach(x -&gt; Ref.put(Ref.get(acc) + (x * x), acc), xs);
+    Ref.get(acc)
+}</code></pre></div>
+        <p>Look at the outer signature of <code>sumSquares</code>: <strong><code>List[Int32] -&gt; Int32</code></strong> (empty effect set <code>\ {}</code>).</p>
+        <ul><li>Inside <code>region rc { ... }</code>, reading and writing <code>acc</code> carries the regional effects <code>{Read[rc], Write[rc]}</code>.</li><li>Every <code>Ref[Int32, rc]</code> is tagged with the region capability <code>rc</code> in its type, so the compiler statically prevents <code>acc</code> from escaping the closing brace <code>}</code>.</li><li>Because no mutation can ever be observed outside <code>region rc</code>, Flix safely discharges <code>{Read[rc], Write[rc]}</code> at the region boundary. The function is externally pure, thread-safe, and deterministic.</li></ul>
+        <h2 id="5-algebraic-effects-resumptions-demystifying-eff-and-k">5. Algebraic Effects &amp; Resumptions: Demystifying <code>eff</code> and <code>k</code></h2>
+        <p>Now we reach the heart of Flix and Weft. If you understand the next forty lines, nothing in the rest of this book will ever feel magical.</p>
+        <p>An <strong>effect declaration (<code>eff</code>)</strong> defines a set of typed operations without saying <em>how</em> they are implemented:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub eff CatalogStore {
+    def findBySlug(slug: String): Option[Product]
+    def deductStock(productId: Int64, qty: Int32): Bool
+}</code></pre></div>
+        <p>When a route or business function calls <code>CatalogStore.findBySlug(&quot;cnc-macropad&quot;)</code>, it is performing an <strong>effect operation</strong>. You can think of it like throwing a typed, resumable signal up the call stack asking: <em>&quot;Whoever is currently handling <code>CatalogStore</code>, please look up <code>&#x27;cnc-macropad&#x27;</code> and resume me with an <code>Option[Product]</code>.&quot;</em></p>
+        <h3>Effect Set Arithmetic</h3>
+        <p>Look at the type signature of an <strong>effect handler</strong>—a function that intercepts every <code>CatalogStore</code> operation inside a thunk <code>f</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runWithDb(f: Unit -&gt; a \ ef): a \ (ef - CatalogStore) + {Db, DbError}</code></pre></div>
+        <p>Read the effect expression <code>(ef - CatalogStore) + {Db, DbError}</code> literally as set algebra:</p>
+        <ul><li><code>f</code> may perform any arbitrary set of effects <code>ef</code> (perhaps <code>{Req, HttpError, Session, CatalogStore}</code>).</li><li><code>runWithDb</code> intercepts every <code>CatalogStore</code> call inside <code>f</code>, so <strong><code>CatalogStore</code> is subtracted (<code>- CatalogStore</code>)</strong> from the outward effect set.</li><li>Because <code>runWithDb</code> executes SQL queries to satisfy those calls, <strong><code>{Db, DbError}</code> is added (<code>+ {Db, DbError}</code>)</strong> in its place.</li></ul>
+        <p>Compare that with our pure test handler:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runPure(seed: List[Product], f: Unit -&gt; a \ ef): a \ (ef - CatalogStore)</code></pre></div>
+        <p><code>runPure</code> subtracts <code>CatalogStore</code> and adds <strong>nothing</strong> (<code>{}</code>).</p>
+        <h3>What <code>k</code> (the Resumption) Actually Does</h3>
+        <p>Inside a <code>run { ... } with handler ...</code> block, every handler operation receives one extra argument <code>k</code> at the end:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">run {
+    f()
+} with handler CatalogStore {
+    def findBySlug(sl, k) = {
+        let found = TableCodec.read(Schema.productsTable())
+            |&gt; Query.whereEq(&quot;slug&quot;, SqlValue.text(sl))
+            |&gt; TableCodec.fetchOne(Schema.productsTable());
+        k(found)
+    }
+    def deductStock(pid, qty, k) = ...
+}</code></pre></div>
+        <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>Two Ways a Handler Can Use <code>k</code> (Resume vs. Short-Circuit)</strong> <code>k</code> is the <strong>delimited continuation</strong> representing the paused caller waiting for <code>findBySlug</code>&#x27;s return value (<code>Option[Product] -&gt; a</code>). What a handler does with <code>k</code> gives algebraic effects strictly more expressive power than OOP interfaces or dependency injection:</p><p>1. <strong>Call <code>k(result)</code> once (Service / Capability style):</strong> Just like returning from an interface method, <code>Catalog.runWithDb</code> queries SQL and resumes the caller with <code>k(found)</code>. 2. <strong>Never call <code>k</code> (Structured Early Exit / Transaction Rollback):</strong> Consider <code>HttpError.notFound(&quot;Product missing&quot;)</code>. Its handler (<code>Middleware.errorJson</code> or <code>HttpError.runAsHtml</code>) <em>does not call <code>k</code></em>. Instead, it immediately returns a <code>404 Response</code> from the <code>run</code> boundary, cleanly unwinding the route handler—and if <code>Db.transactionHttp</code> is on the stack between them, <code>Db.transactionHttp</code> catches <code>HttpError</code>, executes <code>ROLLBACK TO SAVEPOINT</code>, and re-raises <code>HttpError</code> outward.</p><p>One language mechanism unifies <strong>dependency injection</strong> (<code>CatalogStore</code>, <code>PaymentGateway</code>, <code>Clock</code>), <strong>ambient context</strong> (<code>Req</code>, <code>Session</code>, <code>Auth</code>), and <strong>typed early-exit control flow</strong> (<code>HttpError</code>, <code>ValidationError</code>, <code>DbError</code>).</p></aside>
+        <h2 id="6-three-flix-idioms-that-save-hours">6. Three Flix Idioms That Save Hours</h2>
+        <p>Before we start coding Chapter 03, keep three small rules on an index card beside your editor:</p>
+        <ol><li><strong>Module names mirror file paths.</strong> A public module <code>pub mod Features.Catalog</code> must live at <code>src/Features/Catalog.flix</code>, with an empty parent declaration <code>pub mod Features {}</code> in <code>src/Features.flix</code>. Composition roots like <code>src/App.flix</code> or <code>src/Main.flix</code> can declare package-private <code>mod DeskApp</code> (omitting <code>pub</code>) freely.</li><li><strong>Avoid shadowing imported module names.</strong> If you import <code>use weft::Weft.Auth</code>, name your own account feature <code>Features.Accounts</code> rather than <code>Features.Auth</code> so <code>Auth.guardRole</code> and <code>Accounts.loadPrincipal</code> never collide.</li><li><strong>Annotate module boundaries; let local pipelines infer.</strong> Flix&#x27;s effect solver checks explicit effect sets for <em>exact</em> equality. Annotating public boundary functions (<code>pub def adminRoutes(): Router[...]</code>) documents and locks your slice&#x27;s capabilities, while letting short local <code>let</code> bindings inside a function infer their intermediate effect rows avoids tedious edits when a middleware adds <code>Clock</code> or <code>Random</code>.</li></ol>
+        <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>Don&#x27;t Ignore Non-Unit Return Values</strong> Flix enforces that every statement before <code>;</code> has type <code>Unit</code> (<code>()</code>). If you call a side-effecting function that also returns metadata—such as <code>JobQueue.dispatchUnique(...)</code> (returns <code>Job</code>) or <code>Validate.minLength(...)</code> (returns <code>String</code>)—discard the value explicitly with <code>let _ = JobQueue.dispatchUnique(...);</code>. This prevents the classic bug of accidentally dropping a modified immutable value or an uninspected <code>Result</code> on the floor.</p></aside>
+        <p>Now let&#x27;s put Flix to work and carve out the architecture of <strong>Weft Desk</strong>.</p>
+
+        <nav class="guide-pager" aria-label="Chapter navigation">
+          <a id="book-prev" href="01-one-truth-small-effects.html">
+            <small>← Previous · Chapter 01</small>
+            <span>One Truth, Small Effects, Real Tests</span>
+          </a>
+          <a id="book-next" class="pager-next" href="03-vertical-slices-and-domain-effects.html">
+            <small>Next · Chapter 03 →</small>
+            <span>Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</span>
+          </a>
+        </nav>
+      </article>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div class="footer-links">
+        <a href="../index.html">Home</a>
+        <a href="../rationale.html">Rationale</a>
+        <a href="../getting-started.html">Getting Started</a>
+        <a href="../guides.html">Guides</a>
+        <a href="index.html">Book</a>
+        <a href="../examples.html">Examples</a>
+        <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </footer>
+  <script>
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") { const a = document.getElementById("book-prev"); if (a) window.location.href = a.href; }
+      if (e.key === "ArrowRight") { const a = document.getElementById("book-next"); if (a) window.location.href = a.href; }
+    });
+  </script>
+</body>
+</html>
