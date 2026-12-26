@@ -959,7 +959,7 @@ def render_chapter_html(
   <link rel="stylesheet" href="../styles.css">
   <script src="../site.js" defer></script>
 </head>
-<body>
+<body class="book-chapter">
 {render_shell_header("../")}
 
   <main class="container">
