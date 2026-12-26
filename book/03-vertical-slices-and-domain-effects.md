@@ -23,7 +23,7 @@ Let's examine the full directory layout of [`book/app/`](app/):
 
 ```text
 book/app/
-├── flix.toml                        # Flix 0.82.3 + Weft v0.34.0 dependency
+├── flix.toml                        # Flix 0.82.3 + Weft v0.35.0 dependency
 ├── src/
 │   ├── Shared.flix                  # pub mod Shared {}
 │   ├── Shared/

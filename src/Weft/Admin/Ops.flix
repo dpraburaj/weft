@@ -20,6 +20,8 @@ pub mod Weft.Admin.Ops {
     use Weft.HttpError
     use Weft.Job
     use Weft.Job.{Status => JobStatus}
+    use Weft.JobContract
+    use Weft.JobContract.JobContractMeta
     use Weft.JobStore
     use Weft.Req
     use Weft.Response
@@ -28,7 +30,9 @@ pub mod Weft.Admin.Ops {
     use Weft.Schedule.Task
     use Weft.ScheduleStore
     use Weft.Session
+    use Weft.Status
     use Weft.Url
+    use Weft.ValidationError
     use Weft.View
 
     // =========================================================================
@@ -59,7 +63,20 @@ pub mod Weft.Admin.Ops {
     /// Built-in operational panel for inspecting, filtering, retrying, and dead-lettering
     /// background jobs managed by `Weft.JobStore`.
     ///
-    pub def jobsPanel(): AdminPanel[{JobStore, Clock}] = {
+    pub def jobsPanel(): AdminPanel[{JobStore, Clock}] =
+        jobsPanelWithContracts(Nil)
+
+    ///
+    /// Built-in operational panel for `Weft.JobStore` enhanced with typed `JobContractMeta`
+    /// verification: adds a `"Clone & Re-enqueue (Validated)"` action that verifies the job's
+    /// payload against its registered `JobContract` `Codec` before creating a fresh pending job.
+    ///
+    pub def jobsPanelWithContracts(contracts: List[JobContractMeta]): AdminPanel[{JobStore, Clock}] = {
+        let contractByKind = List.foldLeft((acc, cm) ->
+            Map.insert(JobContract.metaKind(cm), cm, acc),
+            Map.empty(),
+            contracts
+        );
         let listFn = (_actor, lq) -> {
             let statusOpt = Types.queryFilter("status", lq) |> Option.flatMap(Job.parseStatus);
             let queueOpt = Types.queryFilter("queue", lq);
@@ -96,6 +113,29 @@ pub mod Weft.Admin.Ops {
         })
             |> Action.withTone(Tone.Primary)
             |> Action.visibleWhen(j -> Job.status(j) == JobStatus.Dead or Job.status(j) == JobStatus.Pending);
+
+        let replayValidatedAction = Action.make("replay_typed", "Clone & Re-enqueue", j -> {
+            match Map.get(Job.kind(j), contractByKind) {
+                case None =>
+                    ActionOutcome.ErrMessage("No JobContract registered for kind '${Job.kind(j)}'.")
+                case Some(cm) =>
+                    match JobContract.metaVerifyPayload(Job.payload(j), cm) {
+                        case Err(err) =>
+                            ActionOutcome.ErrMessage("Payload failed '${Job.kind(j)}' contract validation: ${err}")
+                        case Ok(()) =>
+                            let spec0 = JobContract.metaToSpecFromJson(Job.payload(j), cm)
+                                |> Job.withQueue(Job.queue(j));
+                            let spec = match Job.traceparent(j) {
+                                case Some(tp) => Job.withTraceparent(tp, spec0)
+                                case None     => spec0
+                            };
+                            let created = JobStore.insertJob(spec, Clock.now());
+                            ActionOutcome.OkMessage("Validated & cloned into Job #${Job.id(created)} (${Job.kind(created)}).")
+                    }
+            }
+        })
+            |> Action.withTone(Tone.Neutral)
+            |> Action.visibleWhen(j -> Map.memberOf(Job.kind(j), contractByKind));
 
         let markDeadAction = Action.confirm("mark_dead", "Mark Dead", "Move this job to dead-letter?", j -> {
             if (Job.status(j) == JobStatus.Pending or Job.status(j) == JobStatus.Running) {
@@ -149,6 +189,7 @@ pub mod Weft.Admin.Ops {
                         ("Queue", Job.queue(j)) ::
                         ("Kind", Job.kind(j)) ::
                         ("Unique Key", Option.getWithDefault("—", Job.uniqueKey(j))) ::
+                        ("Traceparent", Option.getWithDefault("—", Job.traceparent(j))) ::
                         ("Scheduled Run", Types.formatUtcTimestampMs(Job.runAtMs(j))) ::
                         ("Created", Types.formatUtcTimestampMs(Job.createdAtMs(j))) ::
                         ("Updated", Types.formatUtcTimestampMs(Job.updatedAtMs(j))) ::
@@ -164,11 +205,165 @@ pub mod Weft.Admin.Ops {
                     Nil
                 )
                 |> Resource.withRowAction(retryAction)
+                |> Resource.withRowAction(replayValidatedAction)
                 |> Resource.withRowAction(markDeadAction)
                 |> Resource.withBulkAction(bulkRetry)
                 |> Resource.withCsvExport;
 
         Resource.toPanel(res)
+    }
+
+    ///
+    /// Built-in operational panel listing typed `JobContractMeta` definitions (e.g. from
+    /// `JobWorker.contracts(reg)`) with `Codec`-validated HTML forms to enqueue jobs safely
+    /// from the Admin Console (`422` inline field errors on invalid input).
+    ///
+    pub def jobContractsPanel(contracts: List[JobContractMeta]): AdminPanel[{JobStore, Clock}] = {
+        let byKind = List.foldLeft((acc, cm) ->
+            Map.insert(JobContract.metaKind(cm), cm, acc),
+            Map.empty(),
+            contracts
+        );
+        Resource.customPanel(
+            "_job_contracts",
+            "Job Contracts",
+            Some("Inspect typed JobContracts and enqueue validated background jobs."),
+            Some("Ops"),
+            getCtx -> {
+                let handleList = () -> {
+                    let ctx = getCtx();
+                    if (not Types.can("_job_contracts", Perm.View, ctx)) HttpError.forbidden("Forbidden") else ();
+                    let SiteContext.SiteContext(c) = ctx;
+                    let base = "${c#basePath}/_job_contracts";
+                    let rowsView = List.map(cm -> {
+                        let k = JobContract.metaKind(cm);
+                        let enqUrl = "${base}/${Url.encodePathSegment(k)}/enqueue";
+                        View.tr(Vector#{
+                            View.td(Vector#{ View.code(Vector#{ View.cls("wa-code"), View.text(k) }) }),
+                            View.td(Vector#{ View.code(Vector#{ View.cls("wa-code"), View.text(JobContract.metaQueue(cm)) }) }),
+                            View.td(Vector#{ View.span(Vector#{ View.cls("wa-num"), View.text("${JobContract.metaMaxAttempts(cm)}") }) }),
+                            View.td(Vector#{ View.text(JobContract.metaSummary(cm)) }),
+                            View.td(Vector#{
+                                View.cls("wa-right"),
+                                View.a(Vector#{ View.cls("wa-btn wa-btn-primary wa-btn-xs"), View.href(enqUrl), View.text("Enqueue…") })
+                            })
+                        })
+                    }, contracts);
+                    let body = View.frag(Vector#{
+                        View.div(Vector#{
+                            View.cls("wa-page-head"),
+                            View.div(Vector#{
+                                View.h1Text("Job Contracts"),
+                                View.p(Vector#{ View.cls("wa-muted"), View.text("${List.length(contracts)} typed JobContract(s) registered.") })
+                            })
+                        }),
+                        View.section(Vector#{
+                            View.cls("wa-card"),
+                            View.div(Vector#{
+                                View.cls("wa-table-scroll"),
+                                View.table(Vector#{
+                                    View.cls("wa-table"),
+                                    View.thead(Vector#{
+                                        View.tr(Vector#{
+                                            View.thText("Kind"),
+                                            View.thText("Queue"),
+                                            View.thText("Max Attempts"),
+                                            View.thText("Summary"),
+                                            View.th(Vector#{ View.cls("wa-right"), View.text("Actions") })
+                                        })
+                                    }),
+                                    View.tbody(Vector#{ View.fragList(rowsView) })
+                                })
+                            })
+                        })
+                    });
+                    View.toResponse(Ui.layout(Types.withActiveSlug("_job_contracts", ctx), "Job Contracts", ("Job Contracts", None) :: Nil, body))
+                };
+
+                let renderEnqueuePage = (ctx: SiteContext, cm: JobContractMeta, vals: Map[String, String], errs: ValidationError.ValidationErrors, st: Status) -> {
+                    let SiteContext.SiteContext(c) = ctx;
+                    let k = JobContract.metaKind(cm);
+                    let base = "${c#basePath}/_job_contracts";
+                    let postUrl = "${base}/${Url.encodePathSegment(k)}/enqueue";
+                    let body = View.frag(Vector#{
+                        View.div(Vector#{
+                            View.cls("wa-page-head"),
+                            View.div(Vector#{
+                                View.h1Text("Enqueue: ${k}"),
+                                View.p(Vector#{ View.cls("wa-muted"), View.text("${JobContract.metaSummary(cm)} · Queue: ${JobContract.metaQueue(cm)}") })
+                            })
+                        }),
+                        View.section(Vector#{
+                            View.cls("wa-card"),
+                            View.div(Vector#{
+                                View.cls("wa-card-body"),
+                                View.form(Vector#{
+                                    View.method("post"),
+                                    View.action(postUrl),
+                                    View.input(Vector#{ View.type_("hidden"), View.name("_csrf"), View.value(c#csrfToken) }),
+                                    JobContract.metaRenderForm(vals, errs, c#csrfToken, cm),
+                                    View.div(Vector#{
+                                        View.cls("wa-form-actions"),
+                                        View.button(Vector#{ View.type_("submit"), View.cls("wa-btn wa-btn-primary"), View.text("Enqueue Job") }),
+                                        View.a(Vector#{ View.cls("wa-btn wa-btn-ghost"), View.href(base), View.text("Cancel") })
+                                    })
+                                })
+                            })
+                        })
+                    });
+                    View.toResponseWithStatus(
+                        st,
+                        Ui.layout(
+                            Types.withActiveSlug("_job_contracts", ctx),
+                            "Enqueue ${k}",
+                            ("Job Contracts", Some(base)) :: (k, None) :: Nil,
+                            body
+                        )
+                    )
+                };
+
+                let handleEnqueueGet = () -> {
+                    let ctx = getCtx();
+                    if (not Types.can("_job_contracts", Perm.RunAction("enqueue"), ctx)) HttpError.forbidden("Forbidden") else ();
+                    let k = Req.requireParam("kind");
+                    match Map.get(k, byKind) {
+                        case None => HttpError.notFound("Unknown JobContract '${k}'")
+                        case Some(cm) =>
+                            let initialVals = match JobContract.metaPayloadToFormMap(JobContract.metaExamplePayload(cm), cm) {
+                                case Ok(m)  => m
+                                case Err(_) => Map.empty()
+                            };
+                            renderEnqueuePage(ctx, cm, initialVals, ValidationError.empty(), Status.ok())
+                    }
+                };
+
+                let handleEnqueuePost = () -> {
+                    let ctx = getCtx();
+                    if (not Types.can("_job_contracts", Perm.RunAction("enqueue"), ctx)) HttpError.forbidden("Forbidden") else ();
+                    let SiteContext.SiteContext(c) = ctx;
+                    let k = Req.requireParam("kind");
+                    match Map.get(k, byKind) {
+                        case None => HttpError.notFound("Unknown JobContract '${k}'")
+                        case Some(cm) =>
+                            let rawForm = Req.formParams();
+                            match JobContract.metaDecodeFormToJson(rawForm, cm) {
+                                case Err(errs) =>
+                                    renderEnqueuePage(ctx, cm, rawForm, errs, Status.unprocessableEntity())
+                                case Ok(payloadJson) =>
+                                    let spec = JobContract.metaToSpecFromJson(payloadJson, cm);
+                                    let created = JobStore.insertJob(spec, Clock.now());
+                                    Session.putFlash(Types.flashOkKey(), "Enqueued Job #${Job.id(created)} (${k}).");
+                                    Response.seeOther("${c#basePath}/_job_contracts")
+                            }
+                    }
+                };
+
+                Router.empty()
+                    |> Router.get("/_job_contracts", handleList)
+                    |> Router.get("/_job_contracts/:kind/enqueue", handleEnqueueGet)
+                    |> Router.post("/_job_contracts/:kind/enqueue", handleEnqueuePost)
+            }
+        )
     }
 
     // =========================================================================

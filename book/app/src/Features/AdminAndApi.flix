@@ -3,6 +3,7 @@ pub mod Features.AdminAndApi {
     use Features.Accounts.UserStore
     use Features.Catalog
     use Features.Catalog.CatalogStore
+    use Features.Checkout
     use Features.Checkout.OrderStore
     use Shared.Domain
     use Shared.Domain.{FulfillInput, Order, Product, ProductInput, TokenRequest, TokenResponse}
@@ -103,7 +104,8 @@ pub mod Features.AdminAndApi {
             |> Admin.withHomeLink("Storefront", "/")
             |> Admin.register("Catalog", Admin.panel(productsResource()))
             |> Admin.register("Commerce", Admin.panel(ordersResource()))
-            |> Admin.register("Operations", Ops.jobsPanel());
+            |> Admin.register("Operations", Ops.jobsPanelWithContracts(Checkout.jobContracts()))
+            |> Admin.register("Operations", Ops.jobContractsPanel(Checkout.jobContracts()));
 
         Router.empty()
             |> Router.get("/admin/products/new", Catalog.newProductPage)

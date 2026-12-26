@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -128,7 +128,7 @@
 
         <h2 id="step-mount">3. Built-in <code>Ops</code> panels &amp; compiler-enforced RBAC</h2>
         <p>
-          Alongside your own panels, <code>Weft.Admin.Ops</code> ships turnkey operational screens for your job queue (<code>Ops.jobsPanel()</code>—inspect errors, retry dead jobs, purge completed rows), cron schedules (<code>Ops.schedulesPanel(tasks)</code>), live health probes (<code>Ops.healthPanel(health)</code>), and the audit trail (<code>Ops.auditPanel()</code>)—plus <code>Cmd+K</code> global search across every registered panel.
+          Alongside your own panels, <code>Weft.Admin.Ops</code> ships turnkey operational screens for your job queue (<code>Ops.jobsPanel()</code> or <code>Ops.jobsPanelWithContracts(JobWorker.contracts(reg))</code> with W3C <code>Traceparent</code> visibility &amp; validated job cloning, plus <code>Ops.jobContractsPanel(JobWorker.contracts(reg))</code> for <code>Codec</code>-validated enqueue forms), cron schedules (<code>Ops.schedulesPanel(tasks)</code>), live health probes (<code>Ops.healthPanel(health)</code>), and the audit trail (<code>Ops.auditPanel()</code>)—plus <code>Cmd+K</code> global search across every registered panel.
         </p>
         <p>
           Best of all, <code>Admin.toRouter(adminSite)</code> puts <code>Auth</code> in its return type. If someone mounts <code>/admin</code> and forgets to wrap it in authentication middleware, <strong>Flix refuses to compile the app</strong>:
@@ -362,7 +362,7 @@ def main(): Unit \ IO = {
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="rationale.html">Rationale</a>

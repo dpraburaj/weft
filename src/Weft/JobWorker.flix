@@ -1,12 +1,17 @@
 pub mod Weft.JobWorker {
     use Time.Clock
     use Weft.Job
+    use Weft.JobContract
+    use Weft.JobContract.JobContractMeta
     use Weft.JobError
     use Weft.JobHandler
     use Weft.JobStore
     use Weft.JobWorker.Config
     use Weft.JobWorker.Registry
+    use Weft.Random
     use Weft.Server
+    use Weft.Tracing
+    use Weft.ValidationError
     use Weft.WorkerHandle
 
     import java.lang.OutOfMemoryError
@@ -25,10 +30,11 @@ pub mod Weft.JobWorker {
     }
 
     ///
-    /// Effect-polymorphic registry mapping job `kind` strings to handlers.
+    /// Effect-polymorphic registry mapping job `kind` strings to handlers and optional
+    /// typed `JobContractMeta` snapshots (for coverage checks, `ContractFuzz`, and `Weft.Admin.Ops`).
     ///
     pub enum Registry[ef: Eff] {
-        case Registry(Map[String, JobHandler[ef]])
+        case Registry(Map[String, JobHandler[ef]], List[JobContractMeta])
     }
 
     // --- Worker Configuration ---
@@ -67,31 +73,102 @@ pub mod Weft.JobWorker {
     ///
     /// Returns an empty pure `Registry[{}]`.
     ///
-    pub def emptyRegistry(): Registry[{}] = Registry.Registry(Map.empty())
+    pub def emptyRegistry(): Registry[{}] = Registry.Registry(Map.empty(), Nil)
 
     ///
     /// Registers a handler for `kind`, widening the registry's effect row to `ef1 + ef2`.
     ///
     pub def register(kind: String, h: JobHandler[ef1], reg: Registry[ef2]): Registry[ef1 + ef2] =
-        let Registry.Registry(m) = reg;
+        let Registry.Registry(m, metas) = reg;
         let widenedMap: Map[String, JobHandler[ef1 + ef2]] =
             Map.map(existing -> j -> checked_ecast(existing(j)), m);
         let widenedHandler: JobHandler[ef1 + ef2] = j -> checked_ecast(h(j));
-        Registry.Registry(Map.insert(kind, widenedHandler, widenedMap))
+        Registry.Registry(Map.insert(kind, widenedHandler, widenedMap), metas)
+
+    ///
+    /// Registers a typed handler backed by a `Weft.JobContract[p]`.
+    /// Automatically decodes `Job.payload(job)` via the contract's `Codec[p]` (failing with
+    /// `JobError` on schema violation) and records `JobContract.meta(contract)` on the registry.
+    ///
+    pub def implement(
+        contract: JobContract[p],
+        h: p -> Unit \ ef1,
+        reg: Registry[ef2]
+    ): Registry[ef1 + ef2 + JobError] = {
+        let k = JobContract.kind(contract);
+        let wrapped: JobHandler[ef1 + JobError] = job ->
+            match JobContract.decodeJob(contract, job) {
+                case Ok(payload) => h(payload)
+                case Err(errs)   => JobError.fail("Invalid payload for job '${k}': ${ValidationError.summary(errs)}")
+            };
+        let Registry.Registry(m, metas) = register(k, wrapped, reg);
+        let filteredMetas = List.filter(cm -> JobContract.metaKind(cm) != k, metas);
+        Registry.Registry(m, JobContract.meta(contract) :: filteredMetas)
+    }
+
+    ///
+    /// Wraps every registered job handler in `reg` with middleware `mw` (analogous to
+    /// `Router.withMiddleware`). Ideal for installing `Db.withTracing`, `HttpClient.withTracing`,
+    /// or `JobQueue.withTracing` inside `runNextTraced`'s active consumer span with zero changes
+    /// to individual job handlers.
+    ///
+    pub def withMiddleware(
+        mw: JobHandler[ef1] -> JobHandler[ef2],
+        reg: Registry[ef1]
+    ): Registry[ef2] = {
+        let Registry.Registry(m, metas) = reg;
+        Registry.Registry(Map.map(mw, m), metas)
+    }
 
     ///
     /// Looks up a handler by job `kind`.
     ///
     pub def lookup(kind: String, reg: Registry[ef]): Option[JobHandler[ef]] =
-        let Registry.Registry(m) = reg;
+        let Registry.Registry(m, _) = reg;
         Map.get(kind, m)
 
     ///
     /// Lists all registered job kinds.
     ///
     pub def registeredKinds(reg: Registry[ef]): List[String] =
-        let Registry.Registry(m) = reg;
+        let Registry.Registry(m, _) = reg;
         Map.keysOf(m) |> Set.toList
+
+    ///
+    /// Lists all typed `JobContractMeta` definitions registered via `JobWorker.implement`
+    /// in registration order.
+    ///
+    pub def contracts(reg: Registry[ef]): List[JobContractMeta] =
+        let Registry.Registry(_, metas) = reg;
+        List.reverse(metas)
+
+    ///
+    /// Startup/test contract coverage check: verifies that every expected `JobContractMeta`
+    /// has a registered handler in `reg`. Returns `Err(missingKinds)` if any are unregistered.
+    ///
+    pub def verifyCoverage(
+        expected: List[JobContractMeta],
+        reg: Registry[ef]
+    ): Result[List[String], Unit] = {
+        let missing = expected
+            |> List.map(JobContract.metaKind)
+            |> List.filter(k -> Option.isEmpty(lookup(k, reg)));
+        if (List.isEmpty(missing)) Ok(()) else Err(missing)
+    }
+
+    ///
+    /// Test helper asserting that every expected `JobContractMeta` is registered in `reg`.
+    ///
+    pub def assertCoverage(
+        expected: List[JobContractMeta],
+        reg: Registry[ef]
+    ): Unit \ Assert =
+        match verifyCoverage(expected, reg) {
+            case Ok(()) => ()
+            case Err(missing) =>
+                let list = String.intercalate(", ", missing);
+                Assert.fail("Unregistered JobContract handler(s) in JobWorker.Registry: ${list}")
+        }
 
     // --- Execution ---
 
@@ -110,63 +187,142 @@ pub mod Weft.JobWorker {
         match JobStore.claimNext(cfgQueue(cfg), now) {
             case None => false
             case Some(job) =>
-                let id = Job.id(job);
-                let attempt = Job.attempts(job);
                 let kind = Job.kind(job);
                 match lookup(kind, reg) {
                     case None =>
-                        let msg = "No handler registered for job kind '${kind}'";
-                        let _ = JobStore.markDeadAttempt(id, attempt, msg, Clock.now());
-                        Logger.fatal("Job #${id} (${kind}) dead: ${msg}");
+                        markMissingHandlerDead(job);
                         true
                     case Some(handlerFn) =>
-                        let execRes = run {
-                            try {
-                                Ok(handlerFn(job))
-                            } catch {
-                                case oom: OutOfMemoryError =>
-                                    unsafe IO { throw oom }
-                                case ex: Throwable =>
-                                    let msg = unsafe IO {
-                                        "Unhandled ${Server.formatThrowable(ex)}"
-                                    };
-                                    Err(msg)
-                            }
-                        } with handler JobError {
-                            def fail(reason, _k) = Err(reason)
-                        } with handler Abort {
-                            def abort(reason, _k) = Err("Aborted: ${RichString.toString(reason)}")
-                        };
-                        let doneAt = Clock.now();
-                        match execRes {
-                            case Ok(()) =>
-                                let updated = JobStore.markCompletedAttempt(id, attempt, doneAt);
-                                if (updated)
-                                    Logger.info("Job #${id} (${kind}) completed (attempt ${attempt}/${Job.maxAttempts(job)})")
-                                else
-                                    Logger.warn("Job #${id} (${kind}) attempt ${attempt} completed after lease was reclaimed; ignoring stale update");
-                                true
-                            case Err(reason) =>
-                                if (attempt < Job.maxAttempts(job)) {
-                                    let backoff = computeBackoff(cfgRetryBackoffMs(cfg), attempt);
-                                    let nextRunAt = saturatingAddInt64(doneAt, backoff);
-                                    let updated = JobStore.markRetryAttempt(id, attempt, nextRunAt, reason, doneAt);
-                                    if (updated)
-                                        Logger.warn("Job #${id} (${kind}) failed attempt ${attempt}/${Job.maxAttempts(job)}, retrying in ${backoff}ms: ${reason}")
-                                    else
-                                        Logger.warn("Job #${id} (${kind}) attempt ${attempt} failed after lease was reclaimed; ignoring stale retry");
-                                    true
-                                } else {
-                                    let updated = JobStore.markDeadAttempt(id, attempt, reason, doneAt);
-                                    if (updated)
-                                        Logger.fatal("Job #${id} (${kind}) exhausted ${Job.maxAttempts(job)} attempts -> dead: ${reason}")
-                                    else
-                                        Logger.warn("Job #${id} (${kind}) attempt ${attempt} exhausted after lease was reclaimed; ignoring stale dead-letter");
-                                    true
-                                }
-                        }
+                        let execRes = execHandler(handlerFn, job);
+                        finalizeJobAttempt(cfg, job, execRes);
+                        true
                 }
         }
+
+    ///
+    /// Like `runNext`, restoring the originating W3C `traceparent` stored on `Job.traceparent(job)`
+    /// as a child `"consumer"` span (`job.process <kind>`) via `Tracing.withContext`, so all
+    /// `Db.withTracing`, `HttpClient.withTracing`, and nested `JobQueue.withTracing` spans inside
+    /// the job link cleanly back to the originating HTTP trace.
+    ///
+    pub def runNextTraced(
+        cfg: Config,
+        reg: Registry[ef]
+    ): Bool \ (ef - JobError - Abort) + {JobStore, Clock, Logger, Tracing, Random} =
+        let now = Clock.now();
+        match JobStore.claimNext(cfgQueue(cfg), now) {
+            case None => false
+            case Some(job) =>
+                let kind = Job.kind(job);
+                match lookup(kind, reg) {
+                    case None =>
+                        markMissingHandlerDead(job);
+                        true
+                    case Some(handlerFn) =>
+                        let parentOpt = Option.flatMap(Tracing.parseTraceparent, Job.traceparent(job));
+                        let (childCtx, parentSpanId) = match parentOpt {
+                            case Some(p) => (Tracing.newChild(p), Some(Tracing.spanId(p)))
+                            case None    => (Tracing.newRoot(), None)
+                        };
+                        let startMs = Clock.now();
+                        let execRes = Tracing.withContext(childCtx, () -> execHandler(handlerFn, job));
+                        if (Tracing.isSampled(childCtx)) {
+                            let endMs = Clock.now();
+                            let (statusOk, errOpt) = match execRes {
+                                case Ok(())   => (true, None)
+                                case Err(msg) => (false, Some(msg))
+                            };
+                            let attrs = Map#{
+                                "messaging.system"      => "weft.jobs",
+                                "messaging.destination" => Job.queue(job),
+                                "job.id"                => "${Job.id(job)}",
+                                "job.kind"              => kind,
+                                "job.attempt"           => "${Job.attempts(job)}",
+                                "job.max_attempts"      => "${Job.maxAttempts(job)}"
+                            };
+                            Tracing.recordSpan(Tracing.makeSpan(
+                                "job.process ${kind}",
+                                "consumer",
+                                Tracing.traceId(childCtx),
+                                Tracing.spanId(childCtx),
+                                parentSpanId,
+                                startMs,
+                                endMs,
+                                statusOk,
+                                errOpt,
+                                attrs
+                            ))
+                        } else ();
+                        finalizeJobAttempt(cfg, job, execRes);
+                        true
+                }
+        }
+
+    def markMissingHandlerDead(job: Job): Unit \ {JobStore, Clock, Logger} = {
+        let id = Job.id(job);
+        let attempt = Job.attempts(job);
+        let kind = Job.kind(job);
+        let msg = "No handler registered for job kind '${kind}'";
+        let _ = JobStore.markDeadAttempt(id, attempt, msg, Clock.now());
+        Logger.fatal("Job #${id} (${kind}) dead: ${msg}")
+    }
+
+    def execHandler(
+        handlerFn: JobHandler[ef],
+        job: Job
+    ): Result[String, Unit] \ (ef - JobError - Abort) =
+        run {
+            try {
+                Ok(handlerFn(job))
+            } catch {
+                case oom: OutOfMemoryError =>
+                    unsafe IO { throw oom }
+                case ex: Throwable =>
+                    let msg = unsafe IO {
+                        "Unhandled ${Server.formatThrowable(ex)}"
+                    };
+                    Err(msg)
+            }
+        } with handler JobError {
+            def fail(reason, _k) = Err(reason)
+        } with handler Abort {
+            def abort(reason, _k) = Err("Aborted: ${RichString.toString(reason)}")
+        }
+
+    def finalizeJobAttempt(
+        cfg: Config,
+        job: Job,
+        execRes: Result[String, Unit]
+    ): Unit \ {JobStore, Clock, Logger} = {
+        let id = Job.id(job);
+        let attempt = Job.attempts(job);
+        let kind = Job.kind(job);
+        let doneAt = Clock.now();
+        match execRes {
+            case Ok(()) =>
+                let updated = JobStore.markCompletedAttempt(id, attempt, doneAt);
+                if (updated)
+                    Logger.info("Job #${id} (${kind}) completed (attempt ${attempt}/${Job.maxAttempts(job)})")
+                else
+                    Logger.warn("Job #${id} (${kind}) attempt ${attempt} completed after lease was reclaimed; ignoring stale update")
+            case Err(reason) =>
+                if (attempt < Job.maxAttempts(job)) {
+                    let backoff = computeBackoff(cfgRetryBackoffMs(cfg), attempt);
+                    let nextRunAt = saturatingAddInt64(doneAt, backoff);
+                    let updated = JobStore.markRetryAttempt(id, attempt, nextRunAt, reason, doneAt);
+                    if (updated)
+                        Logger.warn("Job #${id} (${kind}) failed attempt ${attempt}/${Job.maxAttempts(job)}, retrying in ${backoff}ms: ${reason}")
+                    else
+                        Logger.warn("Job #${id} (${kind}) attempt ${attempt} failed after lease was reclaimed; ignoring stale retry")
+                } else {
+                    let updated = JobStore.markDeadAttempt(id, attempt, reason, doneAt);
+                    if (updated)
+                        Logger.fatal("Job #${id} (${kind}) exhausted ${Job.maxAttempts(job)} attempts -> dead: ${reason}")
+                    else
+                        Logger.warn("Job #${id} (${kind}) attempt ${attempt} exhausted after lease was reclaimed; ignoring stale dead-letter")
+                }
+        }
+    }
 
     ///
     /// Processes all currently due jobs in `cfg#queue` until none remain, returning the
@@ -178,6 +334,22 @@ pub mod Weft.JobWorker {
     ): Int32 \ (ef - JobError - Abort) + {JobStore, Clock, Logger} =
         def loop(processed: Int32) = {
             if (runNext(cfg, reg))
+                loop(processed + 1)
+            else
+                processed
+        };
+        loop(0)
+
+    ///
+    /// Like `drain`, executing every due job via `runNextTraced` so W3C trace contexts
+    /// propagate end-to-end into background worker spans.
+    ///
+    pub def drainTraced(
+        cfg: Config,
+        reg: Registry[ef]
+    ): Int32 \ (ef - JobError - Abort) + {JobStore, Clock, Logger, Tracing, Random} =
+        def loop(processed: Int32) = {
+            if (runNextTraced(cfg, reg))
                 loop(processed + 1)
             else
                 processed

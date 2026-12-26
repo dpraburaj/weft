@@ -2,7 +2,7 @@ mod OrderJobsApp {
     use Time.Clock
     use Util.Json
     use Util.Json.FromJson
-    use Util.Json.Json.{JArray, JBool, JObject, JString}
+    use Util.Json.Json.{JArray, JObject, JString}
     use Util.Json.ToJson
     use weft::Weft.App
     use weft::Weft.Codec
@@ -13,6 +13,8 @@ mod OrderJobsApp {
     use weft::Weft.IntoResponse.WithStatus
     use weft::Weft.Job
     use weft::Weft.Job.{Status => JobStatus}
+    use weft::Weft.JobContract
+    use weft::Weft.JobContract.JobContractMeta
     use weft::Weft.JobError
     use weft::Weft.JobQueue
     use weft::Weft.JobStore
@@ -23,6 +25,7 @@ mod OrderJobsApp {
     use weft::Weft.Req
     use weft::Weft.Router
     use weft::Weft.Status
+    use weft::Weft.ValidationError
 
     ///
     /// Domain effect representing outbound email delivery (handled via logging in dev,
@@ -33,11 +36,49 @@ mod OrderJobsApp {
     }
 
     ///
+    /// Typed payloads & `JobContract`s shared by both HTTP producers and background workers.
+    ///
+    pub type alias OrderEmailPayload   = { orderId = String, email = String }
+    pub type alias OrderWebhookPayload = { orderId = String, failFirst = Bool }
+
+    pub def orderEmailCodec(): Codec[OrderEmailPayload] =
+        Codec.obj("OrderEmailPayload", orderId -> email -> { orderId = orderId, email = email })
+            |> Codec.reqFieldDoc("orderId", "Order identifier", p -> p#orderId, Codec.nonEmptyString())
+            |> Codec.reqFieldDoc("email", "Customer email address", p -> p#email, Codec.email())
+            |> Codec.finish
+
+    pub def orderWebhookCodec(): Codec[OrderWebhookPayload] =
+        Codec.obj("OrderWebhookPayload", orderId -> failFirst -> { orderId = orderId, failFirst = failFirst })
+            |> Codec.reqField("orderId", p -> p#orderId, Codec.nonEmptyString())
+            |> Codec.reqField("failFirst", p -> p#failFirst, Codec.bool())
+            |> Codec.finish
+
+    pub def orderConfirmJob(): JobContract[OrderEmailPayload] =
+        JobContract.make("order.confirm", orderEmailCodec())
+            |> JobContract.withSummary("Send immediate order confirmation email")
+
+    pub def orderFollowupJob(): JobContract[OrderEmailPayload] =
+        JobContract.make("order.followup", orderEmailCodec())
+            |> JobContract.withDelayMs(5000i64)
+            |> JobContract.withSummary("Send delayed follow-up email after checkout")
+
+    pub def orderWebhookJob(): JobContract[OrderWebhookPayload] =
+        JobContract.make("order.webhook", orderWebhookCodec())
+            |> JobContract.withMaxAttempts(3)
+            |> JobContract.withSummary("Deliver retryable order webhook")
+
+    pub def allJobContracts(): List[JobContractMeta] =
+        JobContract.meta(orderConfirmJob()) ::
+        JobContract.meta(orderFollowupJob()) ::
+        JobContract.meta(orderWebhookJob()) ::
+        Nil
+
+    ///
     /// POST /orders  {"orderId": "ORD-42", "email": "ada@example.com"}
     ///
     /// Enqueues:
-    /// 1. An immediate `"order.confirm"` job.
-    /// 2. A delayed (5s) `"order.followup"` job.
+    /// 1. An immediate `"order.confirm"` typed job.
+    /// 2. A delayed (5s) `"order.followup"` typed job.
     ///
     def requireNonEmptyField(key: String, body: Json): String \ HttpError = {
         let v = HttpError.fromResult(Status.badRequest(), FromJson.decodeAtKey(key, body)) |> String.trim;
@@ -49,12 +90,9 @@ mod OrderJobsApp {
         let body = Req.jsonBody();
         let orderId = requireNonEmptyField("orderId", body);
         let email = requireNonEmptyField("email", body);
-        let payload = JObject(Map#{
-            "orderId" => JString(orderId),
-            "email"   => JString(email)
-        });
-        let confirmJob = JobQueue.dispatch("order.confirm", payload);
-        let followupJob = JobQueue.dispatchIn(5000i64, "order.followup", payload);
+        let payload: OrderEmailPayload = { orderId = orderId, email = email };
+        let confirmJob = JobQueue.dispatchTyped(orderConfirmJob(), payload);
+        let followupJob = JobQueue.dispatchTyped(orderFollowupJob(), payload);
         IntoResponse.withStatus(
             Status.accepted(),
             JObject(Map#{
@@ -72,13 +110,7 @@ mod OrderJobsApp {
     def triggerWebhook(): WithStatus[Json] \ {Req, HttpError, JobQueue} = {
         let orderId = Req.requireParam("id");
         let failFirst = Req.queryParam("failFirst") != Some("false");
-        let payload = JObject(Map#{
-            "orderId"   => JString(orderId),
-            "failFirst" => JBool(failFirst)
-        });
-        let job = JobQueue.enqueue(
-            Job.spec("order.webhook", payload) |> Job.withMaxAttempts(3)
-        );
+        let job = JobQueue.dispatchTyped(orderWebhookJob(), { orderId = orderId, failFirst = failFirst });
         IntoResponse.withStatus(Status.accepted(), Job.toJson(job))
     }
 
@@ -150,26 +182,21 @@ mod OrderJobsApp {
     ///
     pub def buildRegistry(): Registry[{Mailer, JobError, Logger}] =
         JobWorker.emptyRegistry()
-            |> JobWorker.register("order.confirm", job -> {
-                let p = Job.payload(job);
-                let orderId = Result.getWithDefault("?", FromJson.decodeAtKey("orderId", p));
-                let email = Result.getWithDefault("?", FromJson.decodeAtKey("email", p));
-                Mailer.sendEmail(email, "Order ${orderId} confirmed")
-            })
-            |> JobWorker.register("order.followup", job -> {
-                let p = Job.payload(job);
-                let orderId = Result.getWithDefault("?", FromJson.decodeAtKey("orderId", p));
-                let email = Result.getWithDefault("?", FromJson.decodeAtKey("email", p));
-                Mailer.sendEmail(email, "How was order ${orderId}?")
-            })
+            |> JobWorker.implement(orderConfirmJob(), p ->
+                Mailer.sendEmail(p#email, "Order ${p#orderId} confirmed")
+            )
+            |> JobWorker.implement(orderFollowupJob(), p ->
+                Mailer.sendEmail(p#email, "How was order ${p#orderId}?")
+            )
             |> JobWorker.register("order.webhook", job -> {
-                let p = Job.payload(job);
-                let orderId = Result.getWithDefault("?", FromJson.decodeAtKey("orderId", p));
-                let failFirst = Result.getWithDefault(true, FromJson.decodeAtKey("failFirst", p));
-                if (failFirst and Job.attempts(job) == 1)
-                    JobError.fail("Webhook endpoint timed out for ${orderId}")
-                else
-                    Logger.info("Delivered webhook for ${orderId} on attempt ${Job.attempts(job)}")
+                match JobContract.decodeJob(orderWebhookJob(), job) {
+                    case Err(errs) => JobError.fail("Invalid webhook payload: ${ValidationError.summary(errs)}")
+                    case Ok(p) =>
+                        if (p#failFirst and Job.attempts(job) == 1)
+                            JobError.fail("Webhook endpoint timed out for ${p#orderId}")
+                        else
+                            Logger.info("Delivered webhook for ${p#orderId} on attempt ${Job.attempts(job)}")
+                }
             })
 
 }

@@ -10,6 +10,8 @@ pub mod Weft.Sql.TableCodec {
     use Weft.Sql.Query
     use Weft.Sql.Schema
     use Weft.Sql.Schema.ColumnDef
+    use Weft.Sql.Schema.ForeignKeyAction
+    use Weft.Sql.Schema.IndexDef
     use Weft.Sql.Schema.TableDef
     use Weft.Sql.Table
     use Weft.Sql.TableCodec
@@ -29,12 +31,14 @@ pub mod Weft.Sql.TableCodec {
     ///
     pub enum TableCodec[row] {
         case TableCodec({
-            name       = String,
-            columnDefs = List[ColumnDef],
-            columns    = List[String],
-            decode     = Row -> row \ DbError,
-            encodeAll  = row -> List[(String, SqlValue)],
-            encodeNew  = row -> List[(String, SqlValue)]
+            name            = String,
+            columnDefs      = List[ColumnDef],
+            columns         = List[String],
+            decode          = Row -> row \ DbError,
+            encodeAll       = row -> List[(String, SqlValue)],
+            encodeNew       = row -> List[(String, SqlValue)],
+            tableTransforms = List[TableDef -> TableDef],
+            indexes         = List[IndexDef]
         })
     }
 
@@ -122,12 +126,14 @@ pub mod Weft.Sql.TableCodec {
                     if (isAuto) None else Some((c, v))
                 );
         TableCodec.TableCodec({
-            name       = r#name,
-            columnDefs = orderedDefs,
-            columns    = orderedCols,
-            decode     = r#decode,
-            encodeAll  = encodeAllFn,
-            encodeNew  = encodeNewFn
+            name            = r#name,
+            columnDefs      = orderedDefs,
+            columns         = orderedCols,
+            decode          = r#decode,
+            encodeAll       = encodeAllFn,
+            encodeNew       = encodeNewFn,
+            tableTransforms = Nil,
+            indexes         = Nil
         })
     }
 
@@ -310,17 +316,116 @@ pub mod Weft.Sql.TableCodec {
         Table.make(r#name, r#columns, r#decode)
     }
 
+    pub def indexes(tc: TableCodec[row]): List[IndexDef] = {
+        let TableCodec.TableCodec(r) = tc;
+        List.reverse(r#indexes)
+    }
+
+    ///
+    /// Attaches a table-level composite `PRIMARY KEY (cols...)` constraint to `tc`.
+    ///
+    pub def withPrimaryKey(cols: List[String], tc: TableCodec[row]): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        TableCodec.TableCodec({ tableTransforms = (td -> Schema.primaryKeyCols(cols, td)) :: r#tableTransforms | r })
+    }
+
+    ///
+    /// Attaches a table-level composite `UNIQUE` constraint to `tc`.
+    ///
+    pub def withUnique(constraintName: Option[String], cols: List[String], tc: TableCodec[row]): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        TableCodec.TableCodec({ tableTransforms = (td -> Schema.uniqueCols(constraintName, cols, td)) :: r#tableTransforms | r })
+    }
+
+    ///
+    /// Attaches a table-level `CHECK (...)` constraint to `tc`.
+    ///
+    pub def withCheck(constraintName: Option[String], condExpr: Expr, tc: TableCodec[row]): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        TableCodec.TableCodec({ tableTransforms = (td -> Schema.checkConstraint(constraintName, condExpr, td)) :: r#tableTransforms | r })
+    }
+
+    ///
+    /// Attaches a table-level `FOREIGN KEY (...) REFERENCES ...` constraint to `tc`.
+    ///
+    pub def withForeignKey(
+        constraintName: Option[String],
+        cols: List[String],
+        refTable: String,
+        refCols: List[String],
+        onDelete: Option[ForeignKeyAction],
+        onUpdate: Option[ForeignKeyAction],
+        tc: TableCodec[row]
+    ): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        TableCodec.TableCodec({
+            tableTransforms = (td -> Schema.foreignKey(constraintName, cols, refTable, refCols, onDelete, onUpdate, td)) :: r#tableTransforms
+            | r
+        })
+    }
+
+    ///
+    /// Attaches a non-unique `CREATE INDEX IF NOT EXISTS` definition owned by `tc`.
+    ///
+    pub def withIndex(idxName: String, cols: List[String], tc: TableCodec[row]): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        let idx = Schema.createIndex(idxName, r#name, cols) |> Schema.indexIfNotExists;
+        TableCodec.TableCodec({ indexes = idx :: r#indexes | r })
+    }
+
+    ///
+    /// Attaches a `CREATE UNIQUE INDEX IF NOT EXISTS` definition owned by `tc`.
+    ///
+    pub def withUniqueIndex(idxName: String, cols: List[String], tc: TableCodec[row]): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        let idx = Schema.createIndex(idxName, r#name, cols) |> Schema.uniqueIndex |> Schema.indexIfNotExists;
+        TableCodec.TableCodec({ indexes = idx :: r#indexes | r })
+    }
+
+    ///
+    /// Attaches a custom `Schema.IndexDef` (e.g. partial `WHERE` index) owned by `tc`.
+    ///
+    pub def withIndexDef(idx: IndexDef, tc: TableCodec[row]): TableCodec[row] = {
+        let TableCodec.TableCodec(r) = tc;
+        TableCodec.TableCodec({ indexes = idx :: r#indexes | r })
+    }
+
     ///
     /// Derives a declarative `Schema.TableDef` (`CREATE TABLE IF NOT EXISTS ...`) from `tc`
-    /// for DDL generation and live schema verification (`Schema.verifyAll` / `DbTest.assertSchema`).
+    /// including all attached table-level constraints (`withPrimaryKey`, `withUnique`, `withCheck`,
+    /// `withForeignKey`), for DDL generation, diffing, and live schema verification.
     ///
     pub def toTableDef(tc: TableCodec[row]): TableDef = {
         let TableCodec.TableCodec(r) = tc;
-        List.foldLeft(
+        let withCols = List.foldLeft(
             (acc, c) -> Schema.column(c, acc),
             Schema.createTable(r#name) |> Schema.ifNotExists,
             r#columnDefs
-        )
+        );
+        List.foldLeft((acc, fn) -> fn(acc), withCols, List.reverse(r#tableTransforms))
+    }
+
+    ///
+    /// Returns `(TableDef, List[IndexDef])` pairing the table definition with every index declared
+    /// on `tc`—ready to pass directly to `Schema.diffSpecs` or `DbTest.assertNoSpecDiff`.
+    ///
+    pub def toTableSpec(tc: TableCodec[row]): (TableDef, List[IndexDef]) =
+        (toTableDef(tc), indexes(tc))
+
+    ///
+    /// Renders `CREATE TABLE IF NOT EXISTS ...` followed by all attached `CREATE INDEX` statements
+    /// for `dialect`.
+    ///
+    pub def createSqls(dialect: Dialect, tc: TableCodec[row]): List[String] =
+        Schema.renderCreateTable(dialect, toTableDef(tc)) ::
+        (indexes(tc) |> List.map(Schema.renderCreateIndex(dialect)))
+
+    ///
+    /// Creates the table and all attached indexes on the active `Db` using `Db.dialect()`.
+    ///
+    pub def execCreate(tc: TableCodec[row]): Unit \ {Db, DbError} = {
+        Schema.execCreateTable(toTableDef(tc));
+        List.forEach(Schema.execCreateIndex, indexes(tc))
     }
 
     ///

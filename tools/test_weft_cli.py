@@ -32,13 +32,13 @@ weft = load_weft_module()
 
 class WeftCliTests(unittest.TestCase):
     def test_validate_weft_version_blocks_traversal_and_toml_injection(self) -> None:
-        self.assertEqual(weft.validate_weft_version("0.34.0"), "0.34.0")
+        self.assertEqual(weft.validate_weft_version("0.35.0"), "0.35.0")
         self.assertEqual(weft.validate_weft_version(" 1.2.3-rc.1 "), "1.2.3-rc.1")
         for bad in (
             "../../outside",
             '1.0" }\n[x]\na="',
-            "0.34.0/extra",
-            "0.34.0\\extra",
+            "0.35.0/extra",
+            "0.35.0\\extra",
             "",
             "latest",
             "0.29..0",
@@ -126,7 +126,7 @@ class WeftCliTests(unittest.TestCase):
             arch="minimal",
             db="none",
             ui="api",
-            weft_version="0.34.0",
+            weft_version="0.35.0",
             flix_version="0.82.3",
         )
         files = weft.build_project_files(spec)
@@ -150,6 +150,56 @@ class WeftCliTests(unittest.TestCase):
                 rc = weft.main(["dev", "--dir", str(proj), "--port", "0", "--once", "--no-test"])
             self.assertEqual(rc, 0)
             self.assertEqual(captured_env.get("PORT"), "0")
+
+    def test_migrate_status_lint_and_make(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            src = proj / "src"
+            src.mkdir()
+            (src / "Schema.flix").write_text(
+                'Migration.make(1, "init_users", "CREATE TABLE users (id INTEGER PRIMARY KEY);")\n'
+                'Migration.makeReversible(2, "add_email", "ALTER TABLE users ADD COLUMN email TEXT;", "ALTER TABLE users DROP COLUMN email;")\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(weft.main(["migrate", "status", "--dir", str(proj)]), 0)
+            self.assertEqual(weft.main(["migrate", "lint", "--dir", str(proj), "--strict"]), 0)
+
+            out_file = proj / "mig3.flix"
+            rc_safe = weft.main(
+                [
+                    "migrate",
+                    "make",
+                    "add_tier",
+                    "--dir",
+                    str(proj),
+                    "--up-sql",
+                    "ALTER TABLE users ADD COLUMN tier TEXT NOT NULL DEFAULT 'free';",
+                    "--down-sql",
+                    "ALTER TABLE users DROP COLUMN tier;",
+                    "--output",
+                    str(out_file),
+                    "--strict",
+                ]
+            )
+            self.assertEqual(rc_safe, 0)
+            content = out_file.read_text(encoding="utf-8")
+            self.assertIn("Migration.makeReversible(", content)
+            self.assertIn("3,", content)
+            self.assertIn("all operations SAFE", content)
+
+            rc_unsafe = weft.main(
+                [
+                    "migrate",
+                    "make",
+                    "drop_users",
+                    "--dir",
+                    str(proj),
+                    "--up-sql",
+                    "DROP TABLE users;",
+                    "--strict",
+                ]
+            )
+            self.assertEqual(rc_unsafe, 1)
 
 
 if __name__ == "__main__":

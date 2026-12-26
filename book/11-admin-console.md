@@ -136,7 +136,8 @@ pub def adminRoutes(): Router[{Req, HttpError, Session, Random, Clock, JobStore,
         |> Admin.withHomeLink("Storefront", "/")
         |> Admin.register("Catalog", Admin.panel(productsResource()))
         |> Admin.register("Commerce", Admin.panel(ordersResource()))
-        |> Admin.register("Operations", Ops.jobsPanel());
+        |> Admin.register("Operations", Ops.jobsPanelWithContracts(Checkout.jobContracts()))
+        |> Admin.register("Operations", Ops.jobContractsPanel(Checkout.jobContracts()));
 
     Router.empty()
         |> Router.get("/admin/products/new", Catalog.newProductPage)
@@ -148,7 +149,7 @@ pub def adminRoutes(): Router[{Req, HttpError, Session, Random, Clock, JobStore,
 ```
 
 Look at the effect row of `adminRoutes()`:
-- Because we registered `Ops.jobsPanel()`, the compiler automatically added **`JobStore` and `Clock`** to `adminRoutes()`'s signature—reminding `Main.flix` and `Tests.flix` to wire `JobStore`. (You can likewise register `Ops.schedulesPanel()`, `Ops.healthPanel(readiness)`, and `Ops.auditPanel()`.)
+- Because we registered `Ops.jobsPanelWithContracts` and `Ops.jobContractsPanel`, operators get both validated job cloning/re-enqueueing (with W3C `Traceparent` inspection) and `Codec`-validated enqueue forms with inline `422` feedback—and the compiler automatically added **`JobStore` and `Clock`** to `adminRoutes()`'s signature, reminding `Main.flix` and `Tests.flix` to wire `JobStore`. (You can likewise register `Ops.schedulesPanel()`, `Ops.healthPanel(readiness)`, and `Ops.auditPanel()`.)
 - Outer `Auth.sessionOrRedirect` + `Auth.guardRole("admin")` lock every console route behind authenticated admin sessions, while per-resource `Resource.requirePermission` lets larger teams restrict `catalog_manager` staff from opening `orders` (`403 Forbidden`, verified in `examples/ecommerce` behavior `13.08`).
 
 We now have two human interfaces—the storefront and the operator console—talking to `CatalogStore` and `OrderStore`. In Chapter 12, we add a third interface for machines: a stateless JWT REST API whose OpenAPI 3.1 docs and property-based fuzz tests derive automatically from the codecs we already wrote.

@@ -21,6 +21,7 @@ pub mod Weft.Job {
             runAtMs     = Int64,
             lastError   = Option[String],
             uniqueKey   = Option[String],
+            traceparent = Option[String],
             createdAtMs = Int64,
             updatedAtMs = Int64
         })
@@ -46,7 +47,8 @@ pub mod Weft.Job {
             payload     = Json,
             delayMs     = Int64,
             maxAttempts = Int32,
-            uniqueKey   = Option[String]
+            uniqueKey   = Option[String],
+            traceparent = Option[String]
         })
     }
 
@@ -64,6 +66,7 @@ pub mod Weft.Job {
             x#runAtMs == y#runAtMs and
             x#lastError == y#lastError and
             x#uniqueKey == y#uniqueKey and
+            x#traceparent == y#traceparent and
             x#createdAtMs == y#createdAtMs and
             x#updatedAtMs == y#updatedAtMs
     }
@@ -88,9 +91,10 @@ pub mod Weft.Job {
     pub def maxAttempts(j: Job): Int32        = let Job.Job(r) = j; r#maxAttempts
     pub def runAtMs(j: Job): Int64            = let Job.Job(r) = j; r#runAtMs
     pub def lastError(j: Job): Option[String] = let Job.Job(r) = j; r#lastError
-    pub def uniqueKey(j: Job): Option[String] = let Job.Job(r) = j; r#uniqueKey
-    pub def createdAtMs(j: Job): Int64        = let Job.Job(r) = j; r#createdAtMs
-    pub def updatedAtMs(j: Job): Int64        = let Job.Job(r) = j; r#updatedAtMs
+    pub def uniqueKey(j: Job): Option[String]   = let Job.Job(r) = j; r#uniqueKey
+    pub def traceparent(j: Job): Option[String] = let Job.Job(r) = j; r#traceparent
+    pub def createdAtMs(j: Job): Int64          = let Job.Job(r) = j; r#createdAtMs
+    pub def updatedAtMs(j: Job): Int64          = let Job.Job(r) = j; r#updatedAtMs
 
     pub def toJson(j: Job): Json =
         JObject(Map#{
@@ -104,6 +108,7 @@ pub mod Weft.Job {
             "runAtMs"     => ToJson.toJson(runAtMs(j)),
             "lastError"   => ToJson.toJson(lastError(j)),
             "uniqueKey"   => ToJson.toJson(uniqueKey(j)),
+            "traceparent" => ToJson.toJson(traceparent(j)),
             "createdAtMs" => ToJson.toJson(createdAtMs(j)),
             "updatedAtMs" => ToJson.toJson(updatedAtMs(j))
         })
@@ -130,7 +135,8 @@ pub mod Weft.Job {
             payload     = payload,
             delayMs     = 0i64,
             maxAttempts = 3,
-            uniqueKey   = None
+            uniqueKey   = None,
+            traceparent = None
         })
 
     pub def withQueue(q: String, s: Spec): Spec =
@@ -154,11 +160,20 @@ pub mod Weft.Job {
         let Spec.Spec(r) = s;
         Spec.Spec({ uniqueKey = Some(key) | r })
 
-    pub def specQueue(s: Spec): String             = let Spec.Spec(r) = s; r#queue
-    pub def specKind(s: Spec): String              = let Spec.Spec(r) = s; r#kind
-    pub def specPayload(s: Spec): Json             = let Spec.Spec(r) = s; r#payload
-    pub def specDelayMs(s: Spec): Int64            = let Spec.Spec(r) = s; r#delayMs
-    pub def specMaxAttempts(s: Spec): Int32        = let Spec.Spec(r) = s; r#maxAttempts
-    pub def specUniqueKey(s: Spec): Option[String] = let Spec.Spec(r) = s; r#uniqueKey
+    ///
+    /// Attaches a W3C `traceparent` header string to `s` so async workers can link
+    /// their consumer span directly to the originating HTTP / producer trace.
+    ///
+    pub def withTraceparent(tp: String, s: Spec): Spec =
+        let Spec.Spec(r) = s;
+        Spec.Spec({ traceparent = Some(tp) | r })
+
+    pub def specQueue(s: Spec): String               = let Spec.Spec(r) = s; r#queue
+    pub def specKind(s: Spec): String                = let Spec.Spec(r) = s; r#kind
+    pub def specPayload(s: Spec): Json               = let Spec.Spec(r) = s; r#payload
+    pub def specDelayMs(s: Spec): Int64              = let Spec.Spec(r) = s; r#delayMs
+    pub def specMaxAttempts(s: Spec): Int32          = let Spec.Spec(r) = s; r#maxAttempts
+    pub def specUniqueKey(s: Spec): Option[String]   = let Spec.Spec(r) = s; r#uniqueKey
+    pub def specTraceparent(s: Spec): Option[String] = let Spec.Spec(r) = s; r#traceparent
 
 }

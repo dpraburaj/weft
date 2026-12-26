@@ -10,6 +10,7 @@ pub mod Features.Checkout {
     use Util.Json.Json.{JBool, JObject, JString}
     use Util.Json.ToJson
     use weft::Weft.Body
+    use weft::Weft.Codec
     use weft::Weft.Crypto
     use weft::Weft.Csrf
     use weft::Weft.Db
@@ -17,7 +18,8 @@ pub mod Features.Checkout {
     use weft::Weft.Email
     use weft::Weft.HttpClient
     use weft::Weft.HttpError
-    use weft::Weft.Job
+    use weft::Weft.JobContract
+    use weft::Weft.JobContract.JobContractMeta
     use weft::Weft.JobError
     use weft::Weft.JobQueue
     use weft::Weft.JobWorker
@@ -170,15 +172,15 @@ pub mod Features.Checkout {
                                                     idempotencyKey    = idemKey
                                                 };
                                                 Ref.put(List.append(Ref.get(ordersRef), ord :: Nil), ordersRef);
-                                                let _ = JobQueue.dispatchUnique(
+                                                let _ = JobQueue.dispatchTypedUnique(
                                                     "order-confirm-${oid}",
-                                                    "order.confirmed",
-                                                    JObject(Map#{
-                                                        "orderId"       => ToJson.toJson(oid),
-                                                        "orderNumber"   => JString(ord#orderNumber),
-                                                        "customerEmail" => JString(email),
-                                                        "totalCents"    => ToJson.toJson(ord#totalCents)
-                                                    })
+                                                    orderConfirmedJob(),
+                                                    {
+                                                        orderId       = oid,
+                                                        orderNumber   = ord#orderNumber,
+                                                        customerEmail = email,
+                                                        totalCents    = ord#totalCents
+                                                    }
                                                 );
                                                 k(Ok(ord))
                                         }
@@ -260,15 +262,15 @@ pub mod Features.Checkout {
                                                     |> Update.execute;
                                                 let saved = { id = oid, orderNumber = ordNum | draft };
                                                 // Transactional Outbox: commits or rolls back WITH the order row!
-                                                let _ = JobQueue.dispatchUnique(
+                                                let _ = JobQueue.dispatchTypedUnique(
                                                     "order-confirm-${oid}",
-                                                    "order.confirmed",
-                                                    JObject(Map#{
-                                                        "orderId"       => ToJson.toJson(oid),
-                                                        "orderNumber"   => JString(ordNum),
-                                                        "customerEmail" => JString(email),
-                                                        "totalCents"    => ToJson.toJson(saved#totalCents)
-                                                    })
+                                                    orderConfirmedJob(),
+                                                    {
+                                                        orderId       = oid,
+                                                        orderNumber   = ordNum,
+                                                        customerEmail = email,
+                                                        totalCents    = saved#totalCents
+                                                    }
                                                 );
                                                 Ok(saved)
                                         }
@@ -319,25 +321,47 @@ pub mod Features.Checkout {
     // =========================================================================
 
     // ANCHOR: outbox_worker_registry
+    pub type alias OrderConfirmedPayload = {
+        orderId       = Int64,
+        orderNumber   = String,
+        customerEmail = String,
+        totalCents    = Int64
+    }
+
+    pub def orderConfirmedCodec(): Codec[OrderConfirmedPayload] =
+        Codec.obj("OrderConfirmedPayload", oid -> num -> email -> total -> {
+            orderId = oid, orderNumber = num, customerEmail = email, totalCents = total
+        })
+            |> Codec.reqField("orderId", r -> r#orderId, Codec.int64() |> Codec.minInt64(1i64))
+            |> Codec.reqField("orderNumber", r -> r#orderNumber, Codec.nonEmptyString())
+            |> Codec.reqField("customerEmail", r -> r#customerEmail, Codec.email())
+            |> Codec.reqField("totalCents", r -> r#totalCents, Codec.int64() |> Codec.minInt64(0i64))
+            |> Codec.finish
+
+    pub def orderConfirmedJob(): JobContract[OrderConfirmedPayload] =
+        JobContract.make("order.confirmed", orderConfirmedCodec())
+            |> JobContract.withSummary("Send confirmation email and signed ERP webhook")
+
+    pub def jobContracts(): List[JobContractMeta] =
+        JobContract.meta(orderConfirmedJob()) :: Nil
+
     pub def registerJobs(
         outgoingWebhookUrl: String,
         outgoingSecret: String,
         reg: Registry[ef]
     ): Registry[ef + {Mailer, HttpClient, Clock, JobError}] =
-        reg |> JobWorker.register("order.confirmed", job -> {
-            let payload = Job.payload(job);
-            let emailAddr = Result.getWithDefault("customer@example.com", FromJson.decodeAtKey("customerEmail", payload));
-            let ordNum = Result.getWithDefault("WD-1001", FromJson.decodeAtKey("orderNumber", payload));
-            let mail = Email.make("orders@weftdesk.dev", emailAddr, "Order ${ordNum} confirmed")
-                |> Email.withText("Thank you for your Weft Desk order ${ordNum}.");
+        reg |> JobWorker.implement(orderConfirmedJob(), payload -> {
+            let mail = Email.make("orders@weftdesk.dev", payload#customerEmail, "Order ${payload#orderNumber} confirmed")
+                |> Email.withText("Thank you for your Weft Desk order ${payload#orderNumber}.");
             MailError.runToJobError(() -> {
                 let _ = Mailer.send(mail);
                 ()
             });
 
-            let rawJson = Json.toCompactString(payload);
+            let payloadJson = JobContract.encodePayload(orderConfirmedJob(), payload);
+            let rawJson = Json.toCompactString(payloadJson);
             let sig = Crypto.hmacSha256Hex(outgoingSecret, rawJson);
-            let req = HttpClient.postJsonReq(outgoingWebhookUrl, payload)
+            let req = HttpClient.postJsonReq(outgoingWebhookUrl, payloadJson)
                 |> HttpClient.withHeader("X-Weft-Signature", sig)
                 |> HttpClient.withHeader("X-Weft-Timestamp", "${Clock.now()}");
             let _ = HttpClient.send(req);

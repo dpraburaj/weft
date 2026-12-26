@@ -20,6 +20,7 @@ pub mod Weft.DbTest {
     use Weft.Mailer
     use Weft.Migration
     use Weft.Sql.Schema
+    use Weft.Sql.Schema.IndexDef
     use Weft.Sql.Schema.TableDef
 
     import java.io.{File => JFile}
@@ -128,6 +129,39 @@ pub mod Weft.DbTest {
                 let bulletList = errs |> List.map(e -> "  - ${e}") |> String.intercalate("\n");
                 Assert.fail("Strict schema drift detected (${List.length(errs)} mismatch(es)):\n${bulletList}")
         }
+
+    ///
+    /// Asserts that `Schema.diff(tables, indexes, ignoreTables)` produces zero pending changes
+    /// against the live database, failing with both the diff report and the synthesized Flix
+    /// migration snippet when drift exists.
+    ///
+    pub def assertNoSchemaDiff(
+        tables: List[TableDef],
+        indexes: List[IndexDef],
+        ignoreTables: List[String]
+    ): Unit \ {Db, DbError, Assert} = {
+        let d = Schema.diff(tables, indexes, ignoreTables);
+        if (Schema.diffIsEmpty(d))
+            ()
+        else {
+            let report = Schema.formatDiffReport(d);
+            let snippet = Schema.renderDiffMigrationFlix(0, "sync_schema", d);
+            Assert.fail("${report}\n\nSuggested migration:\n${snippet}")
+        }
+    }
+
+    ///
+    /// Convenience wrapper over `assertNoSchemaDiff` accepting `(TableDef, List[IndexDef])`
+    /// pairs from `TableCodec.toTableSpec`.
+    ///
+    pub def assertNoSpecDiff(
+        specs: List[(TableDef, List[IndexDef])],
+        ignoreTables: List[String]
+    ): Unit \ {Db, DbError, Assert} = {
+        let tables = List.map(fst, specs);
+        let indexes = List.flatMap(snd, specs);
+        assertNoSchemaDiff(tables, indexes, ignoreTables)
+    }
 
     ///
     /// Deletes a SQLite database file and its `-wal` / `-shm` sidecar files if present.

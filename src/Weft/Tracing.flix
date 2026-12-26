@@ -4,13 +4,17 @@ pub mod Weft.Tracing {
     use Util.Json.Json.{JObject, JString}
     use Util.Json.ToJson
     use Weft.App
+    use Weft.Db
     use Weft.DbError
     use Weft.HttpClient
     use Weft.HttpClient.ClientRequest
     use Weft.HttpError
+    use Weft.Job
+    use Weft.JobQueue
     use Weft.Random
     use Weft.Request
     use Weft.Response
+    use Weft.Sql.Dialect
     use Weft.Status
     use Weft.Tracing
     use Weft.Tracing.Span
@@ -614,5 +618,303 @@ pub mod Weft.Tracing {
         emitServerSpan(Status.code(st), isOk, errOpt);
         Response.withHeader("traceparent", tp, res)
     }
+
+    // =========================================================================
+    // Zero-Touch Effect-Handler Tracing Interceptors (`Db`, `HttpClient`, `JobQueue`)
+    // =========================================================================
+
+    def dbSystemLabel(d: Dialect): String = match d {
+        case Dialect.Sqlite   => "sqlite"
+        case Dialect.Postgres => "postgresql"
+        case Dialect.Standard => "sql"
+    }
+
+    def sqlOperationWord(sql: String): String = {
+        let trimmed = String.trim(sql);
+        let first = match String.indexOfLeft({substr = " "}, trimmed) {
+            case Some(idx) => String.sliceLeft({end = idx}, trimmed)
+            case None      => trimmed
+        };
+        let upper = String.toUpperCase(first);
+        if (String.isEmpty(upper)) "SQL" else upper
+    }
+
+    def truncateAttr(maxLen: Int32, s: String): String =
+        if (String.length(s) <= maxLen) s
+        else "${String.sliceLeft({end = maxLen}, s)}..."
+
+    ///
+    /// Zero-touch algebraic-effect interceptor for `Weft.Db`.
+    /// Wrap your application once at the composition edge (`run { app(req) } with Tracing.traceDb`)
+    /// to automatically emit child `"client"` spans (`db.SELECT`, `db.INSERT`, `db.BEGIN`, etc.)
+    /// for every SQL query, write, and transaction without touching domain code.
+    ///
+    pub def traceDb(f: Unit -> a \ ef): a \ ef + {Db, Tracing, Clock, Random} =
+        run {
+            f()
+        } with handler Db {
+            def rawDialect(k) =
+                k(Db.rawDialect())
+
+            def rawQueryRows(sql, params, k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                let op = sqlOperationWord(sql);
+                let attrs =
+                    ("db.system", sys) ::
+                    ("db.operation", op) ::
+                    ("db.statement", truncateAttr(240, sql)) ::
+                    Nil;
+                let res = withSpanCore(
+                    "db.${op}",
+                    "client",
+                    attrs,
+                    match (kind, msg) -> "${kind}: ${msg}",
+                    () -> Db.rawQueryRows(sql, params)
+                );
+                k(res)
+            }
+
+            def rawWriteQueryRows(sql, params, k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                let op = sqlOperationWord(sql);
+                let attrs =
+                    ("db.system", sys) ::
+                    ("db.operation", op) ::
+                    ("db.statement", truncateAttr(240, sql)) ::
+                    Nil;
+                let res = withSpanCore(
+                    "db.${op}",
+                    "client",
+                    attrs,
+                    match (kind, msg) -> "${kind}: ${msg}",
+                    () -> Db.rawWriteQueryRows(sql, params)
+                );
+                k(res)
+            }
+
+            def rawExecute(sql, params, k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                let op = sqlOperationWord(sql);
+                let attrs =
+                    ("db.system", sys) ::
+                    ("db.operation", op) ::
+                    ("db.statement", truncateAttr(240, sql)) ::
+                    Nil;
+                let res = withSpanCore(
+                    "db.${op}",
+                    "client",
+                    attrs,
+                    match (kind, msg) -> "${kind}: ${msg}",
+                    () -> Db.rawExecute(sql, params)
+                );
+                k(res)
+            }
+
+            def rawInsertAndGetId(sql, params, k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                let attrs =
+                    ("db.system", sys) ::
+                    ("db.operation", "INSERT") ::
+                    ("db.statement", truncateAttr(240, sql)) ::
+                    Nil;
+                let res = withSpanCore(
+                    "db.INSERT",
+                    "client",
+                    attrs,
+                    match (kind, msg) -> "${kind}: ${msg}",
+                    () -> Db.rawInsertAndGetId(sql, params)
+                );
+                k(res)
+            }
+
+            def rawBeginTx(k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                let res = withSpanCore(
+                    "db.BEGIN",
+                    "client",
+                    ("db.system", sys) :: ("db.operation", "BEGIN") :: Nil,
+                    match (kind, msg) -> "${kind}: ${msg}",
+                    () -> Db.rawBeginTx()
+                );
+                k(res)
+            }
+
+            def rawCommitTx(k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                let res = withSpanCore(
+                    "db.COMMIT",
+                    "client",
+                    ("db.system", sys) :: ("db.operation", "COMMIT") :: Nil,
+                    match (kind, msg) -> "${kind}: ${msg}",
+                    () -> Db.rawCommitTx()
+                );
+                k(res)
+            }
+
+            def rawRollbackTx(k) = {
+                let sys = dbSystemLabel(Db.rawDialect());
+                inSpan(
+                    "db.ROLLBACK",
+                    "client",
+                    ("db.system", sys) :: ("db.operation", "ROLLBACK") :: Nil,
+                    () -> Db.rawRollbackTx()
+                );
+                k()
+            }
+        }
+
+    ///
+    /// Zero-touch algebraic-effect interceptor for `Weft.HttpClient`.
+    /// Automatically creates a child `"client"` span for each outbound HTTP call, injects
+    /// the child span's W3C `traceparent` header into the outgoing `ClientRequest`, and
+    /// records `http.method`, `http.url`, and `http.status_code`.
+    ///
+    pub def traceHttpClient(f: Unit -> a \ ef): a \ ef + {HttpClient, Tracing, Clock, Random} =
+        run {
+            f()
+        } with handler HttpClient {
+            def send(req, k) = {
+                let methodStr = "${HttpClient.reqMethod(req)}";
+                let urlStr = HttpClient.reqUrl(req);
+                let (childCtx, parentSpanId, startMs) = startChildSpan();
+                let tracedReq = HttpClient.withHeader("traceparent", toTraceparent(childCtx), req);
+                let res = try {
+                    withContext(childCtx, () -> HttpClient.send(tracedReq))
+                } catch {
+                    case ex: Throwable =>
+                        finishSpan(
+                            "HTTP ${methodStr}",
+                            "client",
+                            ("http.method", methodStr) :: ("http.url", truncateAttr(240, urlStr)) :: Nil,
+                            childCtx,
+                            parentSpanId,
+                            startMs,
+                            false,
+                            Some(throwableMessage(ex))
+                        );
+                        rethrow(ex)
+                };
+                match res {
+                    case Ok(resp) =>
+                        let code = HttpClient.resStatus(resp);
+                        let isOk = code < 500;
+                        let errOpt = if (isOk) None else Some("HTTP ${code}");
+                        finishSpan(
+                            "HTTP ${methodStr}",
+                            "client",
+                            ("http.method", methodStr) :: ("http.url", truncateAttr(240, urlStr)) :: ("http.status_code", "${code}") :: Nil,
+                            childCtx,
+                            parentSpanId,
+                            startMs,
+                            isOk,
+                            errOpt
+                        )
+                    case Err(errMsg) =>
+                        finishSpan(
+                            "HTTP ${methodStr}",
+                            "client",
+                            ("http.method", methodStr) :: ("http.url", truncateAttr(240, urlStr)) :: Nil,
+                            childCtx,
+                            parentSpanId,
+                            startMs,
+                            false,
+                            Some(errMsg)
+                        )
+                };
+                k(res)
+            }
+
+            def sendAsync(req, k) = {
+                let tracedReq = injectClientRequest(req);
+                k(HttpClient.sendAsync(tracedReq))
+            }
+
+            def await(pending, k) = {
+                let res = inSpanResult(
+                    "HTTP await",
+                    "client",
+                    Nil,
+                    () -> HttpClient.await(pending)
+                );
+                k(res)
+            }
+        }
+
+    ///
+    /// Zero-touch algebraic-effect interceptor for `Weft.JobQueue`.
+    /// Wraps every `JobQueue.enqueue` in a `"producer"` span (`job.enqueue <kind>`) and
+    /// stamps that span's W3C `traceparent` onto `Job.Spec` (unless already set), so
+    /// `JobWorker.runNextTraced` / `drainTraced` links async worker execution directly
+    /// back to the originating HTTP request trace.
+    ///
+    pub def traceJobQueue(f: Unit -> a \ ef): a \ ef + {JobQueue, Tracing, Clock, Random} =
+        run {
+            f()
+        } with handler JobQueue {
+            def enqueue(spec, k) = {
+                let kind = Job.specKind(spec);
+                let queue = Job.specQueue(spec);
+                let (childCtx, parentSpanId, startMs) = startChildSpan();
+                let tracedSpec = match Job.specTraceparent(spec) {
+                    case Some(_) => spec
+                    case None    => Job.withTraceparent(toTraceparent(childCtx), spec)
+                };
+                let job = try {
+                    withContext(childCtx, () -> JobQueue.enqueue(tracedSpec))
+                } catch {
+                    case ex: Throwable =>
+                        finishSpan(
+                            "job.enqueue ${kind}",
+                            "producer",
+                            ("messaging.system", "weft.jobs") :: ("messaging.destination", queue) :: ("job.kind", kind) :: Nil,
+                            childCtx,
+                            parentSpanId,
+                            startMs,
+                            false,
+                            Some(throwableMessage(ex))
+                        );
+                        rethrow(ex)
+                };
+                finishSpan(
+                    "job.enqueue ${kind}",
+                    "producer",
+                    ("messaging.system", "weft.jobs") ::
+                    ("messaging.destination", queue) ::
+                    ("job.kind", kind) ::
+                    ("job.id", "${Job.id(job)}") ::
+                    Nil,
+                    childCtx,
+                    parentSpanId,
+                    startMs,
+                    true,
+                    None
+                );
+                k(job)
+            }
+        }
+
+    // --- Composable HTTP App Middlewares (Place BEFORE `Tracing.middleware` in `|>` pipes) ---
+
+    ///
+    /// Wraps every request to `app` in `Tracing.traceDb`.
+    /// Place before `Tracing.middleware` so SQL spans inherit the active HTTP server span's `TraceContext`.
+    ///
+    pub def dbMiddleware(app: App[ef]): App[ef + {Db, Tracing, Clock, Random}] =
+        req -> traceDb(() -> app(req))
+
+    ///
+    /// Wraps every request to `app` in `Tracing.traceHttpClient`.
+    /// Place before `Tracing.middleware` so outbound HTTP spans inherit the active HTTP server span's `TraceContext`.
+    ///
+    pub def httpClientMiddleware(app: App[ef]): App[ef + {HttpClient, Tracing, Clock, Random}] =
+        req -> traceHttpClient(() -> app(req))
+
+    ///
+    /// Wraps every request to `app` in `Tracing.traceJobQueue`.
+    /// Place before `Tracing.middleware` so enqueued jobs stamp the HTTP request's `traceparent`
+    /// onto `_weft_jobs` and emit `"producer"` spans under the HTTP server span.
+    ///
+    pub def jobQueueMiddleware(app: App[ef]): App[ef + {JobQueue, Tracing, Clock, Random}] =
+        req -> traceJobQueue(() -> app(req))
 
 }

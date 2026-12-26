@@ -64,42 +64,41 @@ flowchart LR
 ```
 
 When `JobQueue.runWithDb` handles `JobQueue`:
-1. `JobQueue.dispatchUnique("order-confirm-${oid}", "order.confirmed", payload)` executes a parameterized `INSERT INTO _weft_jobs` **sharing the active JDBC connection** of `Db.transactionHttp`.
+1. `JobQueue.dispatchTypedUnique("order-confirm-${oid}", orderConfirmedJob(), payload)` encodes `payload` with the contract's `Codec` and executes a parameterized `INSERT INTO _weft_jobs` **sharing the active JDBC connection** of `Db.transactionHttp`.
 2. Until the outer transaction commits, no background worker can see the uncommitted `_weft_jobs` row—so a worker can **never** race ahead and query an order before `orders` is visible.
 3. If the transaction rolls back for any reason, the `_weft_jobs` row vanishes alongside the `orders` row. If the transaction commits, **both** rows hit stable WAL storage atomically.
-4. `dispatchUnique` attaches a deduplication key (`"order-confirm-${oid}"`), guaranteeing at most one active job per order even if upstream enqueue logic runs twice.
+4. `dispatchTypedUnique` attaches a deduplication key (`"order-confirm-${oid}"`), guaranteeing at most one active job per order even if upstream enqueue logic runs twice.
 
 ---
 
-## 2. Effect-Polymorphic Workers (`JobWorker.Registry`)
+## 2. Typed Job Contracts & Effect-Polymorphic Workers (`JobContract` + `JobWorker.Registry`)
 
-Once `_weft_jobs` holds our committed work, how should background workers execute it?
+Once `_weft_jobs` holds our committed work, how should background workers execute it without relying on untyped string names and manual JSON decoding?
 
-In many job libraries, worker callbacks are `Job -> Unit \ IO` black boxes that instantiate their own SMTP clients and HTTP sockets internally. Testing those workers means mocking globals or running local network servers.
-
-In Weft, **`JobWorker.Registry[ef]` is polymorphic in the effects its handlers require**. Look at `Checkout.registerJobs` in `Features/Checkout.flix`:
+In Weft, **`JobContract[p]`** pairs a job kind, queue, retry policy, and `Codec[p]` into one value—mirroring `Endpoint[inp, out]` for async work—and **`JobWorker.Registry[ef]` is polymorphic in the effects its handlers require**. Look at `Checkout.registerJobs` in `Features/Checkout.flix`:
 
 ```flix
+pub def orderConfirmedJob(): JobContract[OrderConfirmedPayload] =
+    JobContract.make("order.confirmed", orderConfirmedCodec())
+        |> JobContract.withSummary("Send confirmation email and signed ERP webhook")
+
 pub def registerJobs(
     outgoingWebhookUrl: String,
     outgoingSecret: String,
     reg: Registry[ef]
 ): Registry[ef + {Mailer, HttpClient, Clock, JobError}] =
-    reg |> JobWorker.register("order.confirmed", job -> {
-        let payload = Job.payload(job);
-        let emailAddr = Result.getWithDefault("customer@example.com", FromJson.decodeAtKey("customerEmail", payload));
-        let ordNum = Result.getWithDefault("WD-1001", FromJson.decodeAtKey("orderNumber", payload));
-
-        let mail = Email.make("orders@weftdesk.dev", emailAddr, "Order ${ordNum} confirmed")
-            |> Email.withText("Thank you for your Weft Desk order ${ordNum}.");
+    reg |> JobWorker.implement(orderConfirmedJob(), payload -> {
+        let mail = Email.make("orders@weftdesk.dev", payload#customerEmail, "Order ${payload#orderNumber} confirmed")
+            |> Email.withText("Thank you for your Weft Desk order ${payload#orderNumber}.");
         MailError.runToJobError(() -> {
             let _ = Mailer.send(mail);
             ()
         });
 
-        let rawJson = Json.toCompactString(payload);
+        let payloadJson = JobContract.encodePayload(orderConfirmedJob(), payload);
+        let rawJson = Json.toCompactString(payloadJson);
         let sig = Crypto.hmacSha256Hex(outgoingSecret, rawJson);
-        let req = HttpClient.postJsonReq(outgoingWebhookUrl, payload)
+        let req = HttpClient.postJsonReq(outgoingWebhookUrl, payloadJson)
             |> HttpClient.withHeader("X-Weft-Signature", sig)
             |> HttpClient.withHeader("X-Weft-Timestamp", "${Clock.now()}");
         let _ = HttpClient.send(req);
@@ -108,7 +107,8 @@ pub def registerJobs(
 ```
 
 Read that type signature carefully: `Registry[ef + {Mailer, HttpClient, Clock, JobError}]`.
-- In **production (`Main.flix`)**, we satisfy `Mailer` with `Mailer.runWithResend(apiKey)` (or `Mailer.runLogging`), `HttpClient` with `HttpClient.runWithJdkClient(jdkHttp)`, and `JobStore` with `JobStore.runWithDb`.
+- **Single contract, five jobs:** `orderConfirmedJob()` drives `JobQueue.dispatchTypedUnique`, `JobWorker.implement`, startup handler coverage checks (`JobWorker.assertCoverage`), generative payload fuzzing (`ContractFuzz.assertJobRegistryContracts`), and validated operator enqueue/replay forms in `Weft.Admin.Ops`.
+- In **production (`Main.flix`)**, we satisfy `Mailer` with `Mailer.runWithResend(apiKey)` (or `Mailer.runLogging`), `HttpClient` with `HttpClient.runWithJdkClient(jdkHttp)`, and `JobStore` with `JobStore.runWithDb`—plus `JobWorker.runNextTraced` to restore the originating HTTP request's W3C `traceparent` automatically.
 - In **automated tests (`Tests.flix`)**, `DbTest.drainJobsRecording` satisfies `Mailer` and `HttpClient` with pure recording handlers that capture every dispatched `Email` and outbound `ClientRequest` into two lists—zero network sockets opened.
 
 > [!TIP]

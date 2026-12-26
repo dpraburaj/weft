@@ -8,8 +8,12 @@ pub mod Weft.Sql.Schema {
     use Weft.Sql.Expr
     use Weft.Sql.Schema.AlterTable
     use Weft.Sql.Schema.ColumnDef
+    use Weft.Sql.Schema.DiffOp
     use Weft.Sql.Schema.ForeignKeyAction
     use Weft.Sql.Schema.IndexDef
+    use Weft.Sql.Schema.SafetyLevel
+    use Weft.Sql.Schema.SchemaDiff
+    use Weft.Sql.Schema.SchemaLint
     use Weft.Sql.Schema.TableDef
     use Weft.SqlValue
     use Weft.ToSql
@@ -681,5 +685,667 @@ pub mod Weft.Sql.Schema {
         case SqlType.Json          => String.contains({substr = "JSON"}, upperCombined) and not String.contains({substr = "JSONB"}, upperCombined)
         case SqlType.Jsonb         => String.contains({substr = "JSONB"}, upperCombined)
     }
+
+    // =========================================================================
+    // Declarative Schema Diffing, Zero-Downtime Lints & Migration Synthesis
+    // =========================================================================
+
+    ///
+    /// Deployment risk classification for a detected schema migration hazard.
+    ///
+    pub enum SafetyLevel with Eq {
+        case Safe
+        case Warning
+        case Unsafe
+    }
+
+    instance ToString[SafetyLevel] {
+        pub def toString(lvl: SafetyLevel): String = match lvl {
+            case SafetyLevel.Safe    => "SAFE"
+            case SafetyLevel.Warning => "WARN"
+            case SafetyLevel.Unsafe  => "UNSAFE"
+        }
+    }
+
+    ///
+    /// Actionable zero-downtime / operational safety lint attached to a `SchemaDiff`.
+    ///
+    pub enum SchemaLint {
+        case SchemaLint({
+            level   = SafetyLevel,
+            code    = String,
+            table   = String,
+            message = String
+        })
+    }
+
+    instance Eq[SchemaLint] {
+        pub def eq(a: SchemaLint, b: SchemaLint): Bool =
+            let SchemaLint.SchemaLint(x) = a;
+            let SchemaLint.SchemaLint(y) = b;
+            x#level == y#level and x#code == y#code and x#table == y#table and x#message == y#message
+    }
+
+    instance ToString[SchemaLint] {
+        pub def toString(l: SchemaLint): String =
+            let SchemaLint.SchemaLint(r) = l;
+            "[${r#level}] ${r#code} (${r#table}): ${r#message}"
+    }
+
+    pub def lintLevel(l: SchemaLint): SafetyLevel = let SchemaLint.SchemaLint(r) = l; r#level
+    pub def lintCode(l: SchemaLint): String       = let SchemaLint.SchemaLint(r) = l; r#code
+    pub def lintTable(l: SchemaLint): String      = let SchemaLint.SchemaLint(r) = l; r#table
+    pub def lintMessage(l: SchemaLint): String    = let SchemaLint.SchemaLint(r) = l; r#message
+
+    ///
+    /// Individual structural change computed between declared `TableDef`/`IndexDef`s
+    /// and a live SQLite or PostgreSQL database.
+    ///
+    pub enum DiffOp {
+        case CreateTable(TableDef)
+        case DropTable(String)
+        case AddColumn(String, ColumnDef)
+        case DropColumn(String, String)
+        case AlterColumnType(String, String, SqlType, String)
+        case AlterColumnNullability(String, String, Bool)
+        case CreateIndex(IndexDef)
+        case DropIndex(String, String)
+    }
+
+    instance ToString[DiffOp] {
+        pub def toString(op: DiffOp): String = match op {
+            case DiffOp.CreateTable(td) =>
+                "CREATE TABLE ${tableName(td)}"
+            case DiffOp.DropTable(tbl) =>
+                "DROP TABLE ${tbl}"
+            case DiffOp.AddColumn(tbl, cd) =>
+                let ColumnDef.ColumnDef(c) = cd;
+                "ADD COLUMN ${tbl}.${c#name}"
+            case DiffOp.DropColumn(tbl, colName) =>
+                "DROP COLUMN ${tbl}.${colName}"
+            case DiffOp.AlterColumnType(tbl, colName, targetType, curRaw) =>
+                "ALTER COLUMN TYPE ${tbl}.${colName} (${curRaw} -> ${Dialect.renderType(Dialect.Postgres, targetType)})"
+            case DiffOp.AlterColumnNullability(tbl, colName, targetNotNull) =>
+                let mode = if (targetNotNull) "SET NOT NULL" else "DROP NOT NULL";
+                "ALTER COLUMN ${tbl}.${colName} ${mode}"
+            case DiffOp.CreateIndex(idx) =>
+                "CREATE INDEX ${indexName(idx)}"
+            case DiffOp.DropIndex(tbl, idxName) =>
+                "DROP INDEX ${idxName} ON ${tbl}"
+        }
+    }
+
+    ///
+    /// Full result of diffing declared schema objects against a target database.
+    ///
+    pub enum SchemaDiff {
+        case SchemaDiff({
+            dialect = Dialect,
+            ops     = List[DiffOp],
+            lints   = List[SchemaLint]
+        })
+    }
+
+    pub def diffDialect(d: SchemaDiff): Dialect         = let SchemaDiff.SchemaDiff(r) = d; r#dialect
+    pub def diffOps(d: SchemaDiff): List[DiffOp]        = let SchemaDiff.SchemaDiff(r) = d; r#ops
+    pub def diffLints(d: SchemaDiff): List[SchemaLint]  = let SchemaDiff.SchemaDiff(r) = d; r#lints
+    pub def diffIsEmpty(d: SchemaDiff): Bool            = List.isEmpty(diffOps(d))
+    pub def diffHasUnsafe(d: SchemaDiff): Bool          = List.exists(l -> lintLevel(l) == SafetyLevel.Unsafe, diffLints(d))
+    pub def diffHasWarnings(d: SchemaDiff): Bool        = List.exists(l -> lintLevel(l) != SafetyLevel.Safe, diffLints(d))
+
+    ///
+    /// Introspects the active live database (`Db.dialect()`) and computes a deterministic
+    /// `SchemaDiff` (operations + zero-downtime safety lints) between `tables`/`indexes`
+    /// and the current database state, ignoring `sqlite_*`, `_weft_*`, and `ignoreTables`.
+    ///
+    pub def diff(
+        tables: List[TableDef],
+        indexes: List[IndexDef],
+        ignoreTables: List[String]
+    ): SchemaDiff \ {Db, DbError} = {
+        let d = Db.dialect();
+        let liveTables = introspectLiveTables(d);
+        let liveIndexes = introspectLiveIndexes(d, Map.keysOf(liveTables) |> Set.toList);
+        diffPure(d, tables, indexes, liveTables, liveIndexes, ignoreTables)
+    }
+
+    ///
+    /// Convenience wrapper accepting `(TableDef, List[IndexDef])` pairs (e.g. from `TableCodec.toTableSpec`).
+    ///
+    pub def diffSpecs(
+        specs: List[(TableDef, List[IndexDef])],
+        ignoreTables: List[String]
+    ): SchemaDiff \ {Db, DbError} = {
+        let tables = List.map(fst, specs);
+        let indexes = List.flatMap(snd, specs);
+        diff(tables, indexes, ignoreTables)
+    }
+
+    ///
+    /// Diffs `tables` (with no separate `IndexDef` list) against the active live database.
+    ///
+    pub def diffTables(
+        tables: List[TableDef],
+        ignoreTables: List[String]
+    ): SchemaDiff \ {Db, DbError} =
+        diff(tables, Nil, ignoreTables)
+
+    ///
+    /// Pure diff engine operating on introspected live metadata maps:
+    /// - `liveTables`: `lowercase(tableName) -> (canonicalName, Map[lowercase(col), (displayType, matchType, notNull)])`
+    /// - `liveIndexes`: `lowercase(tableName) -> List[indexName]`
+    ///
+    pub def diffPure(
+        dialect: Dialect,
+        tables: List[TableDef],
+        indexes: List[IndexDef],
+        liveTables: Map[String, (String, Map[String, (String, String, Bool)])],
+        liveIndexes: Map[String, List[String]],
+        ignoreTables: List[String]
+    ): SchemaDiff = {
+        let typeCompat = match dialect {
+            case Dialect.Postgres => postgresTypeCompatible
+            case _                => sqliteTypeCompatible
+        };
+        let ignoredSet = ignoreTables |> List.map(String.toLowerCase) |> List.toSet;
+        let declaredBareSet = tables |> List.map(declaredTableBareName) |> List.toSet;
+
+        // 1. Missing tables (CreateTable) & existing table column diffs
+        let missingTablesRev = List.foldLeft((acc, td) -> {
+            let bare = declaredTableBareName(td);
+            match Map.get(bare, liveTables) {
+                case None    => td :: acc
+                case Some(_) => acc
+            }
+        }, Nil, tables);
+        let createTableOps = orderTablesByDependencies(List.reverse(missingTablesRev))
+            |> List.map(td -> DiffOp.CreateTable(td));
+
+        let alterColOps = tables |> List.flatMap(td -> {
+            let TableDef.TableDef(tr) = td;
+            let bare = declaredTableBareName(td);
+            match Map.get(bare, liveTables) {
+                case None => Nil
+                case Some((_, liveColMap)) =>
+                    let orderedCols = List.reverse(tr#columns);
+                    let pkSet = tablePrimaryKeyCols(tr#constraints);
+                    let declaredColSet = orderedCols |> List.map(cd -> {
+                        let ColumnDef.ColumnDef(c) = cd;
+                        String.toLowerCase(c#name)
+                    }) |> List.toSet;
+
+                    let addAndAlter = orderedCols |> List.flatMap(cd -> {
+                        let ColumnDef.ColumnDef(c) = cd;
+                        let colLow = String.toLowerCase(c#name);
+                        match Map.get(colLow, liveColMap) {
+                            case None =>
+                                DiffOp.AddColumn(tr#name, cd) :: Nil
+                            case Some((displayType, matchType, liveNotNull)) =>
+                                let typeOp =
+                                    if (typeCompat(c#sqlType, matchType)) Nil
+                                    else DiffOp.AlterColumnType(tr#name, c#name, c#sqlType, displayType) :: Nil;
+                                let expectedNonNull = c#isNotNull or c#isPrimaryKey or Set.memberOf(colLow, pkSet);
+                                let nullOp =
+                                    if (expectedNonNull == liveNotNull) Nil
+                                    else DiffOp.AlterColumnNullability(tr#name, c#name, expectedNonNull) :: Nil;
+                                List.append(typeOp, nullOp)
+                        }
+                    });
+
+                    let dropCols = Map.keysOf(liveColMap)
+                        |> Set.toList
+                        |> List.sort
+                        |> List.filter(colLow -> not Set.memberOf(colLow, declaredColSet))
+                        |> List.map(colLow -> DiffOp.DropColumn(tr#name, colLow));
+
+                    List.append(addAndAlter, dropCols)
+            }
+        });
+
+        // 2. Index diffs (CreateIndex for missing declared indexes, DropIndex for extra live indexes)
+        let declaredIdxNames = indexes |> List.map(idx -> String.toLowerCase(indexName(idx))) |> List.toSet;
+        let allLiveIdxSet = Map.valuesOf(liveIndexes)
+            |> List.flatten
+            |> List.map(String.toLowerCase)
+            |> List.toSet;
+
+        let createIndexOps = indexes
+            |> List.filter(idx -> not Set.memberOf(String.toLowerCase(indexName(idx)), allLiveIdxSet))
+            |> List.map(idx -> DiffOp.CreateIndex(idx));
+
+        let dropIndexOps = Map.toList(liveIndexes)
+            |> List.sortBy(fst)
+            |> List.flatMap(match (tblLow, idxNames) ->
+                if (Set.memberOf(tblLow, ignoredSet) or not Set.memberOf(tblLow, declaredBareSet))
+                    Nil
+                else
+                    idxNames
+                        |> List.sort
+                        |> List.filter(n -> not Set.memberOf(String.toLowerCase(n), declaredIdxNames))
+                        |> List.map(n -> DiffOp.DropIndex(tblLow, n))
+            );
+
+        // 3. Extra live tables not in declared tables or ignoreTables -> DropTable
+        let dropTableOps = Map.toList(liveTables)
+            |> List.sortBy(fst)
+            |> List.filterMap(match (tblLow, (canonName, _)) ->
+                if (Set.memberOf(tblLow, declaredBareSet) or Set.memberOf(tblLow, ignoredSet))
+                    None
+                else
+                    Some(DiffOp.DropTable(canonName))
+            );
+
+        let ops = List.flatten(
+            createTableOps ::
+            alterColOps ::
+            createIndexOps ::
+            dropIndexOps ::
+            dropTableOps ::
+            Nil
+        );
+        let lints = lintDiffOps(dialect, tables, indexes, ops);
+        SchemaDiff.SchemaDiff({ dialect = dialect, ops = ops, lints = lints })
+    }
+
+    def orderTablesByDependencies(tables: List[TableDef]): List[TableDef] = {
+        let nameSet = tables |> List.map(declaredTableBareName) |> List.toSet;
+        def refsOf(td: TableDef): Set[String] = {
+            let TableDef.TableDef(r) = td;
+            let selfBare = declaredTableBareName(td);
+            let colRefs = r#columns |> List.filterMap(cd -> {
+                let ColumnDef.ColumnDef(c) = cd;
+                match c#foreignKey {
+                    case Some((refTbl, _, _, _)) =>
+                        let (_, bare) = splitSchemaQualified(refTbl);
+                        let low = String.toLowerCase(bare);
+                        if (low != selfBare and Set.memberOf(low, nameSet)) Some(low) else None
+                    case None => None
+                }
+            });
+            let conRefs = r#constraints |> List.filterMap(con -> match con {
+                case TableConstraint.ForeignKey(_, _, refTbl, _, _, _) =>
+                    let (_, bare) = splitSchemaQualified(refTbl);
+                    let low = String.toLowerCase(bare);
+                    if (low != selfBare and Set.memberOf(low, nameSet)) Some(low) else None
+                case _ => None
+            });
+            List.append(colRefs, conRefs) |> List.toSet
+        };
+        def step(remaining: List[TableDef], placed: Set[String], accRev: List[TableDef]): List[TableDef] =
+            if (List.isEmpty(remaining))
+                List.reverse(accRev)
+            else {
+                let ready = List.filter(td -> Set.isSubsetOf(refsOf(td), placed), remaining);
+                match ready {
+                    case Nil =>
+                        List.append(List.reverse(accRev), remaining)
+                    case _ =>
+                        let readyNames = ready |> List.map(declaredTableBareName) |> List.toSet;
+                        let nextPlaced = Set.union(placed, readyNames);
+                        let nextRem = List.filter(td -> not Set.memberOf(declaredTableBareName(td), readyNames), remaining);
+                        let nextAcc = List.foldLeft((a, td) -> td :: a, accRev, ready);
+                        step(nextRem, nextPlaced, nextAcc)
+                }
+            };
+        step(tables, Set.empty(), Nil)
+    }
+
+    def lintDiffOps(
+        dialect: Dialect,
+        tables: List[TableDef],
+        indexes: List[IndexDef],
+        ops: List[DiffOp]
+    ): List[SchemaLint] = {
+        let idxLeadingMap = List.foldLeft((acc, idx) -> {
+            let IndexDef.IndexDef(ir) = idx;
+            let tblLow = String.toLowerCase(ir#table);
+            match ir#columns {
+                case firstCol :: _ =>
+                    let prev = Map.getWithDefault(tblLow, Set.empty(), acc);
+                    Map.insert(tblLow, Set.insert(String.toLowerCase(firstCol), prev), acc)
+                case Nil => acc
+            }
+        }, Map.empty(), indexes);
+
+        let tableIndexedMap = List.foldLeft((acc, td) -> {
+            let TableDef.TableDef(tr) = td;
+            let tblLow = declaredTableBareName(td);
+            let prev = Map.getWithDefault(tblLow, Set.empty(), acc);
+            let fromCols = List.foldLeft((s, cd) -> {
+                let ColumnDef.ColumnDef(c) = cd;
+                if (c#isPrimaryKey or c#isUnique) Set.insert(String.toLowerCase(c#name), s) else s
+            }, prev, tr#columns);
+            let fromCons = List.foldLeft((s, con) -> match con {
+                case TableConstraint.PrimaryKey(firstCol :: _) => Set.insert(String.toLowerCase(firstCol), s)
+                case TableConstraint.Unique(_, firstCol :: _)  => Set.insert(String.toLowerCase(firstCol), s)
+                case _                                         => s
+            }, fromCols, tr#constraints);
+            Map.insert(tblLow, fromCons, acc)
+        }, idxLeadingMap, tables);
+
+        let isIndexed = (tblName: String, colName: String) -> {
+            let (_, bare) = splitSchemaQualified(tblName);
+            let tblLow = String.toLowerCase(bare);
+            let colLow = String.toLowerCase(colName);
+            Set.memberOf(colLow, Map.getWithDefault(tblLow, Set.empty(), tableIndexedMap))
+        };
+
+        ops |> List.flatMap(op -> match op {
+            case DiffOp.CreateTable(td) =>
+                let TableDef.TableDef(tr) = td;
+                let colFkLints = List.reverse(tr#columns) |> List.filterMap(cd -> {
+                    let ColumnDef.ColumnDef(c) = cd;
+                    match c#foreignKey {
+                        case Some((refTbl, refCol, _, _)) if not isIndexed(tr#name, c#name) =>
+                            Some(SchemaLint.SchemaLint({
+                                level   = SafetyLevel.Warning,
+                                code    = "UNINDEXED_FOREIGN_KEY",
+                                table   = tr#name,
+                                message = "Foreign key column '${c#name}' (-> ${refTbl}.${refCol}) has no index; add TableCodec.withIndex(\"idx_${tr#name}_${c#name}\", \"${c#name}\" :: Nil) to avoid parent-delete table scans."
+                            }))
+                        case _ => None
+                    }
+                });
+                let conFkLints = List.reverse(tr#constraints) |> List.filterMap(con -> match con {
+                    case TableConstraint.ForeignKey(_, firstCol :: _, refTbl, _, _, _) if not isIndexed(tr#name, firstCol) =>
+                        Some(SchemaLint.SchemaLint({
+                            level   = SafetyLevel.Warning,
+                            code    = "UNINDEXED_FOREIGN_KEY",
+                            table   = tr#name,
+                            message = "Table foreign key leading column '${firstCol}' (-> ${refTbl}) has no covering index."
+                        }))
+                    case _ => None
+                });
+                List.append(colFkLints, conFkLints)
+
+            case DiffOp.AddColumn(tbl, cd) =>
+                let ColumnDef.ColumnDef(c) = cd;
+                let notNullLint =
+                    if (c#isNotNull and Option.isEmpty(c#defaultSql))
+                        SchemaLint.SchemaLint({
+                            level   = SafetyLevel.Unsafe,
+                            code    = "ADD_NOT_NULL_NO_DEFAULT",
+                            table   = tbl,
+                            message = "Adding NOT NULL column '${c#name}' without a DEFAULT fails on non-empty tables and breaks rolling deploys; add nullable or provide Schema.defaultVal(...), backfill, then tighten."
+                        }) :: Nil
+                    else Nil;
+                let fkLint = match c#foreignKey {
+                    case Some((refTbl, refCol, _, _)) if not isIndexed(tbl, c#name) =>
+                        SchemaLint.SchemaLint({
+                            level   = SafetyLevel.Warning,
+                            code    = "UNINDEXED_FOREIGN_KEY",
+                            table   = tbl,
+                            message = "Added foreign key column '${c#name}' (-> ${refTbl}.${refCol}) has no covering index."
+                        }) :: Nil
+                    case _ => Nil
+                };
+                List.append(notNullLint, fkLint)
+
+            case DiffOp.DropTable(tbl) =>
+                SchemaLint.SchemaLint({
+                    level   = SafetyLevel.Unsafe,
+                    code    = "DROP_TABLE_DESTRUCTIVE",
+                    table   = tbl,
+                    message = "Dropping table '${tbl}' permanently destroys data and breaks running application pods that still query it."
+                }) :: Nil
+
+            case DiffOp.DropColumn(tbl, colName) =>
+                SchemaLint.SchemaLint({
+                    level   = SafetyLevel.Warning,
+                    code    = "DROP_COLUMN_DESTRUCTIVE",
+                    table   = tbl,
+                    message = "Dropping column '${tbl}.${colName}' deletes data and breaks older app instances during zero-downtime rollouts; stop reading it in a prior release first."
+                }) :: Nil
+
+            case DiffOp.AlterColumnType(tbl, colName, targetType, curRaw) =>
+                let targetRendered = Dialect.renderType(dialect, targetType);
+                let note = if (dialect == Dialect.Postgres)
+                    "requires an ACCESS EXCLUSIVE table rewrite lock in PostgreSQL"
+                else
+                    "requires recreating the table in SQLite";
+                SchemaLint.SchemaLint({
+                    level   = SafetyLevel.Warning,
+                    code    = "ALTER_COLUMN_TYPE_LOCK",
+                    table   = tbl,
+                    message = "Changing '${tbl}.${colName}' from '${curRaw}' to '${targetRendered}' ${note}; prefer expand-and-contract for large tables."
+                }) :: Nil
+
+            case DiffOp.AlterColumnNullability(tbl, colName, true) =>
+                SchemaLint.SchemaLint({
+                    level   = SafetyLevel.Warning,
+                    code    = "SET_NOT_NULL_LOCK",
+                    table   = tbl,
+                    message = "Tightening '${tbl}.${colName}' to NOT NULL fails if NULL rows exist and scans the table; backfill NULLs first."
+                }) :: Nil
+
+            case _ => Nil
+        })
+    }
+
+    // --- Live Introspection Helpers for Schema.diff ---
+
+    def introspectLiveTables(dialect: Dialect): Map[String, (String, Map[String, (String, String, Bool)])] \ {Db, DbError} =
+        match dialect {
+            case Dialect.Postgres =>
+                let tblNames = Db.queryRows(
+                    "SELECT table_name AS name FROM information_schema.tables " +
+                    "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' " +
+                    "AND table_name NOT LIKE '\\_weft\\_%' ESCAPE '\\' ORDER BY table_name",
+                    Nil
+                ) |> List.map(Row.requireString("name"));
+                List.foldLeft((acc, tbl) -> {
+                    let rows = Db.queryRows(
+                        "SELECT column_name, data_type, udt_name, is_nullable " +
+                        "FROM information_schema.columns " +
+                        "WHERE table_schema = current_schema() AND LOWER(table_name) = LOWER(?)",
+                        SqlValue.text(tbl) :: Nil
+                    );
+                    let colMap = List.foldLeft((cm, row) -> {
+                        let colName = Option.getWithDefault("", Row.getString("column_name", row));
+                        let dataType = Option.getWithDefault("", Row.getString("data_type", row));
+                        let udtName = Option.getWithDefault("", Row.getString("udt_name", row));
+                        let notNull = String.toUpperCase(Option.getWithDefault("YES", Row.getString("is_nullable", row))) == "NO";
+                        if (String.isEmpty(colName)) cm
+                        else Map.insert(String.toLowerCase(colName), (dataType, "${String.toUpperCase(dataType)} (${String.toUpperCase(udtName)})", notNull), cm)
+                    }, Map.empty(), rows);
+                    Map.insert(String.toLowerCase(tbl), (tbl, colMap), acc)
+                }, Map.empty(), tblNames)
+            case _ =>
+                let tblNames = Db.queryRows(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' " +
+                    "AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT LIKE '\\_weft\\_%' ESCAPE '\\' ORDER BY name",
+                    Nil
+                ) |> List.map(Row.requireString("name"));
+                List.foldLeft((acc, tbl) -> {
+                    let pragmaRows = Db.querySql("PRAGMA table_info(${Dialect.quoteIdent(tbl)})");
+                    let colMap = List.foldLeft((cm, row) -> {
+                        let colName = Option.getWithDefault("", Row.getString("name", row));
+                        let rawType = Option.getWithDefault("", Row.getString("type", row));
+                        let notNull = Option.getWithDefault(0, Row.getInt("notnull", row)) != 0;
+                        let isPk = Option.getWithDefault(0, Row.getInt("pk", row)) > 0;
+                        if (String.isEmpty(colName)) cm
+                        else Map.insert(String.toLowerCase(colName), (rawType, rawType, notNull or isPk), cm)
+                    }, Map.empty(), pragmaRows);
+                    Map.insert(String.toLowerCase(tbl), (tbl, colMap), acc)
+                }, Map.empty(), tblNames)
+        }
+
+    def introspectLiveIndexes(dialect: Dialect, tableNamesLow: List[String]): Map[String, List[String]] \ {Db, DbError} =
+        match dialect {
+            case Dialect.Postgres =>
+                let rows = Db.queryRows(
+                    "SELECT LOWER(i.tablename) AS tbl, i.indexname AS name " +
+                    "FROM pg_indexes i " +
+                    "WHERE i.schemaname = current_schema() " +
+                    "AND i.tablename NOT LIKE '\\_weft\\_%' ESCAPE '\\' " +
+                    "AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conname = i.indexname) " +
+                    "ORDER BY i.tablename, i.indexname",
+                    Nil
+                );
+                List.foldLeft((acc, row) -> {
+                    let tbl = Row.requireString("tbl", row);
+                    let nm = Row.requireString("name", row);
+                    let prev = Map.getWithDefault(tbl, Nil, acc);
+                    Map.insert(tbl, List.append(prev, nm :: Nil), acc)
+                }, Map.empty(), rows)
+            case _ =>
+                List.foldLeft((acc, tblLow) -> {
+                    let rows = Db.querySql("PRAGMA index_list(${Dialect.quoteIdent(tblLow)})");
+                    let names = rows |> List.filterMap(row -> {
+                        let nm = Option.getWithDefault("", Row.getString("name", row));
+                        let origin = Option.getWithDefault("", Row.getString("origin", row));
+                        if (origin == "c" and not String.isEmpty(nm) and not String.startsWith({prefix = "sqlite_"}, nm))
+                            Some(nm)
+                        else None
+                    });
+                    if (List.isEmpty(names)) acc else Map.insert(tblLow, names, acc)
+                }, Map.empty(), tableNamesLow)
+        }
+
+    // --- Diff Rendering & Reversible Migration Synthesis ---
+
+    ///
+    /// Renders forward (`UP`) SQL statements for `diff` in `diffDialect(diff)`.
+    ///
+    pub def renderDiffUpSql(d: SchemaDiff): List[String] = {
+        let dialect = diffDialect(d);
+        diffOps(d) |> List.map(op -> match op {
+            case DiffOp.CreateTable(td) =>
+                renderCreateTable(dialect, td)
+            case DiffOp.DropTable(tbl) =>
+                renderDropTable(true, tbl)
+            case DiffOp.AddColumn(tbl, cd) =>
+                "ALTER TABLE ${tbl} ADD COLUMN ${renderColumnDef(dialect, cd)}"
+            case DiffOp.DropColumn(tbl, colName) =>
+                "ALTER TABLE ${tbl} DROP COLUMN ${colName}"
+            case DiffOp.AlterColumnType(tbl, colName, targetType, curRaw) =>
+                let rendered = Dialect.renderType(dialect, targetType);
+                match dialect {
+                    case Dialect.Postgres =>
+                        "ALTER TABLE ${tbl} ALTER COLUMN ${colName} TYPE ${rendered}"
+                    case _ =>
+                        "-- MANUAL SQLITE MIGRATION REQUIRED: alter ${tbl}.${colName} (${curRaw} -> ${rendered}) via table rebuild"
+                }
+            case DiffOp.AlterColumnNullability(tbl, colName, targetNotNull) =>
+                let action = if (targetNotNull) "SET NOT NULL" else "DROP NOT NULL";
+                match dialect {
+                    case Dialect.Postgres =>
+                        "ALTER TABLE ${tbl} ALTER COLUMN ${colName} ${action}"
+                    case _ =>
+                        "-- MANUAL SQLITE MIGRATION REQUIRED: ${tbl}.${colName} ${action} via table rebuild"
+                }
+            case DiffOp.CreateIndex(idx) =>
+                renderCreateIndex(dialect, idx)
+            case DiffOp.DropIndex(_, idxName) =>
+                renderDropIndex(true, idxName)
+        })
+    }
+
+    ///
+    /// Renders best-effort rollback (`DOWN`) SQL statements in reverse order for `diff`.
+    ///
+    pub def renderDiffDownSql(d: SchemaDiff): List[String] = {
+        let dialect = diffDialect(d);
+        List.reverse(diffOps(d)) |> List.map(op -> match op {
+            case DiffOp.CreateTable(td) =>
+                renderDropTable(true, tableName(td))
+            case DiffOp.DropTable(tbl) =>
+                "-- IRREVERSIBLE: recreate dropped table '${tbl}' manually"
+            case DiffOp.AddColumn(tbl, cd) =>
+                let ColumnDef.ColumnDef(c) = cd;
+                "ALTER TABLE ${tbl} DROP COLUMN ${c#name}"
+            case DiffOp.DropColumn(tbl, colName) =>
+                "-- IRREVERSIBLE: restore dropped column '${tbl}.${colName}' manually"
+            case DiffOp.AlterColumnType(tbl, colName, _, curRaw) =>
+                match dialect {
+                    case Dialect.Postgres =>
+                        "ALTER TABLE ${tbl} ALTER COLUMN ${colName} TYPE ${curRaw}"
+                    case _ =>
+                        "-- MANUAL SQLITE ROLLBACK REQUIRED: restore ${tbl}.${colName} to ${curRaw}"
+                }
+            case DiffOp.AlterColumnNullability(tbl, colName, targetNotNull) =>
+                let reverseAction = if (targetNotNull) "DROP NOT NULL" else "SET NOT NULL";
+                match dialect {
+                    case Dialect.Postgres =>
+                        "ALTER TABLE ${tbl} ALTER COLUMN ${colName} ${reverseAction}"
+                    case _ =>
+                        "-- MANUAL SQLITE ROLLBACK REQUIRED: ${tbl}.${colName} ${reverseAction} via table rebuild"
+                }
+            case DiffOp.CreateIndex(idx) =>
+                renderDropIndex(true, indexName(idx))
+            case DiffOp.DropIndex(tbl, idxName) =>
+                "-- IRREVERSIBLE: recreate dropped index '${idxName}' on '${tbl}' manually"
+        })
+    }
+
+    def joinSqlStatements(stmts: List[String]): String =
+        stmts
+            |> List.map(s ->
+                if (String.startsWith({prefix = "--"}, String.trim(s))) s
+                else "${s};"
+            )
+            |> String.intercalate("\n")
+
+    ///
+    /// Converts a `SchemaDiff` into an executable reversible `Weft.Migration`.
+    ///
+    pub def diffToMigration(version: Int32, migrationName: String, d: SchemaDiff): Migration = {
+        let upSql = joinSqlStatements(renderDiffUpSql(d));
+        let downSql = joinSqlStatements(renderDiffDownSql(d));
+        Migration.makeReversible(version, migrationName, upSql, downSql)
+    }
+
+    def escapeFlixString(s: String): String =
+        s
+            |> String.replace({src = "\\"}, {dst = "\\\\"})
+            |> String.replace({src = "\""}, {dst = "\\\""})
+            |> String.replace({src = "$"}, {dst = "\\$"})
+
+    def renderFlixSqlConcat(stmts: List[String]): String = {
+        if (List.isEmpty(stmts))
+            "\"\""
+        else
+            stmts
+                |> List.map(s -> {
+                    let terminated = if (String.startsWith({prefix = "--"}, String.trim(s))) "${s}\\n" else "${s};\\n";
+                    "        \"${escapeFlixString(terminated)}\""
+                })
+                |> String.intercalate(" +\n")
+    }
+
+    ///
+    /// Renders a ready-to-paste Flix `Migration.makeReversible(...)` snippet with zero-downtime
+    /// safety lint annotations above the migration.
+    ///
+    pub def renderDiffMigrationFlix(version: Int32, migrationName: String, d: SchemaDiff): String = {
+        let lintHeader = match diffLints(d) {
+            case Nil => "// Schema safety lints: all operations SAFE\n"
+            case ls  =>
+                let lines = ls |> List.map(l -> "// ${l}") |> String.intercalate("\n");
+                "// Schema safety lints (${List.length(ls)}):\n${lines}\n"
+        };
+        let upCode = renderFlixSqlConcat(renderDiffUpSql(d));
+        let downCode = renderFlixSqlConcat(renderDiffDownSql(d));
+        "${lintHeader}Migration.makeReversible(\n    ${version},\n    \"${escapeFlixString(migrationName)}\",\n${upCode},\n${downCode}\n)"
+    }
+
+    ///
+    /// Formats a human-readable report summarizing every diff operation and safety lint.
+    ///
+    pub def formatDiffReport(d: SchemaDiff): String =
+        if (diffIsEmpty(d))
+            "Schema is up to date (0 pending changes)."
+        else {
+            let opLines = diffOps(d)
+                |> List.map(op -> "  - ${op}")
+                |> String.intercalate("\n");
+            let lintSection = match diffLints(d) {
+                case Nil => "\nSafety lints: none (all operations SAFE)."
+                case ls  =>
+                    let ll = ls |> List.map(l -> "  ! ${l}") |> String.intercalate("\n");
+                    "\nSafety lints (${List.length(ls)}):\n${ll}"
+            };
+            "Schema diff (${List.length(diffOps(d))} operation(s)):\n${opLines}${lintSection}"
+        }
 
 }

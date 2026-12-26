@@ -7,6 +7,12 @@ pub mod Weft.ContractFuzz {
     use Weft.Endpoint
     use Weft.Endpoint.AuthSpec
     use Weft.Endpoint.EndpointMeta
+    use Weft.JobContract
+    use Weft.JobContract.JobContractMeta
+    use Weft.JobWorker
+    use Weft.JobWorker.Registry
+    use Weft.PubSub
+    use Weft.PubSub.Topic
     use Weft.Request
     use Weft.Response
     use Weft.Router
@@ -273,6 +279,86 @@ pub mod Weft.ContractFuzz {
             if (code == 400 or code == 422) ()
             else Assert.fail("Contract violation on ${Endpoint.metaKey(m)} for invalid payload [${label}]: expected HTTP 400 or 422, got ${code}. Body: ${Response.body(res)}")
         }, results)
+    }
+
+    ///
+    /// Property-tests a type-erased `JobContractMeta`:
+    /// 1. `metaExamplePayload` passes contract verification.
+    /// 2. `count` deterministic generated payloads round-trip through JSON serialization and pass verification.
+    /// 3. Every Codec-synthesized invalid payload is rejected.
+    ///
+    pub def assertJobContractMeta(seed: Int64, count: Int32, m: JobContractMeta): Unit \ Assert = {
+        let kind = JobContract.metaKind(m);
+        let ex = JobContract.metaExamplePayload(m);
+        match JobContract.metaVerifyPayload(ex, m) {
+            case Ok(())   => ()
+            case Err(err) => Assert.fail("JobContract '${kind}' example payload failed verification: ${err}")
+        };
+        let n = Int32.max(1, count);
+        List.forEach(idx -> {
+            let sSeed = Codec.mixSeed(seed, Int32.toInt64(idx + 1));
+            let sampleJson = JobContract.metaSamplePayload(sSeed, m);
+            let wireStr = Json.toCompactString(sampleJson);
+            match Json.parse(wireStr) {
+                case Err(err) =>
+                    Assert.fail("JobContract '${kind}' sample #${idx} failed JSON wire round-trip: ${err}")
+                case Ok(parsed) =>
+                    match JobContract.metaVerifyPayload(parsed, m) {
+                        case Ok(())   => ()
+                        case Err(err) =>
+                            Assert.fail("JobContract '${kind}' sample #${idx} (${wireStr}) failed decode: ${err}")
+                    }
+            }
+        }, List.range(0, n));
+        List.forEach(match (badLabel, badJson) -> {
+            match JobContract.metaVerifyPayload(badJson, m) {
+                case Err(_) => ()
+                case Ok(()) =>
+                    Assert.fail("JobContract '${kind}' unexpectedly accepted invalid payload [${badLabel}]: ${Json.toCompactString(badJson)}")
+            }
+        }, JobContract.metaInvalidPayloads(m))
+    }
+
+    ///
+    /// Property-tests a typed `Weft.JobContract[p]` across `count` generated samples and
+    /// all synthesized invalid payloads.
+    ///
+    pub def assertJobContract(seed: Int64, count: Int32, contract: JobContract[p]): Unit \ Assert = {
+        assertCodecLawful(seed, count, JobContract.codec(contract));
+        assertJobContractMeta(seed, count, JobContract.meta(contract))
+    }
+
+    ///
+    /// Property-tests every `JobContractMeta` registered on a `JobWorker.Registry` via `JobWorker.implement`.
+    ///
+    pub def assertJobRegistryContracts(seed: Int64, count: Int32, reg: Registry[ef]): Unit \ Assert = {
+        List.forEach(match (idx, cm) -> {
+            let cSeed = Codec.mixSeed(seed, Int32.toInt64(idx + 1));
+            assertJobContractMeta(cSeed, count, cm)
+        }, List.zipWithIndex(JobWorker.contracts(reg)))
+    }
+
+    ///
+    /// Property-tests a typed `PubSub.Topic[m]` across `count` generated messages and
+    /// verifies compact JSON wire round-trips and invalid-payload rejection.
+    ///
+    pub def assertTopicContract(seed: Int64, count: Int32, topic: Topic[m]): Unit \ Assert = {
+        let c = PubSub.topicCodec(topic);
+        let tName = PubSub.topicName(topic);
+        assertCodecLawful(seed, count, c);
+        List.forEach(match (idx, v) -> {
+            let wire = Json.toCompactString(Codec.encode(c, v));
+            match Json.parse(wire) {
+                case Err(err) =>
+                    Assert.fail("Topic '${tName}' sample #${idx} failed JSON wire round-trip: ${err}")
+                case Ok(parsed) =>
+                    match Codec.decode(c, parsed) {
+                        case Ok(_)     => ()
+                        case Err(errs) =>
+                            Assert.fail("Topic '${tName}' sample #${idx} failed wire decode: ${ValidationError.summary(errs)}")
+                    }
+            }
+        }, List.zipWithIndex(Codec.samples(seed, Int32.max(1, count), c)))
     }
 
     // --- FuzzSummary Accessors ---

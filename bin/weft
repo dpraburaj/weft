@@ -5,9 +5,10 @@ Zero-dependency Python 3 CLI for scaffolding, developing, and verifying
 idiomatic Flix web applications powered by Weft.
 
 Commands:
-  weft new <name> [options]   Scaffold a new Weft project (vertical | hexagonal | minimal)
-  weft dev [options]          Watch .flix files, re-verify specs, and hot-restart `flix run`
-  weft spec [options]         Run executable specifications (`flix test`) and summarize build/behaviors/*.json
+  weft new <name> [options]        Scaffold a new Weft project (vertical | hexagonal | minimal)
+  weft migrate <status|lint|make>  Inspect, lint, and generate versioned reversible migrations
+  weft dev [options]               Watch .flix files, re-verify specs, and hot-restart `flix run`
+  weft spec [options]              Run executable specifications (`flix test`) and summarize build/behaviors/*.json
 """
 
 from __future__ import annotations
@@ -26,9 +27,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-CLI_VERSION = "0.34.0"
+CLI_VERSION = "0.35.0"
 DEFAULT_FLIX_VERSION = "0.82.3"
-DEFAULT_WEFT_VERSION = "0.34.0"
+DEFAULT_WEFT_VERSION = "0.35.0"
 
 VALID_ARCHS = ("vertical", "hexagonal", "minimal")
 VALID_DBS = ("sqlite", "postgres", "none")
@@ -94,7 +95,7 @@ def validate_weft_version(raw: str) -> str:
         or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", ver)
     ):
         raise ValueError(
-            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.34.0' or '0.34.0-rc.1'."
+            f"Invalid --weft-version '{raw}'. Expected semantic version like '0.35.0' or '0.35.0-rc.1'."
         )
     return ver
 
@@ -2966,6 +2967,240 @@ def cmd_dev(args: argparse.Namespace) -> int:
 
 
 # =============================================================================
+# `weft migrate` — Migration Status, Zero-Downtime Linting & Synthesis
+# =============================================================================
+
+
+MIGRATION_CALL_RE = re.compile(
+    r"Migration\.make(?:Reversible)?\s*\(\s*(\d+)\s*,\s*\"([^\"]+)\"",
+    re.MULTILINE,
+)
+
+
+def discover_project_migrations(project_dir: Path) -> List[Tuple[int, str, Path, bool]]:
+    """Scans src/**/*.flix for Migration.make / Migration.makeReversible declarations."""
+    src_dir = project_dir / "src"
+    if not src_dir.is_dir():
+        return []
+    found: List[Tuple[int, str, Path, bool]] = []
+    for path in sorted(src_dir.rglob("*.flix")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for m in MIGRATION_CALL_RE.finditer(text):
+            ver = int(m.group(1))
+            name = m.group(2)
+            reversible = "makeReversible" in m.group(0)
+            found.append((ver, name, path.relative_to(project_dir), reversible))
+    found.sort(key=lambda item: (item[0], str(item[2]), item[1]))
+    return found
+
+
+def lint_sql_zero_downtime(sql: str) -> List[Tuple[str, str, str]]:
+    """Returns (level, code, message) tuples for zero-downtime migration hazards in raw SQL."""
+    lints: List[Tuple[str, str, str]] = []
+    # Strip SQL line comments for analysis
+    cleaned_lines = [ln for ln in sql.splitlines() if not ln.strip().startswith("--")]
+    cleaned = " ".join(cleaned_lines)
+    for raw_stmt in cleaned.split(";"):
+        stmt = re.sub(r"\s+", " ", raw_stmt).strip()
+        if not stmt:
+            continue
+        upper = stmt.upper()
+        if re.search(r"\bDROP\s+TABLE\b", upper):
+            lints.append((
+                "UNSAFE",
+                "DROP_TABLE_DESTRUCTIVE",
+                f"Dropping a table permanently deletes data and breaks older pods during rolling deploys: {stmt[:96]}",
+            ))
+        m_add = re.search(r"\bALTER\s+TABLE\s+(\S+)\s+ADD\s+(?:COLUMN\s+)?(.+)", stmt, re.IGNORECASE)
+        if m_add:
+            col_clause = m_add.group(2).upper()
+            if "NOT NULL" in col_clause and "DEFAULT" not in col_clause:
+                lints.append((
+                    "UNSAFE",
+                    "ADD_NOT_NULL_NO_DEFAULT",
+                    f"Adding NOT NULL column without DEFAULT on '{m_add.group(1)}' fails on non-empty tables; add nullable or with DEFAULT, backfill, then tighten.",
+                ))
+        if re.search(r"\bALTER\s+TABLE\s+\S+\s+DROP\s+(?:COLUMN\s+)?\S+", upper):
+            lints.append((
+                "WARN",
+                "DROP_COLUMN_DESTRUCTIVE",
+                f"Dropping a column breaks older app instances reading it during zero-downtime rollouts: {stmt[:96]}",
+            ))
+        if re.search(r"\bALTER\s+TABLE\s+\S+\s+ALTER\s+(?:COLUMN\s+)?\S+\s+(?:SET\s+DATA\s+)?TYPE\b", upper):
+            lints.append((
+                "WARN",
+                "ALTER_COLUMN_TYPE_LOCK",
+                f"Altering column type requires an ACCESS EXCLUSIVE table rewrite lock: {stmt[:96]}",
+            ))
+        if re.search(r"\bALTER\s+TABLE\s+\S+\s+ALTER\s+(?:COLUMN\s+)?\S+\s+SET\s+NOT\s+NULL\b", upper):
+            lints.append((
+                "WARN",
+                "SET_NOT_NULL_LOCK",
+                f"Tightening column to NOT NULL scans the table and fails if NULL rows remain: {stmt[:96]}",
+            ))
+    return lints
+
+
+def escape_flix_str(s: str) -> str:
+    return s.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+
+
+def render_flix_migration_snippet(
+    version: int,
+    name: str,
+    up_sql: str,
+    down_sql: str,
+    lints: List[Tuple[str, str, str]],
+) -> str:
+    def fmt_sql(sql_text: str) -> str:
+        lines = [ln.strip() for ln in sql_text.strip().splitlines() if ln.strip()]
+        if not lines:
+            return '        ""'
+        parts = [f'        "{escape_flix_str(ln)}\\n"' for ln in lines]
+        return " +\n".join(parts)
+
+    if lints:
+        lint_lines = "\n".join(f"// [{lvl}] {code}: {msg}" for lvl, code, msg in lints)
+        header = f"// Schema safety lints ({len(lints)}):\n{lint_lines}\n"
+    else:
+        header = "// Schema safety lints: all operations SAFE\n"
+
+    return (
+        f"{header}"
+        f"Migration.makeReversible(\n"
+        f"    {version},\n"
+        f'    "{escape_flix_str(name)}",\n'
+        f"{fmt_sql(up_sql)},\n"
+        f"{fmt_sql(down_sql)}\n"
+        f")"
+    )
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    project_dir = Path(args.dir).resolve()
+    subcmd = args.migrate_command
+
+    if subcmd == "status":
+        migrations = discover_project_migrations(project_dir)
+        if not migrations:
+            print(f"[weft migrate] No Migration.make(...) declarations found under {project_dir / 'src'}.")
+            print("  Next migration version: 1")
+            return 0
+        seen: Dict[int, str] = {}
+        duplicates: List[int] = []
+        print(f"Discovered {len(migrations)} migration(s) in {project_dir.name}:")
+        for ver, name, rel_path, rev in migrations:
+            kind = "reversible" if rev else "up-only"
+            dup_tag = " [DUPLICATE VERSION!]" if ver in seen else ""
+            if ver in seen:
+                duplicates.append(ver)
+            seen[ver] = name
+            print(f"  {ver:>4}  {name:<36} ({kind})  {rel_path}{dup_tag}")
+        next_ver = max(m[0] for m in migrations) + 1
+        print(f"\nNext migration version: {next_ver}")
+        if duplicates:
+            print(f"Error: duplicate migration versions detected: {sorted(set(duplicates))}", file=sys.stderr)
+            return 1
+        return 0
+
+    if subcmd == "lint":
+        sql_sources: List[Tuple[str, str]] = []
+        if args.sql_file:
+            p = Path(args.sql_file).resolve()
+            if not p.is_file():
+                print(f"Error: SQL file not found: {p}", file=sys.stderr)
+                return 1
+            sql_sources.append((str(p), p.read_text(encoding="utf-8")))
+        else:
+            src_dir = project_dir / "src"
+            if src_dir.is_dir():
+                for path in sorted(src_dir.rglob("*.flix")):
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                    if "Migration.make" in text:
+                        # Extract all Flix string literals and join `+`-concatenated SQL expressions cleanly
+                        chunks: List[str] = []
+                        cur: List[str] = []
+                        for line in text.splitlines():
+                            lits = re.findall(r'"((?:\\.|[^"\\])*)"', line)
+                            if lits:
+                                piece = "".join(
+                                    lit.replace("\\n", "\n").replace('\\"', '"') for lit in lits
+                                )
+                                cur.append(piece)
+                                if not line.rstrip().endswith("+"):
+                                    joined = "".join(cur)
+                                    if any(kw in joined.upper() for kw in ("ALTER TABLE", "DROP TABLE", "CREATE TABLE")):
+                                        chunks.append(joined)
+                                    cur = []
+                            elif cur:
+                                joined = "".join(cur)
+                                if any(kw in joined.upper() for kw in ("ALTER TABLE", "DROP TABLE", "CREATE TABLE")):
+                                    chunks.append(joined)
+                                cur = []
+                        if chunks:
+                            sql_sources.append((str(path.relative_to(project_dir)), ";\n".join(chunks)))
+
+        total_unsafe = 0
+        total_warn = 0
+        for label, sql_blob in sql_sources:
+            lints = lint_sql_zero_downtime(sql_blob)
+            if lints:
+                print(f"\n{label}:")
+                for lvl, code, msg in lints:
+                    print(f"  [{lvl}] {code}: {msg}")
+                    if lvl == "UNSAFE":
+                        total_unsafe += 1
+                    elif lvl == "WARN":
+                        total_warn += 1
+        if total_unsafe == 0 and total_warn == 0:
+            print("Schema migration lint OK: 0 unsafe operations, 0 warnings.")
+            return 0
+        print(f"\nLint summary: {total_unsafe} UNSAFE, {total_warn} WARN.")
+        if args.strict and total_unsafe > 0:
+            return 1
+        return 0
+
+    if subcmd == "make":
+        raw_name = args.name.strip()
+        if not raw_name or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", raw_name):
+            print(f"Error: invalid migration name '{args.name}'. Use letters, digits, '_' or '-'.", file=sys.stderr)
+            return 2
+        migrations = discover_project_migrations(project_dir)
+        version = args.version if args.version is not None else (max((m[0] for m in migrations), default=0) + 1)
+
+        if args.from_sql_file:
+            p = Path(args.from_sql_file).resolve()
+            if not p.is_file():
+                print(f"Error: SQL file not found: {p}", file=sys.stderr)
+                return 1
+            up_sql = p.read_text(encoding="utf-8")
+        elif args.up_sql:
+            up_sql = args.up_sql
+        else:
+            up_sql = f"-- Write {args.dialect} UP migration SQL for '{raw_name}' here (or synthesize via Schema.renderDiffMigrationFlix)"
+
+        down_sql = args.down_sql or f"-- Write {args.dialect} DOWN rollback SQL for '{raw_name}' here"
+        lints = lint_sql_zero_downtime(up_sql)
+        snippet = render_flix_migration_snippet(version, raw_name, up_sql, down_sql, lints)
+
+        if args.output:
+            out_path = Path(args.output).resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(snippet + "\n", encoding="utf-8")
+            print(f"Wrote migration v{version} ('{raw_name}') to {out_path}")
+        else:
+            print(snippet)
+
+        if args.strict and any(lvl == "UNSAFE" for lvl, _, _ in lints):
+            print("Error: --strict failed due to UNSAFE migration operations.", file=sys.stderr)
+            return 1
+        return 0
+
+    print("Usage: weft migrate {status,lint,make} [options]", file=sys.stderr)
+    return 2
+
+
+# =============================================================================
 # CLI Entrypoint
 # =============================================================================
 
@@ -3047,6 +3282,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_dev.add_argument("--no-test", action="store_true", help="Skip `flix test` before restarting `flix run`")
     p_dev.add_argument("--interval", type=float, default=0.8, help="File watch polling interval in seconds (default: 0.8)")
     p_dev.add_argument("--once", action="store_true", help="Run a single verification cycle and exit (for CI/smoke tests)")
+
+    p_mig = sub.add_parser(
+        "migrate",
+        help="Inspect, lint, and generate versioned reversible SQL migrations from TableCodecs.",
+    )
+    mig_sub = p_mig.add_subparsers(dest="migrate_command")
+
+    p_mig_status = mig_sub.add_parser("status", help="List discovered Migration.make* versions in src/ and next version.")
+    p_mig_status.add_argument("--dir", default=".", help="Project directory containing flix.toml (default: .)")
+
+    p_mig_lint = mig_sub.add_parser("lint", help="Check SQL migrations for zero-downtime deployment hazards.")
+    p_mig_lint.add_argument("--dir", default=".", help="Project directory containing flix.toml (default: .)")
+    p_mig_lint.add_argument("--sql-file", default=None, help="Optional standalone .sql file to lint instead of scanning src/")
+    p_mig_lint.add_argument("--strict", action="store_true", help="Exit with code 1 if any UNSAFE lint is detected")
+
+    p_mig_make = mig_sub.add_parser("make", help="Generate a versioned Migration.makeReversible(...) Flix snippet with safety lints.")
+    p_mig_make.add_argument("name", help="Migration name (e.g. add_loyalty_tier)")
+    p_mig_make.add_argument("--dir", default=".", help="Project directory containing flix.toml (default: .)")
+    p_mig_make.add_argument("--version", type=int, default=None, help="Explicit migration version (defaults to max discovered + 1)")
+    p_mig_make.add_argument("--dialect", choices=("sqlite", "postgres"), default="postgres", help="Target SQL dialect (default: postgres)")
+    p_mig_make.add_argument("--up-sql", default=None, help="Forward UP SQL string")
+    p_mig_make.add_argument("--down-sql", default=None, help="Rollback DOWN SQL string")
+    p_mig_make.add_argument("--from-sql-file", default=None, help="Read UP SQL from a .sql file")
+    p_mig_make.add_argument("--output", default=None, help="Write generated Flix snippet to a file instead of stdout")
+    p_mig_make.add_argument("--strict", action="store_true", help="Exit with code 1 if any UNSAFE lint is detected")
     return parser
 
 
@@ -3058,6 +3318,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_spec(args)
     if args.command == "dev":
         return cmd_dev(args)
+    if args.command == "migrate":
+        return cmd_migrate(args)
     if args.command != "new":
         parser.print_help()
         return 0

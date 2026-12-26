@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="../index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="../rationale.html">Rationale</a>
@@ -192,7 +192,7 @@ let _ = Server.serveWithShutdown(srvCfg, hooks, ioApp);</code></pre></div>
         <p>Before opening production traffic, verify four final edges in your composition pipeline:</p>
         <h3>1. Bounded-Cardinality Metrics &amp; Distributed Tracing</h3>
         <p>Notice how <code>DeskApp.build</code> layers <code>Metrics.middleware</code> and <code>Tracing.middleware</code>:</p>
-        <ul><li><strong>Cardinality safety:</strong> If a Prometheus middleware naively used raw request paths (<code>/orders/1</code>, <code>/orders/2</code>, …, <code>/orders/500000</code>) as a <code>path</code> label, unique time-series labels would grow without bound until Prometheus OOM-crashed. Weft&#x27;s <code>Metrics.middleware</code> bounds label cardinality safely by default (or groups by matched route template via <code>Metrics.middlewareWithPathLabel</code>), exporting latency histograms and status counters at <code>GET /metrics</code>.</li><li><strong>W3C <code>traceparent</code> continuity:</strong> <code>Tracing.middleware</code> extracts incoming W3C <code>traceparent</code> headers (or mints a fresh 128-bit <code>trace_id</code>), propagates the active span context across child operations and outbound <code>HttpClient</code> calls, and emits structured JSON span logs via <code>Tracing.runLogging</code>.</li></ul>
+        <ul><li><strong>Cardinality safety:</strong> If a Prometheus middleware naively used raw request paths (<code>/orders/1</code>, <code>/orders/2</code>, …, <code>/orders/500000</code>) as a <code>path</code> label, unique time-series labels would grow without bound until Prometheus OOM-crashed. Weft&#x27;s <code>Metrics.middleware</code> bounds label cardinality safely by default (or groups by matched route template via <code>Metrics.middlewareWithPathLabel</code>), exporting latency histograms and status counters at <code>GET /metrics</code>.</li><li><strong>End-to-end W3C <code>traceparent</code> continuity:</strong> <code>Tracing.middleware</code> extracts incoming W3C <code>traceparent</code> headers (or mints a fresh 128-bit <code>trace_id</code>), while zero-touch effect interceptors (<code>Tracing.dbMiddleware</code>, <code>Tracing.jobQueueMiddleware</code>, <code>Tracing.httpClientMiddleware</code>, and <code>JobWorker.runNextTraced</code> + <code>JobWorker.withMiddleware</code>) automatically link HTTP requests → SQL queries → persisted <code>_weft_jobs</code> outbox rows → background worker spans → outbound webhooks under one trace ID, emitting structured JSON spans via <code>Tracing.runLogging</code>.</li></ul>
         <h3>2. Guarding <code>/_behaviors</code> &amp; <code>/_docs/swagger</code> in Production</h3>
         <p>Serving your Living Behavior specification and Swagger UI directly from the running binary guarantees documentation can never lag behind deployed code. On public consumer storefronts where internal admin workflows should remain private to staff and CI, attach a constant-time Bearer token guard in <code>Main.flix</code>:</p>
         <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DeskApp.behaviorPortal()
@@ -248,7 +248,7 @@ java -jar artifact/*.jar</code></pre></div>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="../index.html">Home</a>
         <a href="../rationale.html">Rationale</a>

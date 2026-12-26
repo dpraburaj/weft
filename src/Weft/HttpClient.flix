@@ -1,4 +1,5 @@
 pub mod Weft.HttpClient {
+    use Time.Clock
     use Util.Json
     use Util.Json.JsonError
     use Weft.Body
@@ -11,7 +12,9 @@ pub mod Weft.HttpClient {
     use Weft.HttpClient.PendingResponse
     use Weft.HttpError
     use Weft.Method
+    use Weft.Random
     use Weft.Status
+    use Weft.Tracing
     use Weft.Url
 
     import java.io.ByteArrayOutputStream
@@ -741,5 +744,12 @@ pub mod Weft.HttpClient {
         };
         loopKeys(Headers.empty())
     }
+
+    ///
+    /// Wraps `f` in `Tracing.traceHttpClient`, automatically propagating W3C `traceparent`
+    /// headers and emitting `"client"` spans for every outbound `Weft.HttpClient` call.
+    ///
+    pub def withTracing(f: Unit -> a \ ef): a \ ef + {HttpClient, Tracing, Clock, Random} =
+        Tracing.traceHttpClient(f)
 
 }

@@ -2,6 +2,7 @@ mod TestOrders {
     use OrderJobsApp.Mailer
     use Time.Clock
     use weft::Weft.Behavior
+    use weft::Weft.ContractFuzz
     use weft::Weft.Job.{Status => JobStatus}
     use weft::Weft.JobQueue
     use weft::Weft.JobStore
@@ -177,5 +178,13 @@ mod TestOrders {
                 }
             )
         )
+    }
+
+    @Test
+    def testJobContractsCoverageAndFuzzing(): Unit \ Assert = {
+        let reg = OrderJobsApp.buildRegistry();
+        JobWorker.assertCoverage(OrderJobsApp.allJobContracts(), reg);
+        ContractFuzz.assertJobRegistryContracts(42i64, 8, reg);
+        ContractFuzz.assertJobContract(43i64, 8, OrderJobsApp.orderWebhookJob())
     }
 }

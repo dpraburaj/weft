@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -130,7 +130,7 @@ let baseRoutes = Router.empty()
         </p>
         <ul>
           <li><strong>Metric label cardinality:</strong> Recording raw paths like <code>/notes/10482</code> as a Prometheus label creates a brand-new time series for every ID and eventually OOMs your metrics scraper. Pass a normalizer to <code>Metrics.middlewareWithPathLabel(normalizeMetricPath)</code> so <code>/notes/*</code> collapses into <code>/notes/:id</code>, and call <code>Metrics.recordPoolStats("postgres", Postgres.stats(db))</code> to export active/idle/waiting connection gauges.</li>
-          <li><strong>Correlated traces &amp; JSON logs:</strong> Place <code>Middleware.requestId</code> and <code>Tracing.middleware</code> (W3C <code>traceparent</code> propagation—use <code>Tracing.injectClientRequest</code> on outbound <code>HttpClient</code> calls) inside <code>Middleware.requestLoggerJson</code> so every structured log line includes request ID, trace ID, status, and latency.</li>
+          <li><strong>Correlated traces &amp; JSON logs:</strong> Place <code>Middleware.requestId</code> and <code>Tracing.middleware</code> inside <code>Middleware.requestLoggerJson</code> so every structured log line includes request ID, trace ID, status, and latency. Layer zero-touch effect tracing interceptors (<code>Tracing.dbMiddleware</code>, <code>Tracing.httpClientMiddleware</code>, <code>Tracing.jobQueueMiddleware</code>) before <code>Tracing.middleware</code>, and run workers with <code>JobWorker.runNextTraced</code> + <code>JobWorker.withMiddleware</code> so HTTP → SQL → outbox job → outbound webhook spans stay linked under one W3C <code>traceparent</code>.</li>
           <li><strong>Exception &amp; proxy safety:</strong> <code>Middleware.recoverAbortNegotiated</code> catches unexpected Flix <code>Abort</code>s cleanly instead of dropping connections, while <code>RateLimiter.middlewareTrustedProxy</code> resolves real client IPs right-to-left against your load-balancer CIDRs.</li>
         </ul>
         <div class="code-card">
@@ -359,7 +359,7 @@ curl http://127.0.0.1:8080/metrics</code></pre>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="rationale.html">Rationale</a>

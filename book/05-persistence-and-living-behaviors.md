@@ -42,19 +42,18 @@ From that single value, Weft derives:
 
 1. **Type-safe `SELECT` queries (`TableCodec.read` + `TableCodec.fetchAll` / `fetchOne`):** Every column in the `SELECT` list is projected in exact decoder order—no `SELECT *` breakage when column order differs across environments.
 2. **Primary-key-aware `INSERT`s (`TableCodec.insertRow`):** Automatically binds all non-`id64` columns as parameterized `?` placeholders and retrieves the database-generated `Int64` primary key via `Insert.insertAndGetId`.
-3. **Dialect-portable DDL migrations (`TableCodec.toTableDef` + `Schema.toMigration`):**
+3. **Dialect-portable DDL migrations (`TableCodec.withUnique` / `withIndex` / `toTableSpec` + `Schema.diffSpecs`):**
 
 ```flix
-pub def allTableDefs(): List[TableDef] =
-    (TableCodec.toTableDef(productsTable()) |> Schema.uniqueCols(None, "slug" :: Nil)) ::
-    (TableCodec.toTableDef(usersTable())    |> Schema.uniqueCols(None, "email" :: Nil)) ::
-    (TableCodec.toTableDef(ordersTable())   |> Schema.uniqueCols(None, "order_number" :: Nil)) ::
+pub def allTableSpecs(): List[(TableDef, List[IndexDef])] =
+    TableCodec.toTableSpec(productsTable()) ::
+    TableCodec.toTableSpec(usersTable()) ::
+    TableCodec.toTableSpec(ordersTable()) ::
     Nil
 
 pub def migrations(dialect: Dialect): List[Migration] = {
-    let ordIdx = Schema.createIndex("idx_orders_idem", "orders", "idempotency_key" :: Nil)
-        |> Schema.indexIfNotExists;
-    Schema.toMigration(1, "init_shop_schema", dialect, allTableDefs(), ordIdx :: Nil) :: Nil
+    let specs = allTableSpecs();
+    Schema.toMigration(1, "init_shop_schema", dialect, List.map(fst, specs), List.flatMap(snd, specs)) :: Nil
 }
 ```
 
@@ -64,15 +63,16 @@ pub def migrations(dialect: Dialect): List[Migration] = {
 >
 > Passing `Db.dialect()` into `Schema.migrations(Db.dialect())` resolves those dialect differences mechanically: `TableCodec.id64` emits `INTEGER PRIMARY KEY` on SQLite and `BIGSERIAL PRIMARY KEY` on PostgreSQL, `TableCodec.boolField` handles `0`/`1` ↔ `Bool` on SQLite and native `BOOLEAN` on PostgreSQL, and `Migration.runAll` records SHA-256 migration checksums so tampered historical migrations fail fast on startup.
 
-4. **Strict two-way schema drift verification (`Schema.verifyAllStrict` / `DbTest.assertSchemaStrict`):**
+4. **Strict two-way schema drift & declarative diff verification (`DbTest.assertSchemaStrict` + `DbTest.assertNoSpecDiff`):**
 
 ```flix
-DbTest.assertSchemaStrict(Schema.allTableDefs())
+DbTest.assertSchemaStrict(Schema.allTableDefs());
+DbTest.assertNoSpecDiff(Schema.allTableSpecs(), Nil)
 ```
 
-Unlike one-way checks that only test whether a query happens to succeed on three test rows, `assertSchemaStrict` introspects the live database metadata (`PRAGMA table_info` on SQLite; `information_schema.columns` on PostgreSQL) in **both directions**:
-- Every table and column declared in `allTableDefs()` must exist in the live database with matching type affinity and `NOT NULL` constraint.
-- Every application table present in the live database (ignoring Weft's internal `_weft_*` tables) must have a corresponding `TableDef` in `allTableDefs()`. Nobody can sneak an unverified raw table into a migration without registering its codec.
+Unlike one-way checks that only test whether a query happens to succeed on three test rows, `assertSchemaStrict` and `assertNoSpecDiff` introspect the live database metadata (`PRAGMA table_info` / `index_list` on SQLite; `information_schema.columns` / `pg_indexes` on PostgreSQL) in **both directions**:
+- Every table, column, type affinity, `NOT NULL` constraint, and index declared in `allTableSpecs()` must exist in the live database.
+- Every application table present in the live database (ignoring Weft's internal `_weft_*` tables) must have a corresponding `TableCodec`. When drift exists, `Schema.diffSpecs` synthesizes the exact reversible `Migration.makeReversible(...)` snippet and flags zero-downtime hazards (`ADD_NOT_NULL_NO_DEFAULT`, `UNINDEXED_FOREIGN_KEY`, `DROP_TABLE_DESTRUCTIVE`), and `./bin/weft migrate status|lint|make` brings the same workflow to the CLI.
 
 ---
 

@@ -33,7 +33,7 @@ BOOK_SRC = REPO_ROOT / "book"
 BOOK_OUT = REPO_ROOT / "docs" / "book"
 GITHUB_BLOB_BASE = "https://github.com/dpraburaj/weft/blob/main"
 GITHUB_TREE_BASE = "https://github.com/dpraburaj/weft/tree/main"
-WEFT_VERSION = "v0.34.0"
+WEFT_VERSION = "v0.35.0"
 
 
 @dataclass(frozen=True)

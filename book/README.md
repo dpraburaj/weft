@@ -24,7 +24,7 @@ Even if your weekday codebase stays in another language, the design patterns her
 
 ### Two Real Codebases, Verified on Every Commit
 
-Every chapter in this book is grounded in real, compiled Flix (`0.82.3`) and Weft (`v0.34.0`) code living right beside the prose:
+Every chapter in this book is grounded in real, compiled Flix (`0.82.3`) and Weft (`v0.35.0`) code living right beside the prose:
 
 - **Companion Spine — *Weft Desk* ([`book/app/`](app/)):** A ~1,100-line vertical-slice storefront, outbox worker, `Weft.Admin` console, and JWT REST API built chapter by chapter across Parts I–III and tested in CI by [`tools/verify-book.sh`](../tools/verify-book.sh).
 - **Scale Reference — *Weft Electronics* ([`examples/ecommerce/`](../examples/ecommerce/)):** A 58-table, 24-effect production-grade commerce engine with five payment drivers and **139 living behaviors** organised into a 14-phase product journey (`01.01` through `14.13`), running 150 live PostgreSQL tests in ~6.7 seconds.

@@ -5,8 +5,11 @@ pub mod Weft.JobQueue {
     use Weft.DbError
     use Weft.Job
     use Weft.Job.Spec
+    use Weft.JobContract
     use Weft.JobQueue
     use Weft.JobStore
+    use Weft.Random
+    use Weft.Tracing
 
     ///
     /// Lightweight producer effect for enqueueing background jobs.
@@ -41,6 +44,25 @@ pub mod Weft.JobQueue {
         JobQueue.enqueue(Job.spec(kind, payload) |> Job.withUniqueKey(uniqueKey))
 
     ///
+    /// Type-safe producer dispatch backed by a `Weft.JobContract[p]`.
+    /// Uses the contract's `kind`, `queue`, `maxAttempts`, `delayMs`, and `Codec[p]`.
+    ///
+    pub def dispatchTyped(contract: JobContract[p], payload: p): Job \ JobQueue =
+        JobQueue.enqueue(JobContract.toSpec(payload, contract))
+
+    ///
+    /// Type-safe delayed dispatch backed by a `Weft.JobContract[p]`.
+    ///
+    pub def dispatchTypedIn(delayMs: Int64, contract: JobContract[p], payload: p): Job \ JobQueue =
+        JobQueue.enqueue(JobContract.toSpecIn(delayMs, payload, contract))
+
+    ///
+    /// Type-safe deduplicated dispatch backed by a `Weft.JobContract[p]`.
+    ///
+    pub def dispatchTypedUnique(uniqueKey: String, contract: JobContract[p], payload: p): Job \ JobQueue =
+        JobQueue.enqueue(JobContract.toSpecUnique(uniqueKey, payload, contract))
+
+    ///
     /// Handles `JobQueue` by persisting into `JobStore` stamped with `Clock.now()`.
     ///
     pub def runWithStore(f: Unit -> a \ ef): a \ (ef - JobQueue) + {JobStore, Clock} =
@@ -63,5 +85,12 @@ pub mod Weft.JobQueue {
         run {
             runWithStore(f)
         } with JobStore.runWithDb
+
+    ///
+    /// Wraps `f` in `Tracing.traceJobQueue`, recording `"producer"` spans and stamping
+    /// the active W3C `traceparent` onto every enqueued `Job.Spec`.
+    ///
+    pub def withTracing(f: Unit -> a \ ef): a \ ef + {JobQueue, Tracing, Clock, Random} =
+        Tracing.traceJobQueue(f)
 
 }

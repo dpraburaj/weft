@@ -143,14 +143,18 @@ mod LiveEdge {
         webhookTarget: String,
         webhookSecret: String
     ): Bool \ IO = {
-        let reg = JobWorker.emptyRegistry() |> Checkout.registerJobs(webhookTarget, webhookSecret);
+        let reg = JobWorker.emptyRegistry()
+            |> Checkout.registerJobs(webhookTarget, webhookSecret)
+            |> JobWorker.withMiddleware(h -> j -> HttpClient.withTracing(() -> h(j)));
         let workerCfg = JobWorker.defaultConfig();
         let res = run {
-            Mailer.runLogging(() -> JobWorker.runNext(workerCfg, reg))
+            Mailer.runLogging(() -> JobWorker.runNextTraced(workerCfg, reg))
         } with JobStore.runWithDb
           with Sqlite.runWith(db)
           with DbError.runToResult
           with HttpClient.runWithJdkClient(httpClient)
+          with Tracing.runLogging
+          with Random.runWithSecureRandom
           with Clock.runWithIO
           with Logger.runWithIO;
         Result.getWithDefault(false, res)

@@ -1,11 +1,14 @@
 pub mod Weft.Db {
+    use Time.Clock
     use Weft.Db
     use Weft.DbError
     use Weft.DbError.Kind
     use Weft.HttpError
+    use Weft.Random
     use Weft.Row
     use Weft.Sql.Dialect
     use Weft.SqlValue
+    use Weft.Tracing
 
     import java.lang.Throwable
 
@@ -257,5 +260,12 @@ pub mod Weft.Db {
             def rawCommitTx(k)                    = k(Ok(()))
             def rawRollbackTx(k)                  = k()
         }
+
+    ///
+    /// Wraps `f` in `Tracing.traceDb`, emitting child `"client"` spans for every SQL
+    /// query, write, and transaction performed via `Weft.Db`.
+    ///
+    pub def withTracing(f: Unit -> a \ ef): a \ ef + {Db, Tracing, Clock, Random} =
+        Tracing.traceDb(f)
 
 }

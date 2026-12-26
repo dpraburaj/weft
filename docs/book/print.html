@@ -13,7 +13,7 @@
     <div class="container nav-inner">
       <a class="brand" href="../index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="../rationale.html">Rationale</a>
@@ -37,7 +37,7 @@
     </aside>
 
     <h1>Zero to Production with Flix &amp; Weft</h1>
-    <p class="lead">Complete 14-Chapter Print Edition · Weft v0.34.0 · Flix 0.82.3</p>
+    <p class="lead">Complete 14-Chapter Print Edition · Weft v0.35.0 · Flix 0.82.3</p>
     <ol>
       <li><a href="#chapter-01"><strong>01</strong> · One Truth, Small Effects, Real Tests</a></li>
       <li><a href="#chapter-02"><strong>02</strong> · Just Enough Flix for Systems &amp; Web Engineers</a></li>
@@ -228,7 +228,7 @@ let clean = rawCode
         <h2 id="1-anatomy-of-an-effect-first-codebase" style="margin-top:0;border-top:none;padding-top:0;">1. Anatomy of an Effect-First Codebase</h2>
         <p>Let&#x27;s examine the full directory layout of <a href="https://github.com/dpraburaj/weft/tree/main/book/app" target="_blank" rel="noopener"><code>book/app/</code></a>:</p>
         <div class="code-card"><div class="code-bar"><span>Architecture / Layout</span></div><pre><code>book/app/
-├── flix.toml                        # Flix 0.82.3 + Weft v0.34.0 dependency
+├── flix.toml                        # Flix 0.82.3 + Weft v0.35.0 dependency
 ├── src/
 │   ├── Shared.flix                  # pub mod Shared {}
 │   ├── Shared/
@@ -521,23 +521,23 @@ pub def createProductSubmit(): Response \ {Req, HttpError, Session, Random, Cata
         |&gt; TableCodec.finish</code></pre></div>
         <p>Look familiar? <code>TableCodec.make</code> uses the exact same curried arity-tracking pattern as <code>Codec.obj</code> from Chapter 02. Every column in <code>&quot;products&quot;</code> is bound once—pairing its SQL column name (<code>&quot;price_cents&quot;</code>), its SQL/JDBC type (<code>BIGINT</code> / <code>Int64</code>), its record projection (<code>p -&gt; p#priceCents</code>), and its positional decoder.</p>
         <p>From that single value, Weft derives:</p>
-        <ol><li><strong>Type-safe <code>SELECT</code> queries (<code>TableCodec.read</code> + <code>TableCodec.fetchAll</code> / <code>fetchOne</code>):</strong> Every column in the <code>SELECT</code> list is projected in exact decoder order—no <code>SELECT *</code> breakage when column order differs across environments.</li><li><strong>Primary-key-aware <code>INSERT</code>s (<code>TableCodec.insertRow</code>):</strong> Automatically binds all non-<code>id64</code> columns as parameterized <code>?</code> placeholders and retrieves the database-generated <code>Int64</code> primary key via <code>Insert.insertAndGetId</code>.</li><li><strong>Dialect-portable DDL migrations (<code>TableCodec.toTableDef</code> + <code>Schema.toMigration</code>):</strong></li></ol>
-        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def allTableDefs(): List[TableDef] =
-    (TableCodec.toTableDef(productsTable()) |&gt; Schema.uniqueCols(None, &quot;slug&quot; :: Nil)) ::
-    (TableCodec.toTableDef(usersTable())    |&gt; Schema.uniqueCols(None, &quot;email&quot; :: Nil)) ::
-    (TableCodec.toTableDef(ordersTable())   |&gt; Schema.uniqueCols(None, &quot;order_number&quot; :: Nil)) ::
+        <ol><li><strong>Type-safe <code>SELECT</code> queries (<code>TableCodec.read</code> + <code>TableCodec.fetchAll</code> / <code>fetchOne</code>):</strong> Every column in the <code>SELECT</code> list is projected in exact decoder order—no <code>SELECT *</code> breakage when column order differs across environments.</li><li><strong>Primary-key-aware <code>INSERT</code>s (<code>TableCodec.insertRow</code>):</strong> Automatically binds all non-<code>id64</code> columns as parameterized <code>?</code> placeholders and retrieves the database-generated <code>Int64</code> primary key via <code>Insert.insertAndGetId</code>.</li><li><strong>Dialect-portable DDL migrations (<code>TableCodec.withUnique</code> / <code>withIndex</code> / <code>toTableSpec</code> + <code>Schema.diffSpecs</code>):</strong></li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def allTableSpecs(): List[(TableDef, List[IndexDef])] =
+    TableCodec.toTableSpec(productsTable()) ::
+    TableCodec.toTableSpec(usersTable()) ::
+    TableCodec.toTableSpec(ordersTable()) ::
     Nil
 
 pub def migrations(dialect: Dialect): List[Migration] = {
-    let ordIdx = Schema.createIndex(&quot;idx_orders_idem&quot;, &quot;orders&quot;, &quot;idempotency_key&quot; :: Nil)
-        |&gt; Schema.indexIfNotExists;
-    Schema.toMigration(1, &quot;init_shop_schema&quot;, dialect, allTableDefs(), ordIdx :: Nil) :: Nil
+    let specs = allTableSpecs();
+    Schema.toMigration(1, &quot;init_shop_schema&quot;, dialect, List.map(fst, specs), List.flatMap(snd, specs)) :: Nil
 }</code></pre></div>
         <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>The SQLite <code>AUTOINCREMENT</code> Portability Trap</strong> Hand-written SQL migrations frequently include <code>id INTEGER PRIMARY KEY AUTOINCREMENT</code> (valid on SQLite, syntax error on PostgreSQL) or <code>id BIGSERIAL PRIMARY KEY</code> with <code>BOOLEAN</code> literals <code>TRUE</code>/<code>FALSE</code> (valid on PostgreSQL, subtly different storage affinity on SQLite).</p><p>Passing <code>Db.dialect()</code> into <code>Schema.migrations(Db.dialect())</code> resolves those dialect differences mechanically: <code>TableCodec.id64</code> emits <code>INTEGER PRIMARY KEY</code> on SQLite and <code>BIGSERIAL PRIMARY KEY</code> on PostgreSQL, <code>TableCodec.boolField</code> handles <code>0</code>/<code>1</code> ↔ <code>Bool</code> on SQLite and native <code>BOOLEAN</code> on PostgreSQL, and <code>Migration.runAll</code> records SHA-256 migration checksums so tampered historical migrations fail fast on startup.</p></aside>
-        <ol><li><strong>Strict two-way schema drift verification (<code>Schema.verifyAllStrict</code> / <code>DbTest.assertSchemaStrict</code>):</strong></li></ol>
-        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DbTest.assertSchemaStrict(Schema.allTableDefs())</code></pre></div>
-        <p>Unlike one-way checks that only test whether a query happens to succeed on three test rows, <code>assertSchemaStrict</code> introspects the live database metadata (<code>PRAGMA table_info</code> on SQLite; <code>information_schema.columns</code> on PostgreSQL) in <strong>both directions</strong>:</p>
-        <ul><li>Every table and column declared in <code>allTableDefs()</code> must exist in the live database with matching type affinity and <code>NOT NULL</code> constraint.</li><li>Every application table present in the live database (ignoring Weft&#x27;s internal <code>_weft_*</code> tables) must have a corresponding <code>TableDef</code> in <code>allTableDefs()</code>. Nobody can sneak an unverified raw table into a migration without registering its codec.</li></ul>
+        <ol><li><strong>Strict two-way schema drift &amp; declarative diff verification (<code>DbTest.assertSchemaStrict</code> + <code>DbTest.assertNoSpecDiff</code>):</strong></li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DbTest.assertSchemaStrict(Schema.allTableDefs());
+DbTest.assertNoSpecDiff(Schema.allTableSpecs(), Nil)</code></pre></div>
+        <p>Unlike one-way checks that only test whether a query happens to succeed on three test rows, <code>assertSchemaStrict</code> and <code>assertNoSpecDiff</code> introspect the live database metadata (<code>PRAGMA table_info</code> / <code>index_list</code> on SQLite; <code>information_schema.columns</code> / <code>pg_indexes</code> on PostgreSQL) in <strong>both directions</strong>:</p>
+        <ul><li>Every table, column, type affinity, <code>NOT NULL</code> constraint, and index declared in <code>allTableSpecs()</code> must exist in the live database.</li><li>Every application table present in the live database (ignoring Weft&#x27;s internal <code>_weft_*</code> tables) must have a corresponding <code>TableCodec</code>. When drift exists, <code>Schema.diffSpecs</code> synthesizes the exact reversible <code>Migration.makeReversible(...)</code> snippet and flags zero-downtime hazards (<code>ADD_NOT_NULL_NO_DEFAULT</code>, <code>UNINDEXED_FOREIGN_KEY</code>, <code>DROP_TABLE_DESTRUCTIVE</code>), and <code>./bin/weft migrate status|lint|make</code> brings the same workflow to the CLI.</li></ul>
         <h2 id="2-implementing-catalog-runwithdb">2. Implementing <code>Catalog.runWithDb</code></h2>
         <p>With <code>Schema.productsTable()</code> in place, our database handler in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Catalog.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Catalog.flix</code></a> is straightforward, parameterized SQL builder code:</p>
         <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runWithDb(f: Unit -&gt; a \ ef): a \ (ef - CatalogStore) + {Db, DbError} =
@@ -1109,38 +1109,38 @@ Ok(saved)</code></pre></div>
         <p>Trace why the dual-write gap is now physically impossible:</p>
         <figure class="svg-figure"><div class="code-bar"><span>Architecture Figure</span></div><div class="svg-wrap"><svg viewBox="0 0 832 178" width="832" height="178" role="img" aria-label="Architecture diagram"><defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="var(--accent)" /></marker></defs><path d="M 190.0 89.0 C 207.0 89.0, 207.0 51.0, 224.0 51.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 190.0 89.0 C 207.0 89.0, 207.0 127.0, 224.0 127.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 396.0 51.0 C 413.0 51.0, 413.0 89.0, 430.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 396.0 127.0 C 413.0 127.0, 413.0 89.0, 430.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><path d="M 602.0 89.0 C 619.0 89.0, 619.0 89.0, 636.0 89.0" fill="none" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#flow-arrow)" /><rect x="24.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="107.0" y="93.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">Db.transactionHttp</text><rect x="230.0" y="24.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="55.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">INSERT INTO orders</text><rect x="230.0" y="100.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="313.0" y="131.0" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text)">INSERT INTO _weft_jobs</text><rect x="436.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="519.0" y="85.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">Single Atomic SQL</text><text x="519.0" y="101.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">COMMIT</text><rect x="642.0" y="62.0" width="166" height="54" rx="7" fill="var(--bg-elevated)" stroke="var(--border-strong)" stroke-width="1.3" /><text x="725.0" y="85.0" text-anchor="middle" font-size="11.2" font-weight="600" fill="var(--text)">JobWorker Claims &amp;</text><text x="725.0" y="101.0" text-anchor="middle" font-size="10.6" fill="var(--text-muted)">Delivers</text></svg></div></figure>
         <p>When <code>JobQueue.runWithDb</code> handles <code>JobQueue</code>:</p>
-        <ol><li><code>JobQueue.dispatchUnique(&quot;order-confirm-${oid}&quot;, &quot;order.confirmed&quot;, payload)</code> executes a parameterized <code>INSERT INTO _weft_jobs</code> <strong>sharing the active JDBC connection</strong> of <code>Db.transactionHttp</code>.</li><li>Until the outer transaction commits, no background worker can see the uncommitted <code>_weft_jobs</code> row—so a worker can <strong>never</strong> race ahead and query an order before <code>orders</code> is visible.</li><li>If the transaction rolls back for any reason, the <code>_weft_jobs</code> row vanishes alongside the <code>orders</code> row. If the transaction commits, <strong>both</strong> rows hit stable WAL storage atomically.</li><li><code>dispatchUnique</code> attaches a deduplication key (<code>&quot;order-confirm-${oid}&quot;</code>), guaranteeing at most one active job per order even if upstream enqueue logic runs twice.</li></ol>
-        <h2 id="2-effect-polymorphic-workers-jobworker-registry">2. Effect-Polymorphic Workers (<code>JobWorker.Registry</code>)</h2>
-        <p>Once <code>_weft_jobs</code> holds our committed work, how should background workers execute it?</p>
-        <p>In many job libraries, worker callbacks are <code>Job -&gt; Unit \ IO</code> black boxes that instantiate their own SMTP clients and HTTP sockets internally. Testing those workers means mocking globals or running local network servers.</p>
-        <p>In Weft, <strong><code>JobWorker.Registry[ef]</code> is polymorphic in the effects its handlers require</strong>. Look at <code>Checkout.registerJobs</code> in <code>Features/Checkout.flix</code>:</p>
-        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def registerJobs(
+        <ol><li><code>JobQueue.dispatchTypedUnique(&quot;order-confirm-${oid}&quot;, orderConfirmedJob(), payload)</code> encodes <code>payload</code> with the contract&#x27;s <code>Codec</code> and executes a parameterized <code>INSERT INTO _weft_jobs</code> <strong>sharing the active JDBC connection</strong> of <code>Db.transactionHttp</code>.</li><li>Until the outer transaction commits, no background worker can see the uncommitted <code>_weft_jobs</code> row—so a worker can <strong>never</strong> race ahead and query an order before <code>orders</code> is visible.</li><li>If the transaction rolls back for any reason, the <code>_weft_jobs</code> row vanishes alongside the <code>orders</code> row. If the transaction commits, <strong>both</strong> rows hit stable WAL storage atomically.</li><li><code>dispatchTypedUnique</code> attaches a deduplication key (<code>&quot;order-confirm-${oid}&quot;</code>), guaranteeing at most one active job per order even if upstream enqueue logic runs twice.</li></ol>
+        <h2 id="2-typed-job-contracts-effect-polymorphic-workers-jobcontract-jobworker-registry">2. Typed Job Contracts &amp; Effect-Polymorphic Workers (<code>JobContract</code> + <code>JobWorker.Registry</code>)</h2>
+        <p>Once <code>_weft_jobs</code> holds our committed work, how should background workers execute it without relying on untyped string names and manual JSON decoding?</p>
+        <p>In Weft, <strong><code>JobContract[p]</code></strong> pairs a job kind, queue, retry policy, and <code>Codec[p]</code> into one value—mirroring <code>Endpoint[inp, out]</code> for async work—and <strong><code>JobWorker.Registry[ef]</code> is polymorphic in the effects its handlers require</strong>. Look at <code>Checkout.registerJobs</code> in <code>Features/Checkout.flix</code>:</p>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def orderConfirmedJob(): JobContract[OrderConfirmedPayload] =
+    JobContract.make(&quot;order.confirmed&quot;, orderConfirmedCodec())
+        |&gt; JobContract.withSummary(&quot;Send confirmation email and signed ERP webhook&quot;)
+
+pub def registerJobs(
     outgoingWebhookUrl: String,
     outgoingSecret: String,
     reg: Registry[ef]
 ): Registry[ef + {Mailer, HttpClient, Clock, JobError}] =
-    reg |&gt; JobWorker.register(&quot;order.confirmed&quot;, job -&gt; {
-        let payload = Job.payload(job);
-        let emailAddr = Result.getWithDefault(&quot;customer@example.com&quot;, FromJson.decodeAtKey(&quot;customerEmail&quot;, payload));
-        let ordNum = Result.getWithDefault(&quot;WD-1001&quot;, FromJson.decodeAtKey(&quot;orderNumber&quot;, payload));
-
-        let mail = Email.make(&quot;orders@weftdesk.dev&quot;, emailAddr, &quot;Order ${ordNum} confirmed&quot;)
-            |&gt; Email.withText(&quot;Thank you for your Weft Desk order ${ordNum}.&quot;);
+    reg |&gt; JobWorker.implement(orderConfirmedJob(), payload -&gt; {
+        let mail = Email.make(&quot;orders@weftdesk.dev&quot;, payload#customerEmail, &quot;Order ${payload#orderNumber} confirmed&quot;)
+            |&gt; Email.withText(&quot;Thank you for your Weft Desk order ${payload#orderNumber}.&quot;);
         MailError.runToJobError(() -&gt; {
             let _ = Mailer.send(mail);
             ()
         });
 
-        let rawJson = Json.toCompactString(payload);
+        let payloadJson = JobContract.encodePayload(orderConfirmedJob(), payload);
+        let rawJson = Json.toCompactString(payloadJson);
         let sig = Crypto.hmacSha256Hex(outgoingSecret, rawJson);
-        let req = HttpClient.postJsonReq(outgoingWebhookUrl, payload)
+        let req = HttpClient.postJsonReq(outgoingWebhookUrl, payloadJson)
             |&gt; HttpClient.withHeader(&quot;X-Weft-Signature&quot;, sig)
             |&gt; HttpClient.withHeader(&quot;X-Weft-Timestamp&quot;, &quot;${Clock.now()}&quot;);
         let _ = HttpClient.send(req);
         ()
     })</code></pre></div>
         <p>Read that type signature carefully: <code>Registry[ef + {Mailer, HttpClient, Clock, JobError}]</code>.</p>
-        <ul><li>In <strong>production (<code>Main.flix</code>)</strong>, we satisfy <code>Mailer</code> with <code>Mailer.runWithResend(apiKey)</code> (or <code>Mailer.runLogging</code>), <code>HttpClient</code> with <code>HttpClient.runWithJdkClient(jdkHttp)</code>, and <code>JobStore</code> with <code>JobStore.runWithDb</code>.</li><li>In <strong>automated tests (<code>Tests.flix</code>)</strong>, <code>DbTest.drainJobsRecording</code> satisfies <code>Mailer</code> and <code>HttpClient</code> with pure recording handlers that capture every dispatched <code>Email</code> and outbound <code>ClientRequest</code> into two lists—zero network sockets opened.</li></ul>
+        <ul><li><strong>Single contract, five jobs:</strong> <code>orderConfirmedJob()</code> drives <code>JobQueue.dispatchTypedUnique</code>, <code>JobWorker.implement</code>, startup handler coverage checks (<code>JobWorker.assertCoverage</code>), generative payload fuzzing (<code>ContractFuzz.assertJobRegistryContracts</code>), and validated operator enqueue/replay forms in <code>Weft.Admin.Ops</code>.</li><li>In <strong>production (<code>Main.flix</code>)</strong>, we satisfy <code>Mailer</code> with <code>Mailer.runWithResend(apiKey)</code> (or <code>Mailer.runLogging</code>), <code>HttpClient</code> with <code>HttpClient.runWithJdkClient(jdkHttp)</code>, and <code>JobStore</code> with <code>JobStore.runWithDb</code>—plus <code>JobWorker.runNextTraced</code> to restore the originating HTTP request&#x27;s W3C <code>traceparent</code> automatically.</li><li>In <strong>automated tests (<code>Tests.flix</code>)</strong>, <code>DbTest.drainJobsRecording</code> satisfies <code>Mailer</code> and <code>HttpClient</code> with pure recording handlers that capture every dispatched <code>Email</code> and outbound <code>ClientRequest</code> into two lists—zero network sockets opened.</li></ul>
         <aside class="aside-box aside-hood"><span class="aside-label">Under the Hood</span><p><strong>How Workers Coordinate Across Nodes (<code>SKIP LOCKED</code>, Backoff &amp; Stale Leases)</strong> Under the hood, <code>JobWorker.runNext</code> and <code>JobStore.runWithDb</code> solve three operational problems that trip up homemade SQL polling loops:</p><p>1. <strong>Lock-free multi-worker claiming:</strong> On PostgreSQL, claiming the next runnable job uses <code>SELECT ... FROM _weft_jobs WHERE status = &#x27;queued&#x27; AND run_at &lt;= ? ORDER BY run_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED</code>, transitioning it atomically to <code>running</code> with a worker lease timestamp. Four application containers running <code>JobWorker.withConcurrency(2)</code> process eight jobs in parallel without ever claiming the same row or blocking each other on row locks. (On SQLite WAL, Weft uses an atomic immediate-mode compare-and-claim update.) 2. <strong>Exponential backoff &amp; dead-letter isolation:</strong> When a handler raises <code>JobError.fail(...)</code> (for instance, <code>MailError.runToJobError</code> on a transient <code>503</code> from Resend, or an ERP webhook returning HTTP <code>502</code> in <code>examples/ecommerce</code>&#x27;s <code>CheckoutJobs.flix</code>), <code>JobWorker</code> records the error message, increments <code>attempts</code>, schedules <code>run_at</code> further in the future with exponential backoff, and transitions exhausted jobs (<code>attempts &gt;= maxAttempts</code>) to <code>dead</code> so one poison message never starves healthy traffic. 3. <strong>Crash recovery (<code>JobWorker.reclaimStale</code>):</strong> If a container is hard-killed (<code>SIGKILL</code>) while a job is <code>running</code>, its lease expires and <code>reclaimStale(300000i64)</code> returns the job to <code>queued</code> automatically.</p></aside>
         <aside class="aside-box aside-tradeoff"><span class="aside-label">Trade-offs &amp; Judgement</span><p><strong>Split Independent External Side Effects into Separate Job Kinds in Production</strong> In our compact <code>book/app/</code> example, one <code>&quot;order.confirmed&quot;</code> handler sends both the customer email and the outbound ERP webhook so you can see both <code>Mailer</code> and <code>HttpClient</code> in twenty lines.</p><p>Notice how <a href="https://github.com/dpraburaj/weft/blob/main/examples/ecommerce/src/Features/Checkout/CheckoutJobs.flix" target="_blank" rel="noopener"><code>examples/ecommerce/src/Features/Checkout/CheckoutJobs.flix</code></a> refines this for real production scale: it enqueues <code>&quot;order.confirmation_email&quot;</code> and <code>&quot;webhook.deliver&quot;</code> as <strong>two independent outbox jobs</strong> inside the checkout transaction. Why? Because if the customer&#x27;s email succeeds in 80 ms while the merchant&#x27;s ERP server is down for ten minutes, retrying <code>&quot;webhook.deliver&quot;</code> three times will never send the customer three duplicate confirmation emails. Always give each external side effect its own retry unit.</p></aside>
         <h2 id="3-draining-the-outbox-deterministically-in-tests">3. Draining the Outbox Deterministically in Tests</h2>
@@ -1270,7 +1270,8 @@ pub def testStrictSqliteSchemaDriftAndTransactionalOutboxDrain(): Unit \ {IO, As
         |&gt; Admin.withHomeLink(&quot;Storefront&quot;, &quot;/&quot;)
         |&gt; Admin.register(&quot;Catalog&quot;, Admin.panel(productsResource()))
         |&gt; Admin.register(&quot;Commerce&quot;, Admin.panel(ordersResource()))
-        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobsPanel());
+        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobsPanelWithContracts(Checkout.jobContracts()))
+        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobContractsPanel(Checkout.jobContracts()));
 
     Router.empty()
         |&gt; Router.get(&quot;/admin/products/new&quot;, Catalog.newProductPage)
@@ -1280,7 +1281,7 @@ pub def testStrictSqliteSchemaDriftAndTransactionalOutboxDrain(): Unit \ {IO, As
         |&gt; Router.withMiddleware(Auth.sessionOrRedirect(&quot;/login&quot;, Accounts.loadPrincipal))
 }</code></pre></div>
         <p>Look at the effect row of <code>adminRoutes()</code>:</p>
-        <ul><li>Because we registered <code>Ops.jobsPanel()</code>, the compiler automatically added <strong><code>JobStore</code> and <code>Clock</code></strong> to <code>adminRoutes()</code>&#x27;s signature—reminding <code>Main.flix</code> and <code>Tests.flix</code> to wire <code>JobStore</code>. (You can likewise register <code>Ops.schedulesPanel()</code>, <code>Ops.healthPanel(readiness)</code>, and <code>Ops.auditPanel()</code>.)</li><li>Outer <code>Auth.sessionOrRedirect</code> + <code>Auth.guardRole(&quot;admin&quot;)</code> lock every console route behind authenticated admin sessions, while per-resource <code>Resource.requirePermission</code> lets larger teams restrict <code>catalog_manager</code> staff from opening <code>orders</code> (<code>403 Forbidden</code>, verified in <code>examples/ecommerce</code> behavior <code>13.08</code>).</li></ul>
+        <ul><li>Because we registered <code>Ops.jobsPanelWithContracts</code> and <code>Ops.jobContractsPanel</code>, operators get both validated job cloning/re-enqueueing (with W3C <code>Traceparent</code> inspection) and <code>Codec</code>-validated enqueue forms with inline <code>422</code> feedback—and the compiler automatically added <strong><code>JobStore</code> and <code>Clock</code></strong> to <code>adminRoutes()</code>&#x27;s signature, reminding <code>Main.flix</code> and <code>Tests.flix</code> to wire <code>JobStore</code>. (You can likewise register <code>Ops.schedulesPanel()</code>, <code>Ops.healthPanel(readiness)</code>, and <code>Ops.auditPanel()</code>.)</li><li>Outer <code>Auth.sessionOrRedirect</code> + <code>Auth.guardRole(&quot;admin&quot;)</code> lock every console route behind authenticated admin sessions, while per-resource <code>Resource.requirePermission</code> lets larger teams restrict <code>catalog_manager</code> staff from opening <code>orders</code> (<code>403 Forbidden</code>, verified in <code>examples/ecommerce</code> behavior <code>13.08</code>).</li></ul>
         <p>We now have two human interfaces—the storefront and the operator console—talking to <code>CatalogStore</code> and <code>OrderStore</code>. In Chapter 12, we add a third interface for machines: a stateless JWT REST API whose OpenAPI 3.1 docs and property-based fuzz tests derive automatically from the codecs we already wrote.</p>
       </div>
     </article>
@@ -1604,7 +1605,7 @@ let _ = Server.serveWithShutdown(srvCfg, hooks, ioApp);</code></pre></div>
         <p>Before opening production traffic, verify four final edges in your composition pipeline:</p>
         <h3>1. Bounded-Cardinality Metrics &amp; Distributed Tracing</h3>
         <p>Notice how <code>DeskApp.build</code> layers <code>Metrics.middleware</code> and <code>Tracing.middleware</code>:</p>
-        <ul><li><strong>Cardinality safety:</strong> If a Prometheus middleware naively used raw request paths (<code>/orders/1</code>, <code>/orders/2</code>, …, <code>/orders/500000</code>) as a <code>path</code> label, unique time-series labels would grow without bound until Prometheus OOM-crashed. Weft&#x27;s <code>Metrics.middleware</code> bounds label cardinality safely by default (or groups by matched route template via <code>Metrics.middlewareWithPathLabel</code>), exporting latency histograms and status counters at <code>GET /metrics</code>.</li><li><strong>W3C <code>traceparent</code> continuity:</strong> <code>Tracing.middleware</code> extracts incoming W3C <code>traceparent</code> headers (or mints a fresh 128-bit <code>trace_id</code>), propagates the active span context across child operations and outbound <code>HttpClient</code> calls, and emits structured JSON span logs via <code>Tracing.runLogging</code>.</li></ul>
+        <ul><li><strong>Cardinality safety:</strong> If a Prometheus middleware naively used raw request paths (<code>/orders/1</code>, <code>/orders/2</code>, …, <code>/orders/500000</code>) as a <code>path</code> label, unique time-series labels would grow without bound until Prometheus OOM-crashed. Weft&#x27;s <code>Metrics.middleware</code> bounds label cardinality safely by default (or groups by matched route template via <code>Metrics.middlewareWithPathLabel</code>), exporting latency histograms and status counters at <code>GET /metrics</code>.</li><li><strong>End-to-end W3C <code>traceparent</code> continuity:</strong> <code>Tracing.middleware</code> extracts incoming W3C <code>traceparent</code> headers (or mints a fresh 128-bit <code>trace_id</code>), while zero-touch effect interceptors (<code>Tracing.dbMiddleware</code>, <code>Tracing.jobQueueMiddleware</code>, <code>Tracing.httpClientMiddleware</code>, and <code>JobWorker.runNextTraced</code> + <code>JobWorker.withMiddleware</code>) automatically link HTTP requests → SQL queries → persisted <code>_weft_jobs</code> outbox rows → background worker spans → outbound webhooks under one trace ID, emitting structured JSON spans via <code>Tracing.runLogging</code>.</li></ul>
         <h3>2. Guarding <code>/_behaviors</code> &amp; <code>/_docs/swagger</code> in Production</h3>
         <p>Serving your Living Behavior specification and Swagger UI directly from the running binary guarantees documentation can never lag behind deployed code. On public consumer storefronts where internal admin workflows should remain private to staff and CI, attach a constant-time Bearer token guard in <code>Main.flix</code>:</p>
         <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DeskApp.behaviorPortal()
@@ -1637,7 +1638,7 @@ java -jar artifact/*.jar</code></pre></div>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="../index.html">Home</a>
         <a href="../rationale.html">Rationale</a>

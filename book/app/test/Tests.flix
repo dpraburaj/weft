@@ -432,7 +432,8 @@ mod Tests {
                 ScheduleStore.initSchema();
                 Audit.initSchema();
                 LiveEdge.seedCatalogIfEmpty();
-                DbTest.assertSchemaStrict(Schema.allTableDefs())
+                DbTest.assertSchemaStrict(Schema.allTableDefs());
+                DbTest.assertNoSpecDiff(Schema.allTableSpecs(), Nil)
             } with Sqlite.runWith(db)
               with DbError.runToResult;
             match schemaCheck {
@@ -455,6 +456,8 @@ mod Tests {
 
             let reg = JobWorker.emptyRegistry()
                 |> Checkout.registerJobs("https://erp.example.com/hooks/orders", "whsec_outbox_123");
+            JobWorker.assertCoverage(Checkout.jobContracts(), reg);
+            ContractFuzz.assertJobRegistryContracts(44i64, 8, reg);
             let (emails, webhookReqs) = DbTest.drainJobsRecording(db, reg);
             TestAssert.eq("Confirmation email sent from outbox", 1, List.length(emails));
             TestAssert.eq("Signed outgoing webhook sent from outbox", 1, List.length(webhookReqs));

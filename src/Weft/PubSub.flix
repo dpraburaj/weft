@@ -1,6 +1,10 @@
 pub mod Weft.PubSub {
+    use Util.Json
+    use Weft.Codec
     use Weft.PubSub
     use Weft.PubSub.Memory
+    use Weft.PubSub.Topic
+    use Weft.ValidationError
 
     import java.util.Objects
     import java.lang.Throwable
@@ -20,6 +24,91 @@ pub mod Weft.PubSub {
     pub eff PubSub {
         def publish(topic: String, message: String): Int32
         def subscriberCount(topic: String): Int32
+    }
+
+    ///
+    /// Typed Pub/Sub topic descriptor backed by a `Weft.Codec[m]` so publishers,
+    /// subscribers, and tests share one JSON contract instead of untyped topic strings.
+    ///
+    pub enum Topic[m] {
+        case Topic({
+            name  = String,
+            codec = Codec[m]
+        })
+    }
+
+    pub def topic(name: String, codec: Codec[m]): Topic[m] =
+        Topic.Topic({ name = name, codec = codec })
+
+    pub def topicName(t: Topic[m]): String   = let Topic.Topic(r) = t; r#name
+    pub def topicCodec(t: Topic[m]): Codec[m] = let Topic.Topic(r) = t; r#codec
+
+    ///
+    /// Encodes `msg` via `topicCodec(t)` and publishes it through the active `PubSub` effect.
+    ///
+    pub def publishTyped(t: Topic[m], msg: m): Int32 \ PubSub =
+        PubSub.publish(topicName(t), Json.toCompactString(Codec.encode(topicCodec(t), msg)))
+
+    ///
+    /// Encodes `msg` via `topicCodec(t)` and publishes directly to an in-memory `PubSub.Memory` broker.
+    ///
+    pub def publishTypedTo(broker: Memory, t: Topic[m], msg: m): Int32 \ IO =
+        publishTo(broker, topicName(t), Json.toCompactString(Codec.encode(topicCodec(t), msg)))
+
+    ///
+    /// Subscribes a typed listener to `t` on `broker`, decoding each incoming JSON message
+    /// through `topicCodec(t)` and forwarding malformed payloads to `onError`.
+    ///
+    pub def subscribeTyped(
+        broker: Memory,
+        t: Topic[m],
+        onMsg: m -> Unit \ IO,
+        onError: String -> Unit \ IO
+    ): String \ IO =
+        subscribe(broker, topicName(t), raw ->
+            match Json.parse(raw) {
+                case Err(parseErr) => onError("Invalid JSON on topic '${topicName(t)}': ${parseErr}")
+                case Ok(j) =>
+                    match Codec.decode(topicCodec(t), j) {
+                        case Ok(v)     => onMsg(v)
+                        case Err(errs) => onError("Validation error on topic '${topicName(t)}': ${ValidationError.summary(errs)}")
+                    }
+            }
+        )
+
+    ///
+    /// Decodes all messages recorded for topic `t` from `PubSub.runRecording`.
+    ///
+    pub def decodeRecorded(
+        t: Topic[m],
+        recorded: List[(String, String)]
+    ): List[Result[String, m]] = {
+        let targetName = topicName(t);
+        let c = topicCodec(t);
+        recorded
+            |> List.filter(match (tn, _) -> tn == targetName)
+            |> List.map(match (_, raw) ->
+                match Json.parse(raw) {
+                    case Err(err) => Err("JSON parse error: ${err}")
+                    case Ok(j) =>
+                        match Codec.decode(c, j) {
+                            case Ok(v)     => Ok(v)
+                            case Err(errs) => Err(ValidationError.summary(errs))
+                        }
+                }
+            )
+    }
+
+    ///
+    /// 100% pure region-scoped `PubSub` handler capturing and decoding every message
+    /// published to typed topic `t` in order.
+    ///
+    pub def runRecordingTyped(
+        t: Topic[m],
+        f: Unit -> a \ ef
+    ): (a, List[Result[String, m]]) \ (ef - PubSub) = {
+        let (res, raw) = runRecording(f);
+        (res, decodeRecorded(t, raw))
     }
 
     ///

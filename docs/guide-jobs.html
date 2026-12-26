@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="rationale.html">Rationale</a>
@@ -130,8 +130,11 @@
         })</code></pre>
         </div>
         <p>
-          When a handler aborts with <code>JobError.fail("...")</code>, <code>JobWorker</code> increments the attempt counter and reschedules the job using exponential backoff (<code>retryBackoffMs * 2^(attempt - 1)</code>). Once <code>maxAttempts</code> (default `3`) is exhausted, the job transitions to <code>Dead</code> with its last error message preserved for inspection or one-click retry in <a href="guide-admin.html"><code>Weft.Admin</code> (Guide 08)</a>.
+          When a handler aborts with <code>JobError.fail("...")</code>, <code>JobWorker</code> increments the attempt counter and reschedules the job using exponential backoff (<code>retryBackoffMs * 2^(attempt - 1)</code>). Once <code>maxAttempts</code> (default <code>3</code>) is exhausted, the job transitions to <code>Dead</code> with its last error message preserved for inspection or one-click retry in <a href="guide-admin.html"><code>Weft.Admin</code> (Guide 08)</a>.
         </p>
+        <div class="callout">
+          <strong>Typed Async Contracts &amp; Trace Continuity:</strong> For larger apps, replace raw string job kinds with <code>Weft.JobContract[p]</code> backed by a <code>Codec[p]</code> (<code>JobQueue.dispatchTyped</code>, <code>JobWorker.implement</code>, <code>JobWorker.assertCoverage</code>, <code>ContractFuzz.assertJobRegistryContracts</code>, and <code>Ops.jobContractsPanel</code>). Wrap HTTP apps with <code>Tracing.jobQueueMiddleware</code> (before <code>Tracing.middleware</code>) and workers with <code>JobWorker.runNextTraced</code> to link HTTP requests and async worker spans under one W3C <code>traceparent</code>.
+        </div>
 
         <h2 id="step-scheduler">3. Persistent schedules, crash recovery &amp; multi-node locks</h2>
         <p>
@@ -400,7 +403,7 @@ curl -i -X POST http://127.0.0.1:8080/orders \
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="index.html">Home</a>
         <a href="rationale.html">Rationale</a>

@@ -164,7 +164,7 @@ pub mod Weft.JobStore {
     // --- 3. Driver-Agnostic SQL Backend (Works with SQLite & Future DBs!) ---
 
     def jobColumns(): String =
-        "id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, created_at_ms, updated_at_ms"
+        "id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, traceparent, created_at_ms, updated_at_ms"
 
     def selectCols(): String =
         "SELECT ${jobColumns()} FROM _weft_jobs"
@@ -177,6 +177,7 @@ pub mod Weft.JobStore {
         let idCol = if (isPg) "BIGSERIAL PRIMARY KEY" else "INTEGER PRIMARY KEY AUTOINCREMENT";
         let int64Col = if (isPg) "BIGINT" else "INTEGER";
         let addColClause = if (isPg) "ADD COLUMN IF NOT EXISTS unique_key TEXT" else "ADD COLUMN unique_key TEXT";
+        let addTraceClause = if (isPg) "ADD COLUMN IF NOT EXISTS traceparent TEXT" else "ADD COLUMN traceparent TEXT";
         Migration.make(
             1001,
             "create_weft_jobs_table",
@@ -204,6 +205,11 @@ pub mod Weft.JobStore {
             1007,
             "add_weft_jobs_unique_active_index",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_weft_jobs_unique_active ON _weft_jobs (unique_key) WHERE unique_key IS NOT NULL AND status IN ('pending', 'running')"
+        ) ::
+        Migration.make(
+            1009,
+            "add_weft_jobs_traceparent",
+            "ALTER TABLE _weft_jobs ${addTraceClause}"
         ) ::
         Nil
     }
@@ -253,14 +259,15 @@ pub mod Weft.JobStore {
                             let insertAttempt = DbError.runToResult(() ->
                                 Db.transaction(() ->
                                     Db.insertAndGetId(
-                                        "INSERT INTO _weft_jobs (queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, created_at_ms, updated_at_ms) " +
-                                        "VALUES (?, ?, ?, 'pending', 0, ?, ?, NULL, ?, ?, ?)",
+                                        "INSERT INTO _weft_jobs (queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, unique_key, traceparent, created_at_ms, updated_at_ms) " +
+                                        "VALUES (?, ?, ?, 'pending', 0, ?, ?, NULL, ?, ?, ?, ?)",
                                         SqlValue.text(Job.specQueue(spec)) ::
                                         SqlValue.text(Job.specKind(spec)) ::
                                         SqlValue.text(payloadStr) ::
                                         SqlValue.int(Job.specMaxAttempts(spec)) ::
                                         SqlValue.int64(runAt) ::
                                         SqlValue.optionalText(Job.specUniqueKey(spec)) ::
+                                        SqlValue.optionalText(Job.specTraceparent(spec)) ::
                                         SqlValue.int64(nowMs) ::
                                         SqlValue.int64(nowMs) ::
                                         Nil
@@ -442,6 +449,7 @@ pub mod Weft.JobStore {
             runAtMs     = saturatingAddInt64(nowMs, Job.specDelayMs(spec)),
             lastError   = None,
             uniqueKey   = Job.specUniqueKey(spec),
+            traceparent = Job.specTraceparent(spec),
             createdAtMs = nowMs,
             updatedAtMs = nowMs
         })
@@ -535,6 +543,7 @@ pub mod Weft.JobStore {
             runAtMs     = Row.requireInt64("run_at_ms", row),
             lastError   = Row.optionalString("last_error", row),
             uniqueKey   = Row.optionalString("unique_key", row),
+            traceparent = Row.optionalString("traceparent", row),
             createdAtMs = Row.requireInt64("created_at_ms", row),
             updatedAtMs = Row.requireInt64("updated_at_ms", row)
         })

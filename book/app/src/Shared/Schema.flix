@@ -3,7 +3,7 @@ pub mod Shared.Schema {
     use weft::Weft.Migration
     use weft::Weft.Sql.Dialect
     use weft::Weft.Sql.Schema
-    use weft::Weft.Sql.Schema.TableDef
+    use weft::Weft.Sql.Schema.{IndexDef, TableDef}
     use weft::Weft.Sql.TableCodec
 
     // ANCHOR: table_codecs
@@ -18,6 +18,7 @@ pub mod Shared.Schema {
             |> TableCodec.intField("stock", p -> p#stock)
             |> TableCodec.boolField("active", p -> p#active)
             |> TableCodec.finish
+            |> TableCodec.withUnique(None, "slug" :: Nil)
 
     pub def usersTable(): TableCodec[User] =
         TableCodec.make("users", id -> email -> name -> pwHash -> role -> {
@@ -29,6 +30,7 @@ pub mod Shared.Schema {
             |> TableCodec.textField("password_hash", u -> u#passwordHash)
             |> TableCodec.textField("role", u -> u#role)
             |> TableCodec.finish
+            |> TableCodec.withUnique(None, "email" :: Nil)
 
     pub def ordersTable(): TableCodec[Order] =
         TableCodec.make("orders", id -> num -> email -> pid -> qty -> sub -> disc -> tot -> fin -> ful -> gw -> trk -> idem -> {
@@ -60,17 +62,21 @@ pub mod Shared.Schema {
             |> TableCodec.textField("tracking_number", o -> o#trackingNumber)
             |> TableCodec.textField("idempotency_key", o -> o#idempotencyKey)
             |> TableCodec.finish
+            |> TableCodec.withUnique(None, "order_number" :: Nil)
+            |> TableCodec.withIndex("idx_orders_idem", "idempotency_key" :: Nil)
 
-    pub def allTableDefs(): List[TableDef] =
-        (TableCodec.toTableDef(productsTable()) |> Schema.uniqueCols(None, "slug" :: Nil)) ::
-        (TableCodec.toTableDef(usersTable()) |> Schema.uniqueCols(None, "email" :: Nil)) ::
-        (TableCodec.toTableDef(ordersTable()) |> Schema.uniqueCols(None, "order_number" :: Nil)) ::
+    pub def allTableSpecs(): List[(TableDef, List[IndexDef])] =
+        TableCodec.toTableSpec(productsTable()) ::
+        TableCodec.toTableSpec(usersTable()) ::
+        TableCodec.toTableSpec(ordersTable()) ::
         Nil
 
+    pub def allTableDefs(): List[TableDef] =
+        List.map(fst, allTableSpecs())
+
     pub def migrations(dialect: Dialect): List[Migration] = {
-        let ordIdx = Schema.createIndex("idx_orders_idem", "orders", "idempotency_key" :: Nil)
-            |> Schema.indexIfNotExists;
-        Schema.toMigration(1, "init_shop_schema", dialect, allTableDefs(), ordIdx :: Nil) :: Nil
+        let specs = allTableSpecs();
+        Schema.toMigration(1, "init_shop_schema", dialect, List.map(fst, specs), List.flatMap(snd, specs)) :: Nil
     }
     // ANCHOR_END: table_codecs
 }

@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="../index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="../rationale.html">Rationale</a>
@@ -111,23 +111,23 @@
         |&gt; TableCodec.finish</code></pre></div>
         <p>Look familiar? <code>TableCodec.make</code> uses the exact same curried arity-tracking pattern as <code>Codec.obj</code> from Chapter 02. Every column in <code>&quot;products&quot;</code> is bound once—pairing its SQL column name (<code>&quot;price_cents&quot;</code>), its SQL/JDBC type (<code>BIGINT</code> / <code>Int64</code>), its record projection (<code>p -&gt; p#priceCents</code>), and its positional decoder.</p>
         <p>From that single value, Weft derives:</p>
-        <ol><li><strong>Type-safe <code>SELECT</code> queries (<code>TableCodec.read</code> + <code>TableCodec.fetchAll</code> / <code>fetchOne</code>):</strong> Every column in the <code>SELECT</code> list is projected in exact decoder order—no <code>SELECT *</code> breakage when column order differs across environments.</li><li><strong>Primary-key-aware <code>INSERT</code>s (<code>TableCodec.insertRow</code>):</strong> Automatically binds all non-<code>id64</code> columns as parameterized <code>?</code> placeholders and retrieves the database-generated <code>Int64</code> primary key via <code>Insert.insertAndGetId</code>.</li><li><strong>Dialect-portable DDL migrations (<code>TableCodec.toTableDef</code> + <code>Schema.toMigration</code>):</strong></li></ol>
-        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def allTableDefs(): List[TableDef] =
-    (TableCodec.toTableDef(productsTable()) |&gt; Schema.uniqueCols(None, &quot;slug&quot; :: Nil)) ::
-    (TableCodec.toTableDef(usersTable())    |&gt; Schema.uniqueCols(None, &quot;email&quot; :: Nil)) ::
-    (TableCodec.toTableDef(ordersTable())   |&gt; Schema.uniqueCols(None, &quot;order_number&quot; :: Nil)) ::
+        <ol><li><strong>Type-safe <code>SELECT</code> queries (<code>TableCodec.read</code> + <code>TableCodec.fetchAll</code> / <code>fetchOne</code>):</strong> Every column in the <code>SELECT</code> list is projected in exact decoder order—no <code>SELECT *</code> breakage when column order differs across environments.</li><li><strong>Primary-key-aware <code>INSERT</code>s (<code>TableCodec.insertRow</code>):</strong> Automatically binds all non-<code>id64</code> columns as parameterized <code>?</code> placeholders and retrieves the database-generated <code>Int64</code> primary key via <code>Insert.insertAndGetId</code>.</li><li><strong>Dialect-portable DDL migrations (<code>TableCodec.withUnique</code> / <code>withIndex</code> / <code>toTableSpec</code> + <code>Schema.diffSpecs</code>):</strong></li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def allTableSpecs(): List[(TableDef, List[IndexDef])] =
+    TableCodec.toTableSpec(productsTable()) ::
+    TableCodec.toTableSpec(usersTable()) ::
+    TableCodec.toTableSpec(ordersTable()) ::
     Nil
 
 pub def migrations(dialect: Dialect): List[Migration] = {
-    let ordIdx = Schema.createIndex(&quot;idx_orders_idem&quot;, &quot;orders&quot;, &quot;idempotency_key&quot; :: Nil)
-        |&gt; Schema.indexIfNotExists;
-    Schema.toMigration(1, &quot;init_shop_schema&quot;, dialect, allTableDefs(), ordIdx :: Nil) :: Nil
+    let specs = allTableSpecs();
+    Schema.toMigration(1, &quot;init_shop_schema&quot;, dialect, List.map(fst, specs), List.flatMap(snd, specs)) :: Nil
 }</code></pre></div>
         <aside class="aside-box aside-failure"><span class="aside-label">Failure Mode</span><p><strong>The SQLite <code>AUTOINCREMENT</code> Portability Trap</strong> Hand-written SQL migrations frequently include <code>id INTEGER PRIMARY KEY AUTOINCREMENT</code> (valid on SQLite, syntax error on PostgreSQL) or <code>id BIGSERIAL PRIMARY KEY</code> with <code>BOOLEAN</code> literals <code>TRUE</code>/<code>FALSE</code> (valid on PostgreSQL, subtly different storage affinity on SQLite).</p><p>Passing <code>Db.dialect()</code> into <code>Schema.migrations(Db.dialect())</code> resolves those dialect differences mechanically: <code>TableCodec.id64</code> emits <code>INTEGER PRIMARY KEY</code> on SQLite and <code>BIGSERIAL PRIMARY KEY</code> on PostgreSQL, <code>TableCodec.boolField</code> handles <code>0</code>/<code>1</code> ↔ <code>Bool</code> on SQLite and native <code>BOOLEAN</code> on PostgreSQL, and <code>Migration.runAll</code> records SHA-256 migration checksums so tampered historical migrations fail fast on startup.</p></aside>
-        <ol><li><strong>Strict two-way schema drift verification (<code>Schema.verifyAllStrict</code> / <code>DbTest.assertSchemaStrict</code>):</strong></li></ol>
-        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DbTest.assertSchemaStrict(Schema.allTableDefs())</code></pre></div>
-        <p>Unlike one-way checks that only test whether a query happens to succeed on three test rows, <code>assertSchemaStrict</code> introspects the live database metadata (<code>PRAGMA table_info</code> on SQLite; <code>information_schema.columns</code> on PostgreSQL) in <strong>both directions</strong>:</p>
-        <ul><li>Every table and column declared in <code>allTableDefs()</code> must exist in the live database with matching type affinity and <code>NOT NULL</code> constraint.</li><li>Every application table present in the live database (ignoring Weft&#x27;s internal <code>_weft_*</code> tables) must have a corresponding <code>TableDef</code> in <code>allTableDefs()</code>. Nobody can sneak an unverified raw table into a migration without registering its codec.</li></ul>
+        <ol><li><strong>Strict two-way schema drift &amp; declarative diff verification (<code>DbTest.assertSchemaStrict</code> + <code>DbTest.assertNoSpecDiff</code>):</strong></li></ol>
+        <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">DbTest.assertSchemaStrict(Schema.allTableDefs());
+DbTest.assertNoSpecDiff(Schema.allTableSpecs(), Nil)</code></pre></div>
+        <p>Unlike one-way checks that only test whether a query happens to succeed on three test rows, <code>assertSchemaStrict</code> and <code>assertNoSpecDiff</code> introspect the live database metadata (<code>PRAGMA table_info</code> / <code>index_list</code> on SQLite; <code>information_schema.columns</code> / <code>pg_indexes</code> on PostgreSQL) in <strong>both directions</strong>:</p>
+        <ul><li>Every table, column, type affinity, <code>NOT NULL</code> constraint, and index declared in <code>allTableSpecs()</code> must exist in the live database.</li><li>Every application table present in the live database (ignoring Weft&#x27;s internal <code>_weft_*</code> tables) must have a corresponding <code>TableCodec</code>. When drift exists, <code>Schema.diffSpecs</code> synthesizes the exact reversible <code>Migration.makeReversible(...)</code> snippet and flags zero-downtime hazards (<code>ADD_NOT_NULL_NO_DEFAULT</code>, <code>UNINDEXED_FOREIGN_KEY</code>, <code>DROP_TABLE_DESTRUCTIVE</code>), and <code>./bin/weft migrate status|lint|make</code> brings the same workflow to the CLI.</li></ul>
         <h2 id="2-implementing-catalog-runwithdb">2. Implementing <code>Catalog.runWithDb</code></h2>
         <p>With <code>Schema.productsTable()</code> in place, our database handler in <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Catalog.flix" target="_blank" rel="noopener"><code>book/app/src/Features/Catalog.flix</code></a> is straightforward, parameterized SQL builder code:</p>
         <div class="code-card"><div class="code-bar"><span>Flix</span></div><pre><code class="language-flix">pub def runWithDb(f: Unit -&gt; a \ ef): a \ (ef - CatalogStore) + {Db, DbError} =
@@ -276,7 +276,7 @@ pub def test0201HtmxCatalogSearchAndInline422FormValidation(): Unit \ {IO, Asser
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="../index.html">Home</a>
         <a href="../rationale.html">Rationale</a>

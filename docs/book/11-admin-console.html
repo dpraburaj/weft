@@ -14,7 +14,7 @@
     <div class="container nav-inner">
       <a class="brand" href="../index.html">
         <span>Weft</span>
-        <span class="brand-version">v0.34.0</span>
+        <span class="brand-version">v0.35.0</span>
       </a>
       <nav id="nav-links" class="nav-links" aria-label="Main navigation">
         <a href="../rationale.html">Rationale</a>
@@ -84,7 +84,7 @@
         <div class="book-header">
           <div class="book-meta-bar">
             <span class="guide-kicker" style="margin-bottom:0">Part III · Async Work, Backoffice &amp; Contracts · Chapter 11 of 14</span>
-            <span class="book-read-time">· ~6 min read</span>
+            <span class="book-read-time">· ~7 min read</span>
           </div>
           <h1>Operator Tooling Without Backdoors: Weft.Admin</h1>
           <p class="lead" style="margin-bottom:0">Why raw database GUIs corrupt domain invariants, deriving CRUD and typed action modals over domain effects, cascade impact previews, and field-level audit trails.</p>
@@ -173,7 +173,8 @@
         |&gt; Admin.withHomeLink(&quot;Storefront&quot;, &quot;/&quot;)
         |&gt; Admin.register(&quot;Catalog&quot;, Admin.panel(productsResource()))
         |&gt; Admin.register(&quot;Commerce&quot;, Admin.panel(ordersResource()))
-        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobsPanel());
+        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobsPanelWithContracts(Checkout.jobContracts()))
+        |&gt; Admin.register(&quot;Operations&quot;, Ops.jobContractsPanel(Checkout.jobContracts()));
 
     Router.empty()
         |&gt; Router.get(&quot;/admin/products/new&quot;, Catalog.newProductPage)
@@ -183,7 +184,7 @@
         |&gt; Router.withMiddleware(Auth.sessionOrRedirect(&quot;/login&quot;, Accounts.loadPrincipal))
 }</code></pre></div>
         <p>Look at the effect row of <code>adminRoutes()</code>:</p>
-        <ul><li>Because we registered <code>Ops.jobsPanel()</code>, the compiler automatically added <strong><code>JobStore</code> and <code>Clock</code></strong> to <code>adminRoutes()</code>&#x27;s signature—reminding <code>Main.flix</code> and <code>Tests.flix</code> to wire <code>JobStore</code>. (You can likewise register <code>Ops.schedulesPanel()</code>, <code>Ops.healthPanel(readiness)</code>, and <code>Ops.auditPanel()</code>.)</li><li>Outer <code>Auth.sessionOrRedirect</code> + <code>Auth.guardRole(&quot;admin&quot;)</code> lock every console route behind authenticated admin sessions, while per-resource <code>Resource.requirePermission</code> lets larger teams restrict <code>catalog_manager</code> staff from opening <code>orders</code> (<code>403 Forbidden</code>, verified in <code>examples/ecommerce</code> behavior <code>13.08</code>).</li></ul>
+        <ul><li>Because we registered <code>Ops.jobsPanelWithContracts</code> and <code>Ops.jobContractsPanel</code>, operators get both validated job cloning/re-enqueueing (with W3C <code>Traceparent</code> inspection) and <code>Codec</code>-validated enqueue forms with inline <code>422</code> feedback—and the compiler automatically added <strong><code>JobStore</code> and <code>Clock</code></strong> to <code>adminRoutes()</code>&#x27;s signature, reminding <code>Main.flix</code> and <code>Tests.flix</code> to wire <code>JobStore</code>. (You can likewise register <code>Ops.schedulesPanel()</code>, <code>Ops.healthPanel(readiness)</code>, and <code>Ops.auditPanel()</code>.)</li><li>Outer <code>Auth.sessionOrRedirect</code> + <code>Auth.guardRole(&quot;admin&quot;)</code> lock every console route behind authenticated admin sessions, while per-resource <code>Resource.requirePermission</code> lets larger teams restrict <code>catalog_manager</code> staff from opening <code>orders</code> (<code>403 Forbidden</code>, verified in <code>examples/ecommerce</code> behavior <code>13.08</code>).</li></ul>
         <p>We now have two human interfaces—the storefront and the operator console—talking to <code>CatalogStore</code> and <code>OrderStore</code>. In Chapter 12, we add a third interface for machines: a stateless JWT REST API whose OpenAPI 3.1 docs and property-based fuzz tests derive automatically from the codecs we already wrote.</p>
 
         <nav class="guide-pager" aria-label="Chapter navigation">
@@ -212,7 +213,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>Weft v0.34.0 · Apache 2.0</div>
+      <div>Weft v0.35.0 · Apache 2.0</div>
       <div class="footer-links">
         <a href="../index.html">Home</a>
         <a href="../rationale.html">Rationale</a>
