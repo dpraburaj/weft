@@ -897,10 +897,27 @@ def render_chapter_html(
     next_ch: Optional[ChapterMeta] = CHAPTERS[idx + 1] if idx + 1 < len(CHAPTERS) else None
 
     toc_items = "\n".join(f'          <li><a href="#{hid}">{html.escape(lbl)}</a></li>' for hid, lbl in toc)
-    series_items = "\n".join(
-        f'            <li><a{" class=\"current\"" if c.slug == ch.slug else ""} href="{c.slug}.html">{c.num} · {html.escape(c.title)}</a></li>'
-        for c in CHAPTERS
-    )
+
+    part_groups: List[str] = []
+    seen_parts: List[str] = []
+    for c in CHAPTERS:
+        if c.part_num not in seen_parts:
+            seen_parts.append(c.part_num)
+    for p_num in seen_parts:
+        p_items = "\n".join(
+            f'            <li><a{" class=\"current\"" if c.slug == ch.slug else ""} href="{c.slug}.html">{c.num} · {html.escape(c.title)}</a></li>'
+            for c in CHAPTERS
+            if c.part_num == p_num
+        )
+        part_groups.append(
+            f"""        <div class="book-nav-group">
+          <span class="book-nav-part">{html.escape(p_num)}</span>
+          <ul>
+{p_items}
+          </ul>
+        </div>"""
+        )
+    grouped_series_html = "\n".join(part_groups)
 
     prev_href = f"{prev_ch.slug}.html" if prev_ch else "index.html"
     next_href = f"{next_ch.slug}.html" if next_ch else "index.html"
@@ -946,31 +963,26 @@ def render_chapter_html(
 {render_shell_header("../")}
 
   <main class="container">
-    <div class="book-header">
-      <div class="book-meta-bar">
-        <span class="guide-kicker" style="margin-bottom:0">{html.escape(ch.part_num)} · Chapter {ch.num} of 14</span>
-        <span class="book-read-time">· ~{read_mins} min read</span>
-      </div>
-      <h1>{html.escape(ch.title)}</h1>
-      <p class="lead" style="margin-bottom:0">{html.escape(ch.summary)}</p>{epigraph_block}
-    </div>
-
-    <div class="docs-layout">
-      <aside class="docs-toc" aria-label="Table of contents">
-        <h4>On this page</h4>
-        <ul>
-{toc_items}
-        </ul>
-
-        <div class="guide-series">
-          <h4>Book (01–14)</h4>
-          <ul>
-{series_items}
-          </ul>
+    <div class="book-layout">
+      <aside class="docs-toc book-sidebar guide-series" aria-label="Book chapters" style="margin-top:0;padding-top:0;border-top:none">
+        <div class="book-nav-top">
+          <a href="index.html">← Book Overview</a>
+          <span>·</span>
+          <a href="print.html">Print / PDF</a>
         </div>
+{grouped_series_html}
       </aside>
 
       <article class="book-prose">
+        <div class="book-header">
+          <div class="book-meta-bar">
+            <span class="guide-kicker" style="margin-bottom:0">{html.escape(ch.part_num)} · Chapter {ch.num} of 14</span>
+            <span class="book-read-time">· ~{read_mins} min read</span>
+          </div>
+          <h1>{html.escape(ch.title)}</h1>
+          <p class="lead" style="margin-bottom:0">{html.escape(ch.summary)}</p>{epigraph_block}
+        </div>
+
         {body_html}
 
         <nav class="guide-pager" aria-label="Chapter navigation">
@@ -978,6 +990,13 @@ def render_chapter_html(
 {next_link}
         </nav>
       </article>
+
+      <aside class="docs-toc book-outline" aria-label="On this page">
+        <h4>On this page</h4>
+        <ul>
+{toc_items}
+        </ul>
+      </aside>
     </div>
   </main>
 
@@ -1023,7 +1042,7 @@ def render_index_html(read_times: Dict[str, int]) -> str:
         <span class="guide-part-label">{html.escape(p_label)}</span>
         <h2>{html.escape(p_title)}</h2>
       </div>
-      <div class="guide-list">
+      <div class="book-list-grid">
 {rows}
       </div>
     </section>"""

@@ -32,41 +32,48 @@
   </header>
 
   <main class="container">
-    <div class="book-header">
-      <div class="book-meta-bar">
-        <span class="guide-kicker" style="margin-bottom:0">Part III · Async Work, Backoffice &amp; Contracts · Chapter 11 of 14</span>
-        <span class="book-read-time">· ~6 min read</span>
-      </div>
-      <h1>Operator Tooling Without Backdoors: Weft.Admin</h1>
-      <p class="lead" style="margin-bottom:0">Why raw database GUIs corrupt domain invariants, deriving CRUD and typed action modals over domain effects, cascade impact previews, and field-level audit trails.</p>
-      <blockquote class="book-epigraph">An admin console that edits raw database columns behind your domain&#x27;s back is not an operations tool—it is a bug generator with root credentials.</blockquote>
-    </div>
-
-    <div class="docs-layout">
-      <aside class="docs-toc" aria-label="Table of contents">
-        <h4>On this page</h4>
-        <ul>
-          <li><a href="#1-choosing-the-right-resource-abstraction-tableresource-vs-resource">1. Choosing the Right Resource Abstraction: TableResource vs. Resource</a></li>
-          <li><a href="#2-zero-duplication-catalog-management">2. Zero-Duplication Catalog Management</a></li>
-          <li><a href="#3-state-transitions-instead-of-raw-column-edits-action-withform">3. State Transitions Instead of Raw Column Edits (Action.withForm)</a></li>
-          <li><a href="#4-built-in-operations-panels-granular-rbac">4. Built-In Operations Panels &amp; Granular RBAC</a></li>
-        </ul>
-
-        <div class="guide-series">
-          <h4>Book (01–14)</h4>
+    <div class="book-layout">
+      <aside class="docs-toc book-sidebar guide-series" aria-label="Book chapters" style="margin-top:0;padding-top:0;border-top:none">
+        <div class="book-nav-top">
+          <a href="index.html">← Book Overview</a>
+          <span>·</span>
+          <a href="print.html">Print / PDF</a>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part 0 · Foundations</span>
           <ul>
             <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
             <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part I · The First Vertical Slice</span>
+          <ul>
             <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
             <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
             <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part II · Identity, State &amp; Money</span>
+          <ul>
             <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
             <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
             <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
             <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part III · Async Work, Backoffice &amp; Contracts</span>
+          <ul>
             <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
             <li><a class="current" href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
             <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part IV · Architecture at Scale &amp; Production</span>
+          <ul>
             <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
             <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
           </ul>
@@ -74,6 +81,16 @@
       </aside>
 
       <article class="book-prose">
+        <div class="book-header">
+          <div class="book-meta-bar">
+            <span class="guide-kicker" style="margin-bottom:0">Part III · Async Work, Backoffice &amp; Contracts · Chapter 11 of 14</span>
+            <span class="book-read-time">· ~6 min read</span>
+          </div>
+          <h1>Operator Tooling Without Backdoors: Weft.Admin</h1>
+          <p class="lead" style="margin-bottom:0">Why raw database GUIs corrupt domain invariants, deriving CRUD and typed action modals over domain effects, cascade impact previews, and field-level audit trails.</p>
+      <blockquote class="book-epigraph">An admin console that edits raw database columns behind your domain&#x27;s back is not an operations tool—it is a bug generator with root credentials.</blockquote>
+        </div>
+
         <p>Every real business runs on internal tooling. Five minutes after your first paying customer checks out, someone on the team needs to search orders by email, print a CSV for accounting, add a product variant, ship an order with a DHL tracking number, issue a partial goodwill refund, or check whether an outbox job failed.</p>
         <p>Historically, engineering teams have faced an unpleasant fork in the road:</p>
         <ol><li><strong>Hand-build custom internal pages for every table.</strong> Internal CRUD views, search filters, pagination controls, CSV exporters, and modal forms swallow 30–40% of product engineering time—and still end up half-finished because customer-facing work always wins sprint planning.</li><li><strong>Point an off-the-shelf database admin GUI directly at PostgreSQL.</strong> You get instant tables on Tuesday, and corrupted domain state by Friday: a support rep changes <code>orders.financial_status</code> from <code>&quot;paid&quot;</code> to <code>&quot;refunded&quot;</code> in a raw text input without calling <code>PaymentGateway.refund</code>, without restocking inventory, without creating a credit memo, and without recording who made the change.</li></ol>
@@ -180,6 +197,16 @@
           </a>
         </nav>
       </article>
+
+      <aside class="docs-toc book-outline" aria-label="On this page">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-choosing-the-right-resource-abstraction-tableresource-vs-resource">1. Choosing the Right Resource Abstraction: TableResource vs. Resource</a></li>
+          <li><a href="#2-zero-duplication-catalog-management">2. Zero-Duplication Catalog Management</a></li>
+          <li><a href="#3-state-transitions-instead-of-raw-column-edits-action-withform">3. State Transitions Instead of Raw Column Edits (Action.withForm)</a></li>
+          <li><a href="#4-built-in-operations-panels-granular-rbac">4. Built-In Operations Panels &amp; Granular RBAC</a></li>
+        </ul>
+      </aside>
     </div>
   </main>
 

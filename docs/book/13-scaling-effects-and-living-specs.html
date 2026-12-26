@@ -32,40 +32,48 @@
   </header>
 
   <main class="container">
-    <div class="book-header">
-      <div class="book-meta-bar">
-        <span class="guide-kicker" style="margin-bottom:0">Part IV · Architecture at Scale &amp; Production · Chapter 13 of 14</span>
-        <span class="book-read-time">· ~9 min read</span>
-      </div>
-      <h1>Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</h1>
-      <p class="lead" style="margin-bottom:0">Keeping effect inference O(1) in large routers, when to trade pure fakes for &lt;2ms PostgreSQL savepoint rollback sessions, and structuring 139 behaviors into a dependency DAG.</p>
-      <blockquote class="book-epigraph">Every architecture looks clean at three tables. You discover what an architecture is actually made of when you add the fiftieth table and the hundred-and-thirtieth user journey.</blockquote>
-    </div>
-
-    <div class="docs-layout">
-      <aside class="docs-toc" aria-label="Table of contents">
-        <h4>On this page</h4>
-        <ul>
-          <li><a href="#1-twenty-four-cohesive-effects-constant-time-router-composition">1. Twenty-Four Cohesive Effects &amp; Constant-Time Router Composition</a></li>
-          <li><a href="#2-when-to-retire-pure-store-fakes-for-2ms-postgresql-rollback-sessions">2. When to Retire Pure Store Fakes for &lt;2ms PostgreSQL Rollback Sessions</a></li>
-          <li><a href="#3-information-architecture-for-living-specifications-from-test-dump-to-product-walkthrough">3. Information Architecture for Living Specifications: From Test Dump to Product Walkthrough</a></li>
-        </ul>
-
-        <div class="guide-series">
-          <h4>Book (01–14)</h4>
+    <div class="book-layout">
+      <aside class="docs-toc book-sidebar guide-series" aria-label="Book chapters" style="margin-top:0;padding-top:0;border-top:none">
+        <div class="book-nav-top">
+          <a href="index.html">← Book Overview</a>
+          <span>·</span>
+          <a href="print.html">Print / PDF</a>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part 0 · Foundations</span>
           <ul>
             <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
             <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part I · The First Vertical Slice</span>
+          <ul>
             <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
             <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
             <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part II · Identity, State &amp; Money</span>
+          <ul>
             <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
             <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
             <li><a href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
             <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part III · Async Work, Backoffice &amp; Contracts</span>
+          <ul>
             <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
             <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
             <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part IV · Architecture at Scale &amp; Production</span>
+          <ul>
             <li><a class="current" href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
             <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
           </ul>
@@ -73,6 +81,16 @@
       </aside>
 
       <article class="book-prose">
+        <div class="book-header">
+          <div class="book-meta-bar">
+            <span class="guide-kicker" style="margin-bottom:0">Part IV · Architecture at Scale &amp; Production · Chapter 13 of 14</span>
+            <span class="book-read-time">· ~9 min read</span>
+          </div>
+          <h1>Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</h1>
+          <p class="lead" style="margin-bottom:0">Keeping effect inference O(1) in large routers, when to trade pure fakes for &lt;2ms PostgreSQL savepoint rollback sessions, and structuring 139 behaviors into a dependency DAG.</p>
+      <blockquote class="book-epigraph">Every architecture looks clean at three tables. You discover what an architecture is actually made of when you add the fiftieth table and the hundred-and-thirtieth user journey.</blockquote>
+        </div>
+
         <p>A fair skeptic reading Chapters 03 through 12 might ask: <em>&quot;Sure, algebraic effects, pure store fakes, and living behaviors feel effortless in a 1,100-line companion project with three domain tables. What breaks when a team builds a real enterprise system?&quot;</em></p>
         <p>To answer that question with evidence rather than speculation, we built <a href="https://github.com/dpraburaj/weft/tree/main/examples/ecommerce" target="_blank" rel="noopener"><code>examples/ecommerce/</code></a> (<strong>Weft Electronics</strong>) inside the same repository: a 58-table, self-hostable commerce platform combining Magento-style catalog/pricing depth (configurable variants, EAV specification facets, paid modifier groups, bundles, grouped products, volume tiers, BOGO cart rules, multi-warehouse inventory transfers, numbered invoices, and credit memos) with Shopify-style merchant ergonomics (multi-currency store views, international duty markets, selling-plan subscriptions, abandoned-cart recovery, store credit, dynamic customer segments, blog/CMS, TOTP 2FA, module ACLs, GraphQL, JWT REST APIs, and <code>Weft.Admin</code>).</p>
         <p>Pushing the architecture past fifty tables exposed <strong>three concrete scaling thresholds</strong>—and taught us the exact patterns that keep compilation instant, tests under seven seconds, and <code>/_behaviors</code> readable as a coherent product book.</p>
@@ -146,6 +164,15 @@ def subscribeHandler(): Response \ {Req, HttpError, ContentAndAccessStore}</code
           </a>
         </nav>
       </article>
+
+      <aside class="docs-toc book-outline" aria-label="On this page">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-twenty-four-cohesive-effects-constant-time-router-composition">1. Twenty-Four Cohesive Effects &amp; Constant-Time Router Composition</a></li>
+          <li><a href="#2-when-to-retire-pure-store-fakes-for-2ms-postgresql-rollback-sessions">2. When to Retire Pure Store Fakes for &lt;2ms PostgreSQL Rollback Sessions</a></li>
+          <li><a href="#3-information-architecture-for-living-specifications-from-test-dump-to-product-walkthrough">3. Information Architecture for Living Specifications: From Test Dump to Product Walkthrough</a></li>
+        </ul>
+      </aside>
     </div>
   </main>
 

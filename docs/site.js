@@ -133,5 +133,29 @@
     document.querySelectorAll("code.language-flix").forEach((el) => {
       el.innerHTML = highlightFlix(el.textContent);
     });
+
+    // 6. Scroll active chapter into view in left sidebar & live scroll-spy for "On this page"
+    const currentNav = document.querySelector(".book-sidebar a.current, .guide-series a.current");
+    if (currentNav) {
+      currentNav.scrollIntoView({ block: "nearest" });
+    }
+
+    const tocLinks = Array.from(document.querySelectorAll('.book-outline a[href^="#"], .docs-toc > ul a[href^="#"]'));
+    if (tocLinks.length > 0) {
+      const targets = tocLinks
+        .map((a) => ({ link: a, el: document.getElementById(a.getAttribute("href").slice(1)) }))
+        .filter((x) => x.el);
+      const updateActiveToc = () => {
+        let activeIdx = 0;
+        for (let i = 0; i < targets.length; i++) {
+          if (targets[i].el.getBoundingClientRect().top <= 120) {
+            activeIdx = i;
+          }
+        }
+        targets.forEach((t, idx) => t.link.classList.toggle("toc-active", idx === activeIdx));
+      };
+      window.addEventListener("scroll", updateActiveToc, { passive: true });
+      updateActiveToc();
+    }
   });
 })();

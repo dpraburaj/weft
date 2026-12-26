@@ -32,40 +32,48 @@
   </header>
 
   <main class="container">
-    <div class="book-header">
-      <div class="book-meta-bar">
-        <span class="guide-kicker" style="margin-bottom:0">Part II · Identity, State &amp; Money · Chapter 08 of 14</span>
-        <span class="book-read-time">· ~8 min read</span>
-      </div>
-      <h1>Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</h1>
-      <p class="lead" style="margin-bottom:0">Ports and adapters without DI ceremony, ordering stock reservation and external charges inside savepoint-backed transactions, idempotency keys, and proving declined-card rollbacks.</p>
-      <blockquote class="book-epigraph">At the boundary where money changes hands and inventory leaves the shelf, &quot;almost atomic&quot; is another word for corrupted books.</blockquote>
-    </div>
-
-    <div class="docs-layout">
-      <aside class="docs-toc" aria-label="Table of contents">
-        <h4>On this page</h4>
-        <ul>
-          <li><a href="#1-ports-adapters-without-ceremony-eff-paymentgateway">1. Ports &amp; Adapters Without Ceremony: eff PaymentGateway</a></li>
-          <li><a href="#2-anatomy-of-an-atomic-idempotent-checkout-transaction">2. Anatomy of an Atomic, Idempotent Checkout Transaction</a></li>
-          <li><a href="#3-preserving-user-recovery-on-checkout-failure">3. Preserving User Recovery on Checkout Failure</a></li>
-        </ul>
-
-        <div class="guide-series">
-          <h4>Book (01–14)</h4>
+    <div class="book-layout">
+      <aside class="docs-toc book-sidebar guide-series" aria-label="Book chapters" style="margin-top:0;padding-top:0;border-top:none">
+        <div class="book-nav-top">
+          <a href="index.html">← Book Overview</a>
+          <span>·</span>
+          <a href="print.html">Print / PDF</a>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part 0 · Foundations</span>
           <ul>
             <li><a href="01-one-truth-small-effects.html">01 · One Truth, Small Effects, Real Tests</a></li>
             <li><a href="02-just-enough-flix.html">02 · Just Enough Flix for Systems &amp; Web Engineers</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part I · The First Vertical Slice</span>
+          <ul>
             <li><a href="03-vertical-slices-and-domain-effects.html">03 · Vertical Slices, Capability Boundaries &amp; Zero-IO Tests</a></li>
             <li><a href="04-views-htmx-and-forms.html">04 · Hypermedia Without Ceremony: Views, HTMX &amp; Unified Codecs</a></li>
             <li><a href="05-persistence-and-living-behaviors.html">05 · Single-Truth Persistence &amp; Living Specifications</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part II · Identity, State &amp; Money</span>
+          <ul>
             <li><a href="06-setup-sessions-and-auth.html">06 · Day-Zero Bootstrap, Sessions, Auth &amp; Fixation Defense</a></li>
             <li><a href="07-carts-pricing-and-guards.html">07 · Functional Core, Effectful Shell: Pricing &amp; HTTP Guards</a></li>
             <li><a class="current" href="08-atomic-checkout-and-payments.html">08 · Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</a></li>
             <li><a href="09-webhooks-and-reconciliation.html">09 · Asynchronous Truth: Signed Webhooks &amp; Reconciliation</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part III · Async Work, Backoffice &amp; Contracts</span>
+          <ul>
             <li><a href="10-outbox-workers-and-cron.html">10 · The Dual-Write Fallacy &amp; the Transactional Outbox</a></li>
             <li><a href="11-admin-console.html">11 · Operator Tooling Without Backdoors: Weft.Admin</a></li>
             <li><a href="12-typed-apis-and-contract-fuzzing.html">12 · Executable API Contracts, OpenAPI 3.1 &amp; Generative Fuzzing</a></li>
+          </ul>
+        </div>
+        <div class="book-nav-group">
+          <span class="book-nav-part">Part IV · Architecture at Scale &amp; Production</span>
+          <ul>
             <li><a href="13-scaling-effects-and-living-specs.html">13 · Scaling to Twenty-Five Effects &amp; Designing a Living Product Journey</a></li>
             <li><a href="14-production-and-operations.html">14 · Production Readiness &amp; Zero-Downtime Operations</a></li>
           </ul>
@@ -73,6 +81,16 @@
       </aside>
 
       <article class="book-prose">
+        <div class="book-header">
+          <div class="book-meta-bar">
+            <span class="guide-kicker" style="margin-bottom:0">Part II · Identity, State &amp; Money · Chapter 08 of 14</span>
+            <span class="book-read-time">· ~8 min read</span>
+          </div>
+          <h1>Atomic Checkout, Idempotency &amp; Pluggable Payment Effects</h1>
+          <p class="lead" style="margin-bottom:0">Ports and adapters without DI ceremony, ordering stock reservation and external charges inside savepoint-backed transactions, idempotency keys, and proving declined-card rollbacks.</p>
+      <blockquote class="book-epigraph">At the boundary where money changes hands and inventory leaves the shelf, &quot;almost atomic&quot; is another word for corrupted books.</blockquote>
+        </div>
+
         <p>Checkout is the crucible of a web architecture. Every shortcut that seemed harmless in a read-heavy blog or catalog page fails under pressure the moment a customer taps <strong>Pay Now</strong>:</p>
         <ul><li><strong>The Double-Tap Duplicate:</strong> A commuter on high-latency train Wi-Fi taps <strong>Pay Now</strong>, waits three seconds with no response, and taps it again. Without idempotency, your server charges their Visa card twice and creates two orders.</li><li><strong>The Ghosted-Inventory Bug:</strong> Your handler decrements <code>products.stock</code> from <code>10</code> to <code>0</code> in SQL, calls the payment gateway, and receives <code>&quot;Card declined — insufficient funds&quot;</code>. Your error branch returns <code>422</code> to the user—and forgets to compensate the SQL update. All ten units vanish from your store without a single dollar collected.</li><li><strong>The Last-Unit Race:</strong> Two shoppers both added the final DAC to their carts five minutes ago. Both submit <code>/checkout</code> within ten milliseconds of each other. If your code does <code>SELECT stock</code> in application memory followed by an unconditional <code>INSERT INTO orders</code>, both checkouts succeed and your warehouse owes two boxes from one unit of physical stock.</li><li><strong>The Hardwired SDK:</strong> Your <code>OrderService</code> imports Stripe&#x27;s HTTP client directly, scattering <code>sk_test_...</code> mocks and network stubs across forty unrelated order, fulfillment, and analytics tests.</li></ul>
         <p>In <a href="https://github.com/dpraburaj/weft/blob/main/book/app/src/Features/Checkout.flix" target="_blank" rel="noopener"><code>Features.Checkout</code></a>, we solve all four problems in ~80 lines of direct-style Flix by combining <strong>a provider-agnostic <code>PaymentGateway</code> effect</strong>, <strong>idempotency keys</strong>, and <strong>savepoint-aware <code>Db.transactionHttp</code></strong>.</p>
@@ -199,6 +217,15 @@ pub eff PaymentGateway {
           </a>
         </nav>
       </article>
+
+      <aside class="docs-toc book-outline" aria-label="On this page">
+        <h4>On this page</h4>
+        <ul>
+          <li><a href="#1-ports-adapters-without-ceremony-eff-paymentgateway">1. Ports &amp; Adapters Without Ceremony: eff PaymentGateway</a></li>
+          <li><a href="#2-anatomy-of-an-atomic-idempotent-checkout-transaction">2. Anatomy of an Atomic, Idempotent Checkout Transaction</a></li>
+          <li><a href="#3-preserving-user-recovery-on-checkout-failure">3. Preserving User Recovery on Checkout Failure</a></li>
+        </ul>
+      </aside>
     </div>
   </main>
 
