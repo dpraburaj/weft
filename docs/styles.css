@@ -94,9 +94,9 @@ pre code {
 }
 
 .container {
-  max-width: 1220px;
+  max-width: 1100px;
   margin: 0 auto;
-  padding: 0 28px;
+  padding: 0 24px;
 }
 
 /* Header */
@@ -194,7 +194,7 @@ pre code {
 /* Main & Typography */
 main,
 main.container {
-  padding: 36px 28px 72px;
+  padding: 36px 24px 72px;
 }
 
 h1 {
@@ -226,7 +226,7 @@ h3 {
 
 p {
   margin: 0 0 15px;
-  max-width: 75ch;
+  max-width: 70ch;
 }
 
 strong { color: var(--text); }
@@ -236,13 +236,13 @@ strong { color: var(--text); }
   font-size: 1.06rem;
   line-height: 1.62;
   margin-bottom: 18px;
-  max-width: 78ch;
+  max-width: 74ch;
 }
 
 ul, ol {
   margin: 0 0 18px;
   padding-left: 22px;
-  max-width: 75ch;
+  max-width: 70ch;
 }
 li { margin-bottom: 8px; }
 
@@ -266,7 +266,7 @@ li { margin-bottom: 8px; }
   margin: 18px 0;
   font-size: 0.92rem;
   color: var(--text-muted);
-  max-width: 78ch;
+  max-width: 74ch;
 }
 
 .meta-row {
@@ -465,8 +465,8 @@ li { margin-bottom: 8px; }
 /* Docs layout with clean TOC */
 .docs-layout {
   display: grid;
-  grid-template-columns: 228px minmax(0, 1fr);
-  gap: 40px;
+  grid-template-columns: 212px minmax(0, 1fr);
+  gap: 36px;
   align-items: start;
   margin-top: 24px;
 }
@@ -750,8 +750,8 @@ li { margin-bottom: 8px; }
 /* Book 3-Column Wide Layout, Typography, Semantic Asides & Inline SVG Diagrams */
 .book-layout {
   display: grid;
-  grid-template-columns: 228px minmax(0, 1fr) 196px;
-  gap: 36px;
+  grid-template-columns: 208px minmax(0, 1fr) 180px;
+  gap: 32px;
   align-items: start;
 }
 .book-sidebar,
@@ -802,10 +802,10 @@ li { margin-bottom: 8px; }
   margin: 0 0 28px;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1040px) {
   .book-layout {
-    grid-template-columns: 220px minmax(0, 1fr);
-    gap: 32px;
+    grid-template-columns: 208px minmax(0, 1fr);
+    gap: 28px;
   }
   .book-outline {
     display: none;
@@ -870,16 +870,16 @@ li { margin-bottom: 8px; }
   min-width: 0;
 }
 .book-prose p {
-  font-size: 16px;
+  font-size: 15.75px;
   line-height: 1.76;
   margin: 0 0 18px;
-  max-width: 72ch;
+  max-width: 68ch;
 }
 .book-prose ul,
 .book-prose ol {
-  font-size: 15.75px;
+  font-size: 15.5px;
   line-height: 1.74;
-  max-width: 72ch;
+  max-width: 68ch;
   margin: 0 0 20px;
 }
 .book-prose li {
