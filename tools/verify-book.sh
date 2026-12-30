@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Verifies:
-# 1. `docs/book/*.html` is in sync with `book/*.md` and all links/anchors resolve.
+# 1. All `book/*.md` chapters, relative links, diagrams, and companion `book/app/` anchors resolve.
 # 2. The book's companion Flix application (`book/app/`) compiles and passes its
 #    dual-mode (Pure + SQLite WAL), schema-drift, outbox, and ContractFuzz suite
 #    against the local Weft package.
@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEFT_VER="$(python3 -c 'import pathlib, re; m = re.search(r"^\s*version\s*=\s*\"([^\"]+)\"", (pathlib.Path("'"$ROOT_DIR"'") / "flix.toml").read_text(), re.M); print(m.group(1))')"
 
-echo "=== 1/2 Verifying book Markdown -> HTML sync & companion anchors ==="
+echo "=== 1/2 Verifying book Markdown links & companion anchors ==="
 python3 "$ROOT_DIR/tools/build-book.py" --check
 
 if [ ! -f "$ROOT_DIR/artifact/package.fpkg" ] || [ ! -f "$ROOT_DIR/artifact/flix.toml" ]; then

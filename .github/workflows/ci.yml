@@ -84,5 +84,5 @@ jobs:
       - name: Verify project scaffolder templates
         run: ./tools/verify-scaffold.sh
 
-      - name: Verify book HTML sync & companion Flix app
+      - name: Verify book Markdown anchors & companion Flix app
         run: ./tools/verify-book.sh

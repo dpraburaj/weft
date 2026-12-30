@@ -63,9 +63,9 @@ Looking for a quick single-file API recipe instead of a cover-to-cover book? See
 
 ## Verifying Everything Locally
 
-Every HTML chapter in [`docs/book/`](../docs/book/) (including the [Single-Page Print & PDF Edition](../docs/book/print.html)) and every line of Flix in [`book/app/`](app/) can be rebuilt and verified in one command from the repository root:
+Every Markdown chapter in [`book/`](./) and every line of Flix in [`book/app/`](app/) can be verified in one command from the repository root (plus an optional local HTML preview in `build/book-html/`):
 
 ```bash
-python3 tools/build-book.py
 ./tools/verify-book.sh
+python3 tools/build-book.py   # optional local HTML preview in build/book-html/
 ```

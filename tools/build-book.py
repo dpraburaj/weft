@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Builds the HTML + Print/PDF edition of "Zero to Production with Flix & Weft"
-from `book/*.md` into `docs/book/*.html` with zero third-party dependencies.
+Builds a local HTML + Print/PDF preview of "Zero to Production with Flix & Weft"
+from `book/*.md` into `build/book-html/*.html` (gitignored) and verifies all Markdown
+chapters, relative links, Mermaid diagrams, and companion `book/app/` code anchors.
 
 Features:
   - Compiles `mermaid` flowcharts (TD/LR, including subgraphs) and sequenceDiagrams
@@ -13,7 +14,7 @@ Features:
       [!WARNING]   -> Failure Mode
   - Computes per-chapter reading time, extracts opening epigraphs, validates every
     relative link and companion `book/app/` code anchor, and emits both chapter-by-chapter
-    HTML and a single-page `docs/book/print.html` PDF edition.
+    HTML and a single-page `print.html` preview when invoked without `--check`.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ from typing import Dict, List, Optional, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOOK_SRC = REPO_ROOT / "book"
-BOOK_OUT = REPO_ROOT / "docs" / "book"
+BOOK_OUT = REPO_ROOT / "build" / "book-html"
 GITHUB_BLOB_BASE = "https://github.com/dpraburaj/weft/blob/main"
 GITHUB_TREE_BASE = "https://github.com/dpraburaj/weft/tree/main"
 WEFT_VERSION = "v0.35.0"
@@ -1192,28 +1193,36 @@ def build_all() -> Dict[Path, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build or verify docs/book/*.html from book/*.md")
-    parser.add_argument("--check", action="store_true", help="Fail if docs/book/*.html differs from book/*.md")
+    global BOOK_OUT
+    parser = argparse.ArgumentParser(
+        description="Verify book/*.md links/anchors or build a local HTML preview in build/book-html/"
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify all book/*.md chapters, links, Mermaid diagrams, and book/app/ anchors without writing HTML",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=BOOK_OUT,
+        help="Output directory for local HTML preview (default: build/book-html)",
+    )
     args = parser.parse_args()
+    BOOK_OUT = args.out_dir.resolve()
 
     outputs = build_all()
     if args.check:
-        stale: List[str] = []
-        for path, expected in sorted(outputs.items()):
-            if not path.is_file() or path.read_text(encoding="utf-8") != expected:
-                stale.append(str(path.relative_to(REPO_ROOT)))
-        if stale:
-            print("docs/book is out of date with book/*.md. Run `python3 tools/build-book.py`:", file=sys.stderr)
-            for s in stale:
-                print(f"  - {s}", file=sys.stderr)
-            return 1
-        print(f"Book check OK: {len(outputs)} HTML files in docs/book/ match book/*.md and all anchors/links resolved.")
+        print(
+            f"Book check OK: {len(CHAPTERS)} Markdown chapters in book/, {len(outputs)} rendered views, "
+            "and all companion book/app/ anchors & links resolved."
+        )
         return 0
 
     BOOK_OUT.mkdir(parents=True, exist_ok=True)
     for path, content in sorted(outputs.items()):
         path.write_text(content, encoding="utf-8")
-    print(f"Generated {len(outputs)} HTML pages in {BOOK_OUT.relative_to(REPO_ROOT)}/")
+    print(f"Generated {len(outputs)} HTML preview pages in {BOOK_OUT}/")
     return 0
 
 

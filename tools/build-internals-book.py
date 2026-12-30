@@ -405,7 +405,7 @@ def resolve_link_html(href: str, source_md: Path) -> str:
         return PDF_FILENAME
 
     if target.parent == (REPO_ROOT / "book").resolve() and target.name == "README.md":
-        return f"../book/index.html{anchor}"
+        return f"{GITHUB_BLOB_BASE}/book/README.md{anchor}"
 
     docs_dir = (REPO_ROOT / "docs").resolve()
     if target.is_relative_to(docs_dir):
@@ -1418,7 +1418,6 @@ def render_shell_header(rel_prefix: str = "../") -> str:
         <a href="{rel_prefix}rationale.html">Rationale</a>
         <a href="{rel_prefix}getting-started.html">Getting Started</a>
         <a href="{rel_prefix}guides.html">Guides</a>
-        <a href="{rel_prefix}book/index.html">Book</a>
         <a class="active" href="index.html">Internals</a>
         <a href="{rel_prefix}examples.html">Examples</a>
       </nav>
@@ -1440,7 +1439,6 @@ def render_shell_footer(rel_prefix: str = "../") -> str:
         <a href="{rel_prefix}index.html">Home</a>
         <a href="{rel_prefix}rationale.html">Rationale</a>
         <a href="{rel_prefix}guides.html">Guides</a>
-        <a href="{rel_prefix}book/index.html">App Book</a>
         <a href="index.html">Internals Book</a>
         <a href="{PDF_FILENAME}">Internals PDF</a>
         <a href="https://github.com/dpraburaj/weft" target="_blank" rel="noopener">GitHub</a>
@@ -1649,7 +1647,7 @@ def render_index_html(parsed_list: List[ParsedChapter]) -> str:
     <aside class="aside-box aside-design">
       <span class="aside-label">Read Online, Download the Typeset PDF, or Browse Markdown</span>
       <p>
-        Download the publication-grade <a href="{PDF_FILENAME}" download><strong>Typeset PDF Book (<code>{PDF_FILENAME}</code>)</strong></a>, read chapter by chapter below (use <code>←</code> and <code>→</code> arrow keys to turn pages), open the <a href="print.html">Single-Page Browser Print View</a>, or read the Markdown directly in <code>internals/</code> alongside <code>src/Weft/</code>. Looking to build applications <em>on top</em> of Weft rather than hacking on framework internals? Read <a href="../book/index.html">Zero to Production with Flix &amp; Weft</a>.
+        Download the publication-grade <a href="{PDF_FILENAME}" download><strong>Typeset PDF Book (<code>{PDF_FILENAME}</code>)</strong></a>, read chapter by chapter below (use <code>←</code> and <code>→</code> arrow keys to turn pages), open the <a href="print.html">Single-Page Browser Print View</a>, or read the Markdown directly in <code>internals/</code> alongside <code>src/Weft/</code>. Looking to build applications <em>on top</em> of Weft rather than hacking on framework internals? Read <a href="{GITHUB_BLOB_BASE}/book/README.md" target="_blank" rel="noopener">Zero to Production with Flix &amp; Weft</a>.
       </p>
     </aside>
 
